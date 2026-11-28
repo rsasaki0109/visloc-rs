@@ -34,7 +34,8 @@ Scores are the leaderboard's means per challenge.
 | 10 (2026-11-12) | 69.7 | 56.8 | 54.1 | 61.1 | **47.3** | 57.8 |
 | 11 (2026-11-21) | 70.6 | 57.0 | 53.5 | 65.8 | 44.7 | 58.3 |
 | 12 (2026-11-22) | 70.6 | 57.0 | 53.5 | 65.8 | 46.8 | 58.7 |
-| 13 (2026-11-27) | **75.4** | **58.9** | **56.0** | **68.2** | 46.0 | **60.9** |
+| 13 (2026-11-27) | **75.4** | **58.9** | 56.0 | **68.2** | 46.0 | **60.9** |
+| 14 (2026-11-29) | 75.0 | 58.8 | **56.2** | 67.1 | 47.3 | **60.9** |
 | Aria's SLAM (reference) | 90.7 | 78.5 | 70.9 | 84.2 | 55.0 | 75.9 |
 | SLAM Dunk | 89.6 | 78.9 | 71.1 | 85.4 | 52.3 | 75.5 |
 | FlexVIO (listed 2026-11-13) | 88.5 | 81.8 | 79.3 | 82.4 | 34.0 | 73.2 |
@@ -314,12 +315,17 @@ rises from 58.7 to 60.9, still sixth. The RootSIFT pass gains on every track it 
 moves by +2.4 from new VIO and chain runs alone. On the Moving platform track sequence_5_1 (43.4 → 36.5), 5_5
 (63.7 → 62.0) and 5_10 (32.8 → 21.1) again score below submission 10's estimates, as in submission 11.
 
-**Submission 14** (score pending; the leaderboard entry is now named "visloc-rs (bino)", next to a separate monocular entry). All 63 sequences on GitHub Actions at commit `9c22a67`
+**Submission 14** (the leaderboard entry is now named "visloc-rs (bino)", next to a separate monocular entry). All 63 sequences on GitHub Actions at commit `9c22a67`
 ([run](https://github.com/rsasaki0109/visloc-rs/actions/runs/46120489731)). Against submission 13, by day the
 pass's RootSIFT keypoints are detected at SIFT contrast threshold 0.006 and edge threshold 12, and the two cameras
 of each keyframe are matched within an 8 px band (SLAM Dunk's front end; [SLAM Dunk
 comparison](lamaria_slam_dunk_comparison.md)): 70.18 → 71.14 on the thirteen training recordings. The Moving
 platform track is bridged with the GPS as before (sequence_5_3, 5_8 and 5_10 without a step).
+
+Short 75.4 → 75.0, Medium 58.9 → 58.8, Long 56.0 → 56.2, Low light 68.2 → 67.1, Moving platform 46.0 → 47.3: the
+mean stays at 60.9 (60.91 → 60.89). The training gain of +0.96 does not carry over. Low light runs the same chain as
+in submission 13 and moves by −1.1 (2 of 9 sequences gain) from new VIO and chain runs alone: on the test set a
+track moves by about a point between two runs of the same chain, as much as this change.
 
 ## Against GroundedSLAM, sequence by sequence
 
