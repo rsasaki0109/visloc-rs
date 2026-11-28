@@ -445,3 +445,11 @@ sequences. Uploading to <https://lamaria.ethz.ch> stays manual:
 The gate picks three of the monocular entry's losses again (sequence_1_12, 4_2, 4_8: good trajectories whose
 residual comes from poor fixes), where the stereo chain scores 54–80. No rule set on the training recordings tells
 them apart (docs/lamaria_mono.md), and leaving them out by name would choose on the test scores.
+
+On the training recordings the stereo chain's median residuals to the fixes are 1.8–3.5 m (R_11_5cp 3.4,
+R_12_10cp 2.9, R_13_15cp 2.8, sequence_1_19 2.2, 1_20 2.6, 2_11 2.9, 2_12 3.5, 3_17 2.8, 3_18 2.4, 4_10 2.3, 4_11
+1.8, 5_11 2.2, 5_12 3.5 m): none reaches the gate, so the training set has no case to tell a drift from poor fixes
+on. Bent anyway (`--min-residual 0`), the chain's training estimates lose: R_11_5cp +0.87, R_12_10cp −24.47,
+sequence_1_19 −24.33, 1_20 −27.58, 2_11 −37.07, 2_12 −5.63, 3_17 −32.98, 3_18 −9.33, 4_10 −10.50, 4_11 −10.39,
+5_11 −20.64, 5_12 −0.81. A trajectory that does not drift loses 20–37 points to the fixes' own errors; the stereo
+chain's residuals are mostly the GPS's, so the residual is a weak sign of drift for it. The bend is not applied.
