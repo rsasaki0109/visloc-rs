@@ -421,3 +421,27 @@ sequences. Uploading to <https://lamaria.ethz.ch> stays manual:
 - An update asks for a short reason.
 - A new test evaluation is blocked for 24 hours after the previous one
   completed.
+
+## The GPS bend on the stereo chain
+
+`lamaria_gps_bend.py` (the monocular entry's post-processing, docs/lamaria_mono.md on main) on submission 14's
+63 estimates, with its defaults: 11 reach the 4 m gate and are bent, the other 52 stay as they are (sequence_1_17,
+2_10 and 4_7 have no fix).
+
+| Sequence | Median residual | Submission 14 (bino) | Monocular entry, bent |
+|---|---:|---:|---:|
+| sequence_1_12 | 6.9 m | 80.3 | 32.1 |
+| sequence_2_1 | 4.7 m | 38.9 | 45.8 |
+| sequence_2_5 | 4.5 m | 37.1 | 43.6 |
+| sequence_3_3 | 5.0 m | 27.5 | 49.5 |
+| sequence_4_2 | 5.0 m | 67.8 | 34.2 |
+| sequence_4_8 | 4.9 m (260 fixes) | 54.2 | 36.7 |
+| sequence_5_2 | 4.0 m | 45.6 | 60.3 |
+| sequence_5_3 | 4.4 m | 32.1 | 45.6 |
+| sequence_5_4 | 4.1 m | 35.9 | 47.6 |
+| sequence_5_5 | 4.2 m | 64.3 | 42.1 |
+| sequence_5_6 | 4.1 m | 36.6 | 42.6 |
+
+The gate picks three of the monocular entry's losses again (sequence_1_12, 4_2, 4_8: good trajectories whose
+residual comes from poor fixes), where the stereo chain scores 54–80. No rule set on the training recordings tells
+them apart (docs/lamaria_mono.md), and leaving them out by name would choose on the test scores.
