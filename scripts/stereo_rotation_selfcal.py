@@ -137,6 +137,8 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="default: <sequence>/calibration_selfcal.json")
     parser.add_argument("--step", type=int, default=40, help="use every n-th stereo pair")
     parser.add_argument("--max-features", type=int, default=1500)
+    parser.add_argument("--axes", default="xyz",
+                        help="left-camera axes whose correction is applied (e.g. xz keeps the yaw)")
     args = parser.parse_args()
 
     calib_path = args.calibration or args.sequence / "calibration.json"
@@ -150,6 +152,7 @@ def main() -> int:
     left, right, pairs = match_rays(args.sequence, calib, args.step, args.max_features)
     before = np.abs(epipolar(left, right, rotation, baseline))
     w = refine(left, right, rotation, baseline)
+    w = np.array([w[i] if axis in args.axes else 0.0 for i, axis in enumerate("xyz")])
     corrected = rotvec_matrix(w) @ rotation
     after = np.abs(epipolar(left, right, corrected, baseline))
 

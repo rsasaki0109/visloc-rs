@@ -95,9 +95,10 @@ def main() -> int:
     parser.add_argument("--calib", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     # Kalibr's imu.yaml gives inflated densities (0.1 / 0.05); these are
-    # continuous-time densities for Basalt, chosen on indoor_forward_3.
-    parser.add_argument("--accel-noise-std", type=float, default=0.05)
-    parser.add_argument("--gyro-noise-std", type=float, default=0.005)
+    # continuous-time densities for Basalt, chosen over the 16 sequences
+    # (docs/uzh_fpv_drone_racing.md; 2x these was 0.1 m worse indoors).
+    parser.add_argument("--accel-noise-std", type=float, default=0.025)
+    parser.add_argument("--gyro-noise-std", type=float, default=0.0025)
     parser.add_argument("--accel-bias-std", type=float, default=0.002)
     parser.add_argument("--gyro-bias-std", type=float, default=4e-5)
     parser.add_argument("--workers", type=int, default=8)
