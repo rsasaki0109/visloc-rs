@@ -314,7 +314,7 @@ rises from 58.7 to 60.9, still sixth. The RootSIFT pass gains on every track it 
 moves by +2.4 from new VIO and chain runs alone. On the Moving platform track sequence_5_1 (43.4 → 36.5), 5_5
 (63.7 → 62.0) and 5_10 (32.8 → 21.1) again score below submission 10's estimates, as in submission 11.
 
-**Submission 14** (score pending). All 63 sequences on GitHub Actions at commit `9c22a67`
+**Submission 14** (score pending; the leaderboard entry is now named "visloc-rs (bino)", next to a separate monocular entry). All 63 sequences on GitHub Actions at commit `9c22a67`
 ([run](https://github.com/rsasaki0109/visloc-rs/actions/runs/46120489731)). Against submission 13, by day the
 pass's RootSIFT keypoints are detected at SIFT contrast threshold 0.006 and edge threshold 12, and the two cameras
 of each keyframe are matched within an 8 px band (SLAM Dunk's front end; [SLAM Dunk
