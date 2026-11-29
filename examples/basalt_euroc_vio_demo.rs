@@ -125,6 +125,13 @@ struct Args {
     /// before the two-view bootstrap are left out of the trajectory, and the
     /// trajectory is the camera (not IMU) pose, at arbitrary scale.
     mono_vo: bool,
+    /// `--static-hold`: hold the velocity at zero (a 0.01 m/s factor per
+    /// frame) from the start until the IMU first shows motion
+    /// (`visloc_basalt::vio::StaticHold`). For recordings that stand still
+    /// before moving; a monocular-inertial VIO otherwise drifts through a
+    /// long static start (UZH-FPV indoor_forward_7: 20 m/s after 13 s at
+    /// rest). Serial replay only.
+    static_hold: bool,
     /// `--dump-tracks FILE`: write every frame's tracked keypoints as CSV
     /// (`frame_id,timestamp_ns,camera_id,track_id,x,y`), e.g. for rendering
     /// tracking overlays. Off by default.
@@ -397,6 +404,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     };
 
+    let mut static_hold = args
+        .static_hold
+        .then(visloc_basalt::vio::StaticHold::default);
+    if args.pipeline && args.static_hold {
+        return Err("--static-hold needs the serial replay (not --pipeline)".into());
+    }
     if args.pipeline {
         // Two-thread pipeline: a frontend/producer thread (dataset
         // acquisition + `DirectKltStream` tracking) overlapped in wall time
@@ -424,6 +437,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 dataset.frame(index)?
             };
+            let timestamp_ns = sensor_frame.timestamp_ns;
+            let held =
+                static_hold
+                    .as_mut()
+                    .is_some_and(|hold: &mut visloc_basalt::vio::StaticHold| {
+                        let was_holding = hold.moved_at_ns().is_none();
+                        let held = hold.observe(&sensor_frame.imu);
+                        if was_holding && !held {
+                            eprintln!("static hold: motion at frame {index}");
+                        }
+                        held
+                    });
             let output = match mode {
                 AdapterProcessMode::Full => adapter.process(sensor_frame)?,
                 AdapterProcessMode::WithoutMargData => {
@@ -434,6 +459,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             handle_output(output, &mut timing)?;
+            if let Some(hold) = static_hold.as_ref().filter(|_| held) {
+                let frame_id = adapter
+                    .estimator
+                    .active_frames()
+                    .into_iter()
+                    .find(|(_, stamp)| *stamp == timestamp_ns)
+                    .map(|(frame_id, _)| frame_id);
+                if let Some(frame_id) = frame_id {
+                    adapter.estimator.add_external_factor(hold.factor(frame_id));
+                }
+            }
         }
     }
 
@@ -973,6 +1009,7 @@ impl Args {
         let mut threads = None;
         let mut mono = false;
         let mut mono_vo = false;
+        let mut static_hold = false;
         let mut dump_tracks = None;
         let mut object_boxes = None;
         let mut arguments = arguments.into_iter();
@@ -1018,6 +1055,7 @@ impl Args {
                 }
                 "--pipeline" => pipeline = true,
                 "--mono" => mono = true,
+                "--static-hold" => static_hold = true,
                 "--mono-vo" => {
                     mono = true;
                     mono_vo = true;
@@ -1081,13 +1119,14 @@ impl Args {
             threads,
             mono,
             mono_vo,
+            static_hold,
             dump_tracks,
             object_boxes,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--dump-tracks FILE] [--object-boxes FILE]".into()
     }
 }
 
