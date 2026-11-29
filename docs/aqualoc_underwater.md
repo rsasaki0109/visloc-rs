@@ -49,10 +49,16 @@ The settings:
   `vio_init_static_bias`, `--static-hold` (docs/uzh_fpv_drone_racing.md).
 - **Depth:** `--depth-csv`, below.
 
-**Recommended:** the forest config with the depth prior. In the harbor it
-never diverges and averages 0.56 m on 12-69 m runs. At the deep site, 5 of 6
-runs survive, and their error falls from 2.51 m (the best setting without
-depth) to 1.75 m. archaeo_02 diverges with every setting.
+The recommendation from this first table (forest config + depth) is
+superseded by the marine-snow section below.
+
+**Recommended:** `configs/basalt/variants/aqualoc/aqualoc_config.json`
+(KLT pyramid 4, Basalt's landmark outlier filter on at 2 px) with
+`--mono --depth-csv`. It is the only setting that diverges on none of the
+13 runs:
+- **Harbor:** mean 0.61 m.
+- **Deep site:** mean 1.31 m, against 4 of 6 diverged with the baseline.
+  Without archaeo_02 the mean is 0.96 m.
 
 ## Pressure depth as a height prior
 
@@ -84,6 +90,53 @@ constrained. `scripts/aqualoc_to_euroc.py` writes the depth to
   investigated further. The ignored lever arm and the sensor's lag are
   candidates.
 
+## Marine snow and sediment clouds
+
+At the deep site the vehicle's thrusters stir up the sediment. archaeo_02
+diverges 77 s in, while the camera looks into such a cloud. Bright
+particles a few to 20 px long drift across the haze independently of the
+seabed (image check at the divergence frames).
+
+**Image filtering does not separate them.** A grey-level top-hat filter
+that replaces small bright blobs with the opened image does not work:
+- the blurred particles are larger than the core it removes, so they
+  leave rings;
+- on gravel it marks 1100 "blobs" per frame, which is the real texture.
+
+**Basalt's landmark outlier filter does separate them.**
+`config.vio_filter_outliers` (upstream's `filterOutliers`, off in Basalt's
+EuRoC config) drops landmarks whose reprojection error stays above the
+threshold. A particle triangulated as a landmark cannot satisfy the
+camera's motion for long. ATE SE(3), deep site:
+
+| Setting (mono, KLT pyramid 4) | archaeo_02 | 03 | 05 | 06 | 08 | 09 | Diverged | Mean of the rest |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| no depth, no filter | div | div | div | 1.82 | div | 6.39 | 4 | |
+| filter 3 px, no depth | div | 2.32 | 2.97 | 33.5 | 6.72 | 5.64 | 1 | 10.2 |
+| depth, no filter | div | 2.22 | 1.80 | 0.83 | 0.57 | 2.57 | 1 | 1.60 |
+| depth + filter 3 px, loose KLT check (0.5 px) | div | 1.38 | 0.44 | 0.31 | 0.84 | 2.19 | 1 | 1.03 |
+| **depth + filter 3 px** | 3.56 | 0.80 | 0.63 | 0.19 | 0.59 | 1.98 | **0** | 1.29 |
+| **depth + filter 2 px** | 3.09 | 0.64 | 0.72 | 0.16 | 0.43 | 2.83 | **0** | 1.31 |
+
+- **Depth and the filter need each other.** The filter alone keeps
+  dropping landmarks from a VIO whose scale is drifting, and that makes it
+  worse (archaeo_06: 33 m). The depth fixes the scale, and with it the
+  filter can tell particles from seabed.
+- **The KLT check matters.** With the forest config's looser 0.5 px
+  forward-backward check (good on FoMo's snow and night), archaeo_02 still
+  diverges. Basalt's default 0.2 px rejects more of the particle tracks
+  before they reach the estimator.
+- **archaeo_02 survives, but badly** (3.1-3.6 m, Sim(3) scale 0.26 at 3 px). The cloud
+  covers half the image for many seconds, and too little seabed is left.
+- **In the harbor the filter costs a little** (mean 0.47 -> 0.61 m, almost
+  all from harbor_07, 1.36 -> 2.37 m). With depth and no filter the harbor
+  averages 0.47 m. That is the better choice there, but it diverges on
+  archaeo_02.
+
+Whether the gain at the deep site comes from particles specifically,
+rather than from other bad landmarks, was not separated. Counting rejected
+landmarks inside the cloud would settle it.
+
 ## Notes on the data
 
 - **Cameras:** the harbor camera is a fisheye (equidistant, resampled to
@@ -114,7 +167,7 @@ python3 scripts/aqualoc_to_euroc.py --raw h1/raw_data --calib harbor_imu_camera_
 
 S=/data/aqualoc/harbor_01
 target/release/examples/basalt_euroc_vio_demo --euroc-dir $S --calibration $S/calibration.json \
-  --config configs/basalt/variants/fomo/fomo_config_forest.json --mono \
+  --config configs/basalt/variants/aqualoc/aqualoc_config.json --mono \
   --depth-csv $S/mav0/depth0/data.csv --out-dir target/aq_h1 --no-trace --no-marg-data
 python3 scripts/fomo_eval.py --sequence $S --estimate target/aq_h1/trajectory.tum
 ```
@@ -126,10 +179,10 @@ the data stays outside the repository.
 
 ## Open
 
-- **archaeo_02** diverges with every setting.
+- **archaeo_02** no longer diverges, but it stays at 3 m.
 - **archaeo_09** stays near 3 m with Sim(3) scale 1.46.
-- **Marine snow:** bright drifting particles are tracked like seabed
-  texture. A small-blob rejection in the frontend is the obvious next
-  test at the deep site.
+- **Marine snow:** the landmark filter handles it well enough to stop
+  the divergences. A frontend that rejects tracks inconsistent with
+  the IMU rotation (particles move on their own) would act earlier.
 - **Depth lever arm:** the depth sensor's offset from the IMU, and the
   sensor's lag, are ignored.
