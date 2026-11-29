@@ -160,6 +160,10 @@ struct Args {
     /// vision is starved (AQUALOC's sediment clouds). Well-tracked frames are
     /// left to the VIO, so real motion there is not slowed.
     velocity_prior_max_obs: Option<usize>,
+    /// `--velocity-prior-starved-sigma S2`: with `--velocity-prior-max-obs`,
+    /// starved frames get S2 and the others keep `--velocity-prior-sigma`
+    /// (instead of no prior).
+    velocity_prior_starved_sigma: Option<f64>,
     speed_limit_sigma: f64,
     /// `--dump-tracks FILE`: write every frame's tracked keypoints as CSV
     /// (`frame_id,timestamp_ns,camera_id,track_id,x,y`), e.g. for rendering
@@ -575,10 +579,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         });
                 }
             }
-            if let Some(sigma) = args.velocity_prior_sigma.filter(|_| {
-                args.velocity_prior_max_obs
-                    .is_none_or(|max_obs| frame_observations < max_obs)
-            }) {
+            let starved = args
+                .velocity_prior_max_obs
+                .is_some_and(|max_obs| frame_observations < max_obs);
+            let prior_sigma = match (
+                args.velocity_prior_max_obs,
+                args.velocity_prior_starved_sigma,
+            ) {
+                (None, _) => args.velocity_prior_sigma,
+                (Some(_), Some(starved_sigma)) if starved => Some(starved_sigma),
+                (Some(_), Some(_)) => args.velocity_prior_sigma,
+                (Some(_), None) => args.velocity_prior_sigma.filter(|_| starved),
+            };
+            if let Some(sigma) = prior_sigma {
                 let frame_id = adapter
                     .estimator
                     .active_frames()
@@ -1188,6 +1201,7 @@ impl Args {
         let mut velocity_prior_sigma = None;
         let mut speed_limit = None;
         let mut velocity_prior_max_obs = None;
+        let mut velocity_prior_starved_sigma = None;
         let mut speed_limit_sigma = 0.1;
         let mut dump_tracks = None;
         let mut object_boxes = None;
@@ -1248,6 +1262,16 @@ impl Args {
                     } else {
                         speed_limit_sigma = value;
                     }
+                }
+                "--velocity-prior-starved-sigma" => {
+                    velocity_prior_starved_sigma = Some(
+                        arguments
+                            .next()
+                            .ok_or_else(|| format!("{option} requires a value"))?
+                            .to_string_lossy()
+                            .parse::<f64>()
+                            .map_err(|e| format!("invalid {option}: {e}"))?,
+                    );
                 }
                 "--velocity-prior-max-obs" => {
                     velocity_prior_max_obs = Some(
@@ -1347,13 +1371,14 @@ impl Args {
             speed_limit,
             speed_limit_sigma,
             velocity_prior_max_obs,
+            velocity_prior_starved_sigma,
             dump_tracks,
             object_boxes,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--velocity-prior-max-obs N] [--speed-limit V] [--speed-limit-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--velocity-prior-max-obs N] [--velocity-prior-starved-sigma S] [--speed-limit V] [--speed-limit-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
     }
 }
 
