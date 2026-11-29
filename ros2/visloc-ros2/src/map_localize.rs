@@ -821,6 +821,9 @@ pub struct MapPose {
 /// prediction is used (the same gate as the correction's at a fresh fix).
 const FUSION_GATE_M: f64 = 0.15;
 const FUSION_GATE_DEG: f64 = 3.0;
+/// With `map_pose_needs_full`: a first full fix this close to the fusion's
+/// weak start confirms it.
+const WEAK_START_CONFIRM_M: f64 = 0.30;
 /// [`FusionOptions::seed_s`]: how closely an earlier fix must agree with the
 /// one the correction starts from, under one odometry's motion between them
 /// (and within `FUSION_GATE_DEG`).
@@ -1317,7 +1320,25 @@ impl OdomCorrector {
                                         && p.rotation.angle_to(&map_from_body.rotation)
                                             <= FUSION_GATE_DEG.to_radians()
                                 });
+                                // With map_pose_needs_full, before any full
+                                // fix: a full fix near the weak start
+                                // confirms it; the fusion moves onto it and
+                                // map poses begin, without waiting for three
+                                // agreeing full fixes.
+                                let confirms_weak_start = self.options.map_pose_needs_full
+                                    && !self.full_fix_used
+                                    && fusion.map_from_body(&sources).is_some_and(|p| {
+                                        (p.translation - map_from_body.translation).norm()
+                                            <= WEAK_START_CONFIRM_M
+                                            && p.rotation.angle_to(&map_from_body.rotation)
+                                                <= (2.0 * FUSION_GATE_DEG).to_radians()
+                                    });
                                 if close {
+                                    fusion.add_fix(stamp_ns, &map_from_body, &sources);
+                                    self.fusion_rejected.clear();
+                                    self.full_fix_used = true;
+                                } else if confirms_weak_start {
+                                    fusion.reset();
                                     fusion.add_fix(stamp_ns, &map_from_body, &sources);
                                     self.fusion_rejected.clear();
                                     self.full_fix_used = true;
@@ -1734,6 +1755,39 @@ mod tests {
             8.0,
         );
         assert!(fused < 0.05, "fused after the gap: {fused}");
+    }
+
+    #[test]
+    fn a_full_fix_near_the_weak_start_confirms_it() {
+        // Weak fixes start the correction and the fusion; the first full fix
+        // is off the fusion's prediction by 20 cm (confirmed: map poses
+        // begin, from it) or by 50 cm (not: still no map pose).
+        let run = |off_m: f64| {
+            let mut core = OdomCorrector::new(&MapLocalizeOptions {
+                map_pose_needs_full: true,
+                fusion: Some(FusionOptions::default()),
+                ..MapLocalizeOptions::default()
+            });
+            let odom = |i: i64| pose(i as f64 * 0.05, 0.0);
+            for i in 0..10 {
+                core.add_second_odom(i * 50 * MS, odom(i));
+                core.add_odom(i * 50 * MS, odom(i));
+                core.add_weak_fix(i * 50 * MS, offset().compose(&odom(i)));
+            }
+            assert!(
+                core.latest_map_pose().is_none(),
+                "weak start alone: no map pose"
+            );
+            core.add_second_odom(10 * 50 * MS, odom(10));
+            core.add_odom(10 * 50 * MS, odom(10));
+            let mut fix = offset().compose(&odom(10));
+            fix.translation.y += off_m;
+            core.add_fix(10 * 50 * MS, fix.clone());
+            core.latest_map_pose()
+                .map(|pose| (pose.map_from_body.translation - fix.translation).norm())
+        };
+        assert!(run(0.20).is_some_and(|error| error < 0.01));
+        assert!(run(0.50).is_none());
     }
 
     #[test]

@@ -46,7 +46,7 @@ PARAMETERS (--name value  or  -p name:=value):
   profile                default, or dynamic_indoor: the defaults measured with people
                          about (docs/dynamic_obstacle_localization.md): init_warmup_s 3
                          map_pose_needs_full true and, with fusion, fusion_source_check_s 1,
-                         fusion_seed_s 3 and fusion_max_speed_m_s 2;
+                         fusion_seed_s 3 and fusion_max_speed_m_s 1.5;
                          parameters given explicitly still win                [default]
   map                    saved map directory (map.json, sparse/, landmark_descriptors.txt) [required]
   camera                 Basalt camera index of the image topic                       [0]
@@ -233,7 +233,7 @@ fn run() -> Result<(), String> {
         if dynamic_indoor {
             fusion.source_check_window_s = 1.0;
             fusion.seed_s = 3.0;
-            fusion.max_speed_m_s = 2.0;
+            fusion.max_speed_m_s = 1.5;
         }
         if let Some(name) = args.string("odom_noise") {
             fusion.noise = odometry_noise_by_name(&name).map_err(|e| format!("odom_noise: {e}"))?;

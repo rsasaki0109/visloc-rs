@@ -1379,6 +1379,9 @@ const SEED_AGREEMENT_DEG: f64 = 3.0;
 /// fusion's prediction (as `visloc_map_localize_node`).
 const FUSION_GATE_M: f64 = 0.15;
 const FUSION_GATE_DEG: f64 = 3.0;
+/// With `--map-pose-needs-full`: a first full fix this close to the
+/// fusion's weak start confirms it (see `fuse`).
+const WEAK_START_CONFIRM_M: f64 = 0.30;
 
 /// Odometry corrected into the map frame, frame by frame: the fixes, the
 /// correction and every output file of `--vio` / `--odometry`.
@@ -1751,7 +1754,24 @@ impl CorrectedRun {
                 (p.translation - map_from_imu.translation).norm() <= FUSION_GATE_M
                     && p.rotation.angle_to(&map_from_imu.rotation) <= FUSION_GATE_DEG.to_radians()
             });
+            // With --map-pose-needs-full, before any full fix: the fusion
+            // stands on a weak start only. A full fix near it (within
+            // WEAK_START_CONFIRM_M) confirms that start from independent
+            // evidence; the fusion moves onto the full fix and map poses
+            // begin, without waiting for three agreeing full fixes.
+            let confirms_weak_start = self.map_pose_needs_full
+                && !self.full_fix_used
+                && fusion.map_from_body(sources).is_some_and(|p| {
+                    (p.translation - map_from_imu.translation).norm() <= WEAK_START_CONFIRM_M
+                        && p.rotation.angle_to(&map_from_imu.rotation)
+                            <= (2.0 * FUSION_GATE_DEG).to_radians()
+                });
             if close {
+                fusion.add_fix(timestamp_ns, map_from_imu, sources);
+                self.fusion_rejected.clear();
+                self.full_fix_used = true;
+            } else if confirms_weak_start {
+                fusion.reset();
                 fusion.add_fix(timestamp_ns, map_from_imu, sources);
                 self.fusion_rejected.clear();
                 self.full_fix_used = true;
