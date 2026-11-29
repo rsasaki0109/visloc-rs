@@ -10,7 +10,8 @@ the ground-truth frame through the map's SLAM run (fixed alignment).
     python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people \\
         --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum \\
         --map-gt WORK/truck/map/gt_s.tum --before e2e/people_best/map_pose.tum \\
-        --after e2e/people_cf/map_pose.tum --out crowd.gif
+        --after e2e/people_cf/map_pose.tum --color-dir WORK/truck/people_rgb/preview_rgb/cam0 \
+        --out crowd.gif
 """
 import argparse
 import csv
@@ -68,6 +69,8 @@ def main():
     ap.add_argument("--every", type=int, default=8)
     ap.add_argument("--fps", type=float, default=8.0)
     ap.add_argument("--window-m", type=float, default=8.0)
+    ap.add_argument("--color-dir", type=Path,
+                    help="colour previews of cam0 (<stamp>.png, RNE's preview_rgb/cam0) shown instead")
     args = ap.parse_args()
 
     mg = np.loadtxt(args.map_gt)
@@ -102,7 +105,11 @@ def main():
             continue
         fig = plt.figure(figsize=(12.0, 3.6), dpi=72)
         ax_img = fig.add_axes([0.0, 0.02, 0.36, 0.86])
-        ax_img.imshow(Image.open(frame), cmap="gray", vmin=0, vmax=255)
+        color = args.color_dir / frame.name if args.color_dir else None
+        if color is not None and color.exists():
+            ax_img.imshow(Image.open(color).convert("RGB"))
+        else:
+            ax_img.imshow(Image.open(frame), cmap="gray", vmin=0, vmax=255)
         ax_img.axis("off")
         ax_img.set_title(f"robot camera   t = {t:4.1f} s", fontsize=10)
 
@@ -174,7 +181,11 @@ def main():
         fig.canvas.draw()
         images.append(Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[..., :3]))
         plt.close(fig)
-    palette = images[-1].quantize(colors=96, method=Image.Quantize.MEDIANCUT)
+    # One palette for every frame, from a few frames spread over the run.
+    sample = Image.new("RGB", (images[0].width, images[0].height * 4))
+    for k, index in enumerate(np.linspace(0, len(images) - 1, 4).astype(int)):
+        sample.paste(images[index], (0, k * images[0].height))
+    palette = sample.quantize(colors=160, method=Image.Quantize.MEDIANCUT)
     images = [im.quantize(palette=palette, dither=Image.Dither.NONE) for im in images]
     images[0].save(args.out, save_all=True, append_images=images[1:],
                    duration=int(1000 / args.fps), loop=0, optimize=True)
