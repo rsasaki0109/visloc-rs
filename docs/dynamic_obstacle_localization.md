@@ -10,6 +10,13 @@ natural the VIO does not fail outdoors, so the safeguards have little to do
 here: the nodes before the fusion fixes give 1.8 cm, the current ones
 1.7 cm. See "The walkers' motion" below for the runs where they matter.*
 
+![RNE Dr Johnson interior: four people walk across the open floor around the robot. Left, its camera. Middle, a top view 4 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO + map without wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_indoor.gif)
+
+*Indoors (RNE Dr Johnson), four people walk across the open floor on their
+own (`RNE_WALKER_MODE=crowd`, `RNE_CROWD_AREA`). VIO + map without the
+wheels (red) is pulled up to 35 cm as people pass close (6.8 cm RMSE). The
+current nodes with the wheels fused (blue) stay within 3 cm (1.1 cm RMSE).*
+
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
 in front of the camera, before any lever. Nothing in the localization has
@@ -1302,6 +1309,23 @@ of the three modes. The VIO alone is 9.6 cm (max 65) after a rigid fit to
 the whole ground truth. The nodes give 1.8 (10.7) cm before the fusion fixes
 and 1.7 (8.1) cm now, both from 27.4 s.
 
+**Indoors, walkers on their own on the open floor** (`RNE_WALKER_MODE=crowd`
+with `RNE_CROWD_AREA=-3.6,-5.6,-0.2,-2.2`, so they keep off the chairs and
+the fireplace; four people, query from waypoint 2):
+
+| Setting | RMSE (max) |
+| --- | --- |
+| VIO alone (rigid fit to the ground truth) | 9.0 (39.7) cm |
+| VIO + map, no wheels (demo `--vio`) | 6.8 (34.7) cm |
+| nodes before the fusion fixes, wheels fused | 1.2 (4.2) cm |
+| current nodes, `profile:=dynamic_indoor` | **1.1 (2.7) cm** |
+
+People passing close pull the VIO by tens of centimetres, and the map alone
+does not hold it; fusing the wheels does. Without `RNE_CROWD_AREA` (walkers
+4 m around the robot, through the furniture) the nodes before the fusion
+fixes published a weak start 79 cm off for 2 s; the current ones started
+0.4 s later at 1.5 cm.
+
 **Indoors the VIO still fails with them.** On RNE a4 (Dr Johnson interior,
 four people ahead) rendered again with the new walkers:
 
@@ -1324,6 +1348,17 @@ python3 scripts/make_crowd_localization_gif.py --query WORK/truck/crowd \
   --before-label "VIO alone (best rigid fit to ground truth)" --start-s 27 \
   --after WORK/truck/e2e/crowd_now/map_pose.tum --color-dir WORK/truck/crowd/preview_rgb/cam0 \
   --out docs/assets/crowd_localization_outdoor.gif
+```
+
+```sh
+# Indoor GIF: RNE example 113, Dr Johnson, RNE_WALKER_MODE=crowd with
+# RNE_CROWD_AREA=-3.6,-5.6,-0.2,-2.2, 4 walkers, RNE_START_WAYPOINT=2
+python3 scripts/make_crowd_localization_gif.py --query WORK/rne/c4a --map WORK/rne/map_map \
+  --map-slam WORK/rne/map_slam/trajectory_online.tum --map-gt WORK/rne/map/gt_s.tum \
+  --before WORK/rne/nat_c4a_base/trajectory_map.tum --before-label "VIO + map, no wheels" \
+  --before-short "no wheels" --after WORK/rne/e2e/c4a_now/map_pose.tum \
+  --color-dir WORK/rne/c4a/preview_rgb/cam0 --start-s 2 --every 5 --window-m 4 \
+  --out docs/assets/crowd_localization_indoor.gif
 ```
 
 ## Compute budget (towards a Jetson)

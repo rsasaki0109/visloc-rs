@@ -70,6 +70,7 @@ def main():
     ap.add_argument("--fps", type=float, default=8.0)
     ap.add_argument("--window-m", type=float, default=8.0)
     ap.add_argument("--before-label", default=None, help="legend name of --before")
+    ap.add_argument("--before-short", default=None, help="short name of --before on the error panel")
     ap.add_argument("--before-is-vio", action="store_true",
                     help="--before is a VIO trajectory in its own frame: fit it to the ground truth with "
                          "one rigid transform over the whole run (its best case), shown from --start-s")
@@ -179,7 +180,7 @@ def main():
 
         # Error over time.
         ax_e = fig.add_axes([0.71, 0.14, 0.27, 0.74])
-        short = "VIO alone" if args.before_is_vio else "before"
+        short = args.before_short or ("VIO alone" if args.before_is_vio else "before")
         for times, err, color, name in ((bt, be, RED, short), (at, ae, BLUE, "now")):
             m = times <= t
             ax_e.plot(times[m], np.maximum(err[m], 1e-3), color=color, lw=1.8)

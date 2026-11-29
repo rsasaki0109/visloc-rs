@@ -49,6 +49,8 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs: indoor crowd GIF (RNE Dr Johnson, walkers on their own on the open floor): VIO +
+  map without wheels 6.8 cm (max 35), the nodes with the wheels fused 1.1 cm (max 2.7).
 - docs: with walkers that walk on their own outdoors (RNE `RNE_WALKER_MODE=crowd`) the
   VIO holds (9.6 cm) and the nodes give 1.7 cm (1.8 cm before the fusion fixes); the
   crowd GIF now shows that run.
