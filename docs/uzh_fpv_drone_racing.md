@@ -50,9 +50,23 @@ truth. Runs are deterministic.
   accurate on 7 of 16 sequences, but it diverges on 4. It was
   the diagnostic, not the recommendation.
 
-**Recommended:** use the FPV config everywhere, and add stereo
-self-calibration indoors. Over the 16 sequences that gives a mean of
-0.49 m, against 0.80 m with the FPV config alone; the baseline diverges once.
+**Recommended (updated below):** run **monocular-inertial with
+`--static-hold`** (FPV config, `vio_init_accel_average_s` 0.5,
+`vio_init_static_bias`). It averages **0.35 m** over the 16 sequences, its
+worst run is 0.65 m, and it never diverges. For stereo, the yaw correction
+chosen with the IMU scale check averages 0.42 m. The FPV config alone gives
+0.80 m, and the baseline diverges once.
+
+| Setup (16 sequences) | Mean ATE | Worst | Diverged |
+|---|---:|---:|---:|
+| Stereo, baseline | - | - | 1 |
+| Stereo, FPV config | 0.80 m | 1.29 m | 0 |
+| Stereo, FPV config + full self-calibration | 0.63 m | 2.17 m | 0 |
+| Stereo, FPV config + **IMU-chosen yaw fraction** | 0.42 m | 1.43 m | 0 |
+| Mono-inertial, baseline | - | - | 4 |
+| Mono, FPV config + 0.5 s init mean + static bias | - | - | 2 |
+| Mono, FPV config + `--static-hold` | 0.35 m | 0.66 m | 0 |
+| **Mono, FPV config + 0.5 s init mean + static bias + `--static-hold`** | **0.35 m** | **0.65 m** | **0** |
 
 ## The finding: the stereo calibration's yaw sets the scale
 
@@ -89,6 +103,88 @@ from the epipolar constraint (it needs points far from the image centre
 both horizontally and vertically) and outdoor depths large, a small bias
 in that estimate becomes a large scale error. Indoors, the hangar puts
 near structure all around the fisheye, and the estimate holds.
+
+## Monocular-inertial: what made it diverge, and the fix
+
+Mono-inertial had the right scale everywhere (it takes it from the IMU),
+but 4 of 16 runs diverged. The ground truth showed why. Every flight starts
+with the drone standing on the ground, for 1-2 s or, on indoor_forward_5
+and 7, for about 31 s. While nothing moves there is no parallax, and the
+monocular VIO cannot see its velocity:
+
+- **Bias at start-up:** the accelerometer reads 9.98 m/s^2 at rest on
+  indoor_45_12 (9.79-9.98 across sequences). Basalt starts both biases at
+  zero, so the estimate climbs 8 cm in the first second while the drone is
+  on the ground, and later fails. New opt-in
+  `config.vio_init_static_bias` (with `config.vio_init_accel_average_s`)
+  starts the gyro bias at the mean gyro and the accelerometer bias at the
+  reading's excess over gravity, over the static averaging span. With it
+  (and the FPV config) 2 runs diverge instead of 4: indoor_45_12,
+  outdoor_45_1 and outdoor_forward_5 recover, but indoor_forward_5 now
+  diverges.
+- **Long static starts:** on indoor_forward_5 and 7 the estimate still
+  drifts to 20 m/s after 13-22 s at rest. New `basalt_euroc_vio_demo
+  --static-hold` wires the existing `visloc_basalt::vio::StaticHold`
+  (until the IMU first shows motion, a 0.01 m/s zero-velocity factor per
+  frame) into the VIO replay. With it no run diverges, alone or with the
+  bias start.
+
+| Sequence | Mono, baseline | + init mean + static bias | + `--static-hold` (both) |
+|---|---:|---:|---:|
+| indoor_forward_3 | 0.20 | 0.14 | 0.16 |
+| indoor_forward_5 | 0.09 | diverged | 0.09 |
+| indoor_forward_6 | 0.20 | 0.14 | 0.13 |
+| indoor_forward_7 | diverged | diverged | 0.20 |
+| indoor_forward_9 | 0.24 | 0.19 | 0.20 |
+| indoor_forward_10 | 0.32 | 0.26 | 0.26 |
+| indoor_45_2 | 0.50 | 0.62 | 0.64 |
+| indoor_45_4 | 0.43 | 0.56 | 0.37 |
+| indoor_45_9 | 1.98 | 0.32 | 0.35 |
+| indoor_45_12 | diverged | 0.95 | 0.40 |
+| indoor_45_13 | 0.64 | 0.37 | 0.37 |
+| indoor_45_14 | 3.09 | 0.44 | 0.41 |
+| outdoor_forward_1 | 1.05 | 0.35 | 0.40 |
+| outdoor_forward_3 | 1.08 | 0.66 | 0.65 |
+| outdoor_forward_5 | diverged | 0.47 | 0.50 |
+| outdoor_45_1 | diverged | 0.57 | 0.40 |
+
+(The "init mean + static bias" and "static-hold" columns also use the
+FPV config and the lower IMU noise.) `vio_init_accel_average_s` 1.0 fails
+on every sequence with `ImuInputFull`: a second of 500 Hz IMU before the
+first frame overflows the estimator's input queue. 0.5 s works.
+
+## Stereo: choosing the yaw with the IMU
+
+The image-only yaw estimate is right indoors and overshoots outdoors (see
+above). `scripts/vio_imu_scale_check.py` measures a VIO trajectory's scale
+against its own IMU, with no ground truth. Over 0.5 s windows it fits
+`s * dv_trajectory = integral(R (f - b_a) + g)` for the scale `s` and a
+constant accelerometer bias. Its scale follows the ground-truth Sim(3)
+scale, on the same side of 1, on 31 of 32 runs (e.g. indoor_forward_9: 1.13
+vs 1.17 with the published calibration, 0.99 vs 0.98 after
+self-calibration). It reads large errors 20-50% smaller.
+
+So the yaw fraction is chosen per sequence:
+1. Run stereo with the published calibration (A) and with the full
+   self-calibration (B).
+2. Measure `s_A` and `s_B` with the IMU check.
+3. Apply `--fraction (s_A - 1) / (s_A - s_B)`, clipped to [0, 1], and run
+   again.
+
+The chosen fractions were 0.49-1.0 indoors (0 on indoor_forward_3, whose
+calibration was right) and 0.09-0.44 outdoors.
+
+| | Indoor mean | Outdoor mean | All |
+|---|---:|---:|---:|
+| Published calibration | 0.80 | 0.81 | 0.80 |
+| Full self-calibration | 0.38 | 1.39 | 0.63 |
+| **IMU-chosen fraction** | **0.34** | **0.67** | **0.42** |
+
+Outdoors it gains on three of four (outdoor_forward_1 0.70 -> 0.27,
+outdoor_forward_5 1.29 -> 0.35). The exception is outdoor_45_1 (0.39 ->
+1.43), where the fraction is only 0.09, a 0.01 deg change. This sequence
+also diverged with the baseline config, so it reacts strongly to any small
+change.
 
 ## Other things measured (indoor_forward_3, ATE SE(3), baseline 0.42 m)
 
@@ -136,16 +232,23 @@ target/release/examples/basalt_euroc_vio_demo --euroc-dir $S --calibration $S/ca
 python3 scripts/fomo_eval.py --sequence $S --estimate target/fpv_if9/trajectory.tum
 ```
 
+Monocular-inertial with the static hold (the recommended setup) takes the
+same converted sequence. Its config (`configs/basalt/variants/uzhfpv/fpv_mono_config.json`) is the FPV config plus
+`"config.vio_init_accel_average_s": 0.5` and `"config.vio_init_static_bias": true`:
+
+```bash
+target/release/examples/basalt_euroc_vio_demo --euroc-dir $S --calibration $S/calibration.json \
+  --config configs/basalt/variants/uzhfpv/fpv_mono_config.json --mono --static-hold --out-dir target/fpv_if9_mono --no-trace --no-marg-data
+```
+
 A run takes 30-60 s on 4 cores (faster than real time). UZH-FPV is
 released for research use; the data stays outside the repository.
 
 ## Open
 
-- **A yaw estimate that holds outdoors:** for example, choose the stereo
-  yaw that makes the stereo and mono-inertial scales agree over the
-  first seconds of flight, or estimate the right camera's extrinsic
-  online in the VIO.
-- **Mono divergence:** mono-inertial is the most accurate on 7 of 16
-  sequences, but its four divergences all start in the first
-  frames, before or at take-off. A static or
-  stereo-assisted initialisation would make it usable.
+- **outdoor_45_1 under stereo:** a 0.01 deg change in the stereo rotation moves
+  ATE from 0.39 to 1.43 m. Worth finding what is that fragile there.
+- **Online extrinsic estimation:** estimating the right camera's rotation
+  inside the VIO would replace the two extra stereo runs.
+- **`vio_init_accel_average_s` with a fast IMU:** spans over about 0.5 s
+  overflow the input queue at 500 Hz.
