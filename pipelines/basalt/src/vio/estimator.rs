@@ -1242,7 +1242,19 @@ impl BasaltVioEstimator {
             .collect::<Vec<_>>();
         let calibrated_initialization_imu =
             initialization_imu.map(|sample| self.calibrate_imu(sample));
-        for sample in &calibrated_imu {
+        // The first frame carries every IMU sample recorded before it (with
+        // `vio_init_accel_average_s`, half a second or more: 1000 samples
+        // at 4Seasons' 2 kHz). None of them is integrated, so only the
+        // newest queue-full is handed to the stream; later frames are
+        // unaffected.
+        let skip = if self.last_timestamp_ns.is_none() {
+            calibrated_imu
+                .len()
+                .saturating_sub(crate::streaming::IMU_INPUT_CAPACITY)
+        } else {
+            0
+        };
+        for sample in &calibrated_imu[skip..] {
             self.stream
                 .push_imu(*sample)
                 .map_err(|error| format!("IMU input: {error:?}"))?;
