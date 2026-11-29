@@ -1,21 +1,20 @@
 # Map localization among moving people: measurements
 
-![RNE outdoor street: six people walk about on their own around the robot, across its way, towards it and ahead of it. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), the VIO alone after its best rigid fit to the ground truth (red) and the map pose of the current profile:=dynamic_indoor (blue). Right, both errors over time on a log scale](assets/crowd_localization_outdoor.gif)
+![RNE outdoor street: six people walk the robot's loop around the truck for the whole run, with it and towards it. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO + map without wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_outdoor.gif)
 
-*Six people walking about on their own around the robot on an outdoor street
-(RNE `RNE_WALKER_MODE=crowd`), through the ROS 2 nodes in real time. The
-map pose (blue) stays at about 2 cm. The VIO alone (red, even after its
-best rigid fit to the ground truth) drifts to about 5 cm. With people this
-natural the VIO does not fail outdoors, so the safeguards have little to do
-here: the nodes before the fusion fixes give 1.8 cm, the current ones
-1.7 cm. See "The walkers' motion" below for the runs where they matter.*
+*Outdoors (RNE truck street), six people walk the robot's loop for the whole
+run (`RNE_WALKER_MODE=route`): each its own way round and pace, a little to
+one side, as on a pavement. VIO + map without the wheels (red) is pulled up
+to 31 cm (4.3 cm RMSE). The current nodes with the wheels fused (blue) stay
+within 4 cm (1.6 cm RMSE).*
 
-![RNE Dr Johnson interior: four people walk across the open floor around the robot. Left, its camera. Middle, a top view 4 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO + map without wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_indoor.gif)
+![RNE Dr Johnson interior: four people walk about the open floor around the robot for the whole run. Left, its camera. Middle, a top view 4 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO + map without wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_indoor.gif)
 
-*Indoors (RNE Dr Johnson), four people walk across the open floor on their
-own (`RNE_WALKER_MODE=crowd`, `RNE_CROWD_AREA`). VIO + map without the
-wheels (red) is pulled up to 35 cm as people pass close (6.8 cm RMSE). The
-current nodes with the wheels fused (blue) stay within 3 cm (1.1 cm RMSE).*
+*Indoors (RNE Dr Johnson), four people walk about the open floor for the
+whole run (`RNE_WALKER_MODE=crowd` with `RNE_CROWD_AREA`): from one point of
+it to the next, turning smoothly, never through the furniture. VIO + map
+without the wheels (red) reaches 14 cm (3.5 cm RMSE). The current nodes
+with the wheels fused (blue) stay within 3.3 cm (1.2 cm RMSE).*
 
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
@@ -1326,6 +1325,19 @@ does not hold it; fusing the wheels does. Without `RNE_CROWD_AREA` (walkers
 fixes published a weak start 79 cm off for 2 s; the current ones started
 0.4 s later at 1.5 cm.
 
+**Walkers that stay for the whole run** (RNE PR #602; earlier walkers
+popped in and out):
+
+| Run | VIO alone | VIO + map, no wheels | nodes, wheels fused (`profile:=dynamic_indoor`) |
+| --- | --- | --- | --- |
+| outdoors, 6 walking the loop (`route`) | 11.1 (67) cm | 4.3 (31) cm | **1.6 (3.8) cm** |
+| indoors, 4 on the open floor (`crowd` + area) | 5.2 (15) cm | 3.5 (14) cm | **1.2 (3.3) cm** |
+
+(VIO alone after one rigid fit to the ground truth; the rest through the
+map's alignment. Each run once.) With people walking naturally, the VIO
+holds within decimetres, the map keeps it within about 30 cm, and fusing
+the wheels keeps it within 4 cm.
+
 **Indoors the VIO still fails with them.** On RNE a4 (Dr Johnson interior,
 four people ahead) rendered again with the new walkers:
 
@@ -1339,25 +1351,25 @@ then do not change them.
 ### The GIF at the top
 
 ```sh
-# RNE example 113 with RNE_WALKER_MODE=crowd (RNE PR #602), 6 walkers; the
-# VIO alone (basalt_euroc_vio_demo) and the current nodes replayed over DDS
-# with profile:=dynamic_indoor
-python3 scripts/make_crowd_localization_gif.py --query WORK/truck/crowd \
+# RNE example 113 with RNE_WALKER_MODE=route (RNE PR #602), 6 walkers; VIO +
+# map without wheels (basalt_euroc_localize_demo --vio) and the current
+# nodes replayed over DDS with profile:=dynamic_indoor
+python3 scripts/make_crowd_localization_gif.py --query WORK/truck/route \
   --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
-  --before WORK/truck/crowd_vio/trajectory.tum --before-is-vio \
-  --before-label "VIO alone (best rigid fit to ground truth)" --start-s 27 \
-  --after WORK/truck/e2e/crowd_now/map_pose.tum --color-dir WORK/truck/crowd/preview_rgb/cam0 \
+  --before WORK/truck/nat_route_base/trajectory_map.tum --before-label "VIO + map, no wheels" \
+  --before-short "no wheels" --after WORK/truck/e2e/route_now/map_pose.tum \
+  --color-dir WORK/truck/route/preview_rgb/cam0 --start-s 24 \
   --out docs/assets/crowd_localization_outdoor.gif
 ```
 
 ```sh
 # Indoor GIF: RNE example 113, Dr Johnson, RNE_WALKER_MODE=crowd with
 # RNE_CROWD_AREA=-3.6,-5.6,-0.2,-2.2, 4 walkers, RNE_START_WAYPOINT=2
-python3 scripts/make_crowd_localization_gif.py --query WORK/rne/c4a --map WORK/rne/map_map \
+python3 scripts/make_crowd_localization_gif.py --query WORK/rne/c4p --map WORK/rne/map_map \
   --map-slam WORK/rne/map_slam/trajectory_online.tum --map-gt WORK/rne/map/gt_s.tum \
-  --before WORK/rne/nat_c4a_base/trajectory_map.tum --before-label "VIO + map, no wheels" \
-  --before-short "no wheels" --after WORK/rne/e2e/c4a_now/map_pose.tum \
-  --color-dir WORK/rne/c4a/preview_rgb/cam0 --start-s 2 --every 5 --window-m 4 \
+  --before WORK/rne/nat_c4p_base/trajectory_map.tum --before-label "VIO + map, no wheels" \
+  --before-short "no wheels" --after WORK/rne/e2e/c4p_now/map_pose.tum \
+  --color-dir WORK/rne/c4p/preview_rgb/cam0 --start-s 2 --every 5 --window-m 4 \
   --out docs/assets/crowd_localization_indoor.gif
 ```
 
