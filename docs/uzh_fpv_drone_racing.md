@@ -50,23 +50,29 @@ truth. Runs are deterministic.
   accurate on 7 of 16 sequences, but it diverges on 4. It was
   the diagnostic, not the recommendation.
 
-**Recommended (updated below):** run **monocular-inertial with
-`--static-hold`** (FPV config, `vio_init_accel_average_s` 0.5,
-`vio_init_static_bias`). It averages **0.35 m** over the 16 sequences, its
-worst run is 0.65 m, and it never diverges. For stereo, the yaw correction
-chosen with the IMU scale check averages 0.42 m. The FPV config alone gives
-0.80 m, and the baseline diverges once.
+**Recommended:** use the **static start** settings
+(`configs/basalt/variants/uzhfpv/fpv_static_start_config.json`: FPV config,
+`vio_init_accel_average_s` 0.5, `vio_init_static_bias`) together with
+`--static-hold`. Two variants are equally good:
+- **Monocular-inertial:** mean **0.35 m**.
+- **Stereo, with the IMU-chosen stereo yaw:** mean **0.35 m**, best
+  outdoors.
 
-| Setup (16 sequences) | Mean ATE | Worst | Diverged |
-|---|---:|---:|---:|
-| Stereo, baseline | - | - | 1 |
-| Stereo, FPV config | 0.80 m | 1.29 m | 0 |
-| Stereo, FPV config + full self-calibration | 0.63 m | 2.17 m | 0 |
-| Stereo, FPV config + **IMU-chosen yaw fraction** | 0.42 m | 1.43 m | 0 |
-| Mono-inertial, baseline | - | - | 4 |
-| Mono, FPV config + 0.5 s init mean + static bias | - | - | 2 |
-| Mono, FPV config + `--static-hold` | 0.35 m | 0.66 m | 0 |
-| **Mono, FPV config + 0.5 s init mean + static bias + `--static-hold`** | **0.35 m** | **0.65 m** | **0** |
+Both have a worst run of 0.65 m and never diverge. The FPV config alone
+gives 0.80 m, and the baseline diverges once.
+
+| Setup (16 sequences) | Indoor | Outdoor | Mean ATE | Worst | Diverged |
+|---|---:|---:|---:|---:|---:|
+| Stereo, baseline | | | - | - | 1 |
+| Stereo, FPV config | 0.80 | 0.81 | 0.80 m | 1.29 m | 0 |
+| Stereo, FPV config + full self-calibration | 0.38 | 1.39 | 0.63 m | 2.17 m | 0 |
+| Stereo, FPV config + IMU-chosen yaw fraction | 0.34 | 0.67 | 0.42 m | 1.43 m | 0 |
+| Stereo, static start + `--static-hold` | 0.81 | 0.81 | 0.81 m | 1.34 m | 0 |
+| **Stereo, static start + `--static-hold` + IMU-chosen yaw fraction** | 0.34 | **0.40** | **0.35 m** | **0.65 m** | **0** |
+| Mono-inertial, baseline | | | - | - | 4 |
+| Mono, FPV config + 0.5 s init mean + static bias | | | - | - | 2 |
+| Mono, FPV config + `--static-hold` | 0.31 | 0.48 | 0.35 m | 0.66 m | 0 |
+| **Mono, static start + `--static-hold`** | **0.30** | 0.49 | **0.35 m** | **0.65 m** | **0** |
 
 ## The finding: the stereo calibration's yaw sets the scale
 
@@ -182,9 +188,24 @@ calibration was right) and 0.09-0.44 outdoors.
 
 Outdoors it gains on three of four (outdoor_forward_1 0.70 -> 0.27,
 outdoor_forward_5 1.29 -> 0.35). The exception is outdoor_45_1 (0.39 ->
-1.43), where the fraction is only 0.09, a 0.01 deg change. This sequence
-also diverged with the baseline config, so it reacts strongly to any small
-change.
+1.43), where the fraction is only 0.09, a 0.01 deg change.
+
+**Why outdoor_45_1 jumped: the static start, not the yaw.** Sweeping the
+fraction on outdoor_45_1 gives ATE 0.39, 0.79, 0.83, 0.82, 1.43, 0.37,
+0.44, 0.52 m for fractions 0, 0.01, 0.03, 0.06, 0.09, 0.15, 0.3, 0.6.
+That is not a trend: a 0.01 deg change decides between two outcomes. The
+bad runs are already off at the first second. With the static-start
+settings and `--static-hold`, the same sweep is smooth and monotonic,
+0.32, 0.32, 0.33, 0.34, 0.35, 0.37, 0.44, 0.56 m. Redone that way on all 16
+sequences (published and fully self-calibrated runs, then the IMU-chosen
+fraction), outdoor_45_1 gets fraction 0 and the outdoor mean drops to
+0.40 m:
+
+| | Indoor mean | Outdoor mean | All | Worst |
+|---|---:|---:|---:|---:|
+| Static start, published calibration | 0.81 | 0.81 | 0.81 | 1.34 |
+| Static start, full self-calibration | 0.38 | 1.03 | 0.54 | 1.21 |
+| **Static start, IMU-chosen fraction** | **0.34** | **0.40** | **0.35** | **0.65** |
 
 ## Other things measured (indoor_forward_3, ATE SE(3), baseline 0.42 m)
 
@@ -233,12 +254,27 @@ python3 scripts/fomo_eval.py --sequence $S --estimate target/fpv_if9/trajectory.
 ```
 
 Monocular-inertial with the static hold (the recommended setup) takes the
-same converted sequence. Its config (`configs/basalt/variants/uzhfpv/fpv_mono_config.json`) is the FPV config plus
+same converted sequence. Its config (`configs/basalt/variants/uzhfpv/fpv_static_start_config.json`) is the FPV config plus
 `"config.vio_init_accel_average_s": 0.5` and `"config.vio_init_static_bias": true`:
 
 ```bash
 target/release/examples/basalt_euroc_vio_demo --euroc-dir $S --calibration $S/calibration.json \
-  --config configs/basalt/variants/uzhfpv/fpv_mono_config.json --mono --static-hold --out-dir target/fpv_if9_mono --no-trace --no-marg-data
+  --config configs/basalt/variants/uzhfpv/fpv_static_start_config.json --mono --static-hold --out-dir target/fpv_if9_mono --no-trace --no-marg-data
+```
+
+Stereo with the IMU-chosen yaw: run A (published) and B (full
+self-calibration), measure both scales, and run the fraction:
+
+```bash
+C=configs/basalt/variants/uzhfpv/fpv_static_start_config.json
+python3 scripts/stereo_rotation_selfcal.py --sequence $S        # writes calibration_selfcal.json
+for cal in calibration calibration_selfcal; do
+  target/release/examples/basalt_euroc_vio_demo --euroc-dir $S --calibration $S/$cal.json --config $C \
+    --static-hold --out-dir target/fpv_$cal --no-trace --no-marg-data
+  python3 scripts/vio_imu_scale_check.py --sequence $S --estimate target/fpv_$cal/trajectory.tum
+done
+# fraction = clip((s_A - 1) / (s_A - s_B), 0, 1)
+python3 scripts/stereo_rotation_selfcal.py --sequence $S --fraction 0.92 --out $S/calibration_auto.json
 ```
 
 A run takes 30-60 s on 4 cores (faster than real time). UZH-FPV is
@@ -246,8 +282,6 @@ released for research use; the data stays outside the repository.
 
 ## Open
 
-- **outdoor_45_1 under stereo:** a 0.01 deg change in the stereo rotation moves
-  ATE from 0.39 to 1.43 m. Worth finding what is that fragile there.
 - **Online extrinsic estimation:** estimating the right camera's rotation
   inside the VIO would replace the two extra stereo runs.
 - **`vio_init_accel_average_s` with a fast IMU:** spans over about 0.5 s
