@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
+  `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
+  other equidistant models): the depth files hold camera z, but a fisheye
+  view's depth channel is the distance from the camera centre, so the prior
+  pulled the depth short by `cos θ` off the axis. A fisheye view's map is now
+  turned into distances when it is read
+  (`PinholeCamera::depth_z_to_render`); pinhole views are unchanged.
 - `basalt_euroc_localize_demo --fusion` now feeds its fusion as
   `visloc_map_localize_node` does (gated on its own prediction, restarted
   from fixes that move as one odometry, weak fixes left out, the
@@ -50,6 +57,23 @@ All notable changes to `visloc-rs` will be documented here.
   ROS 2 its fixes were all rejected and the VIO ran away. OpenLORIS
   corridor1-1 replayed over DDS with `weak_reset_after:=3`: 11.6 to 6.2 cm
   median, VIO resets 11 to 0; offline runs unchanged.
+- `gsplat_render_server --camera "OPENCV_FISHEYE W H FX FY CX CY K1 K2 K3 K4"`:
+  a splat trained through a fisheye rendered through the same projection,
+  its `--depth` the distance from the camera centre (the trainer's depth
+  channel). A fisheye-trained splat rendered as a wide pinhole view gives a
+  much shorter depth near the image centre than through its own camera, so
+  its depth is measured through the fisheye.
+
+- docs: why the OpenLORIS market map keeps about a metre: market1-1's end does
+  not see its start (no fix from its last 35 s on a map of its first 40 s), so
+  no loop can close it; `--loop-closure-factors` gives 112 -> 108 cm.
+- `MapFusionConfig::max_speed_m_s` (`basalt_euroc_localize_demo
+  --fusion-max-speed`, `visloc_map_localize_node` `fusion_max_speed_m_s`, 2 in
+  `profile:=dynamic_indoor`): a source moving faster than the robot can is left
+  out at once while another moves slower, and no pose comes from it alone. A weak
+  fix that starts or resets the correction now starts the fusion too. RNE outdoors
+  with people ahead and no wheel velocity, through the nodes: the first seconds go
+  from 20.6 m to 32 cm, the run from 7.85 m to 12.2 cm. Indoors unchanged.
 - `OdomCorrectionConfig::weak_reset_after` (`basalt_euroc_localize_demo
   --weak-reset-after N`, `visloc_map_localize_node`'s `weak_reset_after`,
   opt-in): N consecutive fixes the correction rejects, weak ones among
