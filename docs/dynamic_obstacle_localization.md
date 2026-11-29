@@ -1,5 +1,13 @@
 # Map localization among moving people: measurements
 
+![RNE outdoor street: four people keep walking 0.8-2.2 m ahead of the robot. Left, its camera. Right, top view: ground truth (grey), the earlier recommended setting through the ROS 2 nodes (red), which follows the VIO as it runs away and ends kilometres off, and the current profile:=dynamic_indoor (blue), 2 cm on the ground truth from its first map pose](assets/crowd_localization_outdoor.gif)
+
+*People walking just ahead of the robot on an outdoor street (RNE). The VIO
+loses track and runs away; the earlier setting (red) follows it off the map,
+and the current `profile:=dynamic_indoor` (blue) stays at about 2 cm.
+Through the ROS 2 nodes in real time; see "Through the ROS 2 nodes" and the
+sections after it.*
+
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
 in front of the camera, before any lever. Nothing in the localization has
@@ -1230,6 +1238,17 @@ It was not measured, for two reasons:
   (likely Zurich airport "ramp checkin2" with "checkin2 large loop",
   8.6 GB) is the next step. Since the ground-truth frames differ, it would
   be scored after one rigid fit over the whole query.
+
+### The GIF at the top
+
+```sh
+# RNE example 113 people run and its map (see "Outdoors" above), the nodes
+# replayed over DDS with the earlier setting and with profile:=dynamic_indoor
+python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people \
+  --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
+  --before WORK/truck/e2e/people_best/map_pose.tum --after WORK/truck/e2e/people_nf/map_pose.tum \
+  --out docs/assets/crowd_localization_outdoor.gif
+```
 
 ## Compute budget (towards a Jetson)
 
