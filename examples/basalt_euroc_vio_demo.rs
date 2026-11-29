@@ -155,6 +155,11 @@ struct Args {
     /// 0.1 m/s). Unlike `--velocity-prior-sigma`, motion under V is never
     /// touched; only run-aways are. Off by default. Serial replay only.
     speed_limit: Option<f64>,
+    /// `--velocity-prior-max-obs N`: apply `--velocity-prior-sigma` only on
+    /// frames tracking fewer than N observations (all cameras), i.e. when
+    /// vision is starved (AQUALOC's sediment clouds). Well-tracked frames are
+    /// left to the VIO, so real motion there is not slowed.
+    velocity_prior_max_obs: Option<usize>,
     speed_limit_sigma: f64,
     /// `--dump-tracks FILE`: write every frame's tracked keypoints as CSV
     /// (`frame_id,timestamp_ns,camera_id,track_id,x,y`), e.g. for rendering
@@ -538,6 +543,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             let newest_state = output.estimator.state.clone();
+            let frame_observations = output.tracks.observations.len();
             handle_output(output, &mut timing)?;
             if let Some(limit) = args.speed_limit {
                 let velocity = newest_state.velocity_world_m_s;
@@ -569,7 +575,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         });
                 }
             }
-            if let Some(sigma) = args.velocity_prior_sigma {
+            if let Some(sigma) = args.velocity_prior_sigma.filter(|_| {
+                args.velocity_prior_max_obs
+                    .is_none_or(|max_obs| frame_observations < max_obs)
+            }) {
                 let frame_id = adapter
                     .estimator
                     .active_frames()
@@ -1178,6 +1187,7 @@ impl Args {
         let mut depth_sigma_m = 0.05;
         let mut velocity_prior_sigma = None;
         let mut speed_limit = None;
+        let mut velocity_prior_max_obs = None;
         let mut speed_limit_sigma = 0.1;
         let mut dump_tracks = None;
         let mut object_boxes = None;
@@ -1238,6 +1248,16 @@ impl Args {
                     } else {
                         speed_limit_sigma = value;
                     }
+                }
+                "--velocity-prior-max-obs" => {
+                    velocity_prior_max_obs = Some(
+                        arguments
+                            .next()
+                            .ok_or_else(|| format!("{option} requires a value"))?
+                            .to_string_lossy()
+                            .parse::<usize>()
+                            .map_err(|e| format!("invalid {option}: {e}"))?,
+                    );
                 }
                 "--velocity-prior-sigma" => {
                     velocity_prior_sigma = Some(
@@ -1326,13 +1346,14 @@ impl Args {
             velocity_prior_sigma,
             speed_limit,
             speed_limit_sigma,
+            velocity_prior_max_obs,
             dump_tracks,
             object_boxes,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--speed-limit V] [--speed-limit-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--velocity-prior-max-obs N] [--speed-limit V] [--speed-limit-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
     }
 }
 
