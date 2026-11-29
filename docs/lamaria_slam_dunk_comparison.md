@@ -558,3 +558,42 @@ RootSIFT pass lost, gains 4.7.
 
 The new default chain on its own (run 46120446210, commit 9c22a67): mean of the thirteen **71.14** (70.18 before
 the thresholds and the stereo pairs), sequence_1_19 92.58, 2_12 54.39, 5_11 73.52.
+
+## One run is one draw: the keyframe phase
+
+The default chain repeats within 0.7 CP between runs on the training runners (eleven runs, all recordings but
+sequence_5_11, which spans 10.8), but on the test set two runs of the same chain on other runners differ by up to
+1.7 m (the low-light estimates of submissions 13 and 14). `--ba-kf-phase` starts the keyframes (every 10th stereo
+frame) at another frame: the same chain on other images of the same recording (runs 46231630085, phase 3, and
+46231638762, phase 6; phase 0 is run 46120446210).
+
+| Recording | Phase 0 | Phase 3 | Phase 6 | The three averaged |
+|---|---:|---:|---:|---:|
+| R_11_5cp | 84.95 | 93.16 | 93.75 | 91.62 |
+| R_12_10cp | 76.34 | 82.22 | 81.47 | 83.77 |
+| sequence_1_19 | 92.58 | 83.52 | 83.24 | 88.02 |
+| sequence_1_20 | 83.43 | 88.32 | 89.54 | 89.75 |
+| sequence_2_11 | 85.79 | 85.21 | 84.11 | 86.82 |
+| sequence_2_12 | 54.39 | 28.03 | 34.66 | 37.62 |
+| sequence_3_17 | 83.33 | 67.57 | 72.08 | 76.61 |
+| sequence_3_18 | 62.61 | 62.42 | 69.49 | 65.02 |
+| sequence_4_10 | 68.18 | 62.77 | 43.50 | 62.13 |
+| sequence_4_11 | 76.05 | 63.60 | 65.39 | 69.92 |
+| sequence_5_11 | 73.52 | 73.36 | 66.08 | 74.01 |
+| sequence_5_12 | 6.83 | 6.50 | 6.52 | 6.91 |
+| **Mean of these twelve** | **70.67** | 66.39 | 65.82 | 69.35 |
+
+(R_13_15cp: 76.86, 79.41, 77.23; its ground truth is not kept locally for the average.)
+
+- **A single run is a draw of ±10 on a recording.** The phase moves R_11_5cp by 8.8, sequence_3_17 by 15.8,
+  sequence_2_12 by 26.4 and sequence_4_10 by 24.7.
+- **Phase 0 is the tuned draw.** It scores 4.3 and 4.9 above the other two phases on the mean: every setting of
+  the chain was chosen against phase 0's runs, on those very keyframes, which is why gains measured there carry
+  over to the test set only in part (submission 14: +0.96 on training, 0.0 on the test set).
+- **Averaging the three** (`lamaria_average_estimates.py`: rigidly aligned onto the first, positions and
+  quaternions averaged) scores 69.35, 1.7 above the mean of the three single runs (67.63), and above it on 11 of
+  12 recordings; no criterion is needed. On the test set, where phase 0 is not tuned, a single run is worth the
+  67.63 kind, so the average should gain about 1.7 there. The test split at phases 3 and 6: runs 46255578800 and
+  46255587345 (phase 0 is submission 14).
+- **Measure on more than one phase.** A change judged at phase 0 alone can fit its keyframes; the rule should
+  compare the averages over phases.
