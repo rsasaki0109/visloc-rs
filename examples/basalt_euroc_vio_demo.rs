@@ -149,6 +149,13 @@ struct Args {
     /// tens of m/s while its scale is still unobserved (AQUALOC
     /// archaeo_02). Off by default. Serial replay only.
     velocity_prior_sigma: Option<f64>,
+    /// `--speed-limit V`: whenever the newest frame's estimated speed
+    /// exceeds V m/s, add a body-velocity factor pulling it back to the
+    /// same direction at speed V (sigma `--speed-limit-sigma`, default
+    /// 0.1 m/s). Unlike `--velocity-prior-sigma`, motion under V is never
+    /// touched; only run-aways are. Off by default. Serial replay only.
+    speed_limit: Option<f64>,
+    speed_limit_sigma: f64,
     /// `--dump-tracks FILE`: write every frame's tracked keypoints as CSV
     /// (`frame_id,timestamp_ns,camera_id,track_id,x,y`), e.g. for rendering
     /// tracking overlays. Off by default.
@@ -473,9 +480,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .static_hold
         .then(visloc_basalt::vio::StaticHold::default);
     if args.pipeline
-        && (args.static_hold || args.depth_csv.is_some() || args.velocity_prior_sigma.is_some())
+        && (args.static_hold
+            || args.depth_csv.is_some()
+            || args.velocity_prior_sigma.is_some()
+            || args.speed_limit.is_some())
     {
-        return Err("--static-hold, --depth-csv and --velocity-prior-sigma need the serial replay (not --pipeline)".into());
+        return Err("--static-hold, --depth-csv, --velocity-prior-sigma and --speed-limit need the serial replay (not --pipeline)".into());
     }
     let depth = args.depth_csv.as_deref().map(read_depth_csv).transpose()?;
     let mut depth_at_start: Option<f64> = None;
@@ -527,7 +537,38 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     adapter.process_without_marg_data_no_trace(sensor_frame)?
                 }
             };
+            let newest_state = output.estimator.state.clone();
             handle_output(output, &mut timing)?;
+            if let Some(limit) = args.speed_limit {
+                let velocity = newest_state.velocity_world_m_s;
+                let speed = velocity.norm();
+                let frame_id = adapter
+                    .estimator
+                    .active_frames()
+                    .into_iter()
+                    .find(|(_, stamp)| *stamp == timestamp_ns)
+                    .map(|(frame_id, _)| frame_id);
+                if let (true, Some(frame_id)) = (speed > limit && speed.is_finite(), frame_id) {
+                    let target_world = velocity * (limit / speed);
+                    let target_body = newest_state
+                        .imu_to_world
+                        .rotation
+                        .inverse_transform_vector(&target_world);
+                    adapter
+                        .estimator
+                        .add_external_factor(visloc_basalt::vio::ExternalFactor {
+                            frame_id,
+                            measurement: visloc_basalt::vio::ExternalMeasurement::BodyVelocity {
+                                imu_from_body: SE3::identity(),
+                                imu_angular_velocity: nalgebra::Vector3::zeros(),
+                                body_velocity: target_body,
+                                sqrt_information: nalgebra::Vector3::repeat(
+                                    1.0 / args.speed_limit_sigma,
+                                ),
+                            },
+                        });
+                }
+            }
             if let Some(sigma) = args.velocity_prior_sigma {
                 let frame_id = adapter
                     .estimator
@@ -1136,6 +1177,8 @@ impl Args {
         let mut depth_csv = None;
         let mut depth_sigma_m = 0.05;
         let mut velocity_prior_sigma = None;
+        let mut speed_limit = None;
+        let mut speed_limit_sigma = 0.1;
         let mut dump_tracks = None;
         let mut object_boxes = None;
         let mut arguments = arguments.into_iter();
@@ -1183,6 +1226,19 @@ impl Args {
                 "--mono" => mono = true,
                 "--static-hold" => static_hold = true,
                 "--depth-csv" => depth_csv = Some(next_path(&mut arguments, &option)?),
+                "--speed-limit" | "--speed-limit-sigma" => {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| format!("{option} requires a value"))?
+                        .to_string_lossy()
+                        .parse::<f64>()
+                        .map_err(|e| format!("invalid {option}: {e}"))?;
+                    if option == "--speed-limit" {
+                        speed_limit = Some(value);
+                    } else {
+                        speed_limit_sigma = value;
+                    }
+                }
                 "--velocity-prior-sigma" => {
                     velocity_prior_sigma = Some(
                         arguments
@@ -1268,13 +1324,15 @@ impl Args {
             depth_csv,
             depth_sigma_m,
             velocity_prior_sigma,
+            speed_limit,
+            speed_limit_sigma,
             dump_tracks,
             object_boxes,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--speed-limit V] [--speed-limit-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
     }
 }
 
