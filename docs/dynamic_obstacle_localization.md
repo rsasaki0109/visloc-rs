@@ -1,14 +1,14 @@
 # Map localization among moving people: measurements
 
-![RNE outdoor street: four people walk just ahead of the robot, facing the way they move. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), the nodes before the fusion fixes (red) and the current profile:=dynamic_indoor (blue). Right, both map poses' error over time on a log scale](assets/crowd_localization_outdoor.gif)
+![RNE outdoor street: six people walk about on their own around the robot, across its way, towards it and ahead of it. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), the VIO alone after its best rigid fit to the ground truth (red) and the map pose of the current profile:=dynamic_indoor (blue). Right, both errors over time on a log scale](assets/crowd_localization_outdoor.gif)
 
-*People walking just ahead of the robot on an outdoor street (RNE), through
-the ROS 2 nodes in real time. Red: the nodes before the fusion fixes, which
-start 3 s earlier from weak fixes 30–40 cm off. Blue: the current
-`profile:=dynamic_indoor`, which publishes only once a full fix confirms
-the start, then stays within a few centimetres. With these walkers the VIO
-does not run away; see "The walkers' motion" below for the earlier,
-unnatural walkers that made it run away.*
+*Six people walking about on their own around the robot on an outdoor street
+(RNE `RNE_WALKER_MODE=crowd`), through the ROS 2 nodes in real time. The
+map pose (blue) stays at about 2 cm. The VIO alone (red, even after its
+best rigid fit to the ground truth) drifts to about 5 cm. With people this
+natural the VIO does not fail outdoors, so the safeguards have little to do
+here: the nodes before the fusion fixes give 1.8 cm, the current ones
+1.7 cm. See "The walkers' motion" below for the runs where they matter.*
 
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
@@ -1295,6 +1295,13 @@ realistic walkers the outdoor difference is the start only: weak fixes
 30–40 cm off, published or held back. The weak-start confirmation did not
 fire here; the first full fix was not within 30 cm of the weak start.
 
+**Walkers on their own (`RNE_WALKER_MODE=crowd`, RNE PR #602).** Six
+people appear 2–9 m ahead and walk straight on at 1.0–1.4 m/s: across the
+robot's way, towards it, or ahead of it. Outdoors this is the most natural
+of the three modes. The VIO alone is 9.6 cm (max 65) after a rigid fit to
+the whole ground truth. The nodes give 1.8 (10.7) cm before the fusion fixes
+and 1.7 (8.1) cm now, both from 27.4 s.
+
 **Indoors the VIO still fails with them.** On RNE a4 (Dr Johnson interior,
 four people ahead) rendered again with the new walkers:
 
@@ -1308,13 +1315,14 @@ then do not change them.
 ### The GIF at the top
 
 ```sh
-# RNE example 113 people run (walkers of RNE PR #602) and its map, replayed
-# over DDS through the nodes at visloc-rs a6a8ad1 and the current ones,
-# both with profile:=dynamic_indoor
-python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people2 \
+# RNE example 113 with RNE_WALKER_MODE=crowd (RNE PR #602), 6 walkers; the
+# VIO alone (basalt_euroc_vio_demo) and the current nodes replayed over DDS
+# with profile:=dynamic_indoor
+python3 scripts/make_crowd_localization_gif.py --query WORK/truck/crowd \
   --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
-  --before WORK/truck/e2e/people2_before/map_pose.tum --after WORK/truck/e2e/people2_now/map_pose.tum \
-  --color-dir WORK/truck/people2/preview_rgb/cam0 \
+  --before WORK/truck/crowd_vio/trajectory.tum --before-is-vio \
+  --before-label "VIO alone (best rigid fit to ground truth)" --start-s 27 \
+  --after WORK/truck/e2e/crowd_now/map_pose.tum --color-dir WORK/truck/crowd/preview_rgb/cam0 \
   --out docs/assets/crowd_localization_outdoor.gif
 ```
 

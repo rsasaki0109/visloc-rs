@@ -49,6 +49,9 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs: with walkers that walk on their own outdoors (RNE `RNE_WALKER_MODE=crowd`) the
+  VIO holds (9.6 cm) and the nodes give 1.7 cm (1.8 cm before the fusion fixes); the
+  crowd GIF now shows that run.
 - docs: the outdoor VIO runaway with people ahead came from RNE's sliding `ahead`
   walkers. With walkers that face their motion (RNE PR #602) the VIO holds outdoors,
   and the nodes give 2.6 cm (7.7 cm before the fusion fixes, from a bad start).

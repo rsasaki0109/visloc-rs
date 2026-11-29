@@ -69,9 +69,16 @@ def main():
     ap.add_argument("--every", type=int, default=8)
     ap.add_argument("--fps", type=float, default=8.0)
     ap.add_argument("--window-m", type=float, default=8.0)
+    ap.add_argument("--before-label", default=None, help="legend name of --before")
+    ap.add_argument("--before-is-vio", action="store_true",
+                    help="--before is a VIO trajectory in its own frame: fit it to the ground truth with "
+                         "one rigid transform over the whole run (its best case), shown from --start-s")
     ap.add_argument("--color-dir", type=Path,
                     help="colour previews of cam0 (<stamp>.png, RNE's preview_rgb/cam0) shown instead")
     args = ap.parse_args()
+    global BEFORE
+    if args.before_label:
+        BEFORE = args.before_label
 
     mg = np.loadtxt(args.map_gt)
     st, sp = tum(args.map_slam)
@@ -89,7 +96,22 @@ def main():
     gt = np.loadtxt(args.query / "gt_s.tum")
     bt, bp = tum(args.before)
     at, ap_ = tum(args.after)
-    bp, ap_ = to_gt(bp), to_gt(ap_)
+    if args.before_is_vio:
+        if bt[0] > 1e6:
+            bt = bt * 1e-9
+        m = bt >= args.start_s
+        gi = np.clip(np.searchsorted(gt[:, 0], bt[m]), 0, len(gt) - 1)
+        src, dst = bp[m], gt[gi, 1:4]
+        ms, md = src.mean(0), dst.mean(0)
+        uu, _, vv = np.linalg.svd((dst - md).T @ (src - ms))
+        dd = np.eye(3)
+        dd[2, 2] = np.sign(np.linalg.det(uu @ vv))
+        rr = uu @ dd @ vv
+        keep = bt >= args.start_s
+        bt, bp = bt[keep], (rr @ (bp[keep] - ms).T).T + md
+    else:
+        bp = to_gt(bp)
+    ap_ = to_gt(ap_)
     be, ae = errors(bt, bp, gt), errors(at, ap_, gt)
     lm = to_gt(landmarks(args.map))
     lm = lm[(lm[:, 1] > 0.1) & (lm[:, 1] < 4.0)]  # above the ground, below the canopy
@@ -157,7 +179,8 @@ def main():
 
         # Error over time.
         ax_e = fig.add_axes([0.71, 0.14, 0.27, 0.74])
-        for times, err, color, name in ((bt, be, RED, "before"), (at, ae, BLUE, "now")):
+        short = "VIO alone" if args.before_is_vio else "before"
+        for times, err, color, name in ((bt, be, RED, short), (at, ae, BLUE, "now")):
             m = times <= t
             ax_e.plot(times[m], np.maximum(err[m], 1e-3), color=color, lw=1.8)
             if m.any():
