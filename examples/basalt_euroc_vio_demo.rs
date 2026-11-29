@@ -132,6 +132,16 @@ struct Args {
     /// long static start (UZH-FPV indoor_forward_7: 20 m/s after 13 s at
     /// rest). Serial replay only.
     static_hold: bool,
+    /// `--depth-csv FILE`: a pressure sensor's depth (CSV
+    /// `timestamp_ns,depth_m`, metres, positive down), as a prior on each
+    /// frame's height: z_world = -(depth - depth at the first frame), with
+    /// `--depth-sigma-m` (default 0.05) and no constraint on x, y or the
+    /// rotation. The VIO world is gravity-aligned with z up, and the sensor's
+    /// lever arm to the IMU is ignored. For underwater vehicles, where slow
+    /// motion leaves a monocular VIO's scale poorly observed (AQUALOC).
+    /// Serial replay only.
+    depth_csv: Option<PathBuf>,
+    depth_sigma_m: f64,
     /// `--dump-tracks FILE`: write every frame's tracked keypoints as CSV
     /// (`frame_id,timestamp_ns,camera_id,track_id,x,y`), e.g. for rendering
     /// tracking overlays. Off by default.
@@ -144,6 +154,54 @@ struct Args {
 }
 
 const NATIVE_COMPANION_BINDING_SCHEMA: &str = "basalt.rust.native_companion_binding.v1";
+
+/// `timestamp_ns,depth_m` rows (a `#` header is skipped), sorted by time,
+/// single-sample glitches removed.
+fn read_depth_csv(path: &std::path::Path) -> Result<Vec<(i64, f64)>, Box<dyn std::error::Error>> {
+    let text = std::fs::read_to_string(path)?;
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split(',');
+        let (Some(t), Some(d)) = (fields.next(), fields.next()) else {
+            return Err(format!("bad depth row: {line}").into());
+        };
+        rows.push((t.trim().parse::<i64>()?, d.trim().parse::<f64>()?));
+    }
+    rows.sort_by_key(|row| row.0);
+    // Pressure sensors glitch for single samples (AQUALOC: +-266 m among
+    // 3 m readings); drop samples more than 1 m from their 5-sample median.
+    let filtered: Vec<(i64, f64)> = (0..rows.len())
+        .filter(|&i| {
+            let lo = i.saturating_sub(2);
+            let hi = (i + 3).min(rows.len());
+            let mut window: Vec<f64> = rows[lo..hi].iter().map(|row| row.1).collect();
+            window.sort_by(f64::total_cmp);
+            (rows[i].1 - window[window.len() / 2]).abs() <= 1.0
+        })
+        .map(|i| rows[i])
+        .collect();
+    let rows = filtered;
+    if rows.is_empty() {
+        return Err(format!("{}: no depth samples", path.display()).into());
+    }
+    Ok(rows)
+}
+
+/// Linear interpolation of the depth at `t`; `None` outside the samples.
+fn interpolate_depth(samples: &[(i64, f64)], t: i64) -> Option<f64> {
+    let after = samples.partition_point(|row| row.0 < t);
+    if after == 0 || after == samples.len() {
+        return samples.get(after).filter(|row| row.0 == t).map(|row| row.1);
+    }
+    let (t0, d0) = samples[after - 1];
+    let (t1, d1) = samples[after];
+    let a = (t - t0) as f64 / (t1 - t0).max(1) as f64;
+    Some(d0 + a * (d1 - d0))
+}
 
 fn main() {
     if let Err(error) = run() {
@@ -407,9 +465,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut static_hold = args
         .static_hold
         .then(visloc_basalt::vio::StaticHold::default);
-    if args.pipeline && args.static_hold {
-        return Err("--static-hold needs the serial replay (not --pipeline)".into());
+    if args.pipeline && (args.static_hold || args.depth_csv.is_some()) {
+        return Err("--static-hold and --depth-csv need the serial replay (not --pipeline)".into());
     }
+    let depth = args.depth_csv.as_deref().map(read_depth_csv).transpose()?;
+    let mut depth_at_start: Option<f64> = None;
     if args.pipeline {
         // Two-thread pipeline: a frontend/producer thread (dataset
         // acquisition + `DirectKltStream` tracking) overlapped in wall time
@@ -459,6 +519,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             handle_output(output, &mut timing)?;
+            if let Some(samples) = depth.as_ref() {
+                let frame_id = adapter
+                    .estimator
+                    .active_frames()
+                    .into_iter()
+                    .find(|(_, stamp)| *stamp == timestamp_ns)
+                    .map(|(frame_id, _)| frame_id);
+                if let (Some(frame_id), Some(depth_m)) =
+                    (frame_id, interpolate_depth(samples, timestamp_ns))
+                {
+                    let start = *depth_at_start.get_or_insert(depth_m);
+                    let mut world_from_imu = SE3::identity();
+                    world_from_imu.translation.z = -(depth_m - start);
+                    let sigma = args.depth_sigma_m;
+                    adapter
+                        .estimator
+                        .add_external_factor(visloc_basalt::vio::ExternalFactor {
+                            frame_id,
+                            measurement: visloc_basalt::vio::ExternalMeasurement::PosePrior {
+                                world_from_imu,
+                                sqrt_information: nalgebra::Vector6::new(
+                                    0.0,
+                                    0.0,
+                                    1.0 / sigma,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                ),
+                                huber: 3.0,
+                            },
+                        });
+                }
+            }
             if let Some(hold) = static_hold.as_ref().filter(|_| held) {
                 let frame_id = adapter
                     .estimator
@@ -1010,6 +1103,8 @@ impl Args {
         let mut mono = false;
         let mut mono_vo = false;
         let mut static_hold = false;
+        let mut depth_csv = None;
+        let mut depth_sigma_m = 0.05;
         let mut dump_tracks = None;
         let mut object_boxes = None;
         let mut arguments = arguments.into_iter();
@@ -1056,6 +1151,15 @@ impl Args {
                 "--pipeline" => pipeline = true,
                 "--mono" => mono = true,
                 "--static-hold" => static_hold = true,
+                "--depth-csv" => depth_csv = Some(next_path(&mut arguments, &option)?),
+                "--depth-sigma-m" => {
+                    depth_sigma_m = arguments
+                        .next()
+                        .ok_or_else(|| format!("{option} requires a value"))?
+                        .to_string_lossy()
+                        .parse::<f64>()
+                        .map_err(|e| format!("invalid --depth-sigma-m: {e}"))?;
+                }
                 "--mono-vo" => {
                     mono = true;
                     mono_vo = true;
@@ -1120,13 +1224,15 @@ impl Args {
             mono,
             mono_vo,
             static_hold,
+            depth_csv,
+            depth_sigma_m,
             dump_tracks,
             object_boxes,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--dump-tracks FILE] [--object-boxes FILE]".into()
     }
 }
 

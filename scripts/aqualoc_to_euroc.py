@@ -19,7 +19,7 @@ Sphere model (as in uzhfpv_to_euroc.py). The archaeological-site camera is
 radial-tangential; its images are undistorted to a pinhole (Double Sphere
 with xi = alpha = 0) with the same intrinsics. Image and ground-truth stamps are moved onto the
 IMU clock with Kalibr's `timeshift_cam_imu`. Writes calibration.json (one
-camera; run with `--mono`), mav0/{cam0,imu0}, and for `fomo_eval.py`
+camera; run with `--mono`), mav0/{cam0,imu0,depth0}, and for `fomo_eval.py`
 gt_base.tum (camera positions) with extrinsics.json (T_base_imu = T_cam_imu).
 
   python3 scripts/aqualoc_to_euroc.py --raw /data/aqualoc/harbor_01/raw_data \\
@@ -139,6 +139,12 @@ def main() -> int:
     imu_csv = next(args.raw.glob("*imu_*.csv"))
     (mav0 / "imu0").mkdir(parents=True, exist_ok=True)
     (mav0 / "imu0" / "data.csv").write_text(imu_csv.read_text())
+
+    # Pressure-sensor depth (metres, positive down) for basalt_euroc_vio_demo --depth-csv.
+    depth_csv = next(args.raw.glob("*depth_*.csv"), None)
+    if depth_csv is not None:
+        (mav0 / "depth0").mkdir(parents=True, exist_ok=True)
+        (mav0 / "depth0" / "data.csv").write_text(depth_csv.read_text())
 
     # Ground truth: "img_number tx ty tz qx qy qz qw", the camera's pose.
     gt_rows = []
