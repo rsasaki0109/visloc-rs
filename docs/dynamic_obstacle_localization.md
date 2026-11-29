@@ -4,7 +4,9 @@
 
 *People walking just ahead of the robot on an outdoor street (RNE). The VIO
 loses track and runs away; the earlier setting (red) follows it off the map,
-and the current `profile:=dynamic_indoor` (blue) stays at about 2 cm.
+and the current `profile:=dynamic_indoor` (blue) starts at 27.5 s, when the
+route joins the map's path, and stays within about 2 cm (11 cm at most while
+the people hide every full fix).
 Through the ROS 2 nodes in real time; see "Through the ROS 2 nodes" and the
 sections after it.*
 
@@ -1239,6 +1241,37 @@ It was not measured, for two reasons:
   8.6 GB) is the next step. Since the ground-truth frames differ, it would
   be scored after one rigid fit over the whole query.
 
+### An earlier first map pose: a full fix confirms the weak start
+
+With `map_pose_needs_full`, the people run's first map pose came at 33.1 s,
+although the route joins the map's path at 27.3 s. A full fix came at
+27.4 s, 25 cm from the fusion's weak start, so the 15 cm gate rejected it.
+Then the people hid the view, and no full fix came until 32.9 s; the
+restart then waited for three.
+
+- **A first full fix near the weak start confirms it.** Before any full fix
+  has been used, one within 30 cm (and 6 deg) of the fusion's weak start is
+  independent evidence for it. The fusion moves onto that fix and map poses
+  begin. The bad weak start without people (56 cm off) is still not
+  confirmed.
+- **`profile:=dynamic_indoor` caps odometry speed at 1.5 m/s** (was 2). The
+  VIO is already starting to run away at 27.5 s (1.6 m/s). Under the 2 m/s
+  cap it pulled the new start 42 cm off. 1.0 m/s gives the same result here.
+
+Through the nodes (profile), map pose RMSE (max) and first map pose:
+
+| Run | Before | Now |
+| --- | --- | --- |
+| people ahead, no wheel velocity | 2.1 (4.2) cm from 33.1 s | **2.8 (10.2) cm from 27.5 s** |
+| people ahead, + `wheel_velocity` | 2.4 (8.8) cm | 2.3 (7.4) cm from 30.3 s |
+| no people | 1.7 (3.4) cm from 27.5 s | 1.7 (3.4) cm from 27.6 s |
+| RNE indoors a4 / q0 / a2, one core | 2.2 / 1.0 / 1.2 cm | 1.9 / 1.1 / 1.1 cm |
+
+The larger maximum comes while no full fix arrives. From 27.5 to 32.9 s the
+wheels alone carry the pose from one fix, and the error grows from 1 to
+11 cm. It is 2 cm again once fixes return. Offline the same: first map pose
+at 27.4 s, 2.9 (11.4) cm; office1-7 unchanged.
+
 ### The GIF at the top
 
 ```sh
@@ -1246,7 +1279,7 @@ It was not measured, for two reasons:
 # replayed over DDS with the earlier setting and with profile:=dynamic_indoor
 python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people \
   --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
-  --before WORK/truck/e2e/people_best/map_pose.tum --after WORK/truck/e2e/people_nf/map_pose.tum \
+  --before WORK/truck/e2e/people_best/map_pose.tum --after WORK/truck/e2e/people_cf/map_pose.tum \
   --out docs/assets/crowd_localization_outdoor.gif
 ```
 

@@ -49,6 +49,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- With `map_pose_needs_full`, a first full fix within 30 cm of the fusion's weak start
+  confirms it (map poses begin), and `profile:=dynamic_indoor` caps odometry speed at
+  1.5 m/s. RNE outdoors with people ahead, through the nodes: first map pose at
+  27.5 s instead of 33.1 s, 2.8 cm RMSE.
 - `scripts/aria_vrs_to_euroc.py`: Project Aria recordings (InCrowd-VI) to EuRoC, with
   Double Sphere resampling and MPS ground truth at the IMU. The crowded InCrowd-VI
   evaluation is not done: Google Drive's download quota and two non-overlapping
