@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """GIF: localization with people walking just ahead (RNE outdoor street).
 
-Left: the robot's camera. Right: top view of the ground truth, an earlier
-map pose that follows a runaway VIO, and the current one. Map poses are put
-in the ground-truth frame through the map's SLAM run (fixed alignment).
+Three panels: the robot's camera; a top view around the robot with the map's
+landmarks, the walkers, the ground truth and two map poses (an earlier
+setting that follows a runaway VIO, and the current one); and both map
+poses' error over time on a log scale. Map poses and landmarks are put in
+the ground-truth frame through the map's SLAM run (fixed alignment).
 
     python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people \\
-        --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \\
-        --before e2e/people_best/map_pose.tum --after e2e/people_nf/map_pose.tum --out crowd.gif
+        --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum \\
+        --map-gt WORK/truck/map/gt_s.tum --before e2e/people_best/map_pose.tum \\
+        --after e2e/people_cf/map_pose.tum --out crowd.gif
 """
 import argparse
+import csv
 from pathlib import Path
 
 import matplotlib
@@ -18,9 +22,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
-
 BEFORE = "before (VIO + wheels fused)"
-AFTER = "now (speed cap, needs full fix)"
+AFTER = "now (profile dynamic_indoor)"
+RED, BLUE, GREY, ORANGE = "#d62728", "#1f77b4", "0.72", "#ff7f0e"
 
 
 def tum(path):
@@ -28,9 +32,33 @@ def tum(path):
     return a[:, 0], a[:, 1:4]
 
 
+def landmarks(map_dir):
+    points = []
+    for line in (map_dir / "sparse" / "points3D.txt").read_text().splitlines():
+        if line and not line.startswith("#"):
+            fields = line.split()
+            points.append([float(v) for v in fields[1:4]])
+    return np.array(points)
+
+
+def walkers(path):
+    by_time = {}
+    with path.open() as stream:
+        for row in csv.DictReader(stream):
+            by_time.setdefault(int(row["timestamp_ns"]), []).append((float(row["x"]), float(row["z"])))
+    stamps = np.array(sorted(by_time))
+    return stamps, by_time
+
+
+def errors(times, poses, gt):
+    idx = np.clip(np.searchsorted(gt[:, 0], times), 0, len(gt) - 1)
+    return np.linalg.norm(poses - gt[idx, 1:4], axis=1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--query", type=Path, required=True)
+    ap.add_argument("--map", type=Path, required=True, help="saved map directory (sparse/)")
     ap.add_argument("--map-slam", type=Path, required=True)
     ap.add_argument("--map-gt", type=Path, required=True)
     ap.add_argument("--before", type=Path, required=True)
@@ -39,6 +67,7 @@ def main():
     ap.add_argument("--start-s", type=float, default=24.0)
     ap.add_argument("--every", type=int, default=8)
     ap.add_argument("--fps", type=float, default=8.0)
+    ap.add_argument("--window-m", type=float, default=8.0)
     args = ap.parse_args()
 
     mg = np.loadtxt(args.map_gt)
@@ -58,58 +87,93 @@ def main():
     bt, bp = tum(args.before)
     at, ap_ = tum(args.after)
     bp, ap_ = to_gt(bp), to_gt(ap_)
+    be, ae = errors(bt, bp, gt), errors(at, ap_, gt)
+    lm = to_gt(landmarks(args.map))
+    lm = lm[(lm[:, 1] > 0.1) & (lm[:, 1] < 4.0)]  # above the ground, below the canopy
+    wt, wpos = walkers(args.query / "people.csv")
     frames = sorted((args.query / "mav0/cam0/data").glob("*.png"), key=lambda f: int(f.stem))
-    xs, zs = gt[:, 1], gt[:, 3]
-    pad = 2.0
-    lim = (xs.min() - pad, xs.max() + pad, zs.min() - pad, zs.max() + 4 * pad)
+    t_end = int(frames[-1].stem) * 1e-9
+    half = args.window_m / 2
 
     images = []
     for frame in frames[:: args.every]:
         t = int(frame.stem) * 1e-9
         if t < args.start_s:
             continue
-        fig = plt.figure(figsize=(9.6, 3.6), dpi=72)
-        ax_img = fig.add_axes([0.0, 0.0, 0.5, 0.9])
+        fig = plt.figure(figsize=(12.0, 3.6), dpi=72)
+        ax_img = fig.add_axes([0.0, 0.02, 0.36, 0.86])
         ax_img.imshow(Image.open(frame), cmap="gray", vmin=0, vmax=255)
         ax_img.axis("off")
-        ax_img.set_title(f"robot camera, t = {t:4.1f} s", fontsize=10)
-        ax = fig.add_axes([0.56, 0.1, 0.42, 0.78])
+        ax_img.set_title(f"robot camera   t = {t:4.1f} s", fontsize=10)
+
+        # Top view around the robot.
+        ax = fig.add_axes([0.38, 0.1, 0.27, 0.78])
         g = gt[gt[:, 0] <= t]
-        ax.plot(g[:, 1], g[:, 3], color="0.3", lw=2, label="ground truth")
         cur = g[-1, 1:4]
-        for times, poses, color, name in ((bt, bp, "#d62728", BEFORE), (at, ap_, "#1f77b4", AFTER)):
+        ax.scatter(lm[:, 0], lm[:, 2], s=1, color="0.75", zorder=0)
+        ax.plot(g[:, 1], g[:, 3], color=GREY, lw=6, solid_capstyle="round", zorder=2)
+        k = np.searchsorted(wt, int(t * 1e9))
+        for x, z in wpos[wt[min(k, len(wt) - 1)]]:
+            ax.add_patch(plt.Circle((x, z), 0.25, color=ORANGE, alpha=0.85, zorder=3))
+        for times, poses, color in ((bt, bp, RED), (at, ap_, BLUE)):
             m = times <= t
             if m.any():
-                shown = poses[m].copy()
-                outside = (shown[:, 0] < lim[0]) | (shown[:, 0] > lim[1]) | \
-                    (shown[:, 2] < lim[2]) | (shown[:, 2] > lim[3])
-                inside = shown.copy()
-                inside[outside] = np.nan
-                ax.plot(inside[:, 0], inside[:, 2], color=color, lw=2.5)
-                shown[:, 0] = np.clip(shown[:, 0], lim[0], lim[1])
-                shown[:, 2] = np.clip(shown[:, 2], lim[2], lim[3])
-                err = np.linalg.norm(poses[m][-1] - cur)
-                text = f"{100 * err:.0f} cm" if err < 1 else f"{err:,.0f} m off (VIO ran away)"
-                ax.plot([], [], color=color, lw=3, label=f"{name}: {text}")
+                ax.plot(poses[m, 0], poses[m, 2], color=color, lw=1.8, zorder=4)
                 last = poses[m][-1]
-                if not (lim[0] <= last[0] <= lim[1] and lim[2] <= last[2] <= lim[3]):
-                    ax.annotate("", xy=(shown[-1, 0], shown[-1, 2]), xytext=(cur[0], cur[2]),
-                                arrowprops={"arrowstyle": "->", "color": color, "lw": 2})
-            else:
-                ax.plot([], [], color=color, lw=3, label=f"{name}: no map pose yet")
-        ax.plot(cur[0], cur[2], "o", color="0.1", ms=5)
-        ax.set_xlim(lim[0], lim[1])
-        ax.set_ylim(lim[2], lim[3])
+                if abs(last[0] - cur[0]) > half or abs(last[2] - cur[2]) > half:
+                    direction = (last - cur)[[0, 2]]
+                    edge = cur[[0, 2]] + direction / np.abs(direction).max() * half * 0.92
+                    ax.annotate("", xy=edge, xytext=cur[[0, 2]],
+                                arrowprops={"arrowstyle": "-|>", "color": color, "lw": 2}, zorder=5)
+                else:
+                    ax.plot(last[0], last[2], "o", color=color, ms=7, zorder=5)
+        if len(g) > 20:
+            heading = g[-1, [1, 3]] - g[-20, [1, 3]]
+            if np.linalg.norm(heading) > 1e-3:
+                heading = heading / np.linalg.norm(heading) * 0.6
+                ax.annotate("", xy=cur[[0, 2]] + heading, xytext=cur[[0, 2]],
+                            arrowprops={"arrowstyle": "-|>", "color": "k", "lw": 1.5}, zorder=6)
+        ax.plot(cur[0], cur[2], "ko", ms=5, zorder=6)
+        ax.set_xlim(cur[0] - half, cur[0] + half)
+        ax.set_ylim(cur[2] - half, cur[2] + half)
         ax.set_aspect("equal")
         ax.tick_params(labelsize=7)
-        ax.set_title("top view (m)", fontsize=10)
-        legend = ax.legend(fontsize=8, loc="upper left", framealpha=0.95)
-        for text, color in zip(legend.get_texts(), ("0.2", "#d62728", "#1f77b4")):
-            text.set_color(color)
+        ax.set_title(f"top view, {args.window_m:.0f} m around the robot", fontsize=10)
+        handles = [
+            plt.Line2D([], [], color=GREY, lw=6, label="ground truth"),
+            plt.Line2D([], [], color=RED, lw=2, label=BEFORE),
+            plt.Line2D([], [], color=BLUE, lw=2, label=AFTER),
+            plt.Line2D([], [], color=ORANGE, marker="o", lw=0, label="people"),
+            plt.Line2D([], [], color="0.7", marker=".", lw=0, label="map landmarks"),
+        ]
+        ax.legend(handles=handles, fontsize=6.5, loc="upper left", framealpha=0.9)
+
+        # Error over time.
+        ax_e = fig.add_axes([0.71, 0.14, 0.27, 0.74])
+        for times, err, color, name in ((bt, be, RED, "before"), (at, ae, BLUE, "now")):
+            m = times <= t
+            ax_e.plot(times[m], np.maximum(err[m], 1e-3), color=color, lw=1.8)
+            if m.any():
+                e = err[m][-1]
+                text = f"{100 * e:.0f} cm" if e < 1 else (f"{e:.1f} m" if e < 100 else f"{e / 1000:.1f} km")
+                ax_e.text(0.98, 0.93 if color == RED else 0.83, f"{name}: {text}", color=color,
+                          transform=ax_e.transAxes, ha="right", fontsize=9, weight="bold")
+            else:
+                ax_e.text(0.98, 0.93 if color == RED else 0.83, f"{name}: no map pose yet",
+                          color=color, transform=ax_e.transAxes, ha="right", fontsize=9)
+        ax_e.set_yscale("log")
+        ax_e.set_ylim(5e-3, 1e4)
+        ax_e.set_xlim(args.start_s, t_end)
+        ax_e.axvline(t, color="0.5", lw=0.8)
+        ax_e.axhspan(5e-3, 0.05, color=BLUE, alpha=0.06)
+        ax_e.set_yticks([0.01, 0.1, 1, 10, 100, 1000, 10000])
+        ax_e.set_yticklabels(["1 cm", "10 cm", "1 m", "10 m", "100 m", "1 km", "10 km"], fontsize=7)
+        ax_e.tick_params(axis="x", labelsize=7)
+        ax_e.set_xlabel("time (s)", fontsize=8)
+        ax_e.set_title("map pose error vs ground truth", fontsize=10)
         fig.canvas.draw()
         images.append(Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[..., :3]))
         plt.close(fig)
-    # One palette for every frame, from a frame that has all the colours.
     palette = images[-1].quantize(colors=96, method=Image.Quantize.MEDIANCUT)
     images = [im.quantize(palette=palette, dither=Image.Dither.NONE) for im in images]
     images[0].save(args.out, save_all=True, append_images=images[1:],

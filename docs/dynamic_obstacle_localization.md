@@ -1,6 +1,6 @@
 # Map localization among moving people: measurements
 
-![RNE outdoor street: four people keep walking 0.8-2.2 m ahead of the robot. Left, its camera. Right, top view: ground truth (grey), the earlier recommended setting through the ROS 2 nodes (red), which follows the VIO as it runs away and ends kilometres off, and the current profile:=dynamic_indoor (blue), 2 cm on the ground truth from its first map pose](assets/crowd_localization_outdoor.gif)
+![RNE outdoor street: four people keep walking 0.8-2.2 m ahead of the robot. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), the earlier recommended setting (red, its arrow pointing to where the runaway VIO took it) and the current profile:=dynamic_indoor (blue). Right, both map poses' error over time on a log scale: red grows to kilometres, blue stays between 1 and 10 cm](assets/crowd_localization_outdoor.gif)
 
 *People walking just ahead of the robot on an outdoor street (RNE). The VIO
 loses track and runs away; the earlier setting (red) follows it off the map,
@@ -1278,7 +1278,7 @@ at 27.4 s, 2.9 (11.4) cm; office1-7 unchanged.
 # RNE example 113 people run and its map (see "Outdoors" above), the nodes
 # replayed over DDS with the earlier setting and with profile:=dynamic_indoor
 python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people \
-  --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
+  --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
   --before WORK/truck/e2e/people_best/map_pose.tum --after WORK/truck/e2e/people_cf/map_pose.tum \
   --out docs/assets/crowd_localization_outdoor.gif
 ```
