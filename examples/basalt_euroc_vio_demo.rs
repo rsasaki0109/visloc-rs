@@ -134,6 +134,10 @@ struct Args {
     /// as `yolox_track_demo --boxes-csv` writes it). Turns on the
     /// moving-object filter (`visloc_basalt::dynamic_objects`). Off by default.
     object_boxes: Option<PathBuf>,
+    /// `--moving-track-filter [PX,RATIO,STRIKES,QUANTILE,HOLD_S]`: the
+    /// box-free moving-track filter (`visloc_basalt::dynamic_objects::
+    /// MovingTrackFilter`), with optional thresholds. Off by default.
+    moving_tracks: Option<visloc_basalt::dynamic_objects::MovingTrackParams>,
 }
 
 const NATIVE_COMPANION_BINDING_SCHEMA: &str = "basalt.rust.native_companion_binding.v1";
@@ -258,6 +262,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         adapter
             .estimator
             .set_object_boxes(boxes, Default::default());
+    }
+    if let Some(params) = args.moving_tracks {
+        println!("moving-track filter: {params:?}");
+        adapter.estimator.set_moving_track_filter(params);
     }
     let frame_limit = args
         .max_frames
@@ -484,6 +492,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         summary.push_str(&format!(
             "platform_rides={}\nplatform_ride_frames={}\nplatform_dropped_observations={}\n",
             stats.rides, stats.ride_frames, stats.dropped_observations
+        ));
+    }
+    if let Some(stats) = adapter.estimator.moving_track_stats() {
+        summary.push_str(&format!(
+            "moving_track_frames={}\nmoving_track_frames_without_reference={}\n\
+             moving_track_track_frames={}\nmoving_track_dropped_observations={}\n",
+            stats.frames,
+            stats.frames_without_reference,
+            stats.moving_track_frames,
+            stats.dropped_observations
         ));
     }
     if let Some(stats) = adapter.estimator.dynamic_object_stats() {
@@ -975,6 +993,7 @@ impl Args {
         let mut mono_vo = false;
         let mut dump_tracks = None;
         let mut object_boxes = None;
+        let mut moving_tracks = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             let option = argument.to_string_lossy();
@@ -1010,6 +1029,18 @@ impl Args {
                 }
                 "--object-boxes" => {
                     object_boxes = Some(next_path(&mut arguments, &option)?);
+                }
+                "--moving-track-filter" => {
+                    moving_tracks = Some(Default::default());
+                }
+                "--moving-track-params" => {
+                    let value = arguments
+                        .next()
+                        .ok_or_else(|| format!("{option} requires a value"))?;
+                    moving_tracks =
+                        Some(visloc_basalt::dynamic_objects::parse_moving_track_params(
+                            &value.to_string_lossy(),
+                        )?);
                 }
                 "--no-marg-data" => no_marg_data = true,
                 "--retained-marg-diagnostics" => retained_marg_diagnostics = true,
@@ -1083,11 +1114,12 @@ impl Args {
             mono_vo,
             dump_tracks,
             object_boxes,
+            moving_tracks,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--dump-tracks FILE] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S]".into()
     }
 }
 
