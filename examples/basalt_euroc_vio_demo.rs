@@ -142,6 +142,13 @@ struct Args {
     /// Serial replay only.
     depth_csv: Option<PathBuf>,
     depth_sigma_m: f64,
+    /// `--velocity-prior-sigma S`: a weak prior that the IMU's velocity is
+    /// zero, S m/s per axis, on every frame. A motion model for slow
+    /// platforms (an ROV moves at about 0.1 m/s): it costs a true 0.2 m/s
+    /// little at S = 0.5, but stops a monocular VIO from running away to
+    /// tens of m/s while its scale is still unobserved (AQUALOC
+    /// archaeo_02). Off by default. Serial replay only.
+    velocity_prior_sigma: Option<f64>,
     /// `--dump-tracks FILE`: write every frame's tracked keypoints as CSV
     /// (`frame_id,timestamp_ns,camera_id,track_id,x,y`), e.g. for rendering
     /// tracking overlays. Off by default.
@@ -465,8 +472,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut static_hold = args
         .static_hold
         .then(visloc_basalt::vio::StaticHold::default);
-    if args.pipeline && (args.static_hold || args.depth_csv.is_some()) {
-        return Err("--static-hold and --depth-csv need the serial replay (not --pipeline)".into());
+    if args.pipeline
+        && (args.static_hold || args.depth_csv.is_some() || args.velocity_prior_sigma.is_some())
+    {
+        return Err("--static-hold, --depth-csv and --velocity-prior-sigma need the serial replay (not --pipeline)".into());
     }
     let depth = args.depth_csv.as_deref().map(read_depth_csv).transpose()?;
     let mut depth_at_start: Option<f64> = None;
@@ -519,6 +528,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             handle_output(output, &mut timing)?;
+            if let Some(sigma) = args.velocity_prior_sigma {
+                let frame_id = adapter
+                    .estimator
+                    .active_frames()
+                    .into_iter()
+                    .find(|(_, stamp)| *stamp == timestamp_ns)
+                    .map(|(frame_id, _)| frame_id);
+                if let Some(frame_id) = frame_id {
+                    adapter
+                        .estimator
+                        .add_external_factor(visloc_basalt::vio::ExternalFactor {
+                            frame_id,
+                            measurement: visloc_basalt::vio::ExternalMeasurement::BodyVelocity {
+                                imu_from_body: SE3::identity(),
+                                imu_angular_velocity: nalgebra::Vector3::zeros(),
+                                body_velocity: nalgebra::Vector3::zeros(),
+                                sqrt_information: nalgebra::Vector3::repeat(1.0 / sigma),
+                            },
+                        });
+                }
+            }
             if let Some(samples) = depth.as_ref() {
                 let frame_id = adapter
                     .estimator
@@ -1105,6 +1135,7 @@ impl Args {
         let mut static_hold = false;
         let mut depth_csv = None;
         let mut depth_sigma_m = 0.05;
+        let mut velocity_prior_sigma = None;
         let mut dump_tracks = None;
         let mut object_boxes = None;
         let mut arguments = arguments.into_iter();
@@ -1152,6 +1183,16 @@ impl Args {
                 "--mono" => mono = true,
                 "--static-hold" => static_hold = true,
                 "--depth-csv" => depth_csv = Some(next_path(&mut arguments, &option)?),
+                "--velocity-prior-sigma" => {
+                    velocity_prior_sigma = Some(
+                        arguments
+                            .next()
+                            .ok_or_else(|| format!("{option} requires a value"))?
+                            .to_string_lossy()
+                            .parse::<f64>()
+                            .map_err(|e| format!("invalid --velocity-prior-sigma: {e}"))?,
+                    );
+                }
                 "--depth-sigma-m" => {
                     depth_sigma_m = arguments
                         .next()
@@ -1226,13 +1267,14 @@ impl Args {
             static_hold,
             depth_csv,
             depth_sigma_m,
+            velocity_prior_sigma,
             dump_tracks,
             object_boxes,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
     }
 }
 
