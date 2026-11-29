@@ -650,6 +650,8 @@ def main() -> int:
     parser.add_argument("--ba-experiment-online-args", default="",
                         help="the submitted chain only: options of its online windows, which it then solves itself "
                              "(e.g. \"--gyro-rw-warmup,1\")")
+    parser.add_argument("--ba-kf-phase", type=int, default=0,
+                        help="--ba-chain: start the keyframes (every 10th stereo frame) at this frame (default 0)")
     parser.add_argument("--ba-pass-match", choices=PASS_MATCH, default="vio",
                         help="--ba-pass-features: keep the matches within the VIO's epipolar band (default), the online "
                              "result's, or those an essential matrix explains (lamaria_ba_chain.py --pass-match)")
@@ -940,7 +942,8 @@ def main() -> int:
                 chain_options = dict(jobs=args.ba_jobs, threads=args.ba_threads, python=python,
                                      log=lambda m, seq=seq: log(f"{seq}: {m}"), low_light=low_light,
                                      rematch=args.ba_rematch, pass_features=learned,
-                                     pass_match=args.ba_pass_match, temperature=temperature, **own_keypoints)
+                                     pass_match=args.ba_pass_match, temperature=temperature, kf_phase=args.ba_kf_phase,
+                                     **own_keypoints)
                 try:
                     if args.ba_compare:
                         baseline_work = work / "ba_baseline"

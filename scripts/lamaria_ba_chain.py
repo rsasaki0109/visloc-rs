@@ -82,7 +82,7 @@ def pass_work(work, pass_features=None):
 def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=False, features="sift",
           num_features=None, pass_features=None, pass_match="vio", pass_args=(), low_light_pass=True, match_args=(), flow=False,
           final=False, temperature=None, pass_feature_args=(), pass_match_args=(), pass_loop_args=(),
-          online_args=()):
+          online_args=(), kf_phase=0):
     """(name, lamaria_batch_ba.py arguments, output that marks it done, threaded) per step, in order.
 
     `low_light` overrides the track's choice of the low-light options (a Low light sequence shot in daylight);
@@ -101,12 +101,13 @@ def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=Fals
     also be "sift" or "rootsift": keypoints of their own for the pass, with `pass_feature_args` (e.g. --num-features
     900, or --kf-step 20: every second keyframe of the online windows) and `pass_match_args` for their matching
     (e.g. --ratio 0.78), `pass_loop_args` for their revisit search (e.g. --max-dist 25);
-    `online_args` are extra options of the online windows (e.g. --gyro-rw-warmup 1)."""
+    `online_args` are extra options of the online windows (e.g. --gyro-rw-warmup 1); `kf_phase` starts the
+    keyframes at that stereo frame instead of the first (a run on other images of the same recording)."""
     work = Path(work)
     low = track == LOW_LIGHT if low_light is None else low_light
     solve = ["--imu", imu, "--calib", calib, "--sigma-size", "2.7", "--sigma-size-pow", "0.35"]
     solve += [] if track == MOVING else ["--est-focal"]
-    feats = ["--clahe", "--denoise", "7"] if low else []
+    feats = (["--clahe", "--denoise", "7"] if low else []) + (["--kf-phase", str(kf_phase)] if kf_phase else [])
     out = keypoints(mav0, vio, calib, work, jobs, [*feats, *feature_options(features, num_features)],
                     match_args=match_args)
     if flow and (features not in ("sift", "rootsift") or pass_features):
@@ -122,7 +123,8 @@ def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=Fals
         if pass_features:
             guide = {"vio": (), "online": ("--vio", work / "online.tum"),
                      "essential": ("--vio", vio, "--verify", "essential")}[pass_match]
-            out += keypoints(mav0, vio, calib, pw, jobs, [*feature_options(pass_features), *pass_feature_args],
+            phase = ["--kf-phase", str(kf_phase)] if kf_phase else []  # the online windows' keyframes or a subset
+            out += keypoints(mav0, vio, calib, pw, jobs, [*feature_options(pass_features), *phase, *pass_feature_args],
                              name="pass ", match=guide, match_args=pass_match_args, loop_args=pass_loop_args)
         iters = ["--iterations", "30", "--rel-tol", "1e-5", "--est-gyro-m"] if low else ["--iterations", "60"]
         thermal = ["--imu-temp", temperature, "--est-gyro-bias-temp", "--est-gyro-scale-temp"] \
@@ -172,7 +174,7 @@ def run_chain(mav0, vio, imu, calib, track, work, out, jobs=4, threads=2, python
               low_light=None, rematch=False, features="sift", num_features=None, pass_features=None,
               pass_match="vio", pass_args=(), low_light_pass=True, match_args=(), flow=False, final=False,
               temperature=None, keep_matches=False, pass_feature_args=(), pass_match_args=(), pass_loop_args=(),
-              online_args=()):
+              online_args=(), kf_phase=0):
     work = Path(work)
     if (track == LOW_LIGHT if low_light is None else low_light):
         pass_features = None  # in low light the pass reads the low-light keypoints, as steps() plans it
@@ -185,7 +187,7 @@ def run_chain(mav0, vio, imu, calib, track, work, out, jobs=4, threads=2, python
     for name, cmd, done, threaded in steps(mav0, vio, imu, calib, track, work, jobs, low_light, rematch, features,
                                            num_features, pass_features, pass_match, pass_args, low_light_pass,
                                            match_args, flow, final, temperature, pass_feature_args,
-                                           pass_match_args, pass_loop_args, online_args):
+                                           pass_match_args, pass_loop_args, online_args, kf_phase):
         if done.exists():
             log(f"{name}: done before, skipped")
             continue

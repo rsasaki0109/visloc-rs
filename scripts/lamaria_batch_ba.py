@@ -197,7 +197,7 @@ def cmd_features(a):
         frames.append({int(n[:-4]): n for n in names if n.endswith(".png")})
     vio_set = set(vio_ns.tolist())
     usable = [t for t in sorted(set(frames[0]) & set(frames[1])) if t in vio_set]
-    kf_ns = np.array(usable[::a.kf_step], dtype=np.int64)
+    kf_ns = np.array(usable[getattr(a, "kf_phase", 0)::a.kf_step], dtype=np.int64)
     print(f"{len(usable)} stereo frames with a VIO pose, {len(kf_ns)} keyframes", flush=True)
     paths = [os.path.join(a.mav0, f"cam{c}", "data", frames[c][int(t)]) for t in kf_ns for c in range(2)]
     t0 = time.time()
@@ -2678,6 +2678,7 @@ def main():
     f.add_argument("--vio", required=True, help="VIO trajectory (TUM, seconds); keyframes need a pose")
     f.add_argument("--work", required=True)
     f.add_argument("--kf-step", type=int, default=10, help="every Nth stereo frame is a keyframe")
+    f.add_argument("--kf-phase", type=int, default=0, help="the first keyframe's index among the stereo frames")
     f.add_argument("--num-features", type=int, default=1500)
     f.add_argument("--jobs", type=int, default=2)
     f.add_argument("--clahe", action="store_true", help="contrast-limited histogram equalization (low light)")
