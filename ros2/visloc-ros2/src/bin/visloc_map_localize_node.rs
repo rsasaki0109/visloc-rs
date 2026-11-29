@@ -43,10 +43,14 @@ USAGE:
   visloc_map_localize_node --map <dir from basalt_euroc_online_slam_demo --save-map> [options]
 
 PARAMETERS (--name value  or  -p name:=value):
-  profile                default, or dynamic_indoor: the defaults measured with people
-                         about (docs/dynamic_obstacle_localization.md): init_warmup_s 3
-                         and, with fusion, fusion_source_check_s 1, fusion_seed_s 3 and
-                         fusion_max_speed_m_s 2;
+  profile                default, dynamic_indoor or mono_no_wheels. dynamic_indoor: the
+                         defaults measured with people about
+                         (docs/dynamic_obstacle_localization.md): init_warmup_s 3 and,
+                         with fusion, fusion_source_check_s 1, fusion_seed_s 3 and
+                         fusion_max_speed_m_s 2. mono_no_wheels: for a monocular VIO
+                         without wheels (visloc_vio_node profile mono_no_wheels):
+                         recover_after 3, weak_reset_after 3, settle_gate_per_m 0.15
+                         (docs/odometry_fusion.md);
                          parameters given explicitly still win                [default]
   map                    saved map directory (map.json, sparse/, landmark_descriptors.txt) [required]
   camera                 Basalt camera index of the image topic                       [0]
@@ -197,18 +201,25 @@ fn run() -> Result<(), String> {
         return Err("initial_window_s must be a non-negative number".into());
     }
     // A profile only changes defaults; a parameter given explicitly wins.
-    let dynamic_indoor = match args.string_or("profile", "default").as_str() {
-        "default" => false,
-        "dynamic_indoor" => true,
+    let profile = args.string_or("profile", "default");
+    let (dynamic_indoor, mono_no_wheels) = match profile.as_str() {
+        "default" => (false, false),
+        "dynamic_indoor" => (true, false),
+        "mono_no_wheels" => (false, true),
         other => {
             return Err(format!(
-                "profile: expected default or dynamic_indoor, got {other:?}"
+                "profile: expected default, dynamic_indoor or mono_no_wheels, got {other:?}"
             ))
         }
     };
     let mut options = MapLocalizeOptions::default();
     if dynamic_indoor {
         options.correction.init_warmup_s = 3.0;
+    }
+    if mono_no_wheels {
+        options.recover_after = 3;
+        options.correction.weak_reset_after = 3;
+        options.correction.settle_gate_per_m = 0.15;
     }
     options.min_inliers = args.parsed_or("min_inliers", options.min_inliers)?;
     options.weak_min_inliers = args.parsed_or("weak_min_inliers", options.weak_min_inliers)?;
@@ -312,6 +323,15 @@ fn run() -> Result<(), String> {
         args.parsed_or("projection_fresh_m", options.projection_fresh_m)?;
     options.reset_prior_s = args.parsed_or("reset_prior_s", options.reset_prior_s)?;
     options.recover_after = args.parsed_or("recover_after", options.recover_after)?;
+    if mono_no_wheels {
+        eprintln!(
+            "visloc_map_localize_node: profile mono_no_wheels: recover_after {}, \
+             weak_reset_after {}, settle_gate_per_m {}",
+            options.recover_after,
+            options.correction.weak_reset_after,
+            options.correction.settle_gate_per_m
+        );
+    }
     let prior_wait = Duration::from_millis(args.parsed_or("prior_wait_ms", 300u64)?);
     options.match_threads = args.parsed_or("match_threads", options.match_threads)?;
     let prior_radius = args.parsed_or("prior_radius", 0.0f64)?;

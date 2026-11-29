@@ -528,6 +528,17 @@ already accepted.
 
 ## What was adopted
 
+- **A monocular VIO without wheels on a map** runs with
+  `visloc_vio_node -p profile:=mono_no_wheels` and
+  `visloc_map_localize_node -p profile:=mono_no_wheels`: the map prior,
+  the static hold, the recovery (`recover_after` 3), the weak reset
+  (`weak_reset_after` 3) and the settle gate (`settle_gate_per_m` 0.15),
+  each from a failure measured above. Over DDS it is no worse on the five
+  office pairs (office1-1 15.1 to 10.6 cm, the others within replay
+  variation) and holds the corridor at 6.2 cm median
+  ([ROS 2 README](../ros2/visloc-ros2/README.md#monocular-without-wheels-on-a-map-profilemono_no_wheels)).
+  Offline the same is `--vio --mono --vio-map-prior --vio-static-hold
+  --vio-recover 3 --weak-reset-after 3 --settle-gate-per-m 0.15`.
 - **A and C** stay as options of `basalt_euroc_localize_demo`
   (`--vio-map-prior`, `--vio-wheel-velocity`), with the factor types public
   on the Basalt estimator (`BasaltVioEstimator::add_external_factor`).
