@@ -494,6 +494,27 @@ pose. N = 3, as for the first offset (median of the local error in cm):
   (offline: once, or not at all). The replay without it does the same
   (211–249 s), so the weak reset does not cause it.
 
+### Would learned features close 160–180 s?
+
+No: there the robot is not where the map was recorded. For each query
+image (every 2 s in 60–120 s, every 1 s in 160–200 s) the nearest map
+images by ground truth, within 1.5 m and 30° of heading, were matched
+pairwise (fundamental-matrix RANSAC inliers, 3 px; each method keeps its
+best of three map images; median over the queries):
+
+| | ORB 3000 | ORB 3000, blurred (σ 1.5) | SuperPoint + LightGlue |
+|---|---:|---:|---:|
+| 60–120 s (20 of 31 queries have a map image) | 65 | 86 | 139 |
+| 160–177 s (0 of 18) | — | — | — |
+| 178–200 s (23 of 23) | 71 | 103 | 123 |
+
+In 160–177 s no map image looks the same way from within 1.5 m, so no
+feature can match it. In 178–200 s the blurred ORB already finds about
+100 consistent pairs, and the weak reset and the settle gate now hold that
+stretch at 7 cm. SuperPoint + LightGlue finds more (123–139), but where the
+fixes fail here it is the map's coverage, not the features: a map that
+covers the path (both directions of the corridor), or wheels, is the fix.
+
 ### A wider gate while the correction settles
 
 Why the replays break there: after 50 s off the map the monocular VIO runs
