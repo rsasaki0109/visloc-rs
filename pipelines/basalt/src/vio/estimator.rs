@@ -137,6 +137,16 @@ pub struct EstimatorConfig {
     /// the gauge is 7-DoF (see `docs/mono_visual_only_vio.md`).  `false` keeps
     /// every IMU path unchanged.
     pub visual_only: bool,
+    /// Opt-in (not upstream; `config.vio_init_static_bias`).  With
+    /// `config.vio_init_accel_average_s`, the platform is assumed at rest over
+    /// the averaging span: the initial gyro bias is the mean gyro sample and
+    /// the initial accelerometer bias is the part of the mean accelerometer
+    /// sample beyond gravity (`a - 9.81 * a/|a|`, the only component a
+    /// static, levelled IMU observes).  The initial bias prior is centred on
+    /// these values.  Upstream starts both biases at zero, so a 0.17 m/s^2
+    /// accelerometer offset (UZH-FPV indoor_45_12) makes a monocular VIO climb
+    /// through a static start and diverge at take-off.  `false` keeps zero.
+    pub init_static_bias: bool,
 }
 
 /// Earth's sidereal rotation rate (WGS-84), rad/s.
@@ -175,6 +185,7 @@ impl Default for EstimatorConfig {
             earth_rotation_up_rad_s: 0.0,
             imu_noise_per_step: false,
             visual_only: false,
+            init_static_bias: false,
         }
     }
 }
@@ -1262,6 +1273,15 @@ impl BasaltVioEstimator {
                 initialization_samples,
                 self.config.scalar_mode,
             );
+            if self.config.init_static_bias {
+                if let Some((gyro_bias, accel_bias)) = calibrated_initialization_imu
+                    .as_ref()
+                    .and_then(static_biases)
+                {
+                    previous_nav.gyro_bias_rad_s = gyro_bias;
+                    previous_nav.accel_bias_m_s2 = accel_bias;
+                }
+            }
         }
         let initialization_output =
             (retain_trace_payload && previous_timestamp.is_none()).then(|| previous_nav.clone());
@@ -5255,6 +5275,20 @@ fn visual_only_two_view(left: &[Vector3<f64>], right: &[Vector3<f64>]) -> Option
     })
 }
 
+/// Biases implied by an IMU sample taken at rest (`init_static_bias`): the
+/// gyro reads its bias, and the accelerometer reads gravity (9.81 m/s^2,
+/// the estimator's constant) plus its bias, of which only the component
+/// along gravity is observable.  `None` for a non-finite or zero sample.
+fn static_biases(sample: &ImuSample) -> Option<(Vector3<f64>, Vector3<f64>)> {
+    let accel = sample.accel_m_s2;
+    let norm = accel.norm();
+    let finite = accel
+        .iter()
+        .chain(sample.gyro_rad_s.iter())
+        .all(|v| v.is_finite());
+    (finite && norm > 1.0e-9).then(|| (sample.gyro_rad_s, accel * (1.0 - 9.81 / norm)))
+}
+
 fn initial_nav_from_imu(
     timestamp_ns: i64,
     samples: &[ImuSample],
@@ -7771,6 +7805,25 @@ mod tests {
         assert!(state.velocity_world_m_s.norm() < 1.0e-12);
         assert!(state.gyro_bias_rad_s.norm() < 1.0e-12);
         assert!(state.accel_bias_m_s2.norm() < 1.0e-12);
+    }
+
+    #[test]
+    fn static_biases_take_gyro_and_the_accel_excess_over_gravity() {
+        // At rest, levelled along y, reading 9.98 m/s^2: 0.17 is bias.
+        let sample = ImuSample::new(
+            100,
+            Vector3::new(0.01, -0.02, 0.005),
+            Vector3::new(0.0, 9.98, 0.0),
+        );
+        let (gyro, accel) = static_biases(&sample).unwrap();
+        assert!((gyro - Vector3::new(0.01, -0.02, 0.005)).norm() < 1.0e-15);
+        assert!((accel - Vector3::new(0.0, 0.17, 0.0)).norm() < 1.0e-12);
+        // What remains after removing the bias is exactly gravity.
+        assert!(((sample.accel_m_s2 - accel).norm() - 9.81).abs() < 1.0e-12);
+        let zero = ImuSample::new(100, Vector3::zeros(), Vector3::zeros());
+        assert!(static_biases(&zero).is_none());
+        let bad = ImuSample::new(100, Vector3::new(f64::NAN, 0.0, 0.0), Vector3::z() * 9.8);
+        assert!(static_biases(&bad).is_none());
     }
 
     #[test]
