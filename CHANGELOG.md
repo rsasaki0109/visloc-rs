@@ -49,6 +49,9 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs: crowd GIFs of a party (17 people, indoors) and a parade (20, outdoors) from RNE's
+  new `guest` and `marcher` roles: without wheels (map prior) 1.4 / 2.0 cm (max 6.1 /
+  6.2), the nodes with the wheels fused 1.1 / 1.8 cm (max 7.6 / 3.7).
 - docs: the crowd GIFs' no-wheels line is now the map-prior setting (2.1 / 1.1 cm, max
   6.7 / 2.6, outdoors / indoors) instead of `--vio` alone.
 - VIO: box-free moving-track filter (`MovingTrackFilter`; demos `--moving-track-filter`,
