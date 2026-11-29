@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- `gsplat_render_server --depth`, `gsplat_train` and every other user of the
+  host rasterizer (`Renderer::set_cpu_raster`, the default on a software
+  adapter) could panic in `bytemuck::cast_slice`
+  (`TargetAlignmentGreaterAndInputNotAligned`): the read-back helpers
+  returned `Vec<u8>`, which is only byte-aligned, and their callers viewed it
+  as `u32` / `f32`. They now return 4-byte words. The same reads in
+  `sift-gpu`'s matcher and `ba-gpu`'s solver copy instead of casting. Seen on
+  a 608k-gaussian KITTI splat, every render.
 - `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
   `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
   other equidistant models): the depth files hold camera z, but a fisheye

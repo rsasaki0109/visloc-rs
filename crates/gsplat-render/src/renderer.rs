@@ -1554,12 +1554,15 @@ fn cpu_raster_default(info: &wgpu::AdapterInfo) -> bool {
     }
 }
 
-/// Read several buffer prefixes back with one copy submit and one map.
+/// Read several buffer prefixes (byte lengths, multiples of 4) back with
+/// one copy submit and one map, as 4-byte words: a `Vec<u8>` is only
+/// byte-aligned, so `bytemuck::cast_slice` of it to `u32` or `f32` panics
+/// whenever the allocator returns an odd address.
 fn read_many(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     parts: &[(&wgpu::Buffer, usize)],
-) -> Vec<Vec<u8>> {
+) -> Vec<Vec<u32>> {
     let mut offsets = Vec::with_capacity(parts.len());
     let mut size = 0u64;
     for &(_, len) in parts {
@@ -1596,19 +1599,23 @@ fn read_many(
         parts
             .iter()
             .zip(&offsets)
-            .map(|(&(_, len), &off)| view[off as usize..off as usize + len].to_vec())
+            .map(|(&(_, len), &off)| {
+                bytemuck::pod_collect_to_vec(&view[off as usize..off as usize + len])
+            })
             .collect()
     };
     staging.unmap();
     out
 }
 
+/// Read a buffer prefix (`len` bytes, a multiple of 4) back as 4-byte
+/// words (see [`read_many`]).
 fn read_bytes(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     buffer: &wgpu::Buffer,
     len: usize,
-) -> Vec<u8> {
+) -> Vec<u32> {
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("staging"),
         size: len as u64,
@@ -1627,7 +1634,7 @@ fn read_bytes(
     });
     device.poll(wgpu::PollType::wait_indefinitely()).ok();
     let _ = rx.recv();
-    let data = slice.get_mapped_range().expect("map range").to_vec();
+    let data = bytemuck::pod_collect_to_vec(&slice.get_mapped_range().expect("map range"));
     staging.unmap();
     data
 }
