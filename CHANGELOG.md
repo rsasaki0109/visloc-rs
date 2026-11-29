@@ -49,6 +49,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs: crowd GIFs with walkers that have something to do (RNE `RNE_WALKER_SCENE`:
+  visitors standing at points of interest, a pair that chats, people crossing; all go
+  round the truck and step aside for the robot): VIO + map without wheels 4.0 / 2.1 cm
+  (max 31 / 7.9) outdoors / indoors, the nodes with the wheels fused 1.7 / 1.1 cm (max
+  3.4 / 2.6).
 - docs: crowd GIFs with walkers that stay all run (RNE `route` outdoors, `crowd` on an
   area indoors): VIO + map without wheels 4.3 / 3.5 cm (max 31 / 14), the nodes with the
   wheels fused 1.6 / 1.2 cm (max 3.8 / 3.3).
