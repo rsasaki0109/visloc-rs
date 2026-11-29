@@ -79,6 +79,11 @@ USAGE:
   visloc_vio_node --ros-args -p calibration:=<..> -p config:=<..> [-r from:=to ...]
 
 PARAMETERS (--name value  or  -p name:=value):
+  profile                default, or mono_no_wheels: a monocular VIO without wheels
+                         localized against a map (mono, map_prior, static_hold and
+                         map_recover on; pair it with visloc_map_localize_node's
+                         profile mono_no_wheels and a static-start mono config);
+                         parameters given explicitly still win                [default]
   calibration            Basalt calibration JSON (same file as the EuRoC demo)   [required]
   config                 Basalt VIO config JSON (same file as the EuRoC demo)    [required]
   odom_frame             header.frame_id of the outputs                          [odom]
@@ -346,8 +351,18 @@ fn run() -> Result<(), String> {
     let image_depth = args.parsed_or("image_qos_depth", 5usize)?;
     let imu_depth = args.parsed_or("imu_qos_depth", 400usize)?;
     let mapper_params = MapperParams::from_args(&args)?;
+    // A profile only changes defaults; a parameter given explicitly wins.
+    let mono_no_wheels = match args.string_or("profile", "default").as_str() {
+        "default" => false,
+        "mono_no_wheels" => true,
+        other => {
+            return Err(format!(
+                "profile: expected default or mono_no_wheels, got {other:?}"
+            ))
+        }
+    };
     let mono_camera = args
-        .flag("mono", false)?
+        .flag("mono", mono_no_wheels)?
         .then(|| args.parsed_or("mono_camera", 0usize))
         .transpose()?;
     let tracking = TrackingConfig {
@@ -360,9 +375,16 @@ fn run() -> Result<(), String> {
         .string("wheel_odom_topic")
         .filter(|topic| !topic.is_empty());
     let wheel_velocity = args.flag("wheel_velocity", false)?;
-    let map_prior = args.flag("map_prior", false)?;
-    let static_hold = args.flag("static_hold", false)?;
-    let map_recover = args.flag("map_recover", false)?;
+    let map_prior = args.flag("map_prior", mono_no_wheels)?;
+    let static_hold = args.flag("static_hold", mono_no_wheels)?;
+    let map_recover = args.flag("map_recover", mono_no_wheels)?;
+    if mono_no_wheels {
+        eprintln!(
+            "visloc_vio_node: profile mono_no_wheels: mono {}, map_prior {map_prior}, \
+             static_hold {static_hold}, map_recover {map_recover}",
+            mono_camera.is_some()
+        );
+    }
     let external_noise = ExternalNoise {
         fix_position_m: args.parsed_or("map_prior_stddev_m", 0.03f64)?,
         fix_orientation_rad: args.parsed_or("map_prior_stddev_deg", 1.0f64)?.to_radians(),

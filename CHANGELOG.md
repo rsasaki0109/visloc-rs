@@ -49,6 +49,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `profile:=mono_no_wheels` for `visloc_vio_node` (`mono`, `map_prior`,
+  `static_hold`, `map_recover`) and `visloc_map_localize_node`
+  (`recover_after` 3, `weak_reset_after` 3, `settle_gate_per_m` 0.15): the
+  measured setup for a monocular VIO without wheels on a map in one
+  parameter per node. Over DDS: office1-1 15.1 to 10.6 cm, the other four
+  office pairs within replay variation, corridor1-1 271 to 6.2 cm median.
 - `OdomCorrectionConfig::settle_gate_per_m` (`basalt_euroc_localize_demo
   --settle-gate-per-m`, `visloc_map_localize_node`'s `settle_gate_per_m`,
   opt-in): right after the correction is set or replaced, until two fixes
