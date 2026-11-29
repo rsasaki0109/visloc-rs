@@ -202,6 +202,43 @@ at tens of m/s.
 runs that were already easy, use `aqualoc_config.json --mono --depth-csv
 FILE` (mean 0.94 m, worst 3.09 m).
 
+## Making the prior cost less on easy runs
+
+The 0.5 m/s prior slows real motion on runs that were already good
+(archaeo_06 0.16 -> 1.28 m). Four ways to weaken it were tried, all with
+field_config_loose_klt, static start, `--depth-csv` and `--static-hold`.
+Mean / worst ATE over the 13 runs:
+
+| Variant | Flags | Mean | Worst | archaeo_02 | archaeo_06 | harbor_06 |
+|---|---|---:|---:|---:|---:|---:|
+| no prior (aqualoc_config) | | 0.94 | 3.09 | 3.09 | **0.16** | **0.08** |
+| always 0.5 | `--velocity-prior-sigma 0.5` | 0.54 | 1.28 | 1.07 | 1.28 | 0.24 |
+| always 0.7 | `--velocity-prior-sigma 0.7` | 0.62 | 2.17 | 1.36 | 0.48 | 0.15 |
+| always 1.0 | `--velocity-prior-sigma 1.0` | 1.04 | 6.36 | 6.36 | 0.21 | 0.22 |
+| speed limit 0.8 m/s | `--speed-limit 0.8` | 1.87 | 13.3 | 13.3 | 0.26 | 0.09 |
+| prior only on starved frames (< 150 obs) | `... --velocity-prior-max-obs 150` | diverges | | div | 0.34 | 0.08 |
+| **0.7, and 0.3 on starved frames** | `--velocity-prior-sigma 0.7 --velocity-prior-max-obs 150 --velocity-prior-starved-sigma 0.3` | **0.49** | **0.99** | 0.99 | 0.53 | 0.17 |
+
+- **A speed limit is not enough.** It pulls a speed above the limit back
+  to the limit and leaves slower motion alone. That keeps the easy runs
+  intact (archaeo_06 0.26 m). But archaeo_02 and 03 then drift at
+  plausible speeds into 6-36 m errors.
+- **The prior is needed on good frames too.** Applied only to starved
+  frames, it lets 3 runs diverge. On well-tracked frames it holds the scale
+  that the run then needs to cross the cloud.
+- **Two strengths work best.** A weak prior everywhere, and a tight one
+  where vision is starved (fewer than 150 tracked points in the frame),
+  give the best mean and the best worst case, under 1 m on all 13. The easy
+  runs still pay something: archaeo_06 0.16 -> 0.53 m, harbor_06 0.08 ->
+  0.17 m.
+- **Caveat:** these settings were chosen on the same 13 runs they are
+  scored on. The 150-point threshold suits this camera (640x512 / 968x608,
+  Basalt's default detector grid).
+
+**Recommended (final):** `configs/basalt/variants/field/field_config_loose_klt.json
+--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.7
+--velocity-prior-max-obs 150 --velocity-prior-starved-sigma 0.3`.
+
 ## Notes on the data
 
 - **Cameras:** the harbor camera is a fisheye (equidistant, resampled to
@@ -244,9 +281,8 @@ the data stays outside the repository.
 
 ## Open
 
-- **The velocity prior** costs 0.3-1.1 m on three runs that were already
-  good (archaeo_06, archaeo_08, harbor_06). A prior that weakens once the
-  VIO's scale is well observed might keep both gains.
+- **The velocity prior** still costs 0.1-0.4 m on the easiest runs
+  (archaeo_06, harbor_06), even in its two-strength form.
 - **archaeo_09** stays near 3 m with Sim(3) scale 1.46.
 - **Marine snow:** the landmark filter handles it well enough to stop
   the divergences. A frontend that rejects tracks inconsistent with

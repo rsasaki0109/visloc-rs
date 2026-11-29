@@ -106,13 +106,14 @@ divergence (aqualoc_underwater.md).
 | Platform | Config | Flags |
 |---|---|---|
 | Ground or air, stereo + IMU | `configs/basalt/variants/field/field_config_loose_klt.json` | `--static-hold` |
-| Under water, mono + IMU + depth | the same `field_config_loose_klt.json` | `--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.5` |
+| Under water, mono + IMU + depth | the same `field_config_loose_klt.json` | `--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.7 --velocity-prior-max-obs 150 --velocity-prior-starved-sigma 0.3` |
 | Unknown | `configs/basalt/variants/field/field_config.json` | `--static-hold` |
 
 One config file now covers all five environments. Under water it adds the
 platform-specific measurements (depth) and motion model (slow vehicle).
 Across the 42 runs nothing diverges with that combination (AQUALOC: mean
-0.54 m, worst 1.28 m).
+0.49 m, worst 0.99 m; aqualoc_underwater.md has the variants that were
+tried).
 
 ## 4Seasons parking garage
 
