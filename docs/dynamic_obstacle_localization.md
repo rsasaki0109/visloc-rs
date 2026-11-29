@@ -1378,6 +1378,51 @@ Fusing the wheels still holds it: 1.5 (2.6) cm through the nodes, both before
 the fusion fixes and now. So the indoor results stand, and the fixes since
 then do not change them.
 
+### Without wheels: the map prior, not a moving-track filter
+
+The "VIO + map, no wheels" rows above are `basalt_euroc_localize_demo --vio`
+alone. That is not the best that runs without wheels: feeding the map pose
+back into the VIO (`--vio-map-prior`, the VIO node's `map_prior`) with the
+output gate and the fusion's speed cap does most of the work. Each run once,
+map pose RMSE (max):
+
+| Run | `--vio` | + `--vio-map-prior --init-warmup-s 3` | + `--map-pose-needs-full --fusion --fusion-max-speed 1.5` |
+| --- | --- | --- | --- |
+| a4n (4 people just ahead, indoors) | 65.8 (333) cm | 7.4 (40) cm | **6.6 (36) cm** |
+| a4 (the same, earlier walkers) | 70.2 (373) cm | 7.1 (31) cm | **6.4 (30) cm** |
+| c4s (roles, indoors) | 2.1 (7.9) cm | 1.3 (3.4) cm | **1.1 (2.6) cm** |
+| c4p (walkers on the floor) | 3.5 (14) cm | 1.4 (5.3) cm | **1.2 (3.9) cm** |
+| truck scene (roles, outdoors) | 4.0 (31) cm | 17.8 (55) cm | **2.1 (6.7) cm** |
+| truck route | 4.3 (31) cm | 2.3 (12.7) cm | **2.1 (6.3) cm** |
+
+On the truck scene the map prior alone published a weak start 49 cm off
+for 8 s; `--map-pose-needs-full` holds it back. So without wheels the map
+keeps people from dragging the pose, except where people fill the view
+just ahead (a4, a4n).
+
+**What remains on a4n.** At 3.6 s the people ahead walk with the camera
+and the VIO slows to 0.12-0.18 m/s against a true 0.40. From 3.9 s they hide
+the map for 1.3 s (no fix), and at 4.2 s the VIO jumps at 3 m/s. The full
+fixes at 4.1, 4.4 and 5.2 s are right but rejected against the dragged
+prediction; the reset at 5.3 s brings it back. `--reset-after 2`,
+`--weak-reset-after 3`, a cap of 0.8-1.0 m/s and
+`--fusion-source-check-s 1` leave the 30-36 cm maximum as it is.
+
+**A box-free moving-track filter does not help (negative).**
+`--moving-track-filter` (`visloc_basalt::dynamic_objects::MovingTrackFilter`,
+off by default) scores each track against the IMU-predicted pose, like the
+box filter, and leaves out tracks far above the frame's 0.3 quantile. With
+the defaults or looser thresholds (1-2 px, ratio 2-3, 1-2 strikes) it
+changes no run by more than the spread, and a loose setting makes a4
+diverge. The reason, from the walkers' true boxes on a4n: 63% of the
+observations are on people, and their errors against the prediction are as
+small as the background's (median 0.3 against 0.2 px). The VIO has already
+moved with the people, so its own prediction cannot tell them apart. As an
+upper bound, dropping every track inside the true boxes takes the VIO alone
+on a4n from 60.5 to 15.2 cm (a4: 46.6 to 16.6 cm), but on c4s and c4p it
+makes things slightly worse (3.1 to 4.0 cm, 5.2 to 7.2 cm). The existing
+`vio_filter_outliers` changes nothing there either, and on a4 it diverges.
+
 ### The GIF at the top
 
 ```sh

@@ -49,6 +49,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- VIO: box-free moving-track filter (`MovingTrackFilter`; demos `--moving-track-filter`,
+  `--moving-track-params`), off by default. Negative on RNE: people's errors against the
+  IMU prediction are as small as the background's once the VIO follows them.
+- docs: without wheels, `--vio-map-prior` + `--map-pose-needs-full` + the fusion's speed
+  cap gives 1.1-2.1 cm on the role and walker runs (was 2.1-4.3 cm with `--vio` alone)
+  and 6.4-6.6 cm (max 30-36) with four people just ahead (was 66-70 cm).
 - docs: crowd GIFs with walkers that have something to do (RNE `RNE_WALKER_SCENE`:
   visitors standing at points of interest, a pair that chats, people crossing; all go
   round the truck and step aside for the robot): VIO + map without wheels 4.0 / 2.1 cm
