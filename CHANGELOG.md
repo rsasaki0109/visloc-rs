@@ -49,6 +49,8 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs: the crowd GIFs' no-wheels line is now the map-prior setting (2.1 / 1.1 cm, max
+  6.7 / 2.6, outdoors / indoors) instead of `--vio` alone.
 - VIO: box-free moving-track filter (`MovingTrackFilter`; demos `--moving-track-filter`,
   `--moving-track-params`), off by default. Negative on RNE: people's errors against the
   IMU prediction are as small as the background's once the VIO follows them.

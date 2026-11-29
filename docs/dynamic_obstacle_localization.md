@@ -1,24 +1,27 @@
 # Map localization among moving people: measurements
 
-![RNE outdoor street: six people with something to do. Two visitors and a pair walk from one point of interest to the next (the truck's tailgate and cab, its bed, a café table, the fence), stand there facing it, and the pair stops to chat; two people cross the street from one end to the other and back. They walk round the truck and step aside for the robot. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO + map without wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_outdoor.gif)
+![RNE outdoor street: six people with something to do. Two visitors and a pair walk from one point of interest to the next (the truck's tailgate and cab, its bed, a café table, the fence), stand there facing it, and the pair stops to chat; two people cross the street from one end to the other and back. They walk round the truck and step aside for the robot. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_outdoor.gif)
 
 *Outdoors (RNE truck street), six people with something to do for the whole
 run (`RNE_WALKER_SCENE`, RNE PR #602): visitors walk to the truck's
 tailgate, cab and bed, a café table and the fence and stand looking at
 them; a pair walks side by side and stops to chat; two people cross the
 street and come back. They go round the truck and step aside for the
-robot. VIO + map without the wheels (red) is pulled up to 31 cm (4.0 cm
-RMSE). The current nodes with the wheels fused (blue) stay within 3.4 cm
-(1.7 cm RMSE).*
+robot. Without wheels (red: the map pose fed back into the VIO,
+`--vio-map-prior --map-pose-needs-full --fusion --fusion-max-speed 1.5`)
+the pose stays within 6.7 cm (2.1 cm RMSE); with the wheels fused (blue,
+the current nodes) within 3.4 cm (1.7 cm RMSE). Without the map prior the
+VIO + map was pulled up to 31 cm (4.0 cm RMSE; see "Without wheels"
+below).*
 
-![RNE Dr Johnson interior: four people with something to do. A visitor and a companion walk to the fireplace, the radiator, the door and the table and stand at them, the pair chatting at the fireplace; another visitor does the same on their own; one person walks from the doorway to the hall and back. Left, its camera. Middle, a top view 4 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO + map without wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_indoor.gif)
+![RNE Dr Johnson interior: four people with something to do. A visitor and a companion walk to the fireplace, the radiator, the door and the table and stand at them, the pair chatting at the fireplace; another visitor does the same on their own; one person walks from the doorway to the hall and back. Left, its camera. Middle, a top view 4 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_indoor.gif)
 
 *Indoors (RNE Dr Johnson), four people with something to do: two visitors
 look at the fireplace, the radiator, the door and the table in turn, one
 with a companion who chats with them at the fireplace, and one person walks
-between the doorway and the hall. VIO + map without the wheels (red)
-reaches 7.9 cm (2.1 cm RMSE). The current nodes with the wheels fused
-(blue) stay within 2.6 cm (1.1 cm RMSE).*
+between the doorway and the hall. Without wheels (red, map prior as
+outdoors) and with the wheels fused (blue) both stay within 2.6 cm
+(1.1 cm RMSE).*
 
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
@@ -1427,11 +1430,12 @@ makes things slightly worse (3.1 to 4.0 cm, 5.2 to 7.2 cm). The existing
 
 ```sh
 # RNE example 113 with RNE_WALKER_SCENE=examples/113_drjohnson_euroc_export/scenes/truck_street.walkers.toml
-# (RNE PR #602), 6 walkers; VIO + map without wheels (basalt_euroc_localize_demo --vio)
+# (RNE PR #602), 6 walkers; no wheels: basalt_euroc_localize_demo --vio --vio-map-prior
+# --init-warmup-s 3 --map-pose-needs-full --fusion --fusion-max-speed 1.5 (WORK/nw/Lfus)
 # and the current nodes replayed over DDS with profile:=dynamic_indoor
 python3 scripts/make_crowd_localization_gif.py --query WORK/truck/scene \
   --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
-  --before WORK/truck/sc_route_base/trajectory_map.tum --before-label "VIO + map, no wheels" \
+  --before WORK/nw/Lfus/truck_scene/trajectory_map.tum --before-label "VIO + map prior, no wheels" \
   --before-short "no wheels" --after WORK/truck/e2e/scene_now/map_pose.tum \
   --color-dir WORK/truck/scene/preview_rgb/cam0 --start-s 24 \
   --out docs/assets/crowd_localization_outdoor.gif
@@ -1442,7 +1446,7 @@ python3 scripts/make_crowd_localization_gif.py --query WORK/truck/scene \
 # 4 walkers, RNE_START_WAYPOINT=2
 python3 scripts/make_crowd_localization_gif.py --query WORK/rne/c4s --map WORK/rne/map_map \
   --map-slam WORK/rne/map_slam/trajectory_online.tum --map-gt WORK/rne/map/gt_s.tum \
-  --before WORK/rne/sc_c4s_base/trajectory_map.tum --before-label "VIO + map, no wheels" \
+  --before WORK/nw/Lfus/rne_c4s/trajectory_map.tum --before-label "VIO + map prior, no wheels" \
   --before-short "no wheels" --after WORK/rne/e2e/c4s_now/map_pose.tum \
   --color-dir WORK/rne/c4s/preview_rgb/cam0 --start-s 2 --every 5 --window-m 4 \
   --out docs/assets/crowd_localization_indoor.gif
