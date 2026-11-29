@@ -13,9 +13,11 @@ Input: the extracted `*_raw_data.tar.gz` (raw_data/ with *_img_*.csv,
 *_imu_*.csv and the image folder), the site's Kalibr `*_imu_camera_calib.yaml`
 and `*_imu_noises.yaml`, and the sequence's ground-truth file.
 
-The camera is equidistant (Kannala-Brandt); this port of Basalt reads Double
-Sphere only, so the images are resampled to the closest Double Sphere model
-(as in uzhfpv_to_euroc.py). Image and ground-truth stamps are moved onto the
+The harbor camera is equidistant (Kannala-Brandt); this port of Basalt reads
+Double Sphere only, so those images are resampled to the closest Double
+Sphere model (as in uzhfpv_to_euroc.py). The archaeological-site camera is
+radial-tangential; its images are undistorted to a pinhole (Double Sphere
+with xi = alpha = 0) with the same intrinsics. Image and ground-truth stamps are moved onto the
 IMU clock with Kalibr's `timeshift_cam_imu`. Writes calibration.json (one
 camera; run with `--mono`), mav0/{cam0,imu0}, and for `fomo_eval.py`
 gt_base.tum (camera positions) with extrinsics.json (T_base_imu = T_cam_imu).
@@ -42,6 +44,23 @@ from openloris_to_euroc import (  # noqa: E402
 from uzhfpv_to_euroc import kalibr_camchain  # noqa: E402
 
 
+def radtan_map(intrinsics, distortion, width, height):
+    """Source (distorted, radtan) pixel for every pixel of the undistorted
+    pinhole image with the same intrinsics."""
+    fx, fy, cx, cy = intrinsics
+    k1, k2, p1, p2 = distortion
+    us, vs = np.meshgrid(np.arange(width, dtype=float), np.arange(height, dtype=float))
+    x, y = (us - cx) / fx, (vs - cy) / fy
+    r2 = x * x + y * y
+    radial = 1 + k1 * r2 + k2 * r2 * r2
+    xd = x * radial + 2 * p1 * x * y + p2 * (r2 + 2 * x * x)
+    yd = y * radial + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y
+    source = np.stack([fx * xd + cx, fy * yd + cy], axis=-1)
+    inside = (source[..., 0] >= 0) & (source[..., 0] <= width - 1) & \
+        (source[..., 1] >= 0) & (source[..., 1] <= height - 1)
+    return source, inside
+
+
 def noise(text: str, key: str) -> float:
     return float(re.search(rf"{key}:\s*(\S+)", text).group(1))
 
@@ -60,11 +79,17 @@ def main() -> int:
     from PIL import Image
 
     cam = kalibr_camchain(args.calib)["cam0"]
-    assert cam["model"] == "equidistant", cam["model"]
     width, height = cam["resolution"]
     kb4 = cam["intrinsics"] + cam["distortion"]
-    ds, rms, worst, _ = fit_double_sphere(kb4, width, height)
-    source, inside = resampling_map(kb4, ds, width, height)
+    if cam["model"] == "equidistant":  # harbor
+        ds, rms, worst, _ = fit_double_sphere(kb4, width, height)
+        source, inside = resampling_map(kb4, ds, width, height)
+    elif cam["model"] == "radtan":  # archaeological sites: undistort to a pinhole
+        ds = np.array(cam["intrinsics"] + [0.0, 0.0])  # Double Sphere with xi = alpha = 0
+        source, inside = radtan_map(cam["intrinsics"], cam["distortion"], width, height)
+        rms = worst = 0.0
+    else:
+        raise SystemExit(f"unsupported distortion model {cam['model']}")
     shift_ns = int(round(cam["timeshift"] * 1e9))
     noises = args.noises.read_text()
 
@@ -91,7 +116,7 @@ def main() -> int:
     (args.out / "calibration.json").write_text(json.dumps(calibration, indent=2) + "\n")
     mav0 = args.out / "mav0"
 
-    img_csv = next(args.raw.glob("*_img_*.csv"))
+    img_csv = next(args.raw.glob("*img_*.csv"))
     img_dir = next(p for p in args.raw.iterdir() if p.is_dir() and "images" in p.name)
     frames = [line.split(",") for line in img_csv.read_text().splitlines()
               if line.strip() and not line.startswith("#")]
@@ -111,7 +136,7 @@ def main() -> int:
         rows = list(pool.map(convert, frames))
     (mav0 / "cam0" / "data.csv").write_text("#timestamp [ns],filename\n" + "\n".join(rows) + "\n")
 
-    imu_csv = next(args.raw.glob("*_imu_*.csv"))
+    imu_csv = next(args.raw.glob("*imu_*.csv"))
     (mav0 / "imu0").mkdir(parents=True, exist_ok=True)
     (mav0 / "imu0" / "data.csv").write_text(imu_csv.read_text())
 
