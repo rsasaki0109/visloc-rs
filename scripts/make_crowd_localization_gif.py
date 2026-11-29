@@ -162,7 +162,7 @@ def main():
             ax_e.plot(times[m], np.maximum(err[m], 1e-3), color=color, lw=1.8)
             if m.any():
                 e = err[m][-1]
-                text = f"{100 * e:.0f} cm" if e < 1 else (f"{e:.1f} m" if e < 100 else f"{e / 1000:.1f} km")
+                text = (f"{100 * e:.1f} cm" if e < 0.1 else f"{100 * e:.0f} cm") if e < 1 else (f"{e:.1f} m" if e < 100 else f"{e / 1000:.1f} km")
                 ax_e.text(0.98, 0.93 if color == RED else 0.83, f"{name}: {text}", color=color,
                           transform=ax_e.transAxes, ha="right", fontsize=9, weight="bold")
             else:

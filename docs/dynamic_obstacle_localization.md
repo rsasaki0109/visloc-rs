@@ -1280,6 +1280,7 @@ at 27.4 s, 2.9 (11.4) cm; office1-7 unchanged.
 python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people \
   --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
   --before WORK/truck/e2e/people_best/map_pose.tum --after WORK/truck/e2e/people_cf/map_pose.tum \
+  --color-dir WORK/truck/people_rgb/preview_rgb/cam0 \
   --out docs/assets/crowd_localization_outdoor.gif
 ```
 
