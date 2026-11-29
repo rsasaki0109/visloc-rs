@@ -125,46 +125,13 @@ struct Args {
     /// before the two-view bootstrap are left out of the trajectory, and the
     /// trajectory is the camera (not IMU) pose, at arbitrary scale.
     mono_vo: bool,
-    /// `--static-hold`: hold the velocity at zero (a 0.01 m/s factor per
-    /// frame) from the start until the IMU first shows motion
-    /// (`visloc_basalt::vio::StaticHold`). For recordings that stand still
-    /// before moving; a monocular-inertial VIO otherwise drifts through a
-    /// long static start (UZH-FPV indoor_forward_7: 20 m/s after 13 s at
-    /// rest). Serial replay only.
-    static_hold: bool,
-    /// `--depth-csv FILE`: a pressure sensor's depth (CSV
-    /// `timestamp_ns,depth_m`, metres, positive down), as a prior on each
-    /// frame's height: z_world = -(depth - depth at the first frame), with
-    /// `--depth-sigma-m` (default 0.05) and no constraint on x, y or the
-    /// rotation. The VIO world is gravity-aligned with z up, and the sensor's
-    /// lever arm to the IMU is ignored. For underwater vehicles, where slow
-    /// motion leaves a monocular VIO's scale poorly observed (AQUALOC).
-    /// Serial replay only.
-    depth_csv: Option<PathBuf>,
-    depth_sigma_m: f64,
-    /// `--velocity-prior-sigma S`: a weak prior that the IMU's velocity is
-    /// zero, S m/s per axis, on every frame. A motion model for slow
-    /// platforms (an ROV moves at about 0.1 m/s): it costs a true 0.2 m/s
-    /// little at S = 0.5, but stops a monocular VIO from running away to
-    /// tens of m/s while its scale is still unobserved (AQUALOC
-    /// archaeo_02). Off by default. Serial replay only.
-    velocity_prior_sigma: Option<f64>,
-    /// `--speed-limit V`: whenever the newest frame's estimated speed
-    /// exceeds V m/s, add a body-velocity factor pulling it back to the
-    /// same direction at speed V (sigma `--speed-limit-sigma`, default
-    /// 0.1 m/s). Unlike `--velocity-prior-sigma`, motion under V is never
-    /// touched; only run-aways are. Off by default. Serial replay only.
-    speed_limit: Option<f64>,
-    /// `--velocity-prior-max-obs N`: apply `--velocity-prior-sigma` only on
-    /// frames tracking fewer than N observations (all cameras), i.e. when
-    /// vision is starved (AQUALOC's sediment clouds). Well-tracked frames are
-    /// left to the VIO, so real motion there is not slowed.
-    velocity_prior_max_obs: Option<usize>,
-    /// `--velocity-prior-starved-sigma S2`: with `--velocity-prior-max-obs`,
-    /// starved frames get S2 and the others keep `--velocity-prior-sigma`
-    /// (instead of no prior).
-    velocity_prior_starved_sigma: Option<f64>,
-    speed_limit_sigma: f64,
+    /// Field priors (`visloc_basalt::vio::FieldPriorOptions`):
+    /// `--static-hold`, `--depth-csv FILE`, `--depth-sigma-m M`,
+    /// `--velocity-prior-sigma S`, `--velocity-prior-max-obs N`,
+    /// `--velocity-prior-starved-sigma S`, `--speed-limit V`,
+    /// `--speed-limit-sigma S`. All off by default; serial replay only.
+    /// See docs/aqualoc_underwater.md and docs/field_vio_cross_environment.md.
+    field_priors: visloc_basalt::vio::FieldPriorOptions,
     /// `--dump-tracks FILE`: write every frame's tracked keypoints as CSV
     /// (`frame_id,timestamp_ns,camera_id,track_id,x,y`), e.g. for rendering
     /// tracking overlays. Off by default.
@@ -177,54 +144,6 @@ struct Args {
 }
 
 const NATIVE_COMPANION_BINDING_SCHEMA: &str = "basalt.rust.native_companion_binding.v1";
-
-/// `timestamp_ns,depth_m` rows (a `#` header is skipped), sorted by time,
-/// single-sample glitches removed.
-fn read_depth_csv(path: &std::path::Path) -> Result<Vec<(i64, f64)>, Box<dyn std::error::Error>> {
-    let text = std::fs::read_to_string(path)?;
-    let mut rows = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.split(',');
-        let (Some(t), Some(d)) = (fields.next(), fields.next()) else {
-            return Err(format!("bad depth row: {line}").into());
-        };
-        rows.push((t.trim().parse::<i64>()?, d.trim().parse::<f64>()?));
-    }
-    rows.sort_by_key(|row| row.0);
-    // Pressure sensors glitch for single samples (AQUALOC: +-266 m among
-    // 3 m readings); drop samples more than 1 m from their 5-sample median.
-    let filtered: Vec<(i64, f64)> = (0..rows.len())
-        .filter(|&i| {
-            let lo = i.saturating_sub(2);
-            let hi = (i + 3).min(rows.len());
-            let mut window: Vec<f64> = rows[lo..hi].iter().map(|row| row.1).collect();
-            window.sort_by(f64::total_cmp);
-            (rows[i].1 - window[window.len() / 2]).abs() <= 1.0
-        })
-        .map(|i| rows[i])
-        .collect();
-    let rows = filtered;
-    if rows.is_empty() {
-        return Err(format!("{}: no depth samples", path.display()).into());
-    }
-    Ok(rows)
-}
-
-/// Linear interpolation of the depth at `t`; `None` outside the samples.
-fn interpolate_depth(samples: &[(i64, f64)], t: i64) -> Option<f64> {
-    let after = samples.partition_point(|row| row.0 < t);
-    if after == 0 || after == samples.len() {
-        return samples.get(after).filter(|row| row.0 == t).map(|row| row.1);
-    }
-    let (t0, d0) = samples[after - 1];
-    let (t1, d1) = samples[after];
-    let a = (t - t0) as f64 / (t1 - t0).max(1) as f64;
-    Some(d0 + a * (d1 - d0))
-}
 
 fn main() {
     if let Err(error) = run() {
@@ -485,19 +404,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     };
 
-    let mut static_hold = args
-        .static_hold
-        .then(visloc_basalt::vio::StaticHold::default);
-    if args.pipeline
-        && (args.static_hold
-            || args.depth_csv.is_some()
-            || args.velocity_prior_sigma.is_some()
-            || args.speed_limit.is_some())
-    {
-        return Err("--static-hold, --depth-csv, --velocity-prior-sigma and --speed-limit need the serial replay (not --pipeline)".into());
+    if args.pipeline && args.field_priors.any() {
+        return Err("the field priors (--static-hold, --depth-csv, --velocity-prior-*, --speed-limit*) need the serial replay (not --pipeline)".into());
     }
-    let depth = args.depth_csv.as_deref().map(read_depth_csv).transpose()?;
-    let mut depth_at_start: Option<f64> = None;
+    let mut field_priors = args.field_priors.build()?;
     if args.pipeline {
         // Two-thread pipeline: a frontend/producer thread (dataset
         // acquisition + `DirectKltStream` tracking) overlapped in wall time
@@ -526,17 +436,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 dataset.frame(index)?
             };
             let timestamp_ns = sensor_frame.timestamp_ns;
-            let held =
-                static_hold
-                    .as_mut()
-                    .is_some_and(|hold: &mut visloc_basalt::vio::StaticHold| {
-                        let was_holding = hold.moved_at_ns().is_none();
-                        let held = hold.observe(&sensor_frame.imu);
-                        if was_holding && !held {
-                            eprintln!("static hold: motion at frame {index}");
-                        }
-                        held
-                    });
+            field_priors.before_frame(&sensor_frame.imu);
             let output = match mode {
                 AdapterProcessMode::Full => adapter.process(sensor_frame)?,
                 AdapterProcessMode::WithoutMargData => {
@@ -549,113 +449,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let newest_state = output.estimator.state.clone();
             let frame_observations = output.tracks.observations.len();
             handle_output(output, &mut timing)?;
-            if let Some(limit) = args.speed_limit {
-                let velocity = newest_state.velocity_world_m_s;
-                let speed = velocity.norm();
-                let frame_id = adapter
-                    .estimator
-                    .active_frames()
-                    .into_iter()
-                    .find(|(_, stamp)| *stamp == timestamp_ns)
-                    .map(|(frame_id, _)| frame_id);
-                if let (true, Some(frame_id)) = (speed > limit && speed.is_finite(), frame_id) {
-                    let target_world = velocity * (limit / speed);
-                    let target_body = newest_state
-                        .imu_to_world
-                        .rotation
-                        .inverse_transform_vector(&target_world);
-                    adapter
-                        .estimator
-                        .add_external_factor(visloc_basalt::vio::ExternalFactor {
-                            frame_id,
-                            measurement: visloc_basalt::vio::ExternalMeasurement::BodyVelocity {
-                                imu_from_body: SE3::identity(),
-                                imu_angular_velocity: nalgebra::Vector3::zeros(),
-                                body_velocity: target_body,
-                                sqrt_information: nalgebra::Vector3::repeat(
-                                    1.0 / args.speed_limit_sigma,
-                                ),
-                            },
-                        });
-                }
-            }
-            let starved = args
-                .velocity_prior_max_obs
-                .is_some_and(|max_obs| frame_observations < max_obs);
-            let prior_sigma = match (
-                args.velocity_prior_max_obs,
-                args.velocity_prior_starved_sigma,
-            ) {
-                (None, _) => args.velocity_prior_sigma,
-                (Some(_), Some(starved_sigma)) if starved => Some(starved_sigma),
-                (Some(_), Some(_)) => args.velocity_prior_sigma,
-                (Some(_), None) => args.velocity_prior_sigma.filter(|_| starved),
-            };
-            if let Some(sigma) = prior_sigma {
-                let frame_id = adapter
-                    .estimator
-                    .active_frames()
-                    .into_iter()
-                    .find(|(_, stamp)| *stamp == timestamp_ns)
-                    .map(|(frame_id, _)| frame_id);
-                if let Some(frame_id) = frame_id {
-                    adapter
-                        .estimator
-                        .add_external_factor(visloc_basalt::vio::ExternalFactor {
-                            frame_id,
-                            measurement: visloc_basalt::vio::ExternalMeasurement::BodyVelocity {
-                                imu_from_body: SE3::identity(),
-                                imu_angular_velocity: nalgebra::Vector3::zeros(),
-                                body_velocity: nalgebra::Vector3::zeros(),
-                                sqrt_information: nalgebra::Vector3::repeat(1.0 / sigma),
-                            },
-                        });
-                }
-            }
-            if let Some(samples) = depth.as_ref() {
-                let frame_id = adapter
-                    .estimator
-                    .active_frames()
-                    .into_iter()
-                    .find(|(_, stamp)| *stamp == timestamp_ns)
-                    .map(|(frame_id, _)| frame_id);
-                if let (Some(frame_id), Some(depth_m)) =
-                    (frame_id, interpolate_depth(samples, timestamp_ns))
-                {
-                    let start = *depth_at_start.get_or_insert(depth_m);
-                    let mut world_from_imu = SE3::identity();
-                    world_from_imu.translation.z = -(depth_m - start);
-                    let sigma = args.depth_sigma_m;
-                    adapter
-                        .estimator
-                        .add_external_factor(visloc_basalt::vio::ExternalFactor {
-                            frame_id,
-                            measurement: visloc_basalt::vio::ExternalMeasurement::PosePrior {
-                                world_from_imu,
-                                sqrt_information: nalgebra::Vector6::new(
-                                    0.0,
-                                    0.0,
-                                    1.0 / sigma,
-                                    0.0,
-                                    0.0,
-                                    0.0,
-                                ),
-                                huber: 3.0,
-                            },
-                        });
-                }
-            }
-            if let Some(hold) = static_hold.as_ref().filter(|_| held) {
-                let frame_id = adapter
-                    .estimator
-                    .active_frames()
-                    .into_iter()
-                    .find(|(_, stamp)| *stamp == timestamp_ns)
-                    .map(|(frame_id, _)| frame_id);
-                if let Some(frame_id) = frame_id {
-                    adapter.estimator.add_external_factor(hold.factor(frame_id));
-                }
-            }
+            field_priors.after_frame(
+                &mut adapter.estimator,
+                timestamp_ns,
+                &newest_state,
+                frame_observations,
+            );
         }
     }
 
@@ -1195,19 +994,19 @@ impl Args {
         let mut threads = None;
         let mut mono = false;
         let mut mono_vo = false;
-        let mut static_hold = false;
-        let mut depth_csv = None;
-        let mut depth_sigma_m = 0.05;
-        let mut velocity_prior_sigma = None;
-        let mut speed_limit = None;
-        let mut velocity_prior_max_obs = None;
-        let mut velocity_prior_starved_sigma = None;
-        let mut speed_limit_sigma = 0.1;
+        let mut field_priors = visloc_basalt::vio::FieldPriorOptions::default();
         let mut dump_tracks = None;
         let mut object_boxes = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             let option = argument.to_string_lossy();
+            if field_priors.take(&option, || {
+                arguments
+                    .next()
+                    .map(|value| value.to_string_lossy().into_owned())
+            })? {
+                continue;
+            }
             match option.as_ref() {
                 "--help" | "-h" => return Err(Self::usage()),
                 "--euroc-dir" | "--dataset" => {
@@ -1248,59 +1047,6 @@ impl Args {
                 }
                 "--pipeline" => pipeline = true,
                 "--mono" => mono = true,
-                "--static-hold" => static_hold = true,
-                "--depth-csv" => depth_csv = Some(next_path(&mut arguments, &option)?),
-                "--speed-limit" | "--speed-limit-sigma" => {
-                    let value = arguments
-                        .next()
-                        .ok_or_else(|| format!("{option} requires a value"))?
-                        .to_string_lossy()
-                        .parse::<f64>()
-                        .map_err(|e| format!("invalid {option}: {e}"))?;
-                    if option == "--speed-limit" {
-                        speed_limit = Some(value);
-                    } else {
-                        speed_limit_sigma = value;
-                    }
-                }
-                "--velocity-prior-starved-sigma" => {
-                    velocity_prior_starved_sigma = Some(
-                        arguments
-                            .next()
-                            .ok_or_else(|| format!("{option} requires a value"))?
-                            .to_string_lossy()
-                            .parse::<f64>()
-                            .map_err(|e| format!("invalid {option}: {e}"))?,
-                    );
-                }
-                "--velocity-prior-max-obs" => {
-                    velocity_prior_max_obs = Some(
-                        arguments
-                            .next()
-                            .ok_or_else(|| format!("{option} requires a value"))?
-                            .to_string_lossy()
-                            .parse::<usize>()
-                            .map_err(|e| format!("invalid {option}: {e}"))?,
-                    );
-                }
-                "--velocity-prior-sigma" => {
-                    velocity_prior_sigma = Some(
-                        arguments
-                            .next()
-                            .ok_or_else(|| format!("{option} requires a value"))?
-                            .to_string_lossy()
-                            .parse::<f64>()
-                            .map_err(|e| format!("invalid --velocity-prior-sigma: {e}"))?,
-                    );
-                }
-                "--depth-sigma-m" => {
-                    depth_sigma_m = arguments
-                        .next()
-                        .ok_or_else(|| format!("{option} requires a value"))?
-                        .to_string_lossy()
-                        .parse::<f64>()
-                        .map_err(|e| format!("invalid --depth-sigma-m: {e}"))?;
-                }
                 "--mono-vo" => {
                     mono = true;
                     mono_vo = true;
@@ -1364,21 +1110,14 @@ impl Args {
             threads,
             mono,
             mono_vo,
-            static_hold,
-            depth_csv,
-            depth_sigma_m,
-            velocity_prior_sigma,
-            speed_limit,
-            speed_limit_sigma,
-            velocity_prior_max_obs,
-            velocity_prior_starved_sigma,
+            field_priors,
             dump_tracks,
             object_boxes,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [--static-hold] [--depth-csv FILE] [--depth-sigma-m M] [--velocity-prior-sigma S] [--velocity-prior-max-obs N] [--velocity-prior-starved-sigma S] [--speed-limit V] [--speed-limit-sigma S] [--dump-tracks FILE] [--object-boxes FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] [--dump-tracks FILE] [--object-boxes FILE]".into()
     }
 }
 
