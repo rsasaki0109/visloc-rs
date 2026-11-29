@@ -1,14 +1,16 @@
 # Map localization among moving people: measurements
 
-![RNE outdoor street: a parade. Two processions of six march two abreast round a loop 1.6-1.9 m outside the robot's, and eight spectators line the street. Left, the robot's camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_outdoor.gif)
+![RNE outdoor street: a crowd watching a parade go by (the parade itself is not drawn). Thirty-two people: two rows of spectators lining the west pavement just outside the robot's loop, a row on the north pavement, two latecomers walking along the south one. Left, the robot's camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_outdoor.gif)
 
-*Outdoors (RNE truck street), a parade: two processions of six march two
-abreast round the street just outside the robot's loop, and eight
-spectators watch from the pavements (`RNE_WALKER_SCENE=scenes/truck_parade.walkers.toml`,
-RNE PR #602). Without wheels (red: the map pose fed back into the VIO,
+*Outdoors (RNE truck street), a crowd of thirty-two watching a parade go by
+on the west street (the parade itself is not drawn): two rows of spectators
+line the pavement the robot drives towards and then along, a row more
+stands on the north pavement, and two latecomers walk along the south one
+(`RNE_WALKER_SCENE=scenes/truck_parade_crowd.walkers.toml`, RNE PR #602).
+Without wheels (red: the map pose fed back into the VIO,
 `--vio-map-prior --map-pose-needs-full --fusion --fusion-max-speed 1.5`)
-the pose stays within 6.2 cm (2.0 cm RMSE); with the wheels fused (blue,
-the current nodes) within 3.7 cm (1.8 cm RMSE).*
+the pose stays within 6.2 cm (2.1 cm RMSE); with the wheels fused (blue,
+the current nodes) within 4.4 cm (1.7 cm RMSE).*
 
 ![RNE Dr Johnson interior: a party. Seventeen people: four circles of three talking, around and inside the robot's loop, a pair by the west wall, and three guests mingling between the circles. Left, the robot's camera. Middle, a top view 4 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale](assets/crowd_localization_indoor.gif)
 
@@ -1377,18 +1379,20 @@ Fusing the wheels still holds it: 1.5 (2.6) cm through the nodes, both before
 the fusion fixes and now. So the indoor results stand, and the fixes since
 then do not change them.
 
-### A party and a parade (17 and 20 people)
+### A party and a parade (17, 20 and 32 people)
 
 Two more roles for `RNE_WALKER_SCENE` (RNE PR #602): `guest` stands in a
 circle all run, turning now and then and stepping back when the robot
 squeezes past; `marcher` marches a closed route in its place in a
-procession. With a scene, up to 32 people, reusing the six models; nobody
-comes closer than 0.4 m to the robot. Each run once:
+procession (`truck_parade`; the GIF at the top shows only its spectators,
+`truck_parade_crowd`). With a scene, up to 32 people, reusing the six
+models; nobody comes closer than 0.4 m to the robot. Each run once:
 
 | Run | VIO alone | no wheels: VIO + map prior, `--map-pose-needs-full`, fusion cap 1.5 | nodes, wheels fused (`profile:=dynamic_indoor`) |
 | --- | --- | --- | --- |
 | party indoors, 17 people | 4.9 (17) cm | 1.4 (6.1) cm | **1.1 (7.6) cm** |
 | parade outdoors, 20 people | 12.2 (54) cm | 2.0 (6.2) cm | **1.8 (3.7) cm** |
+| parade spectators outdoors, 32 people (`truck_parade_crowd`) | 9.5 (69) cm | 2.1 (6.2) cm | **1.7 (4.4) cm** |
 
 (VIO alone after one rigid fit to the ground truth; the rest through the
 map's alignment.) Four times as many people as before change little: they
@@ -1442,15 +1446,15 @@ makes things slightly worse (3.1 to 4.0 cm, 5.2 to 7.2 cm). The existing
 ### The GIF at the top
 
 ```sh
-# RNE example 113 with RNE_WALKER_SCENE=examples/113_drjohnson_euroc_export/scenes/truck_parade.walkers.toml
-# (RNE PR #602), RNE_WALKER_COUNT=20; no wheels: basalt_euroc_localize_demo --vio --vio-map-prior
+# RNE example 113 with RNE_WALKER_SCENE=examples/113_drjohnson_euroc_export/scenes/truck_parade_crowd.walkers.toml
+# (RNE PR #602), RNE_WALKER_COUNT=32; no wheels: basalt_euroc_localize_demo --vio --vio-map-prior
 # --init-warmup-s 3 --map-pose-needs-full --fusion --fusion-max-speed 1.5 (WORK/nw/Lfus)
 # and the current nodes replayed over DDS with profile:=dynamic_indoor
-python3 scripts/make_crowd_localization_gif.py --query WORK/truck/parade \
+python3 scripts/make_crowd_localization_gif.py --query WORK/truck/watch \
   --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
-  --before WORK/nw/Lpfus/truck_parade/trajectory_map.tum --before-label "VIO + map prior, no wheels" \
-  --before-short "no wheels" --after WORK/truck/e2e/parade_now/map_pose.tum \
-  --color-dir WORK/truck/parade/preview_rgb/cam0 --start-s 24 \
+  --before WORK/nw/Lpfus/truck_watch/trajectory_map.tum --before-label "VIO + map prior, no wheels" \
+  --before-short "no wheels" --after WORK/truck/e2e/watch_now/map_pose.tum \
+  --color-dir WORK/truck/watch/preview_rgb/cam0 --start-s 24 \
   --out docs/assets/crowd_localization_outdoor.gif
 ```
 
