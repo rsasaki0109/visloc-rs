@@ -338,6 +338,10 @@ struct Args {
     /// (`visloc_basalt::dynamic_objects::read_object_boxes_csv`), for the
     /// VIO's moving-object filter. Off by default.
     object_boxes: Option<PathBuf>,
+    /// With `--vio`: `--moving-track-filter` (default thresholds) or
+    /// `--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S`, the VIO's
+    /// box-free moving-track filter. Off by default.
+    moving_tracks: Option<visloc_basalt::dynamic_objects::MovingTrackParams>,
     /// With `--fusion`: `MapFusionConfig::source_check_window_s` (0: off), so
     /// an odometry that disagrees with the fixes is left out while it does.
     fusion_source_check_s: f64,
@@ -369,7 +373,7 @@ impl Args {
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
             .into()
     }
 
@@ -448,6 +452,7 @@ impl Args {
             init_warmup_s: 0.0,
             map_pose_needs_full: false,
             object_boxes: None,
+            moving_tracks: None,
             fusion_source_check_s: 0.0,
             fusion_max_speed: 0.0,
             fusion_seed_s: 0.0,
@@ -598,6 +603,12 @@ impl Args {
                 "--init-warmup-s" => args.init_warmup_s = number(&option, value()?)?,
                 "--map-pose-needs-full" => args.map_pose_needs_full = true,
                 "--object-boxes" => args.object_boxes = Some(PathBuf::from(value()?)),
+                "--moving-track-filter" => args.moving_tracks = Some(Default::default()),
+                "--moving-track-params" => {
+                    args.moving_tracks = Some(
+                        visloc_basalt::dynamic_objects::parse_moving_track_params(&value()?)?,
+                    );
+                }
                 "--fusion-source-check-s" => {
                     args.fusion_source_check_s = number(&option, value()?)?;
                 }
@@ -653,6 +664,9 @@ impl Args {
         }
         if args.imu_from_body.is_some() && args.odometry.is_none() {
             return Err("--imu-from-body needs --odometry".into());
+        }
+        if args.moving_tracks.is_some() && !args.vio {
+            return Err("--moving-track-filter needs --vio".into());
         }
         if args.object_boxes.is_some() && !args.vio {
             return Err("--object-boxes needs --vio".into());
@@ -1916,6 +1930,9 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
         adapter
             .estimator
             .set_object_boxes(boxes, Default::default());
+    }
+    if let Some(params) = args.moving_tracks {
+        adapter.estimator.set_moving_track_filter(params);
     }
     let frames = args
         .max_frames
