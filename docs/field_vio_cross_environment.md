@@ -91,24 +91,28 @@ mean, over runs, of the ratio to the best of the five configs on that run
   1.43-1.49 / 0.86-0.90 m), as in fomo_forest.md. Snow and night prefer the
   field configs by 2-3x.
 
-## The one run nothing fixes: AQUALOC archaeo_02
+## archaeo_02, solved with a slow-vehicle prior
 
-- **Every config here diverges on it.** Only
-  `aqualoc_config.json` survives (KLT pyramid 4, outlier filter 2 px, depth,
-  no static start: 3.09 m).
-- **It is fragile, not stuck on one bug.** The zero-velocity hold alone
-  makes it diverge, and so does the 0.5 s init averaging alone (which
-  starts the run half a second later).
-- **The cause is a sediment cloud** that covers half the image for many
-  seconds (aqualoc_underwater.md).
+AQUALOC archaeo_02 diverged with all five configs, and even
+`aqualoc_config.json` only held it to 3.09 m. The run is already wrong at
+the start: it passes 1 m/s within a second, on an ROV that averages
+0.09 m/s. `--velocity-prior-sigma 0.5` (a weak zero-velocity factor on
+every frame) fixes it: archaeo_02 drops to 0.68-1.07 m, harbor_07 from
+2.37 to 0.21 m, and the AQUALOC mean from 0.94 to 0.54 m, with no
+divergence (aqualoc_underwater.md).
 
 ## Recommendation
 
 | Platform | Config | Flags |
 |---|---|---|
 | Ground or air, stereo + IMU | `configs/basalt/variants/field/field_config_loose_klt.json` | `--static-hold` |
-| Under water, mono + IMU + depth | `configs/basalt/variants/aqualoc/aqualoc_config.json` | `--mono --depth-csv FILE` |
-| Unknown | `configs/basalt/variants/field/field_config.json` | `--static-hold` (1 divergence in 42 runs) |
+| Under water, mono + IMU + depth | the same `field_config_loose_klt.json` | `--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.5` |
+| Unknown | `configs/basalt/variants/field/field_config.json` | `--static-hold` |
+
+One config file now covers all five environments. Under water it adds the
+platform-specific measurements (depth) and motion model (slow vehicle).
+Across the 42 runs nothing diverges with that combination (AQUALOC: mean
+0.54 m, worst 1.28 m).
 
 ## 4Seasons parking garage
 

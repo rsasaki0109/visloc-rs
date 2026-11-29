@@ -151,6 +151,57 @@ So the filter mostly removes landmarks on the cloud itself (the haze has
 texture, and it drifts with the water), with the particles a smaller
 part. "Sediment clouds" describes the problem better than "marine snow".
 
+## A slow-vehicle velocity prior (solves archaeo_02)
+
+The surviving archaeo_02 run (3.09 m) was already wrong at the start. 0.8 s
+in, its speed passed 1 m/s, and later it reached 16.5 m/s (Sim(3) scale
+0.46). The ROV averages 0.09 m/s (41 m in 449 s). A monocular VIO whose
+scale is not yet observed has nothing that stops this.
+
+`basalt_euroc_vio_demo --velocity-prior-sigma S` adds a zero body-velocity
+factor (S m/s per axis) to every frame, a motion model for a slow vehicle.
+At S = 0.5 it barely touches a true 0.1-0.3 m/s, and it stops a run-away
+at tens of m/s.
+
+| Sequence | aqualoc_config | + `--velocity-prior-sigma 0.5` | **field_config_loose_klt + static start + depth + prior 0.5** |
+|---|---:|---:|---:|
+| archaeo_02 | 3.09 | 0.68 | 1.07 |
+| archaeo_03 | 0.64 | 0.56 | 0.62 |
+| archaeo_05 | 0.72 | 0.67 | 0.43 |
+| archaeo_06 | **0.16** | 1.16 | 1.28 |
+| archaeo_08 | **0.43** | 0.76 | 0.75 |
+| archaeo_09 | 2.83 | 1.16 | 0.59 |
+| harbor_01 | 0.78 | 0.85 | 0.67 |
+| harbor_02 | 0.31 | 0.27 | 0.24 |
+| harbor_03 | 0.13 | 0.14 | 0.17 |
+| harbor_04 | 0.33 | 0.37 | 0.36 |
+| harbor_05 | 0.30 | 0.30 | 0.40 |
+| harbor_06 | **0.08** | 0.39 | 0.24 |
+| harbor_07 | 2.37 | 0.21 | 0.22 |
+| **mean / worst** | 0.94 / 3.09 | 0.58 / 1.16 | **0.54 / 1.28** |
+
+- **What the prior fixes:**
+  - archaeo_02 goes from 3.09 to 0.68 m (scale 1.002).
+  - harbor_07, the other long-standing problem, goes from 2.37 to 0.21 m.
+  - archaeo_09 goes from 2.83 to 0.59-1.16 m.
+- **What it costs:** three runs that were already good lose 0.3-1.1 m
+  (archaeo_06 0.16 -> 1.16-1.28, harbor_06 0.08 -> 0.24-0.39, archaeo_08
+  0.43 -> 0.75). There, a 0.5 m/s prior is still strong enough to slow
+  real motion. The mean improves by 40% all the same, and nothing diverges.
+- **The looser KLT check becomes usable under water.** Without the prior it
+  let sediment tracks through and diverged 3 times. With the prior it has
+  the best mean. So the land/air field config
+  (`configs/basalt/variants/field/field_config_loose_klt.json`, with
+  `--static-hold`) now also works here, with `--depth-csv` and
+  `--velocity-prior-sigma 0.5` added.
+- **sigma 0.3 and 1.0 on archaeo_02:** 0.88 m and 0.82 m. 0.5 is the
+  better of the three, not a tuned optimum.
+
+**Recommended (updated):** `field_config_loose_klt.json --mono --static-hold
+--depth-csv FILE --velocity-prior-sigma 0.5`. For the lowest error on the
+runs that were already easy, use `aqualoc_config.json --mono --depth-csv
+FILE` (mean 0.94 m, worst 3.09 m).
+
 ## Notes on the data
 
 - **Cameras:** the harbor camera is a fisheye (equidistant, resampled to
@@ -193,7 +244,9 @@ the data stays outside the repository.
 
 ## Open
 
-- **archaeo_02** no longer diverges, but it stays at 3 m.
+- **The velocity prior** costs 0.3-1.1 m on three runs that were already
+  good (archaeo_06, archaeo_08, harbor_06). A prior that weakens once the
+  VIO's scale is well observed might keep both gains.
 - **archaeo_09** stays near 3 m with Sim(3) scale 1.46.
 - **Marine snow:** the landmark filter handles it well enough to stop
   the divergences. A frontend that rejects tracks inconsistent with
