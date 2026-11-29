@@ -49,6 +49,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs: the outdoor VIO runaway with people ahead came from RNE's sliding `ahead`
+  walkers. With walkers that face their motion (RNE PR #602) the VIO holds outdoors,
+  and the nodes give 2.6 cm (7.7 cm before the fusion fixes, from a bad start).
+  Indoors (a4) the VIO still fails (60 cm) and fusing the wheels still holds 1.5 cm.
 - With `map_pose_needs_full`, a first full fix within 30 cm of the fusion's weak start
   confirms it (map poses begin), and `profile:=dynamic_indoor` caps odometry speed at
   1.5 m/s. RNE outdoors with people ahead, through the nodes: first map pose at

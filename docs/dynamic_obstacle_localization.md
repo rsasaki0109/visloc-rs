@@ -1,14 +1,14 @@
 # Map localization among moving people: measurements
 
-![RNE outdoor street: four people keep walking 0.8-2.2 m ahead of the robot. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), the earlier recommended setting (red, its arrow pointing to where the runaway VIO took it) and the current profile:=dynamic_indoor (blue). Right, both map poses' error over time on a log scale: red grows to kilometres, blue stays between 1 and 10 cm](assets/crowd_localization_outdoor.gif)
+![RNE outdoor street: four people walk just ahead of the robot, facing the way they move. Left, its camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), the nodes before the fusion fixes (red) and the current profile:=dynamic_indoor (blue). Right, both map poses' error over time on a log scale](assets/crowd_localization_outdoor.gif)
 
-*People walking just ahead of the robot on an outdoor street (RNE). The VIO
-loses track and runs away; the earlier setting (red) follows it off the map,
-and the current `profile:=dynamic_indoor` (blue) starts at 27.5 s, when the
-route joins the map's path, and stays within about 2 cm (11 cm at most while
-the people hide every full fix).
-Through the ROS 2 nodes in real time; see "Through the ROS 2 nodes" and the
-sections after it.*
+*People walking just ahead of the robot on an outdoor street (RNE), through
+the ROS 2 nodes in real time. Red: the nodes before the fusion fixes, which
+start 3 s earlier from weak fixes 30–40 cm off. Blue: the current
+`profile:=dynamic_indoor`, which publishes only once a full fix confirms
+the start, then stays within a few centimetres. With these walkers the VIO
+does not run away; see "The walkers' motion" below for the earlier,
+unnatural walkers that made it run away.*
 
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
@@ -1272,15 +1272,49 @@ wheels alone carry the pose from one fix, and the error grows from 1 to
 11 cm. It is 2 cm again once fixes return. Offline the same: first map pose
 at 27.4 s, 2.9 (11.4) cm; office1-7 unchanged.
 
+### The walkers' motion: an artefact behind the outdoor runaway
+
+The `ahead` walkers of RNE example 113 used to slide. They faced sideways
+while carried forward with the robot, flipped 180 deg at each turn of their
+crossing, and stepped with the sideways distance only (RNE PR #602 makes
+them face the way they move and step with the distance they cover).
+
+**Outdoors, that motion was what made the VIO run away.** With the walkers
+as before, the VIO reached 1.2 m/s at 27 s and 179 m/s by the end, at a
+true 0.4 m/s. With the walkers facing their motion it stays at 0.4 m/s the
+whole run. Through the nodes on the new run:
+
+| Nodes | RMSE (max) | First map pose |
+| --- | --- | --- |
+| before the fusion fixes (visloc-rs a6a8ad1), same settings | 7.7 (40) cm | 30.3 s, 30–40 cm off for 3 s |
+| current `profile:=dynamic_indoor` | **2.6 (10.7) cm** | 32.9 s |
+
+So the outdoor sections above measure the safeguards against an odometry
+that runs away, but the people were not a realistic cause of it. With
+realistic walkers the outdoor difference is the start only: weak fixes
+30–40 cm off, published or held back. The weak-start confirmation did not
+fire here; the first full fix was not within 30 cm of the weak start.
+
+**Indoors the VIO still fails with them.** On RNE a4 (Dr Johnson interior,
+four people ahead) rendered again with the new walkers:
+
+- the VIO alone is 60.5 cm (max 288) off (46.6 cm before);
+- VIO + map in the demo is 65.8 cm (max 333), against 70.2 cm before.
+
+Fusing the wheels still holds it: 1.5 (2.6) cm through the nodes, both before
+the fusion fixes and now. So the indoor results stand, and the fixes since
+then do not change them.
+
 ### The GIF at the top
 
 ```sh
-# RNE example 113 people run and its map (see "Outdoors" above), the nodes
-# replayed over DDS with the earlier setting and with profile:=dynamic_indoor
-python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people \
+# RNE example 113 people run (walkers of RNE PR #602) and its map, replayed
+# over DDS through the nodes at visloc-rs a6a8ad1 and the current ones,
+# both with profile:=dynamic_indoor
+python3 scripts/make_crowd_localization_gif.py --query WORK/truck/people2 \
   --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
-  --before WORK/truck/e2e/people_best/map_pose.tum --after WORK/truck/e2e/people_cf/map_pose.tum \
-  --color-dir WORK/truck/people_rgb/preview_rgb/cam0 \
+  --before WORK/truck/e2e/people2_before/map_pose.tum --after WORK/truck/e2e/people2_now/map_pose.tum \
+  --color-dir WORK/truck/people2/preview_rgb/cam0 \
   --out docs/assets/crowd_localization_outdoor.gif
 ```
 
