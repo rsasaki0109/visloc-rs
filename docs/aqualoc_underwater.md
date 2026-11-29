@@ -90,7 +90,7 @@ constrained. `scripts/aqualoc_to_euroc.py` writes the depth to
   investigated further. The ignored lever arm and the sensor's lag are
   candidates.
 
-## Marine snow and sediment clouds
+## Marine snow and sediment clouds (what the outlier filter fixes)
 
 At the deep site the vehicle's thrusters stir up the sediment. archaeo_02
 diverges 77 s in, while the camera looks into such a cloud. Bright
@@ -133,9 +133,23 @@ camera's motion for long. ATE SE(3), deep site:
   averages 0.47 m. That is the better choice there, but it diverges on
   archaeo_02.
 
-Whether the gain at the deep site comes from particles specifically,
-rather than from other bad landmarks, was not separated. Counting rejected
-landmarks inside the cloud would settle it.
+**What the filter removes (archaeo_02).** `BASALT_VIO_OUTLIER_LOG=1`
+prints every landmark the filter drops, with its last observation.
+Compared with all tracked points (`--dump-tracks`):
+
+- **Removals follow the clouds.** Per 1000 tracked points they run
+  1.9-3.3 at 60-100 s (the cloud of the divergence above) and 7.9 at
+  200-220 s, where a dense cloud hides almost all seabed. Over clear
+  gravel they are near 0 (220-360 s: 0.0-0.1).
+- **Removed points are brighter than their surroundings, but most are not
+  particles.** Relative to a 21 px median, the removed points sit at a
+  median of +6 grey levels and the tracked points at -5. Yet only 23% of
+  the removed points are bright specks (top-hat > 20), against 15% of the
+  tracked points.
+
+So the filter mostly removes landmarks on the cloud itself (the haze has
+texture, and it drifts with the water), with the particles a smaller
+part. "Sediment clouds" describes the problem better than "marine snow".
 
 ## Notes on the data
 

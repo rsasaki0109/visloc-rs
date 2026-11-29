@@ -2933,6 +2933,20 @@ impl BasaltVioEstimator {
             if inliers < filter.min_num_obs {
                 removed += records.len();
                 removed_landmarks.push(*track_id);
+                if outlier_log_enabled() {
+                    if let Some(last) = records.iter().max_by_key(|o| o.frame_id) {
+                        eprintln!(
+                            "[outlier] frame={} track={} cam={} x={:.1} y={:.1} obs={} inliers={}",
+                            last.frame_id,
+                            track_id,
+                            last.camera_id,
+                            last.pixel.x,
+                            last.pixel.y,
+                            records.len(),
+                            inliers
+                        );
+                    }
+                }
             } else {
                 removed += records.len() - inliers;
                 records.retain(|observation| is_inlier(observation));
@@ -5273,6 +5287,14 @@ fn visual_only_two_view(left: &[Vector3<f64>], right: &[Vector3<f64>]) -> Option
             translation / depth,
         )
     })
+}
+
+/// `BASALT_VIO_OUTLIER_LOG`: one `[outlier]` line on stderr per landmark the
+/// outlier filter (`config.vio_filter_outliers`) removes, with its last
+/// observation.  Diagnostic only; read once.
+fn outlier_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BASALT_VIO_OUTLIER_LOG").is_some())
 }
 
 /// Biases implied by an IMU sample taken at rest (`init_static_bias`): the
