@@ -160,7 +160,7 @@
 #[path = "basalt_map/map_files.rs"]
 mod map_files;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -338,6 +338,14 @@ struct Args {
     /// (`visloc_basalt::dynamic_objects::read_object_boxes_csv`), for the
     /// VIO's moving-object filter. Off by default.
     object_boxes: Option<PathBuf>,
+    /// `--query-mask-boxes FILE`: boxes of people (or other moving things),
+    /// in the `--object-boxes` CSV format, every box used: query keypoints
+    /// inside them are dropped before matching against the map.
+    query_mask_boxes: Option<PathBuf>,
+    /// `--query-mask-refill`: with `--query-mask-boxes`, detect with the
+    /// budget enlarged by the masked share of the image (up to 3x), so the
+    /// rest of the image gets about the usual number of keypoints.
+    query_mask_refill: bool,
     /// With `--vio`: `--moving-track-filter` (default thresholds) or
     /// `--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S`, the VIO's
     /// box-free moving-track filter. Off by default.
@@ -373,7 +381,7 @@ impl Args {
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
             .into()
     }
 
@@ -452,6 +460,8 @@ impl Args {
             init_warmup_s: 0.0,
             map_pose_needs_full: false,
             object_boxes: None,
+            query_mask_boxes: None,
+            query_mask_refill: false,
             moving_tracks: None,
             fusion_source_check_s: 0.0,
             fusion_max_speed: 0.0,
@@ -603,6 +613,8 @@ impl Args {
                 "--init-warmup-s" => args.init_warmup_s = number(&option, value()?)?,
                 "--map-pose-needs-full" => args.map_pose_needs_full = true,
                 "--object-boxes" => args.object_boxes = Some(PathBuf::from(value()?)),
+                "--query-mask-boxes" => args.query_mask_boxes = Some(PathBuf::from(value()?)),
+                "--query-mask-refill" => args.query_mask_refill = true,
                 "--moving-track-filter" => args.moving_tracks = Some(Default::default()),
                 "--moving-track-params" => {
                     args.moving_tracks = Some(
@@ -780,9 +792,39 @@ fn query_image(
     camera: &Camera,
     max_points: usize,
     frontend: &map_files::Frontend,
+    mask: Option<(&[[f64; 4]], bool)>,
 ) -> Result<QueryImage, Box<dyn std::error::Error>> {
     let image = &frontend.prepare(image);
-    let corners = detect_keypoints_mapping_with(image, max_points, frontend.quality_level());
+    let inside = |p: &Point2<f64>, boxes: &[[f64; 4]]| {
+        boxes
+            .iter()
+            .any(|b| p.x >= b[0] && p.x <= b[2] && p.y >= b[1] && p.y <= b[3])
+    };
+    let corners = match mask {
+        Some((boxes, refill)) if !boxes.is_empty() => {
+            let budget = if refill {
+                // The masked share of the image, on a coarse grid.
+                let (w, h) = (image.width() as f64, image.height() as f64);
+                let mut masked = 0usize;
+                for gy in 0..48 {
+                    for gx in 0..64 {
+                        let p =
+                            Point2::new((gx as f64 + 0.5) * w / 64.0, (gy as f64 + 0.5) * h / 48.0);
+                        masked += usize::from(inside(&p, boxes));
+                    }
+                }
+                let free = (1.0 - masked as f64 / (64.0 * 48.0)).max(1.0 / 3.0);
+                (max_points as f64 / free).round() as usize
+            } else {
+                max_points
+            };
+            detect_keypoints_mapping_with(image, budget, frontend.quality_level())
+                .into_iter()
+                .filter(|p| !inside(p, boxes))
+                .collect()
+        }
+        _ => detect_keypoints_mapping_with(image, max_points, frontend.quality_level()),
+    };
     let angles = compute_angles(image, &corners, true);
     let descriptors = compute_descriptors(image, &corners, &angles)?;
     Ok(QueryImage {
@@ -867,6 +909,8 @@ struct DiagnosticsContext {
 
 /// The saved map plus everything needed to localize one image against it.
 struct Localizer {
+    /// `--query-mask-boxes`: people's boxes per frame, and `--query-mask-refill`.
+    query_mask: Option<(HashMap<i64, Vec<[f64; 4]>>, bool)>,
     map: map_files::SavedMap,
     camera: Camera,
     camera_from_imu: SE3,
@@ -955,7 +999,32 @@ impl Localizer {
             with_keypoints: args.eval_mask_dir.is_some(),
         });
         let camera_for_grid = camera.clone();
+        let query_mask = match &args.query_mask_boxes {
+            Some(path) => {
+                let boxes = visloc_basalt::dynamic_objects::read_object_boxes_csv(path)?;
+                let people: HashMap<i64, Vec<[f64; 4]>> = boxes
+                    .into_iter()
+                    .map(|(t, frame)| {
+                        (
+                            t,
+                            frame
+                                .iter()
+                                .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max])
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                eprintln!(
+                    "query mask: people's boxes in {} frames from {}",
+                    people.len(),
+                    path.display()
+                );
+                Some((people, args.query_mask_refill))
+            }
+            None => None,
+        };
         Ok(Self {
+            query_mask,
             max_points: args.max_points.unwrap_or(map.max_points),
             map,
             camera,
@@ -1009,12 +1078,23 @@ impl Localizer {
     /// counts only with that many inliers.
     fn localize(
         &mut self,
+        timestamp_ns: Option<i64>,
         image: &RawU16Image,
         predicted: Option<&SE3>,
         stale_min_inliers: Option<usize>,
     ) -> Result<Attempt, Box<dyn std::error::Error>> {
         let started = Instant::now();
-        let query = query_image(image, &self.camera, self.max_points, &self.map.frontend)?;
+        let mask = self
+            .query_mask
+            .as_ref()
+            .and_then(|(boxes, refill)| Some((boxes.get(&timestamp_ns?)?.as_slice(), *refill)));
+        let query = query_image(
+            image,
+            &self.camera,
+            self.max_points,
+            &self.map.frontend,
+            mask,
+        )?;
         let packed = self.index.pack_query(&query.descriptors);
         let projected_raw = predicted
             .zip(self.projection_radius_px)
@@ -1350,7 +1430,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let mut latencies = Vec::with_capacity(images.len());
     let mut localized = 0_usize;
     for entry in &images {
-        let attempt = localizer.localize(&read_camera_image(&entry.path)?, None, None)?;
+        let attempt = localizer.localize(None, &read_camera_image(&entry.path)?, None, None)?;
         latencies.push(attempt.latency_ms);
         if let Some(world_from_imu) = &attempt.world_from_imu {
             tum.push_str(&tum_line(entry.timestamp_ns, world_from_imu));
@@ -1615,7 +1695,12 @@ impl CorrectedRun {
             .then(|| self.map_pose(Some(odom_from_imu), sources))
             .flatten();
         if let Some(image) = image {
-            let attempt = localizer.localize(image, predicted.as_ref(), stale_min_inliers)?;
+            let attempt = localizer.localize(
+                Some(timestamp_ns),
+                image,
+                predicted.as_ref(),
+                stale_min_inliers,
+            )?;
             self.attempts += 1;
             self.latencies.push(attempt.latency_ms);
             // --init-min-inliers: until the correction is set, a fix with
@@ -1826,7 +1911,7 @@ impl CorrectedRun {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let predicted = self.map_pose(None, sources);
         if let (Some(image), Some(prediction)) = (image, predicted.as_ref()) {
-            let attempt = localizer.localize(image, Some(prediction), None)?;
+            let attempt = localizer.localize(Some(timestamp_ns), image, Some(prediction), None)?;
             self.attempts += 1;
             self.latencies.push(attempt.latency_ms);
             let mut outcome = "-";

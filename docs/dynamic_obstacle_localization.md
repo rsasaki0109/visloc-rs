@@ -1452,6 +1452,37 @@ jump between neighbours, so most tracks do not stay on one person. Better
 association in crowds (appearance, or the people's map positions) is the
 next step.
 
+### People's boxes out of map matching (negative)
+
+Feeding the tracked people back: `basalt_euroc_localize_demo
+--query-mask-boxes FILE` drops the query keypoints inside people's boxes
+before matching against the map (`--query-mask-refill` enlarges the
+detector's budget by the masked share). Boxes from YOLOX-S (people, score
+>= 0.3); camera-only setting (`--vio --vio-map-prior --init-warmup-s 3
+--map-pose-needs-full --fusion --fusion-max-speed 1.5`), each run once:
+
+| Run | no mask | whole boxes masked | + refill | middle half of each box masked |
+| --- | --- | --- | --- | --- |
+| party indoors, 32: RMSE (max), localized | 1.4 (7.4) cm, 71% | 1.4 (4.8) cm, 40% | 1.4 (4.8) cm, 40% | 1.3 (4.3) cm, 68% |
+| parade crowd outdoors, 64 | 2.4 (9.7) cm, 47% | 2.3 (10.2) cm, 46% | 2.3 (10.2) cm, 46% | 2.3 (9.7) cm, 47% |
+| a4n, 4 people just ahead | 6.6 (36) cm, 83% | 6.9 (36) cm, 70% | 6.9 (36) cm, 70% | 6.8 (36) cm, 81% |
+
+- **Map matching already leaves the people out.** The map has no people, so
+  their keypoints find no consistent landmarks and RANSAC drops them. 46% of
+  the query keypoints indoors lie in people's boxes, and 40% of the inliers
+  too. But a box is much wider than the person, and those inliers are the
+  background between and behind people.
+- **Masking whole boxes throws that background away:** the share of images
+  localized falls from 71% to 40% indoors and from 83% to 70% on a4n, for no
+  gain in accuracy. The refill adds few keypoints: the detector is limited
+  by its quality level, not its budget.
+- **Masking the middle of each box** is neutral within one run's spread.
+- **a4n's 36 cm** comes from the VIO dragged while people hide the map
+  (above), not from matching. Masking does not reach it.
+
+So the tracked people are not fed back into the localization; the options
+stay, off by default.
+
 ### Without wheels: the map prior, not a moving-track filter
 
 The "VIO + map, no wheels" rows above are `basalt_euroc_localize_demo --vio`

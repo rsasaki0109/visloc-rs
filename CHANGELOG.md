@@ -49,6 +49,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_localize_demo --query-mask-boxes FILE [--query-mask-refill]`: query keypoints
+  inside people's boxes dropped before map matching. Negative on RNE's crowds and a4n: map
+  matching already rejects people (no people in the map); whole boxes lose the background
+  between people (localized 71% -> 40% indoors), the middle half is neutral. Off by default.
 - ROS 2 `visloc_people_node` (`--features people`): people tracked from camera 0 (YOLOX,
   ByteTrack) and placed on the floor in the map with `map_pose` as it comes, published as
   `people` (PointCloud2 x, y, z, id). Real time next to the VIO and map localization on
