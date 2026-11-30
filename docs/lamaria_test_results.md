@@ -344,6 +344,13 @@ sequence_3_16 (+19.1), 3_9 (+11.2) and 2_3 (+10.5), the largest losses 2_2 (−1
 Moving platform track, averaged before its bridging, gains on 3 of 10; averaging runs whose rides are bridged
 first, or keeping one run there, is untested.
 
+**Submission 16** (score pending). Submission 15 with the Moving platform track rebuilt: each of the three runs
+is bridged with the GPS first and the bridged runs are averaged, instead of averaging first. Averaging runs whose
+rides are placed differently mixes the jumps; the training Moving recordings have no ride to decide it on (both
+orders give the same there), so the order is chosen by that reasoning, after submission 15 showed the Moving
+track down 0.9. The 53 walks are submission 15's. Seven Moving sequences change, by 0.2 to 7.2 m rms (5_3, 5_8 and
+5_10 have no step).
+
 ## Against GroundedSLAM, sequence by sequence
 
 GroundedSLAM's scores here are those before its upload of 2026-10-29.
