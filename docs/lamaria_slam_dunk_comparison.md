@@ -622,3 +622,24 @@ what brings it into reach. SLAM Dunk's seed VIO is good enough to start a whole-
 sequence_1_19 −5.20, 1_20 −12.94; the online first eighth of sequence_1_20 stays 1.0148. Not the window length.
 Neither the warm-up walk, nor a long first window, nor longer windows, nor starting the pass from the VIO moves the
 early scale without breaking the rest: where it comes from in the online windows is still open.
+
+**Where in the online windows** (run 46502368724, `online --snapshot-s 600`: the first 600 s after each window).
+Local scale against SLAM Dunk's baseline on sequence_1_20, over 0–125 s and 125–250 s:
+
+| After window | 0–125 s | 125–250 s |
+|---|---:|---:|
+| (the VIO) | 1.0045 | 0.9731 |
+| 0:60 | 1.0046 | 0.9732 |
+| 0:120 | 1.0095 | 0.9732 |
+| 0:240 | 1.0125 | 0.9732 |
+| 0:300 | 1.0151 | 0.9726 |
+| 0:480 | 1.0189 | 0.9997 |
+| 60:540 and after | 1.0162 | 1.000–1.002 |
+
+The start is not set wrong by a short first window: it grows as each window adds data, and the window that sets
+the second segment right (0.973 → 1.000) pushes the first one up (1.005 → 1.019); from 60:540 on, each window's
+first keyframe stays at its estimate and the start no longer moves. The solve trades scale between the two
+segments: with almost no stereo, the per-segment focal scale (`--est-focal`, also in the online windows) is the
+first suspect. On R_12_10cp the start's scale stays at 0.99–1.00 and the windows remove a heading error of the VIO
+step by step (+5° to +9° against SLAM Dunk at 250–600 s). Next: the online windows without the focal estimate
+(`--no-est-focal`).
