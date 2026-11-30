@@ -49,6 +49,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- ROS 2 `visloc_people_node` (`--features people`): people tracked from camera 0 (YOLOX,
+  ByteTrack) and placed on the floor in the map with `map_pose` as it comes, published as
+  `people` (PointCloud2 x, y, z, id). Real time next to the VIO and map localization on
+  RNE's crowds (30 ms per image with YOLOX-nano on one core), localization unchanged.
 - People tracked in the map frame: `objects_metric_offline --keep-head-cut` (keeps boxes cut
   only at the top), `scripts/evaluate_people_tracking.py` (feet vs RNE's walkers), and
   `make_crowd_localization_gif.py --people-est` (crosses per track). First look: 100% / 77%

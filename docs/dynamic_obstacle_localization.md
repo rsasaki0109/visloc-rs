@@ -1437,6 +1437,14 @@ robot localizes, put where they stand in the map:
 | party indoors, 32 people | 1,333 | 100% | 42% | 17 (28) cm | 41% |
 | parade crowd outdoors, 64 people | 8,162 | 77% | 47% | 26 (43) cm | 27% |
 
+**Online: `visloc_people_node`** (ROS 2) does the same while the robot
+localizes, placing people with `map_pose` as it comes. Replayed in real
+time next to the VIO and map localization nodes, on its own core with
+YOLOX-nano: 32 / 30 ms per image, 1 image dropped per run; placed people 99% /
+84% real, 42% / 38% of walkers in view found, 14 / 29 cm median error
+(indoors 32 / outdoors 64). The map pose stays at 1.2 (3.1) / 1.7 (3.7) cm.
+The GIFs' crosses are this node's output.
+
 A first look, not tuned. Where a person is placed, the place is right
 indoors and mostly right outdoors, within 20-30 cm. About half the people in
 view are found: in groups they hide each other, and the tracker's boxes

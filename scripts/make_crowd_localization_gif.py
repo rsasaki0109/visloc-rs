@@ -221,7 +221,7 @@ def main():
             plt.Line2D([], [], color=RED, lw=2, label=BEFORE),
             plt.Line2D([], [], color=BLUE, lw=2, label=AFTER),
             plt.Line2D([], [], color=ORANGE, marker="o", lw=0, label="people (truth)"),
-        ] + ([plt.Line2D([], [], color="k", marker="x", lw=0, label="people tracked (camera, map frame)")]
+        ] + ([plt.Line2D([], [], color="k", marker="x", lw=0, label="people tracked online (visloc_people_node)")]
              if est is not None else []) + [
             plt.Line2D([], [], color="0.7", marker=".", lw=0, label="map landmarks"),
         ]
