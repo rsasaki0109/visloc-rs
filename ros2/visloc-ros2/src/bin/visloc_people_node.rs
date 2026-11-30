@@ -39,6 +39,9 @@ PARAMETERS (--name value  or  -p name:=value):
   camera_height_m   without map: the camera's height above the floor (m)       [none]
   min_score         place tracked people scored at least this                  [0.5]
   keep_head_cut     keep boxes cut only by the top of the image                [true]
+  reid_forget_s     people's IDs in the map: a person placed within reid_gate_m
+                    (0.4) of one seen in the last reid_forget_s keeps their
+                    ID; 0 publishes the image tracks' IDs                      [60]
   body_radius_m     put the person this far beyond the box's bottom (the front
                     of the feet), where the middle of the body stands          [0.15]
   max_pose_gap_ms   a map pose within this of the image's time                 [60]
@@ -72,7 +75,7 @@ fn people_cloud(header: Header, people: &[Person]) -> PointCloud2 {
             p.foot.x as f32,
             p.foot.y as f32,
             p.foot.z as f32,
-            p.track_id as f32,
+            p.id as f32,
         ] {
             data.extend_from_slice(&value.to_le_bytes());
         }
@@ -125,6 +128,8 @@ fn run() -> Result<(), String> {
     let min_score: f64 = args.parsed_or("min_score", 0.5)?;
     let keep_head_cut = args.flag("keep_head_cut", true)?;
     let body_radius_m: f64 = args.parsed_or("body_radius_m", 0.15)?;
+    let reid_forget_s: f64 = args.parsed_or("reid_forget_s", 60.0)?;
+    let reid_gate_m: f64 = args.parsed_or("reid_gate_m", 0.4)?;
     let max_gap_ns = (args.parsed_or("max_pose_gap_ms", 60.0f64)? * 1e6) as i64;
     let pose_wait = Duration::from_secs_f64(args.parsed_or("pose_wait_ms", 300.0f64)? * 1e-3);
     let record = args.string("record");
@@ -177,6 +182,8 @@ fn run() -> Result<(), String> {
             keep_head_cut,
             camera_height_m,
             body_radius_m,
+            reid_forget_s,
+            reid_gate_m,
             ..PeopleConfig::default()
         },
     );
@@ -276,7 +283,7 @@ fn run() -> Result<(), String> {
                     let _ = writeln!(
                         file,
                         "{},0,{stamp},{:.4},{:.4},{:.4},{:.3},{:.3}",
-                        p.track_id, p.foot.x, p.foot.y, p.foot.z, p.height, p.distance
+                        p.id, p.foot.x, p.foot.y, p.foot.z, p.height, p.distance
                     );
                 }
             }

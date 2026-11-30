@@ -1500,6 +1500,32 @@ The map pose is unchanged (1.1-1.8 cm). A larger radius fits these walkers
 a little better outdoors (0.25 m: 18 cm median), but 0.15 m is about half a
 body's depth and not tuned to the simulator.
 
+**People's IDs in the map.** ByteTrack's IDs are image tracks: in a group
+they jump to a neighbour, end when the person is hidden, and a person seen
+again on the next lap gets a new one. `visloc_people_node` now publishes an
+ID per person in the map (`PeopleIds`): a placed person within 0.4 m of one
+seen in the last 60 s (`reid_forget_s`), and not placed in this image,
+keeps that person's ID; an image track keeps its person while within
+0.6 m. `evaluate_people_tracking.py` adds the identity: `id_switches` (a
+walker's nearest track changes between the images it is found in),
+`ids_per_person` and `id_purity`. Replayed once each:
+
+| Crowd (seed) | ID switches | IDs per person | purity |
+| --- | --- | --- | --- |
+| indoors 32 (9) | 50 → 29 | 2.8 → 1.7 | 77% → 83% |
+| indoors 32 (13) | 49 → 39 | 2.7 → 2.0 | 76% → 78% |
+| indoors 32 (17) | 64 → 40 | 3.0 → 2.0 | 81% → 75% |
+| outdoors 64 (5) | 164 → 163 | 3.0 → 2.5 | 84% → 89% |
+| outdoors 64 (6) | 136 → 131 | 2.3 → 2.1 | 80% → 87% |
+| outdoors 63 (7) | 136 → 141 | 2.8 → 2.4 | 89% → 87% |
+
+Indoors, people seen again on the next lap keep their ID: a third fewer
+IDs per person and up to 40% fewer switches. Outdoors the switches stay:
+the spectators stand 0.45-0.6 m apart, about as close as a person is
+placed (21 cm median, 40 cm p90), so position alone cannot tell
+neighbours apart; that needs appearance. Placement and localization are
+unchanged.
+
 ### People walking just ahead, without wheels: reset from fixes at the robot's speed
 
 On a4n (four people walking just ahead), the camera-only setting erred up

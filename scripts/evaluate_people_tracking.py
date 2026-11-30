@@ -14,6 +14,13 @@ at most half covered by nearer walkers' boxes, not cut by the image's sides,
 and (with `--obstacle`) not behind an obstacle seen from the camera
 (`gt_s.tum`).
 
+Identity: each foot within `--match-m` is the nearest walker's; per walker
+and image the nearest foot's track counts. `id_switches` is how often a
+walker's track changes from one image to the next it is found in,
+`ids_per_person` how many tracks a walker had, `id_purity` the share of
+matched feet whose track is on its most frequent walker, and `duplicates`
+the matched feet that were not the nearest for their walker.
+
     python3 scripts/evaluate_people_tracking.py --tracks RES/ground_tracks.csv \\
         --query RUN --map-slam MAP_SLAM/trajectory_online.tum --map-gt MAP/gt_s.tum
 """
@@ -106,6 +113,8 @@ def main():
             rows.append((t, int(r["object_id"]), p[0], p[2]))
 
     errors, matched_ids, true_pos, est = [], defaultdict(set), 0, 0
+    track_walkers = defaultdict(lambda: defaultdict(int))
+    nearest = {}
     found, seen, found_clear, seen_clear = 0, 0, 0, 0
     for t, fs in feet.items():
         k = stamps[np.clip(np.searchsorted(stamps, t), 0, len(stamps) - 1)]
@@ -117,6 +126,9 @@ def main():
                 true_pos += 1
                 errors.append(d)
                 matched_ids[oid].add(w)
+                track_walkers[oid][w] += 1
+                if (t, w) not in nearest or d < nearest[(t, w)][0]:
+                    nearest[(t, w)] = (d, oid)
         for w in visible.get(k, ()):
             if w not in truth:
                 continue
@@ -128,6 +140,13 @@ def main():
                 seen_clear += 1
                 found_clear += hit
     frames_with_visible = sum(1 for t in feet if visible.get(t))
+    walker_tracks = defaultdict(list)
+    for (t, w), (_, oid) in nearest.items():
+        walker_tracks[w].append((t, oid))
+    switches = 0
+    for found_in in walker_tracks.values():
+        found_in.sort()
+        switches += sum(1 for a, b in zip(found_in, found_in[1:]) if a[1] != b[1])
     result = {
         "feet": est,
         "precision": true_pos / max(est, 1),
@@ -139,6 +158,11 @@ def main():
                     "p90": float(np.percentile(errors, 90)) if errors else None},
         "tracks": len({oid for fs in feet.values() for oid, _, _ in fs}),
         "tracks_on_one_person": sum(1 for s in matched_ids.values() if len(s) == 1) / max(len(matched_ids), 1),
+        "id_switches": switches,
+        "ids_per_person": float(np.mean([len({o for _, o in v}) for v in walker_tracks.values()]))
+        if walker_tracks else None,
+        "id_purity": sum(max(c.values()) for c in track_walkers.values()) / max(true_pos, 1),
+        "duplicates": true_pos - len(nearest),
         "frames_with_feet": len(feet),
         "frames_with_feet_and_visible_people": frames_with_visible,
     }

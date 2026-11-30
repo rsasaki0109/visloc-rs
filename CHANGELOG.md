@@ -77,6 +77,11 @@ All notable changes to `visloc-rs` will be documented here.
   `make_crowd_localization_gif.py --people-est` (crosses per track). First look: 100% / 77%
   of placed people are real, 42% / 47% of walkers in view found, 17 / 26 cm median error
   (32 indoors / 64 outdoors).
+- `visloc_people_node`: people's IDs in the map (`PeopleIds`, `reid_forget_s` 60 s, `reid_gate_m`
+  0.4 m) instead of ByteTrack's image tracks. Indoors on RNE's crowds 1.7-2.0 instead of 2.7-3.0
+  IDs per person and up to 40% fewer ID switches; outdoors, with spectators 0.5 m apart, 10-17%
+  fewer IDs per person but as many switches. `evaluate_people_tracking.py` adds `id_switches`,
+  `ids_per_person`, `id_purity`.
 - `visloc_people_node`: `body_radius_m` (0.15 m) puts each person beyond the box's bottom (the
   front of the feet), where the middle of the body stands. On RNE's six crowds the median error
   drops from 14-15 to 11-14 cm indoors and 28-29 to 21-22 cm outdoors, and 37-53% instead of

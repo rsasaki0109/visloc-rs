@@ -1135,6 +1135,10 @@ People tracked from the camera and placed in the map, alongside
 - **Where the person stands:** the box's bottom is the front of the feet, so
   the person is put `body_radius_m` (0.15 m) further along the ray, where
   the middle of the body is.
+- **IDs in the map:** published IDs are people's, not image tracks': a
+  person placed within `reid_gate_m` (0.4 m) of one seen in the last
+  `reid_forget_s` (60 s) keeps their ID, so they keep it when hidden for a
+  while or seen again on the next lap (`reid_forget_s:=0`: ByteTrack's IDs).
 
 ```sh
 cargo build --release --features people --bin visloc_people_node
