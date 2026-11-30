@@ -235,9 +235,60 @@ Mean / worst ATE over the 13 runs:
   scored on. The 150-point threshold suits this camera (640x512 / 968x608,
   Basalt's default detector grid).
 
-**Recommended (final):** `configs/basalt/variants/field/field_config_loose_klt.json
+**Recommended at this point (revised below after a held-out check):** `configs/basalt/variants/field/field_config_loose_klt.json
 --mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.7
 --velocity-prior-max-obs 150 --velocity-prior-starved-sigma 0.3`.
+
+## Held-out check: the two-strength prior was overfit
+
+The prior settings above were chosen on the 13 runs they were scored on.
+These four deep-site runs were never used for tuning: archaeo_01, 04, 07
+and 10, 63-136 m each, longer than the tuning runs. ATE SE(3) in metres
+(Sim(3) scale in brackets):
+
+| Sequence | Length | aqualoc_config, no prior | field loose-KLT + static start, no prior | + `--velocity-prior-sigma 0.5` | + two-strength prior (0.7 / 0.3 below 150 obs) |
+|---|---:|---:|---:|---:|---:|
+| archaeo_01 | 63 m | **0.37** (0.95) | 0.97 (0.89) | 0.81 (0.86) | 2.62 (1.09) |
+| archaeo_04 | 134 m | **0.46** (1.03) | diverged | 1.32 (0.90) | 0.54 (1.00) |
+| archaeo_07 | 131 m | **0.25** (1.00) | 0.31 (1.01) | 2.57 (1.00) | 1.32 (1.05) |
+| archaeo_10 | 136 m | diverged | 4.63 (0.68) | **3.09** (0.94) | 6.59 (0.55) |
+| mean (diverged) | | 0.36 (1) | 1.97 (1) | 1.95 (0) | 2.77 (0) |
+
+- **The two-strength prior does not hold up.** It was the best setting on
+  the 13 tuning runs, and it is the worst one on held-out data. The
+  extra threshold and second sigma were fitted to those 13 runs.
+- **What holds up is that a velocity prior prevents divergence.** With
+  either prior no run diverged, on all 17 runs. Without one, archaeo_10
+  diverges (and archaeo_04 with the loose KLT config).
+- **What does not hold up is the prior's accuracy gain.** Without a prior,
+  `aqualoc_config.json` is the most accurate on three of the four held-out
+  runs, at 0.25-0.46 m.
+- **Over all 17 runs:**
+  - no prior (`aqualoc_config.json` + depth): mean 0.83 m, 1 diverged
+  - always-on 0.5 m/s prior (field loose-KLT config): mean 0.87 m, none diverged
+  - two-strength prior: mean 1.03 m, none diverged
+- **archaeo_10 is hard for every setting** (best 3.09 m). Not
+  investigated further.
+
+**Recommended (revised after the held-out check):** for robustness,
+`field_config_loose_klt.json --mono --static-hold --depth-csv FILE
+--velocity-prior-sigma 0.5` (no divergence in 17 runs, mean 0.87 m). For
+accuracy when an occasional divergence is acceptable, `aqualoc_config.json
+--mono --depth-csv FILE` (mean 0.83 m, 1 of 17 diverged). The
+two-strength flags stay available but are not recommended.
+
+## Online SLAM with the field priors
+
+`basalt_euroc_online_slam_demo` takes the same flags (they force the serial
+replay). On harbor_02 (69 m), with the field loose-KLT config, mono:
+
+| | VIO | Online SLAM (loops) |
+|---|---:|---:|
+| `--depth-csv` | 0.21 m | **0.054 m** (12) |
+| + static hold and the two-strength prior | 0.25 m | 0.136 m (8) |
+
+The mapper's loop closures help a lot in the harbor. As in VIO, the prior
+costs a little on an easy run.
 
 ## Notes on the data
 
