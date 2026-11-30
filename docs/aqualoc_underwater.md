@@ -267,8 +267,8 @@ and 10, 63-136 m each, longer than the tuning runs. ATE SE(3) in metres
   - no prior (`aqualoc_config.json` + depth): mean 0.83 m, 1 diverged
   - always-on 0.5 m/s prior (field loose-KLT config): mean 0.87 m, none diverged
   - two-strength prior: mean 1.03 m, none diverged
-- **archaeo_10 is hard for every setting** (best 3.09 m). Not
-  investigated further.
+- **archaeo_10 is hard for every setting** (best 3.09 m); see the next
+  section.
 
 **Recommended (revised after the held-out check):** for robustness,
 `field_config_loose_klt.json --mono --static-hold --depth-csv FILE
@@ -276,6 +276,52 @@ and 10, 63-136 m each, longer than the tuning runs. ATE SE(3) in metres
 accuracy when an occasional divergence is acceptable, `aqualoc_config.json
 --mono --depth-csv FILE` (mean 0.83 m, 1 of 17 diverged). The
 two-strength flags stay available but are not recommended.
+
+## archaeo_10: a scale collapse that only the strict KLT check avoids
+
+With the recommended setup, archaeo_10's error jumps from about 1 m to
+5-7 m between 430 s and 460 s, and never recovers.
+
+- **What happens:** from about 430 s, the VIO's displacement per 10 s
+  falls to 0.2-0.5 m, while the ground truth moves 0.9-2.3 m. The scale
+  has collapsed to about a quarter.
+- **The images are fine.** The amphora pile is richly textured. The median
+  image motion stays at 1.3-2.4 px per frame, and only 1-16% of tracks
+  deviate from it by more than 3 px. The camera visibly moves, and the
+  estimate does not.
+- **Just before the collapse, the outlier filter removes 428 landmarks**
+  in 10 s (420-430 s). That is its largest burst in the run. Marine snow
+  and a fish cross the image there.
+- **The ground truth has a 9 s gap** (446.9-455.9 s). COLMAP registered no
+  images in it. Its 2.6 m step across the gap is a plausible 0.29 m/s, and
+  the depth sensor agrees (1.6 m). So the gap is not an error in the
+  ground truth.
+
+Variants on archaeo_10 (field loose-KLT config + static start + depth +
+0.5 m/s prior, changing one thing):
+
+| Variant | ATE |
+|---|---:|
+| as recommended | 3.09 |
+| no outlier filter | 85.7 |
+| filter at 3 px | 4.56 |
+| depth sigma 0.02 m instead of 0.05 | 2.30 |
+| **strict KLT check (0.2 px)** | **0.34** |
+
+The strict check fixes archaeo_10, but it does not generalize. With the
+same strict check on all 17 runs:
+
+| | aqualoc_config, no prior | loose KLT + 0.5 prior (recommended) | strict KLT + 0.5 prior |
+|---|---:|---:|---:|
+| 13 tuning runs | 0.94 | **0.54** | 0.67 |
+| 4 held-out runs | **0.36** (1 diverged) | 1.95 | 2.40 |
+| all 17 | 0.83 (1 diverged) | **0.87** | 1.08 |
+
+It makes archaeo_01, 04 and 07 worse by 0.6-2.2 m than the recommended
+setting, and by 2.6-2.9 m than no prior. The deep-site runs react
+strongly to small changes (archaeo_02 earlier did the same), so a single
+run that one setting fixes is weak evidence for that setting. The
+recommendation stays the loose KLT check with the 0.5 m/s prior.
 
 ## Online SLAM with the field priors
 
