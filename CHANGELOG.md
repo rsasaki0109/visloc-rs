@@ -49,6 +49,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `OdomCorrectionConfig::reset_speed_m_s` / `speed_reset_after` (demo `--reset-speed`,
+  `--speed-reset-after`; node `reset_speed_m_s`, `speed_reset_after`, on in
+  `profile:=dynamic_indoor` at 1 m/s, 1): rejected full fixes consistent by their map positions
+  at the robot's speed reset the correction, where people walking ahead stalled the VIO and
+  the usual reset, judging agreement through that odometry, waited. Camera only: a4n 6.6 ->
+  3.0 cm (max 35.8 -> 24.6), a4 6.4 -> 4.6, a2 10.9 -> 4.2 (max 96.6 -> 43.0); other scenes
+  and the nodes with wheels unchanged.
 - `basalt_euroc_localize_demo --query-mask-boxes FILE [--query-mask-refill]`: query keypoints
   inside people's boxes dropped before map matching. Negative on RNE's crowds and a4n: map
   matching already rejects people (no people in the map); whole boxes lose the background

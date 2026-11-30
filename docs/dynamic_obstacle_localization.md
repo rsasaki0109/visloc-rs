@@ -1452,6 +1452,56 @@ jump between neighbours, so most tracks do not stay on one person. Better
 association in crowds (appearance, or the people's map positions) is the
 next step.
 
+### People walking just ahead, without wheels: reset from fixes at the robot's speed
+
+On a4n (four people walking just ahead), the camera-only setting erred up
+to 36 cm. Second by second:
+
+1. **3.6-4.0 s, the VIO stalls.** The people ahead walk with the camera, and
+   the VIO slows to 0.05 m/s against a true 0.40 (19 cm by 4.0 s).
+2. **4.1-5.3 s, right fixes rejected.** Full fixes at 4.1 s (38 inliers),
+   4.4 s (30) and 5.2 s (53) are right but fall outside the gate around the
+   dragged prediction; meanwhile the VIO jumps (4.2 m/s at 4.3 s). The
+   usual reset needs rejected fixes that agree *through the odometry
+   between them*, which is exactly what is wrong, so it waits until 5.3 s.
+
+**The fix (`OdomCorrectionConfig::reset_speed_m_s`, `speed_reset_after`).**
+Rejected full fixes also agree when their map positions alone are
+consistent with the robot's speed: each within `reset_speed_m_s` times the
+time since the previous one, plus `agreement_m`, and the yaws within the
+gate. With `speed_reset_after` 1, a single rejected full fix consistent at
+that speed with the last accepted fix resets the correction to it, once a
+full fix has been accepted since the start. Demo `--reset-speed 1.0
+--speed-reset-after 1`; node `reset_speed_m_s` / `speed_reset_after`, on
+in `profile:=dynamic_indoor` (1 m/s, 1).
+
+Camera only (`--vio --vio-map-prior --init-warmup-s 3 --map-pose-needs-full
+--fusion --fusion-max-speed 1.5`), RMSE (max), each run once:
+
+| Run | before | reset at 1 m/s |
+| --- | --- | --- |
+| a4n, 4 people just ahead | 6.6 (35.8) cm | **3.0 (24.6) cm** |
+| a4, the same, earlier walkers | 6.4 (29.7) cm | **4.6 (23.6) cm** |
+| a2, 2 people just ahead | 10.9 (96.6) cm | **4.2 (43.0) cm** |
+| party indoors, 32 / parade crowd outdoors, 64 | 1.4 (7.4) / 2.4 (9.7) cm | unchanged |
+| c4s / q0 / q4 / q6 / truck without people | 1.1-2.1 cm | unchanged |
+
+On a4n the correction now resets at 4.1 s instead of 5.3 s. What is left is
+the stall before it (3.8-4.1 s), with no fix to correct it. Through the
+nodes with the wheels fused nothing changes: a4n 1.5 (2.6), a2 1.2 (3.7),
+a4 1.8 (9.4; 10.4 without the reset), party 1.1 (3.1), q0 1.1 (2.5),
+parade crowd 1.9 (11.4), truck without people 1.7 (3.4) cm.
+
+**On the way:**
+
+- **Catching the stall in the VIO (negative).** The velocity change the IMU
+  measures against the VIO's, over 0.3 s, separates nothing: on a4n the
+  people jostle the VIO all along, so the mismatch is 0.6-0.8 m/s before the
+  stall as well; only the 4.3 s jump stands out.
+- **The guard.** A single-fix reset right at the start reset the outdoor
+  run without people onto a noisy fix (3.4 -> 11.5 cm max); it now waits
+  for one full fix accepted. Waiting for three instead kept a2 at 96.6 cm.
+
 ### People's boxes out of map matching (negative)
 
 Feeding the tracked people back: `basalt_euroc_localize_demo
