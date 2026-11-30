@@ -80,6 +80,9 @@ def main():
     ap.add_argument("--boxes", type=Path,
                     help="people's camera-0 boxes (scripts/rne/rne_walker_boxes.py): their share of the "
                          "image, drawn with --fixes")
+    ap.add_argument("--people-est", type=Path,
+                    help="estimated people's feet in the ground-truth frame (CSV timestamp_ns,track,x,z, "
+                         "scripts/evaluate_people_tracking.py --out-feet), drawn as crosses per track")
     ap.add_argument("--color-dir", type=Path,
                     help="colour previews of cam0 (<stamp>.png, RNE's preview_rgb/cam0) shown instead")
     args = ap.parse_args()
@@ -126,6 +129,12 @@ def main():
     frames = sorted((args.query / "mav0/cam0/data").glob("*.png"), key=lambda f: int(f.stem))
     t_end = int(frames[-1].stem) * 1e-9
     half = args.window_m / 2
+    est = None
+    if args.people_est:
+        est = {}
+        for r in csv.DictReader(args.people_est.open()):
+            est.setdefault(int(r["timestamp_ns"]), []).append((int(r["track"]), float(r["x"]), float(r["z"])))
+        est_t = np.array(sorted(est))
     fixes = None
     if args.fixes:
         rows = list(csv.DictReader(args.fixes.open()))
@@ -171,6 +180,18 @@ def main():
         k = np.searchsorted(wt, int(t * 1e9))
         for x, z in wpos[wt[min(k, len(wt) - 1)]]:
             ax.add_patch(plt.Circle((x, z), 0.25, color=ORANGE, alpha=0.85, zorder=3))
+        if est is not None:
+            # Each track's latest foot within the last 0.5 s.
+            now_ns = int(t * 1e9)
+            lo = np.searchsorted(est_t, now_ns - 500_000_000)
+            hi = np.searchsorted(est_t, now_ns, side="right")
+            latest = {}
+            for stamp in est_t[lo:hi]:
+                for track, x, z in est[stamp]:
+                    latest[track] = (x, z)
+            for track, (x, z) in latest.items():
+                ax.plot(x, z, "x", color=plt.cm.tab20(track % 20), ms=8, mew=2.2, zorder=4)
+                ax.text(x + 0.12, z + 0.12, str(track), fontsize=6, color="k", zorder=4)
         for times, poses, color in ((bt, bp, RED), (at, ap_, BLUE)):
             m = times <= t
             if m.any():
@@ -199,7 +220,9 @@ def main():
             plt.Line2D([], [], color=GREY, lw=6, label="ground truth"),
             plt.Line2D([], [], color=RED, lw=2, label=BEFORE),
             plt.Line2D([], [], color=BLUE, lw=2, label=AFTER),
-            plt.Line2D([], [], color=ORANGE, marker="o", lw=0, label="people"),
+            plt.Line2D([], [], color=ORANGE, marker="o", lw=0, label="people (truth)"),
+        ] + ([plt.Line2D([], [], color="k", marker="x", lw=0, label="people tracked (camera, map frame)")]
+             if est is not None else []) + [
             plt.Line2D([], [], color="0.7", marker=".", lw=0, label="map landmarks"),
         ]
         ax.legend(handles=handles, fontsize=6.5, loc="upper left", framealpha=0.9)

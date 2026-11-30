@@ -1,6 +1,6 @@
 # Map localization among moving people: measurements
 
-![RNE outdoor street: sixty-four people out for a parade on the west street (the parade itself is not drawn): groups of spectators pack the west and north pavements, more stand talking on the east one, two walk past. Left, the robot's camera. Middle, a top view 8 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale, and below it the camera-only localization's map inliers per attempt (used or not) with the share of the image inside the people's boxes](assets/crowd_localization_outdoor.gif)
+![RNE outdoor street: sixty-four people out for a parade on the west street (the parade itself is not drawn): groups of spectators pack the west and north pavements, more stand talking on the east one, two walk past. Left, the robot's camera. Middle, a top view 8 m around the robot with the map's landmarks, the people (orange: truth; crosses: tracked from the camera and placed in the map frame, numbered by track), the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale, and below it the camera-only localization's map inliers per attempt (used or not) with the share of the image inside the people's boxes](assets/crowd_localization_outdoor.gif)
 
 *Outdoors (RNE truck street), sixty-four people out for a parade on the
 west street, which is not drawn (`scenes/truck_parade_crowd_big.walkers.toml`,
@@ -13,7 +13,7 @@ coming in and being used while people's boxes cover up to about 60% of the
 image. Only at the end of the run, facing the packed pavement, do the fixes
 thin out.*
 
-![RNE Dr Johnson interior: a packed party of thirty-two, in groups of two to five talking all over the open floor, inside and round the robot's loop, and four guests mingling. Left, the robot's camera. Middle, a top view 4 m around the robot with the map's landmarks, the people, the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale, and the camera-only localization's map inliers with the share of the image inside the people's boxes](assets/crowd_localization_indoor.gif)
+![RNE Dr Johnson interior: a packed party of thirty-two, in groups of two to five talking all over the open floor, inside and round the robot's loop, and four guests mingling. Left, the robot's camera. Middle, a top view 4 m around the robot with the map's landmarks, the people (orange: truth; crosses: tracked from the camera, in the map frame), the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale, and the camera-only localization's map inliers with the share of the image inside the people's boxes](assets/crowd_localization_indoor.gif)
 
 *Indoors (RNE Dr Johnson), a packed party of thirty-two
 (`scenes/drjohnson_crowd.walkers.toml`). The VIO alone is pulled 45 cm
@@ -1413,6 +1413,36 @@ party (17) and 1.8 (4.6) cm on the 32 spectators, against 1.1 (3.5) and
 these scenes show that localization holds among many people, not the fixes'
 effect, which shows where the odometry runs away or the start is weak (the
 sections above).
+
+### Tracking the people in the map frame (first look)
+
+The crosses in the GIFs are the people tracked from the camera while the
+robot localizes, put where they stand in the map:
+
+1. `yolox_track_demo` (YOLOX-S, ByteTrack) on camera 0: boxes with track IDs.
+2. `objects_metric_offline` with the map-frame trajectory of the camera-only
+   localization (`basalt_euroc_localize_demo --vio --vio-map-prior ...`,
+   `trajectory_map.tum`) and the VIO's feature tracks: each box's foot where
+   its bottom edge meets the ground (`visloc_objects::ground`), so in the
+   map frame. New `--keep-head-cut` keeps boxes cut only by the top of the
+   image: people close to the 0.57 m high camera lose their heads, not their
+   feet.
+3. `scripts/evaluate_people_tracking.py`: the feet in the ground truth's
+   frame through the map's alignment, matched within 0.5 m to RNE's walkers.
+   Recall counts walkers whose feet are in view (box at least 120 px tall,
+   bottom inside the image).
+
+| Run | feet placed | real people (precision) | walkers found (recall) | position error, median (p90) | tracks on one person |
+| --- | --- | --- | --- | --- | --- |
+| party indoors, 32 people | 1,333 | 100% | 42% | 17 (28) cm | 41% |
+| parade crowd outdoors, 64 people | 8,162 | 77% | 47% | 26 (43) cm | 27% |
+
+A first look, not tuned. Where a person is placed, the place is right
+indoors and mostly right outdoors, within 20-30 cm. About half the people in
+view are found: in groups they hide each other, and the tracker's boxes
+jump between neighbours, so most tracks do not stay on one person. Better
+association in crowds (appearance, or the people's map positions) is the
+next step.
 
 ### Without wheels: the map prior, not a moving-track filter
 
