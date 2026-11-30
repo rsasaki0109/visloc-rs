@@ -4,6 +4,19 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Added
+
+- Field VIO across five datasets (FoMo forest, UZH-FPV racing drone, EuRoC,
+  4Seasons parking garage, AQUALOC underwater). One config,
+  `configs/basalt/variants/field/field_config_loose_klt.json`, diverges on
+  none of 42 runs. Seven environment GIFs and a README montage
+  (`scripts/make_field_vio_gif.py`, `scripts/make_field_montage.py`).
+- `config.vio_filter_upstream_schedule`: run Basalt's outlier filter after
+  `vio_filter_iteration` iterations, as upstream does, instead of
+  re-solving after a full solve. The estimator is 7-16% faster, with
+  land/air accuracy unchanged. It is off by default because it is worse
+  on the AQUALOC mean.
+
 ### Fixed
 
 - `gsplat_render_server --depth`, `gsplat_train` and every other user of the
