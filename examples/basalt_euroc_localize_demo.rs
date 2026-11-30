@@ -318,6 +318,12 @@ struct Args {
     init_fixes: Option<usize>,
     /// `OdomCorrectionConfig::reset_after` (3 unless set).
     reset_after: Option<usize>,
+    /// `--reset-speed M_S`: `OdomCorrectionConfig::reset_speed_m_s` (0: off),
+    /// rejected full fixes consistent at this speed by their map positions
+    /// alone reset the offset, when the odometry between them was dragged.
+    reset_speed_m_s: f64,
+    /// `--speed-reset-after N`: `OdomCorrectionConfig::speed_reset_after`.
+    speed_reset_after: Option<usize>,
     /// Until the correction is set, only fixes with this many inliers help
     /// start it (0: all).
     init_min_inliers: usize,
@@ -381,7 +387,7 @@ impl Args {
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
             .into()
     }
 
@@ -454,6 +460,8 @@ impl Args {
             min_inlier_ratio: 0.0,
             init_fixes: None,
             reset_after: None,
+            reset_speed_m_s: 0.0,
+            speed_reset_after: None,
             init_min_inliers: 0,
             init_min_travel_m: 0.0,
             init_min_turn_deg: 0.0,
@@ -605,6 +613,8 @@ impl Args {
                 "--min-inlier-ratio" => args.min_inlier_ratio = number(&option, value()?)?,
                 "--init-fixes" => args.init_fixes = Some(number(&option, value()?)?),
                 "--reset-after" => args.reset_after = Some(number(&option, value()?)?),
+                "--reset-speed" => args.reset_speed_m_s = number(&option, value()?)?,
+                "--speed-reset-after" => args.speed_reset_after = Some(number(&option, value()?)?),
                 "--init-min-inliers" => args.init_min_inliers = number(&option, value()?)?,
                 "--init-min-travel-cm" => {
                     args.init_min_travel_m = number::<f64>(&option, value()?)? / 100.0;
@@ -1554,6 +1564,8 @@ impl CorrectedRun {
                         n.max(defaults.init_fixes_weak)
                     }),
                     reset_after: args.reset_after.unwrap_or(defaults.reset_after),
+                    reset_speed_m_s: args.reset_speed_m_s,
+                    speed_reset_after: args.speed_reset_after.unwrap_or(defaults.speed_reset_after),
                     init_min_travel_m: args.init_min_travel_m,
                     init_min_turn_deg: args.init_min_turn_deg,
                     init_warmup_s: args.init_warmup_s,

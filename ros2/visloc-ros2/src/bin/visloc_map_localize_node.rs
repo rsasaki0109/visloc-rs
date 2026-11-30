@@ -74,6 +74,12 @@ PARAMETERS (--name value  or  -p name:=value):
                          rejected localizations that agree, over more travel than they
                          agree within, replace its correction (an odometry that drifted
                          metres while only weak localizations came)               [0: off]
+  reset_speed_m_s        rejected localizations consistent by their map positions at this
+                         speed (m/s) replace the correction: the odometry between them was
+                         dragged (a VIO stalled by people walking ahead)
+                         [0: off; dynamic_indoor: 1]
+  speed_reset_after      ... this many of them; 1: one, consistent with the last used
+                         localization                       [2; dynamic_indoor: 1]
   min_inlier_cells       turn down a localization whose inliers occupy fewer cells of a
                          4x4 image grid (bunched on one patch, e.g. the rest of the view
                          hidden by people); 6 was measured on TUM walking          [0: off]
@@ -218,6 +224,30 @@ fn run() -> Result<(), String> {
     }
     options.correction.weak_reset_after =
         args.parsed_or("weak_reset_after", options.correction.weak_reset_after)?;
+    // dynamic_indoor: a rejected full fix consistent at 1 m/s with the last
+    // used one replaces the correction (people walking ahead with the
+    // camera stall the VIO, then it jumps; the fixes stay right).
+    options.correction.reset_speed_m_s = args.parsed_or(
+        "reset_speed_m_s",
+        if dynamic_indoor {
+            1.0
+        } else {
+            options.correction.reset_speed_m_s
+        },
+    )?;
+    if !(options.correction.reset_speed_m_s >= 0.0
+        && options.correction.reset_speed_m_s.is_finite())
+    {
+        return Err("reset_speed_m_s must be a non-negative number".into());
+    }
+    options.correction.speed_reset_after = args.parsed_or(
+        "speed_reset_after",
+        if dynamic_indoor {
+            1
+        } else {
+            options.correction.speed_reset_after
+        },
+    )?;
     options.min_inlier_cells = args.parsed_or("min_inlier_cells", options.min_inlier_cells)?;
     if options.min_inlier_cells > 16 {
         return Err("min_inlier_cells must be between 0 and 16".into());
@@ -276,9 +306,12 @@ fn run() -> Result<(), String> {
     }
     if dynamic_indoor {
         eprintln!(
-            "visloc_map_localize_node: profile dynamic_indoor: init_warmup_s {}, map_pose_needs_full {}{}",
+            "visloc_map_localize_node: profile dynamic_indoor: init_warmup_s {}, map_pose_needs_full {}, \
+             reset_speed_m_s {} (after {}){}",
             options.correction.init_warmup_s,
             options.map_pose_needs_full,
+            options.correction.reset_speed_m_s,
+            options.correction.speed_reset_after,
             options.fusion.as_ref().map_or_else(
                 || ", no fusion (set fusion:=true with a wheel odometry on odom2)".to_owned(),
                 |f| format!(
