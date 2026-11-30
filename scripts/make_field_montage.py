@@ -42,8 +42,8 @@ def main() -> int:
     p.add_argument("--frames", type=int, default=80)
     p.add_argument("--fps", type=float, default=8.0)
     p.add_argument("--colors", type=int, default=96)
-    p.add_argument("--title", default="One VIO config,\nseven environments")
-    p.add_argument("--subtitle", default="forest · night rain · racing drone\nindoor drone · parking garage\nharbor · 390 m deep wreck")
+    p.add_argument("--title", default="One VI-SLAM config,\nseven environments")
+    p.add_argument("--subtitle", default="forest · night rain · racing drone\nindoor drone · parking garage\nharbor · 390 m deep wreck\n\nblue: VIO   magenta: + loop closure")
     args = p.parse_args()
 
     gap = 4

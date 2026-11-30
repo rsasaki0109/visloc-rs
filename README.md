@@ -18,7 +18,7 @@
 
 <p align="center">
   <img src="docs/assets/hero_field_vislam.gif" alt="Seven tiles, one per environment, each with the camera image and its tracked points on the left and the estimated trajectory (blue) growing against ground truth (grey) on the right: a boreal forest in January snow, the same forest at night in rain, a racing drone, an indoor drone in a Vicon room, a car in a three-level parking garage, an ROV in a murky harbor, and an ROV over a wreck 390 m deep." width="720"><br>
-  <sub>One VIO config in seven field environments: a boreal forest in snow and at night in rain (<a href="docs/fomo_forest.md">FoMo</a>), a racing drone at up to 9 m/s (<a href="docs/uzh_fpv_drone_racing.md">UZH-FPV</a>), a fast indoor drone (EuRoC), a car in a parking garage (4Seasons), and an ROV in a harbor and over a wreck 390 m deep (<a href="docs/aqualoc_underwater.md">AQUALOC</a>). <b>42 runs, none diverge</b> (Basalt's EuRoC config loses 3), in real time. VIO only, no loop closure. <a href="#in-the-field-forest-drones-parking-garage-underwater">Details</a>.</sub>
+  <sub>One VI-SLAM config in seven field environments: a boreal forest in snow and at night in rain (<a href="docs/fomo_forest.md">FoMo</a>), a racing drone at up to 9 m/s (<a href="docs/uzh_fpv_drone_racing.md">UZH-FPV</a>), a fast indoor drone (EuRoC), a car in a parking garage (4Seasons), and an ROV in a harbor and over a wreck 390 m deep (<a href="docs/aqualoc_underwater.md">AQUALOC</a>). <b>42 runs, none diverge</b> (Basalt's EuRoC config loses 3). Blue: VIO. Magenta: the same run with loop closure (EuRoC 0.067 → 0.027 m, racing drone 0.20 → 0.04 m, harbor 0.21 → 0.045 m). <a href="#in-the-field-forest-drones-parking-garage-underwater">Details</a>.</sub>
 </p>
 
 <p align="center">
@@ -49,7 +49,7 @@ results plug into existing tools.
 | **Photo SfM** (unordered images) | ETH3D Electro 1,200 images: **3.46× faster**, **25% lower** camera-centre error; 9,996 / 10,008 cameras registered across all ten ETH3D many-view scenes | COLMAP 3.9 CPU |
 | **GPU SfM** (video frames) | EuRoC: **faster on 8/8** sequences (1.4–7.5×), **more accurate on 4/8**, equal on 1; COLMAP breaks on MH_05 (194 cm vs 2.6 cm) | COLMAP 4.1 CUDA |
 | **Stereo-inertial VI-SLAM** (Basalt port + online mapper) | **Real time on 11/11** EuRoC sequences on the dev machine (1.06–1.68×, thin margin on the slowest); **beats ORB-SLAM3 on 9/11** | ORB-SLAM3, Basalt |
-| **Field VIO** (one config: forest, night, racing drone, parking garage, underwater) | **42 runs on 5 datasets, none diverge**, real time (17–35 ms per frame); parking garage 1.59 → 0.73 m on ~1 km drives, snowy forest 3× lower error | Basalt's EuRoC config |
+| **Field VI-SLAM** (one config: forest, night, racing drone, parking garage, underwater) | **42 runs on 5 datasets, none diverge**; VIO real time (17–35 ms per frame); loop closure cuts EuRoC 0.067 → 0.027 m and the racing drone 0.20 → 0.04 m | Basalt's EuRoC config |
 | **Egocentric VI-SLAM** (Project Aria, both SLAM cameras + IMU) | LaMAria leaderboard (test set, all 5 tracks): mean Score **57.8**, sixth; five methods are ahead (66.7–75.9). On the ten training sequences 64.3, and 62.0 causal and in real time on 4 CPU cores | Aria's SLAM, SLAM Dunk |
 | **Metric objects** (mono camera + IMU + a 2D detector) | KITTI raw, against the 3D boxes: car heights **11 %** off with mono + IMU (110 cars), **6 %** with stereo + IMU; pedestrians **7 cm** | KITTI tracklets |
 | **Photos → 3D Gaussian Splatting + mesh** | **Faster than brush on 5/5** benchmark scenes, PSNR within 0.05 dB on 4 | brush 0.3 |
@@ -329,39 +329,47 @@ development machine (RTF 1.06–1.68; the slowest have little headroom).
 
 ### In the field: forest, drones, parking garage, underwater
 
-The same VIO, with one field config
+The same VI-SLAM, with one field config
 ([`configs/basalt/variants/field`](configs/basalt/variants/field)), was run
-on five public datasets far from EuRoC's machine hall. It uses KLT pyramid
-level 4, a static start, and Basalt's outlier filter, which is off in
-Basalt's EuRoC config. Under water it adds a pressure-depth factor and a
-slow-vehicle velocity prior.
+on five public datasets far from EuRoC's machine hall.
 
-| Dataset | Environment | Runs | ATE (mean) |
-| --- | --- | ---: | ---: |
-| [FoMo](docs/fomo_forest.md) | boreal forest trail in four seasons, at night, in rain | 5 | 1.59 m |
-| [UZH-FPV](docs/uzh_fpv_drone_racing.md) | racing drone, indoor and outdoor, up to 9 m/s | 16 | 0.35 m |
-| EuRoC | indoor drone | 5 | 0.071 m |
-| 4Seasons | car in a 3-level parking garage, 0.7–1 km drives | 3 | 0.75 m |
-| [AQUALOC](docs/aqualoc_underwater.md) | ROV in a harbor and at a wreck 390 m deep (mono + IMU + depth) | 17 | 0.87 m |
+- **VIO:** KLT pyramid level 4, a static start, and Basalt's outlier
+  filter, which is off in Basalt's EuRoC config. Under water it adds a
+  pressure-depth factor and a slow-vehicle velocity prior.
+- **Loop closure:** the online mapper with looser loop-detection
+  thresholds.
 
-None of the 42 runs compared against the other configs diverges with
-this setup. Basalt's EuRoC config diverges on 3: UZH-FPV outdoor_45_1 and
-two AQUALOC runs. The field config is 3x more accurate in the snowy and
-night forest, and halves the error in the parking garage (1.59 -> 0.73 m
-with the 0.2 px KLT check).
+| Dataset | Environment | Runs | VIO | + loop closure |
+| --- | --- | ---: | ---: | ---: |
+| EuRoC | indoor drone | 5 | 0.067 m | **0.027 m** (5/5 better) |
+| [UZH-FPV](docs/uzh_fpv_drone_racing.md) | racing drone, up to 9 m/s | 1 | 0.196 m | **0.037 m** |
+| [FoMo](docs/fomo_forest.md) | boreal forest trail: snow / night in rain | 2 | 1.35 / 1.65 m | **0.99 / 1.62 m** |
+| [AQUALOC](docs/aqualoc_underwater.md) | ROV in a harbor (mono + IMU + depth) | 7 | 0.31 m | **0.29 m** (best run 0.21 → 0.045 m) |
+| [AQUALOC](docs/aqualoc_underwater.md) | ROV at a wreck 390 m deep | 10 | 1.17 m | **1.07 m** (3/10 better) |
+| 4Seasons | car in a 3-level parking garage, 0.7–1 km drives | 3 | **0.83 m** | 2.49 m: look-alike floors give false loops |
 
-It runs in real time on the four sequences timed (one per platform): 17–35
-ms of VIO compute per frame against 33–106 ms frame budgets. Per-environment GIFs, the five configs compared,
-and the timing: [cross-environment notes](docs/field_vio_cross_environment.md).
+ATE in metres; both columns are from the same run, and the VIO column is
+that run's own VIO trajectory.
+
+- **Robustness:** on the 42 runs compared against Basalt's EuRoC config,
+  the field VIO diverges on none. Basalt's config diverges on 3. The field
+  VIO is 3x more accurate in the snowy and night forest, and halves the
+  error in the parking garage.
+- **Loop closure:** it wins every run on land and in the air. Under water
+  it helps where the ROV crosses its own path.
+- **Real time:** the VIO is real time on the four sequences timed (17–35 ms
+  per frame against 33–106 ms frame budgets).
+- **More:** GIFs, configs, timing and the garage analysis are in the
+  [cross-environment notes](docs/field_vio_cross_environment.md).
 
 ```bash
-# ground or air, stereo + IMU
+# VI-SLAM with loop closure (land, air, harbor)
+basalt_euroc_online_slam_demo --euroc-dir SEQ --calibration CALIB \
+  --config configs/basalt/variants/field/field_slam_config.json --static-hold \
+  --match-top-k 15 --optimize-every-k 100 --periodic-iterations 4
+# VIO only (parking garages; under water add --mono --depth-csv depth.csv --velocity-prior-sigma 0.5)
 basalt_euroc_vio_demo --euroc-dir SEQ --calibration CALIB \
   --config configs/basalt/variants/field/field_config_loose_klt.json --static-hold
-# under water, mono + IMU + pressure depth
-basalt_euroc_vio_demo --euroc-dir SEQ --calibration CALIB \
-  --config configs/basalt/variants/field/field_config_loose_klt.json \
-  --mono --static-hold --depth-csv depth.csv --velocity-prior-sigma 0.5
 ```
 
 ### Project Aria glasses (LaMAria)

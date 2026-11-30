@@ -18,7 +18,9 @@ Each GIF shows the recommended setup running on one environment. On the
 left is the camera image, with the points tracked in that frame: orange for
 new tracks, shading to teal for tracks that have lived about 30 frames. On
 the right, the estimate (blue) grows against the ground truth (grey), both
-aligned by a rigid fit over the whole run. Made with
+aligned by a rigid fit over the whole run. Where loop closure helps
+(forest, drones, harbor), the online VI-SLAM output of the same run is drawn
+in magenta, and the blue is that run's VIO. Made with
 `scripts/make_field_vio_gif.py`.
 
 | | |
@@ -132,7 +134,7 @@ divergence (aqualoc_underwater.md).
 
 | Platform | Config | Flags |
 |---|---|---|
-| Ground or air, stereo + IMU | `configs/basalt/variants/field/field_config_loose_klt.json` | `--static-hold` |
+| Ground or air, stereo + IMU | `configs/basalt/variants/field/field_config_loose_klt.json` (VIO), or `field_slam_config.json` with `basalt_euroc_online_slam_demo` for loop closure (not in look-alike garages) | `--static-hold` |
 | Under water, mono + IMU + depth | the same `field_config_loose_klt.json` | `--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.5` |
 | Unknown | `configs/basalt/variants/field/field_config.json` | `--static-hold` |
 
@@ -162,6 +164,63 @@ for k in imu_gnss reference_poses stereo_images_undistorted; do
   curl -LO $B/dataset/$R/${R}_$k.zip && unzip -q ${R}_$k.zip; done
 curl -LO $B/calibration/calibration.zip && unzip -q calibration.zip
 python3 scripts/fourseasons_to_euroc.py --recording $R --calib calibration --out /data/4s/parking_garage_1
+```
+
+## With loop closure (online VI-SLAM)
+
+`basalt_euroc_online_slam_demo` runs the same VIO with the online mapper
+beside it: keyframe map, loop detection, and global optimization, scoring
+`trajectory_online.tum` (causal: each frame's pose as published at that
+time). The config is `configs/basalt/variants/field/field_slam_config.json`,
+the loose-KLT field config with the loose loop thresholds from
+[fomo_forest.md](fomo_forest.md#online-mapper--loop-closure)
+(`mapper_frames_to_match_threshold` 0.01, `mapper_min_matches` 15,
+`mapper_detection_num_points` 1500), plus `--match-top-k 15
+--optimize-every-k 100 --periodic-iterations 4` and the same field flags.
+
+ATE SE(3) in metres. The VIO column is the VIO trajectory of the same run
+(`trajectory_vio.tum`).
+
+| Dataset | Runs | VIO | **+ loop closure** | Better with loops |
+|---|---:|---:|---:|---:|
+| EuRoC (MH_01/03/05, V1_02, V2_03) | 5 | 0.067 | **0.027** | 5/5 |
+| UZH-FPV indoor_forward_9 | 1 | 0.196 | **0.037** | 1/1 |
+| FoMo snow / night | 2 | 1.35 / 1.65 | **0.99 / 1.62** | 2/2 |
+| AQUALOC harbor | 7 | 0.31 | **0.29** (harbor_02: 0.21 -> 0.045) | 5/7 |
+| AQUALOC deep site (archaeo) | 10 | 1.17 | 1.07 (archaeo_10: 3.37 -> 1.24) | 3/10 |
+| 4Seasons parking garage | 3 | **0.83** | 2.49 (default loop thresholds: 2.11) | 0/3 |
+
+- **Land and air: loop closure wins every run.** On EuRoC and the racing
+  drone the error drops 2.5-5x. In the forest it closes the loop at the
+  start/end of the trail (snow 1.35 -> 0.99 m).
+- **Under water it depends on revisits.**
+  - **Harbor:** the ROV crosses its own path, and loop closure helps
+    (harbor_02 0.21 -> 0.045 m).
+  - **Deep site:** the ROV surveys mostly new ground, and only 3 of 10
+    runs improve. The one big win is archaeo_10, which loop closure rescues
+    from its scale collapse (3.37 -> 1.24 m).
+  - **Mean of the 17 runs:** 0.81 -> 0.75 m.
+- **The parking garage gets worse (0.83 -> 2.1-2.5 m).** Its floors repeat
+  the same pillars and bays.
+  - About 1 in 8 accepted loop matches (198 of 1,584) pairs keyframes
+    more than 5 m apart in the ground truth, so many of these are wrong
+    matches between look-alike bays.
+  - With loop matching off, the mapper alone gives 0.89 m, so the loops
+    are what hurt.
+  - Tightening the loop rotation check (`--loop-match-max-rot-error` 5
+    or 2 degrees) does not help (2.6 / 2.4 m).
+  - In a garage, use the VIO.
+- **Speed:** the VIO keeps its real-time pace, but on the 4-core container
+  used here (three runs at once) the mapper falls behind on the long runs.
+  On the garage and AQUALOC, the slowest of the online mapper's global
+  optimizations took tens of seconds. The online output then carries the
+  latest correction it has.
+
+```bash
+target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibration CALIB \
+  --config configs/basalt/variants/field/field_slam_config.json --static-hold \
+  --match-top-k 15 --optimize-every-k 100 --periodic-iterations 4 --out-dir OUT
+# under water add: --mono --depth-csv depth.csv --velocity-prior-sigma 0.5
 ```
 
 ## Real-time performance

@@ -11,6 +11,12 @@ All notable changes to `visloc-rs` will be documented here.
   `configs/basalt/variants/field/field_config_loose_klt.json`, diverges on
   none of 42 runs. Seven environment GIFs and a README montage
   (`scripts/make_field_vio_gif.py`, `scripts/make_field_montage.py`).
+- `configs/basalt/variants/field/field_slam_config.json`: the field config
+  with loose loop thresholds, for `basalt_euroc_online_slam_demo`. Loop
+  closure improves every land and air run (EuRoC 0.067 -> 0.027 m), helps
+  in the AQUALOC harbor, and hurts in the 4Seasons parking garage (false
+  loops between look-alike floors). `make_field_vio_gif.py --slam-estimate`
+  draws the loop-closed trajectory.
 - `config.vio_filter_upstream_schedule`: run Basalt's outlier filter after
   `vio_filter_iteration` iterations, as upstream does, instead of
   re-solving after a full solve. The estimator is 7-16% faster, with

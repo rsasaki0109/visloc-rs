@@ -67,6 +67,8 @@ def main() -> int:
     p.add_argument("--speed", type=float, default=4.0, help="playback speed vs real time")
     p.add_argument("--height", type=int, default=240)
     p.add_argument("--colors", type=int, default=64, help="GIF palette size (smaller files)")
+    p.add_argument("--estimate", type=Path,
+                   help="trajectory to draw in blue (default: RUN_DIR/trajectory.tum)")
     p.add_argument("--slam-estimate", type=Path,
                    help="second trajectory to draw in magenta, e.g. trajectory_online.tum of "
                         "basalt_euroc_online_slam_demo (VIO + mapper + loop closure)")
@@ -76,7 +78,7 @@ def main() -> int:
     extr = json.loads((seq / "extrinsics.json").read_text())
     imu_base = np.linalg.inv(np.array(extr["T_base_imu"]))
     gt = load_tum(seq / "gt_base.tum")
-    est = load_tum(run / "trajectory.tum")
+    est = load_tum(args.estimate or run / "trajectory.tum")
 
     def align(est):
         est = est[(est[:, 0] >= gt[0, 0]) & (est[:, 0] <= gt[-1, 0])]
