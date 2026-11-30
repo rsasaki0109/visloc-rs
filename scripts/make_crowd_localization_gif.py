@@ -251,7 +251,7 @@ def main():
                 cm = cover[0] <= t
                 ax_c.fill_between(cover[0][cm], cover[1][cm], color=ORANGE, alpha=0.25, lw=0)
                 ax_c.set_ylim(0, 100)
-                ax_c.set_ylabel("people, % of image", fontsize=7, color=ORANGE)
+                ax_c.set_ylabel("people's boxes, % of image", fontsize=7, color=ORANGE)
                 ax_c.tick_params(labelsize=7, colors=ORANGE)
             ax_f.legend(fontsize=6, loc="upper left", markerscale=2, framealpha=0.8)
         fig.canvas.draw()

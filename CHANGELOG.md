@@ -49,6 +49,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs: crowd GIFs with 32 people indoors and 64 outdoors (RNE generated crowds), and a
+  panel of the camera-only map fixes with the people's share of the image: without wheels
+  1.4 / 2.4 cm (max 7.4 / 9.7), the nodes with the wheels fused 1.1 / 1.9 cm (max 3.4 /
+  11.4); the VIO alone indoors 45 cm (max 2 m). The nodes before the fusion fixes do as
+  well on these scenes except for one start.
 - docs: outdoor crowd GIF now 32 spectators of a parade in groups (RNE `truck_parade_crowd`):
   without wheels 2.2 cm (max 5.8), the nodes with the wheels fused 1.7 cm (max 4.0); the
   party re-rendered with people standing feet together: 1.5 (5.6) and 1.1 (3.5) cm.
