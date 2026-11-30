@@ -907,10 +907,13 @@ struct DiagnosticsContext {
     with_keypoints: bool,
 }
 
+/// People's boxes per frame timestamp: `[x_min, y_min, x_max, y_max]`.
+type PeopleBoxes = HashMap<i64, Vec<[f64; 4]>>;
+
 /// The saved map plus everything needed to localize one image against it.
 struct Localizer {
     /// `--query-mask-boxes`: people's boxes per frame, and `--query-mask-refill`.
-    query_mask: Option<(HashMap<i64, Vec<[f64; 4]>>, bool)>,
+    query_mask: Option<(PeopleBoxes, bool)>,
     map: map_files::SavedMap,
     camera: Camera,
     camera_from_imu: SE3,
@@ -1002,7 +1005,7 @@ impl Localizer {
         let query_mask = match &args.query_mask_boxes {
             Some(path) => {
                 let boxes = visloc_basalt::dynamic_objects::read_object_boxes_csv(path)?;
-                let people: HashMap<i64, Vec<[f64; 4]>> = boxes
+                let people: PeopleBoxes = boxes
                     .into_iter()
                     .map(|(t, frame)| {
                         (
