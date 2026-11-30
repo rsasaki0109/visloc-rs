@@ -597,3 +597,17 @@ frame) at another frame: the same chain on other images of the same recording (r
   46255587345 (phase 0 is submission 14).
 - **Measure on more than one phase.** A change judged at phase 0 alone can fit its keyframes; the rule should
   compare the averages over phases.
+
+**Five phases** (phases 5 and 8 added: runs 46365632082, 46365646336). Mean over the twelve of the five single runs:
+phase 0 70.67, 3 66.39, 5 about 63.4, 6 65.82, 8 about 63.4 (65.92 in all). Averages:
+
+| Phases averaged | Mean of twelve | Mean of the same single runs | Gain |
+|---|---:|---:|---:|
+| 0, 3, 6 | 69.35 | 67.63 | +1.72 |
+| 0, 5, 8 | 66.76 | 65.80 | +0.96 |
+| 3, 5, 8 | 65.03 | 64.37 | +0.66 |
+| 0, 3, 5, 6, 8 | 67.50 | 65.92 | +1.58 |
+
+Averaging gains over its own single runs in every combination, by +0.7 to +1.7 with three runs and +1.6 with five;
+the five-run average does not beat the 0, 3, 6 one (2 of 12), whose phase 0 is the tuned draw. On the test set,
+where no phase is tuned, five runs would steady the gain rather than raise it much, at two more test runs.
