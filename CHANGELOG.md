@@ -57,6 +57,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_train --lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]`
+  (`Trainer::load_lidar_views` / `add_lidar_views`, `TrainConfig::lidar_weight`
+  / `lidar_every`): depth-only views at the LiDAR, cameras with no photo whose
+  prior is the scan projected into them (`<dir>/views.txt`: `name qw qx qy qz
+  tx ty tz fx fy cx cy`, and `<name>.bin` in the `--depth-prior` format). Every
+  `--lidar-every`-th step trains one of them with the depth-prior loss in place
+  of a photo step, so the depth is supervised where the LiDAR sees and no
+  camera does. A trade: on KITTI 0018 segment c it took a Velodyne simulated
+  from the splat from 7.7 % to 5.7 % median range error outside the camera's
+  view (2.5 % to 2.2 % inside it) and cost 0.85 dB of held-out PSNR; training
+  longer to keep the photo steps cost more (1.3 dB).
 - `profile:=mono_no_wheels` for `visloc_vio_node` (`mono`, `map_prior`,
   `static_hold`, `map_recover`) and `visloc_map_localize_node`
   (`recover_after` 3, `weak_reset_after` 3, `settle_gate_per_m` 0.15): the
