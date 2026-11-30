@@ -617,3 +617,8 @@ where no phase is tuned, five runs would steady the gain rather than raise it mu
 −32.27 (−23.88 with 200 iterations), sequence_1_20 −45.75. The first eighth's scale comes out right (1.0029
 against SLAM Dunk's), but from the VIO (CP 33 on sequence_1_20) the pass does not settle: the online windows are
 what brings it into reach. SLAM Dunk's seed VIO is good enough to start a whole-recording solve from; this one is not.
+
+**Online windows of 960 keyframes** (run 46430084802, stopped with four done): R_11_5cp +0.19, R_12_10cp −0.72,
+sequence_1_19 −5.20, 1_20 −12.94; the online first eighth of sequence_1_20 stays 1.0148. Not the window length.
+Neither the warm-up walk, nor a long first window, nor longer windows, nor starting the pass from the VIO moves the
+early scale without breaking the rest: where it comes from in the online windows is still open.
