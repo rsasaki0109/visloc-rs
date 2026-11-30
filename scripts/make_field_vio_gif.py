@@ -37,6 +37,7 @@ PANEL = (32, 35, 41)
 GRID = (52, 56, 64)
 GT = (140, 146, 156)
 EST = (70, 150, 240)
+SLAM = (235, 90, 200)
 CUR = (255, 255, 255)
 TEXT = (230, 233, 237)
 SUB = (160, 167, 176)
@@ -66,6 +67,9 @@ def main() -> int:
     p.add_argument("--speed", type=float, default=4.0, help="playback speed vs real time")
     p.add_argument("--height", type=int, default=240)
     p.add_argument("--colors", type=int, default=64, help="GIF palette size (smaller files)")
+    p.add_argument("--slam-estimate", type=Path,
+                   help="second trajectory to draw in magenta, e.g. trajectory_online.tum of "
+                        "basalt_euroc_online_slam_demo (VIO + mapper + loop closure)")
     args = p.parse_args()
 
     seq, run = args.sequence, args.run_dir
@@ -73,12 +77,17 @@ def main() -> int:
     imu_base = np.linalg.inv(np.array(extr["T_base_imu"]))
     gt = load_tum(seq / "gt_base.tum")
     est = load_tum(run / "trajectory.tum")
-    est = est[(est[:, 0] >= gt[0, 0]) & (est[:, 0] <= gt[-1, 0])]
-    pos = np.array([quat_to_matrix(r[4:8]) @ imu_base[:3, 3] + r[1:4] for r in est])
-    g = np.stack([np.interp(est[:, 0], gt[:, 0], gt[:, i]) for i in (1, 2, 3)], 1)
-    _, rot, trans = umeyama(pos, g, False)
-    aligned = (rot @ pos.T).T + trans
-    ate = float(np.sqrt(np.mean(np.sum((aligned - g) ** 2, 1))))
+
+    def align(est):
+        est = est[(est[:, 0] >= gt[0, 0]) & (est[:, 0] <= gt[-1, 0])]
+        pos = np.array([quat_to_matrix(r[4:8]) @ imu_base[:3, 3] + r[1:4] for r in est])
+        g = np.stack([np.interp(est[:, 0], gt[:, 0], gt[:, i]) for i in (1, 2, 3)], 1)
+        _, rot, trans = umeyama(pos, g, False)
+        aligned = (rot @ pos.T).T + trans
+        return est, aligned, float(np.sqrt(np.mean(np.sum((aligned - g) ** 2, 1))))
+
+    est, aligned, ate = align(est)
+    slam = align(load_tum(args.slam_estimate)) if args.slam_estimate else None
 
     # tracks: frame timestamp -> [(track_id, x, y)], and each track's first frame
     per_frame = collections.defaultdict(list)
@@ -121,7 +130,7 @@ def main() -> int:
     # One fixed palette for every frame: a grey ramp for the images plus the
     # overlay colours, so thin lines and points keep their colour (a per-frame
     # adaptive palette merges a few blue pixels into grey).
-    swatches = [BG, PANEL, GRID, GT, EST, CUR, TEXT, SUB] + [
+    swatches = [BG, PANEL, GRID, GT, EST, SLAM, CUR, TEXT, SUB] + [
         tuple(int(v) for v in NEW * (1 - a) + OLD * a) for a in np.linspace(0, 1, 8)]
     greys = max(8, args.colors - len(swatches))
     entries = [(int(v), int(v), int(v)) for v in np.linspace(0, 255, greys)] + swatches
@@ -131,8 +140,9 @@ def main() -> int:
         canvas = Image.new("RGB", (W, H + head + 34), BG)
         d = ImageDraw.Draw(canvas)
         d.text((12, 8), args.title, fill=TEXT, font=f_title)
-        d.text((12, 29), args.subtitle or f"visloc-rs Basalt VIO · ATE {ate:.2f} m over the run",
-               fill=SUB, font=f_sub)
+        default_sub = (f"visloc-rs · ATE over the run: VIO {ate:.2f} m, with loop closure {slam[2]:.2f} m"
+                       if slam else f"visloc-rs Basalt VIO · ATE {ate:.2f} m over the run")
+        d.text((12, 29), args.subtitle or default_sub, fill=SUB, font=f_sub)
         im = Image.open(img_dir / f"{ts}.png").convert("L").resize((iw, H)).convert("RGB")
         canvas.paste(im, (12, head + 12))
         sx = iw / sample.width
@@ -144,15 +154,18 @@ def main() -> int:
             d.ellipse((px - 2, py - 2, px + 2, py + 2), outline=col, width=2)
         d.rectangle((ox, head + 12, ox + H, head + 12 + H), fill=PANEL)
         d.line(gt_pts, fill=GT, width=2)
-        upto = est[:, 0] <= ts * 1e-9
-        if upto.sum() > 1:
-            pts = [to_px(x, y, ox) for x, y in aligned[upto][::2, :2]]
-            d.line(pts, fill=EST, width=2)
-            cxp, cyp = pts[-1]
-            d.ellipse((cxp - 4, cyp - 4, cxp + 4, cyp + 4), fill=CUR)
+        for t_est, t_al, colour in [(est, aligned, EST)] + ([(slam[0], slam[1], SLAM)] if slam else []):
+            upto = t_est[:, 0] <= ts * 1e-9
+            if upto.sum() > 1:
+                pts = [to_px(x, y, ox) for x, y in t_al[upto][::2, :2]]
+                d.line(pts, fill=colour, width=2)
+                cxp, cyp = pts[-1]
+                d.ellipse((cxp - 4, cyp - 4, cxp + 4, cyp + 4), fill=CUR)
         tsec = ts * 1e-9 - t0
         d.text((ox + 6, head + 16), f"t = {tsec:5.0f} s   x{args.speed:g}", fill=SUB, font=f_sub)
-        d.text((ox + 6, head + 12 + H - 18), "grey: ground truth   blue: estimate", fill=SUB, font=f_sub)
+        legend = ("grey: truth  blue: VIO  magenta: + loops" if slam
+                  else "grey: ground truth   blue: estimate")
+        d.text((ox + 6, head + 12 + H - 18), legend, fill=SUB, font=f_sub)
         d.text((12, head + 12 + H + 4), f"{len(per_frame[ts])} tracked points (orange new, teal long-lived)",
                fill=SUB, font=f_sub)
         frames.append(canvas.quantize(palette=palette, dither=Image.Dither.NONE))
