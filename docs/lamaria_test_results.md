@@ -34,8 +34,9 @@ Scores are the leaderboard's means per challenge.
 | 10 (2026-11-12) | 69.7 | 56.8 | 54.1 | 61.1 | **47.3** | 57.8 |
 | 11 (2026-11-21) | 70.6 | 57.0 | 53.5 | 65.8 | 44.7 | 58.3 |
 | 12 (2026-11-22) | 70.6 | 57.0 | 53.5 | 65.8 | 46.8 | 58.7 |
-| 13 (2026-11-27) | **75.4** | **58.9** | 56.0 | **68.2** | 46.0 | **60.9** |
-| 14 (2026-11-29) | 75.0 | 58.8 | **56.2** | 67.1 | 47.3 | **60.9** |
+| 13 (2026-11-27) | 75.4 | 58.9 | 56.0 | **68.2** | 46.0 | 60.9 |
+| 14 (2026-11-29) | 75.0 | 58.8 | 56.2 | 67.1 | **47.3** | 60.9 |
+| 15 (2026-11-30) | **75.7** | **59.3** | **58.0** | 67.5 | 46.4 | **61.4** |
 | Aria's SLAM (reference) | 90.7 | 78.5 | 70.9 | 84.2 | 55.0 | 75.9 |
 | SLAM Dunk | 89.6 | 78.9 | 71.1 | 85.4 | 52.3 | 75.5 |
 | FlexVIO (listed 2026-11-13) | 88.5 | 81.8 | 79.3 | 82.4 | 34.0 | 73.2 |
@@ -327,7 +328,7 @@ mean stays at 60.9 (60.91 → 60.89). The training gain of +0.96 does not carry 
 in submission 13 and moves by −1.1 (2 of 9 sequences gain) from new VIO and chain runs alone: on the test set a
 track moves by about a point between two runs of the same chain, as much as this change.
 
-**Submission 15** (score pending). Each of the 63 sequences is the average of three runs of submission 14's chain
+**Submission 15.** Each of the 63 sequences is the average of three runs of submission 14's chain
 on keyframes starting at stereo frames 0, 3 and 6 (`--ba-kf-phase`; runs
 [46120489731](https://github.com/rsasaki0109/visloc-rs/actions/runs/46120489731),
 [46255578800](https://github.com/rsasaki0109/visloc-rs/actions/runs/46255578800) and
@@ -336,6 +337,12 @@ and averaged (`lamaria_average_estimates.py`); the Moving platform track is then
 twelve training recordings the average scores 1.7 above the mean of the three single runs, on 11 of 12
 ([One run is one draw](lamaria_slam_dunk_comparison.md#one-run-is-one-draw-the-keyframe-phase)). The three runs of
 a test sequence lie 1.1 m apart at the median (rms after a rigid alignment), 5 m at most (sequence_4_3, 5_2).
+
+Short 75.0 → 75.7, Medium 58.8 → 59.3, Long 56.2 → 58.0, Low light 67.1 → 67.5, Moving platform 47.3 → 46.4: the
+mean rises from 60.9 to 61.4, the best so far. Four tracks gain, 35 of the 53 walks; the largest gains are
+sequence_3_16 (+19.1), 3_9 (+11.2) and 2_3 (+10.5), the largest losses 2_2 (−16.1), 4_1 and 4_3 (−9.3 each). The
+Moving platform track, averaged before its bridging, gains on 3 of 10; averaging runs whose rides are bridged
+first, or keeping one run there, is untested.
 
 ## Against GroundedSLAM, sequence by sequence
 
