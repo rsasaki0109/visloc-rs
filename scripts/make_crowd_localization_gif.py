@@ -74,6 +74,12 @@ def main():
     ap.add_argument("--before-is-vio", action="store_true",
                     help="--before is a VIO trajectory in its own frame: fit it to the ground truth with "
                          "one rigid transform over the whole run (its best case), shown from --start-s")
+    ap.add_argument("--fixes", type=Path,
+                    help="per_frame.csv of basalt_euroc_localize_demo: map-fix inliers per attempt, "
+                         "drawn under the error panel (vision still at work)")
+    ap.add_argument("--boxes", type=Path,
+                    help="people's camera-0 boxes (scripts/rne/rne_walker_boxes.py): their share of the "
+                         "image, drawn with --fixes")
     ap.add_argument("--color-dir", type=Path,
                     help="colour previews of cam0 (<stamp>.png, RNE's preview_rgb/cam0) shown instead")
     args = ap.parse_args()
@@ -120,14 +126,34 @@ def main():
     frames = sorted((args.query / "mav0/cam0/data").glob("*.png"), key=lambda f: int(f.stem))
     t_end = int(frames[-1].stem) * 1e-9
     half = args.window_m / 2
+    fixes = None
+    if args.fixes:
+        rows = list(csv.DictReader(args.fixes.open()))
+        fixes = (np.array([int(r["timestamp_ns"]) * 1e-9 for r in rows]),
+                 np.array([int(r["inliers"]) for r in rows]),
+                 np.array([r["correction"] for r in rows]))
+    cover = None
+    if args.boxes:
+        first = Image.open(frames[0])
+        area = first.width * first.height
+        masks = {}
+        for r in csv.DictReader(args.boxes.open()):
+            t_ns = int(r["timestamp_ns"])
+            m = masks.setdefault(t_ns, np.zeros((first.height, first.width), bool))
+            x0, y0 = max(0, int(float(r["x_min"]))), max(0, int(float(r["y_min"])))
+            x1, y1 = int(float(r["x_max"])) + 1, int(float(r["y_max"])) + 1
+            m[y0:y1, x0:x1] = True
+        stamps = np.array(sorted(masks))
+        cover = (stamps * 1e-9, np.array([100.0 * masks[k].sum() / area for k in stamps]))
 
     images = []
     for frame in frames[:: args.every]:
         t = int(frame.stem) * 1e-9
         if t < args.start_s:
             continue
-        fig = plt.figure(figsize=(12.0, 3.6), dpi=72)
-        ax_img = fig.add_axes([0.0, 0.02, 0.36, 0.86])
+        tall = fixes is not None
+        fig = plt.figure(figsize=(12.0, 4.6 if tall else 3.6), dpi=72)
+        ax_img = fig.add_axes([0.0, 0.02, 0.36, 0.86] if not tall else [0.0, 0.1, 0.36, 0.8])
         color = args.color_dir / frame.name if args.color_dir else None
         if color is not None and color.exists():
             ax_img.imshow(Image.open(color).convert("RGB"))
@@ -137,7 +163,7 @@ def main():
         ax_img.set_title(f"robot camera   t = {t:4.1f} s", fontsize=10)
 
         # Top view around the robot.
-        ax = fig.add_axes([0.38, 0.1, 0.27, 0.78])
+        ax = fig.add_axes([0.38, 0.1, 0.27, 0.78] if not tall else [0.38, 0.09, 0.27, 0.81])
         g = gt[gt[:, 0] <= t]
         cur = g[-1, 1:4]
         ax.scatter(lm[:, 0], lm[:, 2], s=1, color="0.75", zorder=0)
@@ -179,7 +205,7 @@ def main():
         ax.legend(handles=handles, fontsize=6.5, loc="upper left", framealpha=0.9)
 
         # Error over time.
-        ax_e = fig.add_axes([0.71, 0.14, 0.27, 0.74])
+        ax_e = fig.add_axes([0.71, 0.50, 0.27, 0.40] if tall else [0.71, 0.14, 0.27, 0.74])
         short = args.before_short or ("VIO alone" if args.before_is_vio else "before")
         for times, err, color, name in ((bt, be, RED, short), (at, ae, BLUE, "now")):
             m = times <= t
@@ -200,8 +226,34 @@ def main():
         ax_e.set_yticks([0.01, 0.1, 1, 10, 100, 1000, 10000])
         ax_e.set_yticklabels(["1 cm", "10 cm", "1 m", "10 m", "100 m", "1 km", "10 km"], fontsize=7)
         ax_e.tick_params(axis="x", labelsize=7)
-        ax_e.set_xlabel("time (s)", fontsize=8)
+        if not tall:
+            ax_e.set_xlabel("time (s)", fontsize=8)
         ax_e.set_title("map pose error vs ground truth", fontsize=10)
+        if tall:
+            ax_f = fig.add_axes([0.71, 0.09, 0.27, 0.30])
+            ft, fi, fc = fixes
+            m = ft <= t
+            used = m & np.isin(fc, ["accepted", "initialized", "reset"])
+            other = m & ~used & (fi > 0)
+            ax_f.scatter(ft[other], fi[other], s=3, color="0.6", label="fix not used")
+            ax_f.scatter(ft[used], fi[used], s=3, color=RED, label="fix used")
+            ax_f.set_xlim(args.start_s, t_end)
+            ax_f.set_ylim(0, max(120, fi.max() * 1.05))
+            ax_f.axvline(t, color="0.5", lw=0.8)
+            ax_f.set_ylabel("map inliers", fontsize=7)
+            ax_f.tick_params(labelsize=7)
+            ax_f.set_xlabel("time (s)", fontsize=8)
+            recent = used & (ft > t - 2.0)
+            ax_f.set_title(f"map matching, camera only: {recent.sum() / 2.0:.1f} fixes/s used",
+                           fontsize=9)
+            if cover is not None:
+                ax_c = ax_f.twinx()
+                cm = cover[0] <= t
+                ax_c.fill_between(cover[0][cm], cover[1][cm], color=ORANGE, alpha=0.25, lw=0)
+                ax_c.set_ylim(0, 100)
+                ax_c.set_ylabel("people, % of image", fontsize=7, color=ORANGE)
+                ax_c.tick_params(labelsize=7, colors=ORANGE)
+            ax_f.legend(fontsize=6, loc="upper left", markerscale=2, framealpha=0.8)
         fig.canvas.draw()
         images.append(Image.fromarray(np.asarray(fig.canvas.buffer_rgba())[..., :3]))
         plt.close(fig)
