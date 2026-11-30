@@ -62,9 +62,10 @@ def main() -> int:
     p.add_argument("--subtitle", default="")
     p.add_argument("--start-s", type=float, default=0.0)
     p.add_argument("--duration-s", type=float, default=40.0)
-    p.add_argument("--fps", type=float, default=10.0, help="GIF frames per second")
+    p.add_argument("--fps", type=float, default=8.0, help="GIF frames per second")
     p.add_argument("--speed", type=float, default=4.0, help="playback speed vs real time")
-    p.add_argument("--height", type=int, default=300)
+    p.add_argument("--height", type=int, default=240)
+    p.add_argument("--colors", type=int, default=64, help="GIF palette size (smaller files)")
     args = p.parse_args()
 
     seq, run = args.sequence, args.run_dir
@@ -117,8 +118,17 @@ def main() -> int:
     ox = iw + 24
     gt_pts = [to_px(x, y, ox) for x, y in zip(gx, gy)]
     f_title, f_sub = font(17), font(12)
+    # One fixed palette for every frame: a grey ramp for the images plus the
+    # overlay colours, so thin lines and points keep their colour (a per-frame
+    # adaptive palette merges a few blue pixels into grey).
+    swatches = [BG, PANEL, GRID, GT, EST, CUR, TEXT, SUB] + [
+        tuple(int(v) for v in NEW * (1 - a) + OLD * a) for a in np.linspace(0, 1, 8)]
+    greys = max(8, args.colors - len(swatches))
+    entries = [(int(v), int(v), int(v)) for v in np.linspace(0, 255, greys)] + swatches
+    palette = Image.new("P", (1, 1))
+    palette.putpalette([c for rgb in entries for c in rgb] + [0] * (768 - 3 * len(entries)))
     for ts in picks:
-        canvas = Image.new("RGB", (W, H + head + 24), BG)
+        canvas = Image.new("RGB", (W, H + head + 34), BG)
         d = ImageDraw.Draw(canvas)
         d.text((12, 8), args.title, fill=TEXT, font=f_title)
         d.text((12, 29), args.subtitle or f"visloc-rs Basalt VIO · ATE {ate:.2f} m over the run",
@@ -131,7 +141,7 @@ def main() -> int:
             age = min(1.0, (now - first_seen[tid]) / 30.0)
             col = tuple(int(v) for v in NEW * (1 - age) + OLD * age)
             px, py = 12 + x * sx, head + 12 + y * sx
-            d.ellipse((px - 2.5, py - 2.5, px + 2.5, py + 2.5), outline=col, width=2)
+            d.ellipse((px - 2, py - 2, px + 2, py + 2), outline=col, width=2)
         d.rectangle((ox, head + 12, ox + H, head + 12 + H), fill=PANEL)
         d.line(gt_pts, fill=GT, width=2)
         upto = est[:, 0] <= ts * 1e-9
@@ -145,7 +155,7 @@ def main() -> int:
         d.text((ox + 6, head + 12 + H - 18), "grey: ground truth   blue: estimate", fill=SUB, font=f_sub)
         d.text((12, head + 12 + H + 4), f"{len(per_frame[ts])} tracked points (orange new, teal long-lived)",
                fill=SUB, font=f_sub)
-        frames.append(canvas.convert("P", palette=Image.ADAPTIVE, colors=128))
+        frames.append(canvas.quantize(palette=palette, dither=Image.Dither.NONE))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     frames[0].save(args.out, save_all=True, append_images=frames[1:], duration=int(1000 / args.fps),
                    loop=0, optimize=True)

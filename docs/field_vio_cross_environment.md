@@ -12,6 +12,33 @@ everywhere and which are environment-specific.
 | 4Seasons | car in a 3-level parking garage (indoor/outdoor) | stereo + 2 kHz IMU | 3 (parking_garage_1-3) | below |
 | AQUALOC | ROV: harbor and a 390 m deep wreck | mono + IMU + pressure depth | 13 | [aqualoc_underwater.md](aqualoc_underwater.md) |
 
+## Gallery
+
+Each GIF shows the recommended setup running on one environment. On the
+left is the camera image, with the points tracked in that frame: orange for
+new tracks, shading to teal for tracks that have lived about 30 frames. On
+the right, the estimate (blue) grows against the ground truth (grey), both
+aligned by a rigid fit over the whole run. Made with
+`scripts/make_field_vio_gif.py`.
+
+| | |
+|---|---|
+| ![Boreal forest in January snow](assets/field/fomo_winter.gif) | ![Same forest at night, in rain](assets/field/fomo_night.gif) |
+| ![Racing drone, UZH-FPV](assets/field/fpv_racing.gif) | ![Indoor drone, EuRoC V2_03](assets/field/euroc_v203.gif) |
+| ![Car in a 3-level parking garage](assets/field/parking_garage.gif) | ![ROV in a murky harbor](assets/field/harbor.gif) |
+| ![ROV over a wreck 390 m deep](assets/field/deep_wreck.gif) | |
+
+What the tracks show:
+
+- **Snowfield:** tracks on the bare snow die young (orange), and only
+  the tree line keeps long-lived (teal) tracks.
+- **Night:** nearly nothing survives. The median track lives one frame and
+  only 1% reach five frames (snowfield: 9%), with many points on image
+  noise in the dark sky. The VIO gets through on the IMU and those short
+  tracks (2.6 m over 583 m).
+- **Deep wreck:** the sediment cloud on the right half carries only young
+  tracks. Long-lived tracks stay on the gravel.
+
 ## The configs
 
 All start from Basalt's EuRoC config (`fomo_config_baseline.json`):
