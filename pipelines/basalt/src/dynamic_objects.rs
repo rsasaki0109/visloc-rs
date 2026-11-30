@@ -171,7 +171,7 @@ impl DynamicObjectFilter {
     }
 }
 
-/// Thresholds of the box-free moving-track test ([`MovingTrackFilter`]).
+/// Thresholds of the box-free moving-track test (`MovingTrackFilter`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MovingTrackParams {
     /// Scored observations a frame needs for its reference (20).

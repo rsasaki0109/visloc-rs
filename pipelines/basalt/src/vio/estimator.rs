@@ -914,7 +914,7 @@ impl BasaltVioEstimator {
     }
 
     /// Turn on the box-free moving-track filter
-    /// ([`crate::dynamic_objects::MovingTrackFilter`]): tracks whose motion
+    /// (`MovingTrackFilter`): tracks whose motion
     /// disagrees with the IMU-predicted pose are left out. Independent of, and
     /// combinable with, the boxes.
     pub fn set_moving_track_filter(&mut self, params: MovingTrackParams) {
