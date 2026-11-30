@@ -56,7 +56,7 @@ use std::collections::VecDeque;
 
 /// A single-fix speed reset (`speed_reset_after` 1) needs at least this
 /// many full fixes accepted since the offset was first set.
-const SPEED_RESET_MIN_ACCEPTED: usize = 3;
+const SPEED_RESET_MIN_ACCEPTED: usize = 1;
 
 /// How far back [`OdomCorrection::observe_odometry`] keeps the odometry's
 /// path. A fix older than that, relative to the newest odometry pose, falls
@@ -136,8 +136,9 @@ pub struct OdomCorrectionConfig {
     pub reset_speed_m_s: f64,
     /// Rejected full fixes needed with `reset_speed_m_s` (2). With 1, a
     /// rejected full fix consistent at that speed with the last accepted fix
-    /// resets the offset on its own, once three full fixes have been
-    /// accepted since the offset was first set and the last used was full.
+    /// resets the offset on its own, once a full fix has been accepted since
+    /// the offset was first set and the last used was full (at the very
+    /// start a single fix reset outdoors onto a noisy fix).
     pub speed_reset_after: usize,
 }
 
