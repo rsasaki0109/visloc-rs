@@ -2798,7 +2798,7 @@ def main():
                        help="keypoint size (px) up to which an observation has --pixel-sigma; a larger keypoint's "
                        "sigma grows as (size / this) ** --sigma-size-pow (0: off)")
         s.add_argument("--sigma-size-pow", type=float, default=1.0)
-        s.add_argument("--est-focal", action="store_true",
+        s.add_argument("--est-focal", action=argparse.BooleanOptionalAction, default=False,
                        help="also estimate each estimated camera's focal length scale, per time segment")
         s.add_argument("--focal-seg-sigma", type=float, default=0.0005,
                        help="prior on the focal length change between consecutive segments (relative)")
