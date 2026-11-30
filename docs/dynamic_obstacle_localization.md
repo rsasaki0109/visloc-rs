@@ -1473,6 +1473,33 @@ jump between neighbours, so most tracks do not stay on one person. Better
 association in crowds (appearance, or the people's map positions) is the
 next step.
 
+**Who is missed, and the body's middle.** RNE's boxes ignore occlusion, so
+"walkers in view" also counts people hidden behind others.
+`evaluate_people_tracking.py` now also gives `recall_unoccluded`: only the
+walkers at most half covered by nearer walkers' boxes, not cut by the
+image's sides and (`--obstacle`) not behind the truck. Two thirds of the
+walkers in view indoors and half outdoors are hidden; of the rest the node
+found 87% indoors (crowd 9) but only 69% outdoors. Outdoors the missed ones
+are mostly 4-9 m away and placed, but 0.5-1 m off. Their error is a bias,
+not noise (a median over a track's last positions changes nothing): the
+person is placed 10-28 cm too close, as the box's bottom is the front of
+the feet and the walker's position is the middle of the body. The node now
+puts people `body_radius_m` (0.15 m) further along the ray. Replayed once
+each on the six crowds above:
+
+| Crowd (seed) | real | found in view | found, not hidden | median (p90) error |
+| --- | --- | --- | --- | --- |
+| indoors 32 (9) | 99% → 99% | 42% → 49% | 87% → 87% | 14 (27) → 11 (24) cm |
+| indoors 32 (13) | 99% → 97% | 36% → 41% | 75% → 75% | 15 (29) → 12 (27) cm |
+| indoors 32 (17) | 100% → 99% | 42% → 53% | 74% → 73% | 15 (26) → 14 (29) cm |
+| outdoors 64 (5) | 84% → 87% | 38% → 43% | 69% → 78% | 28 (44) → 21 (42) cm |
+| outdoors 64 (6) | 78% → 81% | 38% → 42% | 71% → 75% | 29 (44) → 21 (40) cm |
+| outdoors 63 (7) | 85% → 91% | 32% → 37% | 73% → 80% | 28 (44) → 22 (41) cm |
+
+The map pose is unchanged (1.1-1.8 cm). A larger radius fits these walkers
+a little better outdoors (0.25 m: 18 cm median), but 0.15 m is about half a
+body's depth and not tuned to the simulator.
+
 ### People walking just ahead, without wheels: reset from fixes at the robot's speed
 
 On a4n (four people walking just ahead), the camera-only setting erred up

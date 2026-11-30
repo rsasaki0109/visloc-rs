@@ -7,7 +7,9 @@
 //! (`visloc_map_localize_node`'s `map_pose`), each tracked box is placed on
 //! the ground where the ray through the middle of its bottom edge meets it
 //! (`visloc_objects::ground::place_on_ground`): the person's foot, in the map
-//! frame. The ground comes from the saved map ([`ground_from_map`]: the
+//! frame. The box's bottom is the front of the feet, so the person is put
+//! `body_radius_m` further along the ray, where the middle of the body stands.
+//! The ground comes from the saved map ([`ground_from_map`]: the
 //! densest layer of the map's points below the path its keyframes were taken
 //! along), or from a fixed camera height.
 //!
@@ -37,6 +39,9 @@ pub struct PeopleConfig {
     pub keep_head_cut: bool,
     /// Without a ground from the map: the camera's height above the floor (m).
     pub camera_height_m: Option<f64>,
+    /// The box's bottom edge sees the front of the feet: the person's middle
+    /// is this much further from the camera (0.15 m).
+    pub body_radius_m: f64,
 }
 
 impl Default for PeopleConfig {
@@ -46,6 +51,7 @@ impl Default for PeopleConfig {
             border_px: 2.0,
             keep_head_cut: true,
             camera_height_m: None,
+            body_radius_m: 0.15,
         }
     }
 }
@@ -54,7 +60,8 @@ impl Default for PeopleConfig {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Person {
     pub track_id: u64,
-    /// Where the person stands (the foot), map frame, z up.
+    /// Where the person stands (the middle of the body on the ground), map
+    /// frame, z up.
     pub foot: Point3<f64>,
     /// Height above the ground (a lower bound if the head is cut off).
     pub height: f64,
@@ -168,11 +175,17 @@ impl<D: ObjectDetector> PeoplePerception<D> {
                     camera.unproject(&Point2::new(x, y))
                 })?;
                 let placed = place_on_ground(&center, &rays, ground_z, timestamp_ns)?;
+                let away = Vector2::new(placed.contact.x - center.x, placed.contact.y - center.y);
+                let shift = away / away.norm().max(1e-9) * self.config.body_radius_m;
                 Some(Person {
                     track_id: t.id.0,
-                    foot: placed.contact,
+                    foot: Point3::new(
+                        placed.contact.x + shift.x,
+                        placed.contact.y + shift.y,
+                        placed.contact.z,
+                    ),
                     height: placed.height,
-                    distance: placed.distance,
+                    distance: placed.distance + self.config.body_radius_m,
                     score: t.score,
                 })
             })
@@ -218,8 +231,9 @@ mod tests {
         // Camera 1 m above the floor (z = 0), looking along +x (the IMU at the
         // origin with x forward, camera z forward via T_imu_cam).
         let imu = SE3::new(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, 1.0));
-        // A person 3 m ahead, 1.7 m tall: foot 1 m below the optical axis,
-        // head 0.7 m above: rows 240 + 300/3 = 340 and 240 - 70 = 170.
+        // A person whose feet's front is 3 m ahead, 1.7 m tall: foot 1 m below
+        // the optical axis, head 0.7 m above: rows 240 + 300/3 = 340 and
+        // 240 - 70 = 170. Their middle is 0.15 m further.
         let frames = vec![vec![person_box(300.0, 170.0, 340.0, 340.0)]; 3];
         let mut people = PeoplePerception::new(
             ReplayDetector::new(frames),
@@ -235,7 +249,7 @@ mod tests {
             let placed = people.process(k, &image(), &imu).unwrap();
             assert_eq!(placed.len(), 1, "frame {k}");
             let p = placed[0];
-            assert!((p.foot.x - 3.0).abs() < 0.05, "x {}", p.foot.x);
+            assert!((p.foot.x - 3.15).abs() < 0.05, "x {}", p.foot.x);
             assert!(p.foot.y.abs() < 0.05, "y {}", p.foot.y);
             assert!(p.foot.z.abs() < 1e-6);
             assert!((p.height - 1.7).abs() < 0.05, "height {}", p.height);
@@ -264,6 +278,6 @@ mod tests {
         );
         let placed = people.process(0, &image(), &imu).unwrap();
         assert_eq!(placed.len(), 1);
-        assert!((placed[0].foot.x - 3.0).abs() < 0.05);
+        assert!((placed[0].foot.x - 3.15).abs() < 0.05);
     }
 }

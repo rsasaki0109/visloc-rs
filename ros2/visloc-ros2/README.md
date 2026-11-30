@@ -1132,6 +1132,9 @@ People tracked from the camera and placed in the map, alongside
 - **Cut boxes:** boxes cut by the sides or bottom of the image are skipped
   (no foot); those cut only at the top are kept (`keep_head_cut`), as
   people close to a low camera lose their heads first.
+- **Where the person stands:** the box's bottom is the front of the feet, so
+  the person is put `body_radius_m` (0.15 m) further along the ray, where
+  the middle of the body is.
 
 ```sh
 cargo build --release --features people --bin visloc_people_node
@@ -1145,14 +1148,16 @@ On RNE's crowds, replayed in real time with `visloc_vio_node` (map prior),
 node on its own core (YOLOX-nano, CPU), scored with
 `scripts/evaluate_people_tracking.py` against the walkers' true positions:
 
-| Run | per image | dropped | placed people real | walkers in view found | foot error, median (p90) | map pose |
+| Run | per image | dropped | placed people real | walkers in view found (not hidden) | position error, median (p90) | map pose |
 | --- | --- | --- | --- | --- | --- | --- |
-| party indoors, 32 people | 32 ms | 1 / 800 | 99% | 42% | 14 (27) cm | 1.2 (3.1) cm |
-| parade crowd outdoors, 64 people | 30 ms | 1 / 1,600 | 84% | 38% | 29 (44) cm | 1.7 (3.7) cm |
+| party indoors, 32 people | 31 ms | 1 / 800 | 99% | 49% (87%) | 11 (24) cm | 1.1 (3.1) cm |
+| parade crowd outdoors, 64 people | 33 ms | 4 / 1,600 | 87% | 43% (78%) | 21 (42) cm | 1.8 (10.1) cm |
 
-The localization is as accurate as without the node. About 40% of the people
-in view are found: in groups they hide each other, and the tracker's boxes
-jump between neighbours.
+The localization is as accurate as without the node. "Walkers in view"
+counts everyone whose feet are in the image, hidden or not (RNE's boxes
+ignore occlusion); "not hidden" leaves out those more than half behind
+nearer people, cut by the image's sides, or behind the truck. Most of the
+people missed are hidden by others in their group.
 
 ## `visloc_nav_sim_node`
 

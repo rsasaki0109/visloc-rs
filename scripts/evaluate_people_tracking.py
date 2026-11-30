@@ -8,7 +8,11 @@ truth's through the map's SLAM run (as in make_crowd_localization_gif.py),
 and each foot is matched to the nearest walker of RNE's `people.csv` at that
 time (x, z). Visible walkers are those with a camera-0 box
 (`scripts/rne/rne_walker_boxes.py`) at least `--min-box-px` tall whose
-bottom is in the image: ground contact needs the feet in view.
+bottom is in the image: ground contact needs the feet in view. The walkers'
+boxes ignore occlusion, so `recall_unoccluded` also counts only those of them
+at most half covered by nearer walkers' boxes, not cut by the image's sides,
+and (with `--obstacle`) not behind an obstacle seen from the camera
+(`gt_s.tum`).
 
     python3 scripts/evaluate_people_tracking.py --tracks RES/ground_tracks.csv \\
         --query RUN --map-slam MAP_SLAM/trajectory_online.tum --map-gt MAP/gt_s.tum
@@ -45,6 +49,9 @@ def main():
     ap.add_argument("--min-box-px", type=float, default=120.0)
     ap.add_argument("--image-height", type=float, default=480.0,
                     help="a walker counts as visible only with its feet in view (box bottom above this - 3 px)")
+    ap.add_argument("--obstacle", action="append", default=[],
+                    help="x0,z0,x1,z1 (RNE world): walkers behind it are not counted in recall_unoccluded")
+    ap.add_argument("--image-width", type=float, default=640.0)
     ap.add_argument("--out-json", type=Path)
     ap.add_argument("--out-feet", type=Path, help="feet in the ground-truth frame (CSV) for drawing")
     args = ap.parse_args()
@@ -56,11 +63,36 @@ def main():
             people[int(r["timestamp_ns"])][int(r["walker"])] = (float(r["x"]), float(r["z"]))
     stamps = np.array(sorted(people))
     visible = defaultdict(set)
+    boxes = defaultdict(dict)
     with (args.query / "boxes.csv").open() as f:
         for r in csv.DictReader(f):
+            t, w = int(r["timestamp_ns"]), int(r["object_id"])
+            boxes[t][w] = [float(r[k]) for k in ("x_min", "y_min", "x_max", "y_max")]
             if (float(r["y_max"]) - float(r["y_min"]) >= args.min_box_px
                     and float(r["y_max"]) < args.image_height - 3):
-                visible[int(r["timestamp_ns"])].add(int(r["object_id"]))
+                visible[t].add(w)
+    robot = np.loadtxt(args.query / "gt_s.tum")
+    obstacles = [tuple(map(float, o.split(","))) for o in args.obstacle]
+
+    def unoccluded(k, w):
+        box = boxes[k][w]
+        if box[0] <= 2 or box[2] >= args.image_width - 2:
+            return False
+        i = np.clip(np.searchsorted(robot[:, 0], k * 1e-9), 0, len(robot) - 1)
+        cam = robot[i, [1, 3]]
+        truth = people[k]
+        dist = {o: np.hypot(*(np.array(truth[o]) - cam)) for o in boxes[k] if o in truth}
+        target = np.array(truth[w])
+        for x0, z0, x1, z1 in obstacles:
+            ray = cam + np.linspace(0, 1, 50)[:, None] * (target - cam)
+            if np.any((ray[:, 0] > x0) & (ray[:, 0] < x1) & (ray[:, 1] > z0) & (ray[:, 1] < z1)):
+                return False
+        xs, ys = np.meshgrid(np.linspace(box[0], box[2], 12), np.linspace(box[1], box[3], 24))
+        free = np.ones_like(xs, bool)
+        for o, b in boxes[k].items():
+            if o != w and o in dist and dist[o] < dist[w]:
+                free &= ~((xs > b[0]) & (xs < b[2]) & (ys > b[1]) & (ys < b[3]))
+        return free.mean() >= 0.5
 
     feet = defaultdict(list)
     rows = []
@@ -74,7 +106,7 @@ def main():
             rows.append((t, int(r["object_id"]), p[0], p[2]))
 
     errors, matched_ids, true_pos, est = [], defaultdict(set), 0, 0
-    found, seen = 0, 0
+    found, seen, found_clear, seen_clear = 0, 0, 0, 0
     for t, fs in feet.items():
         k = stamps[np.clip(np.searchsorted(stamps, t), 0, len(stamps) - 1)]
         truth = people[k]
@@ -90,14 +122,19 @@ def main():
                 continue
             seen += 1
             px, pz = truth[w]
-            if any(np.hypot(x - px, z - pz) < args.match_m for _, x, z in fs):
-                found += 1
+            hit = any(np.hypot(x - px, z - pz) < args.match_m for _, x, z in fs)
+            found += hit
+            if unoccluded(k, w):
+                seen_clear += 1
+                found_clear += hit
     frames_with_visible = sum(1 for t in feet if visible.get(t))
     result = {
         "feet": est,
         "precision": true_pos / max(est, 1),
         "recall_visible": found / max(seen, 1),
         "visible_person_frames": seen,
+        "recall_unoccluded": found_clear / max(seen_clear, 1),
+        "unoccluded_person_frames": seen_clear,
         "error_m": {"median": float(np.median(errors)) if errors else None,
                     "p90": float(np.percentile(errors, 90)) if errors else None},
         "tracks": len({oid for fs in feet.values() for oid, _, _ in fs}),

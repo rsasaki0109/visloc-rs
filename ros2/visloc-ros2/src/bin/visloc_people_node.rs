@@ -39,6 +39,8 @@ PARAMETERS (--name value  or  -p name:=value):
   camera_height_m   without map: the camera's height above the floor (m)       [none]
   min_score         place tracked people scored at least this                  [0.5]
   keep_head_cut     keep boxes cut only by the top of the image                [true]
+  body_radius_m     put the person this far beyond the box's bottom (the front
+                    of the feet), where the middle of the body stands          [0.15]
   max_pose_gap_ms   a map pose within this of the image's time                 [60]
   pose_wait_ms      wait this long for the map pose of an image (it comes after) [300]
   record            CSV of every placed person (object_id,class_id,timestamp_ns,
@@ -122,6 +124,7 @@ fn run() -> Result<(), String> {
         .transpose()?;
     let min_score: f64 = args.parsed_or("min_score", 0.5)?;
     let keep_head_cut = args.flag("keep_head_cut", true)?;
+    let body_radius_m: f64 = args.parsed_or("body_radius_m", 0.15)?;
     let max_gap_ns = (args.parsed_or("max_pose_gap_ms", 60.0f64)? * 1e6) as i64;
     let pose_wait = Duration::from_secs_f64(args.parsed_or("pose_wait_ms", 300.0f64)? * 1e-3);
     let record = args.string("record");
@@ -173,6 +176,7 @@ fn run() -> Result<(), String> {
             min_score,
             keep_head_cut,
             camera_height_m,
+            body_radius_m,
             ..PeopleConfig::default()
         },
     );
