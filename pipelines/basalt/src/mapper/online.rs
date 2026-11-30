@@ -61,10 +61,9 @@ use crate::{
 
 use crate::mapper::{
     features::{
-        extract_mapper_features_with, match_stereo_features, match_temporal_ransac,
-        match_temporal_ransac_seeded, match_temporal_stage, mutual_descriptor_matches,
-        query_bow_candidates, BowQueryCandidate, FeaturePipelineError, MapperImageFeatures,
-        MapperImageId, MAPPING_QUALITY_LEVEL,
+        extract_mapper_features_with, match_stereo_features, match_temporal_ransac_with_matches,
+        mutual_descriptor_matches_fused, query_bow_candidates, BowQueryCandidate,
+        FeaturePipelineError, MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
     },
     hamming_distance,
     session::{
@@ -2347,24 +2346,23 @@ fn evaluate_match_candidate(
     let left = feature_corners.get(&left_id)?;
     let right = feature_corners.get(&right_id)?;
 
-    let stage = match_temporal_stage(left, right, match_config);
-    if !stage.raw_match_gate_passed {
+    // The mutual matches are computed once and serve the gate
+    // (`match_temporal_stage`'s count), RANSAC (in the order
+    // `match_temporal_ransac_seeded` would compute them) and the output.
+    let mutual =
+        mutual_descriptor_matches_fused(&left.descriptors, &right.descriptors, match_config);
+    if mutual.len() <= match_config.min_matches {
         return None;
     }
-
-    let result = match seed {
-        Some(seed) => match_temporal_ransac_seeded(left, right, match_config, seed),
-        None => match_temporal_ransac(left, right, match_config),
-    };
+    let result = match_temporal_ransac_with_matches(left, right, &mutual, match_config, seed);
     if !result.accepted || result.refined_inlier_ids.is_empty() {
         return None;
     }
 
-    let raw_matches =
-        mutual_descriptor_matches(&left.descriptors, &right.descriptors, match_config)
-            .into_iter()
-            .map(|match_| (match_.left, match_.right))
-            .collect::<Vec<_>>();
+    let raw_matches = mutual
+        .into_iter()
+        .map(|match_| (match_.left, match_.right))
+        .collect::<Vec<_>>();
     Some(CandidateMatchOutcome {
         left_id,
         right_id,

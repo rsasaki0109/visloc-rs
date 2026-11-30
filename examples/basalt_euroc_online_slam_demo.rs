@@ -127,6 +127,12 @@ struct Args {
     pipeline_capacity: usize,
     decode_threads: usize,
     threads: Option<usize>,
+    /// `--mapper-threads N`: run the mapper thread's parallel work (feature
+    /// detection, candidate matching + RANSAC) in its own N-thread rayon pool
+    /// at below-normal priority instead of the process-wide pool the VIO
+    /// uses, so a busy mapper falls behind instead of slowing the VIO.
+    /// Unset: the shared pool (the previous behavior).
+    mapper_threads: Option<usize>,
     mapper_queue_capacity: usize,
     no_urgent_keyframes: bool,
     imu_seed_klt: bool,
@@ -456,25 +462,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let send_times_for_mapper = Arc::clone(&send_times);
     let lag_seconds_for_mapper = Arc::clone(&lag_seconds);
     let aggregate_for_mapper = Arc::clone(&aggregate);
+    let mapper_pool = match args.mapper_threads {
+        Some(threads) => Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|index| format!("mapper-{index}"))
+                .start_handler(|_| {
+                    visloc_basalt::rt_priority::set_current_thread_priority_below_normal_best_effort()
+                })
+                .build()
+                .map_err(|error| format!("failed to build the mapper thread pool: {error}"))?,
+        ),
+        None => None,
+    };
     let mapper_handle = thread::spawn(move || {
         let mapper_processed = std::sync::atomic::AtomicU64::new(0);
-        run_mapper_thread(online_mapper, receiver, None, move |report| {
-            if let Some(sent_at) = send_times_for_mapper.lock().expect("lock").pop_front() {
-                lag_seconds_for_mapper
-                    .lock()
-                    .expect("lock")
-                    .push(sent_at.elapsed().as_secs_f64());
-            }
-            aggregate_for_mapper.lock().expect("lock").add(report);
-            let processed = mapper_processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            // Live progress: this is the only visibility into the mapper
-            // thread once the VIO thread's own frame-count log has finished
-            // (mapper packets can queue up behind a slow keyframe, and a
-            // periodic optimize's own cost only shows up here). Print every
-            // packet during the (typically short) tail so a queue drain or
-            // an unexpectedly slow optimize pass is visible live rather than
-            // only in the final aggregate JSON.
-            let merge_note = match report.optimize_merge {
+        let run = move || {
+            run_mapper_thread(online_mapper, receiver, None, move |report| {
+                if let Some(sent_at) = send_times_for_mapper.lock().expect("lock").pop_front() {
+                    lag_seconds_for_mapper
+                        .lock()
+                        .expect("lock")
+                        .push(sent_at.elapsed().as_secs_f64());
+                }
+                aggregate_for_mapper.lock().expect("lock").add(report);
+                let processed =
+                    mapper_processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                // Live progress: this is the only visibility into the mapper
+                // thread once the VIO thread's own frame-count log has finished
+                // (mapper packets can queue up behind a slow keyframe, and a
+                // periodic optimize's own cost only shows up here). Print every
+                // packet during the (typically short) tail so a queue drain or
+                // an unexpectedly slow optimize pass is visible live rather than
+                // only in the final aggregate JSON.
+                let merge_note = match report.optimize_merge {
                 Some(breakdown) => format!(
                     " MERGED(total={:.2}s build_tracks={:.2}s setup_opt={:.2}s lm={:.2}s filter={:.2}s)",
                     breakdown.total_seconds,
@@ -485,7 +506,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 None => String::new(),
             };
-            eprintln!(
+                eprintln!(
                 "mapper packet={processed} new_keys={} detect={:.2}s stereo={:.2}s match={:.2}s \
                  optimize_triggered={} accepted_loops={}{merge_note}",
                 report.new_key_count,
@@ -495,7 +516,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 report.optimize_triggered,
                 report.accepted_loop_pair_count,
             );
-        })
+            })
+        };
+        match mapper_pool {
+            Some(pool) => pool.install(run),
+            None => run(),
+        }
     });
 
     let mut first_timestamp_ns: Option<i64> = None;
@@ -1079,6 +1105,7 @@ impl Args {
         let mut pipeline_capacity = 4usize;
         let mut decode_threads = 3usize;
         let mut threads = None;
+        let mut mapper_threads = None;
         let mut mapper_queue_capacity = DEFAULT_MAPPER_QUEUE_CAPACITY;
         let mut no_urgent_keyframes = false;
         let mut imu_seed_klt = false;
@@ -1208,6 +1235,16 @@ impl Args {
                         return Err("--threads must be positive".into());
                     }
                     threads = Some(value);
+                }
+                "--mapper-threads" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<usize>()
+                        .map_err(|error| format!("invalid --mapper-threads: {error}"))?;
+                    if value == 0 {
+                        return Err("--mapper-threads must be positive".into());
+                    }
+                    mapper_threads = Some(value);
                 }
                 "--mapper-queue-capacity" => {
                     mapper_queue_capacity = next(&mut arguments, &option)?
@@ -1374,6 +1411,7 @@ impl Args {
             pipeline_capacity,
             decode_threads,
             threads,
+            mapper_threads,
             mapper_queue_capacity,
             no_urgent_keyframes,
             imu_seed_klt,
@@ -1410,7 +1448,7 @@ impl Args {
          [--periodic-iterations N] [--realtime | --as-fast-as-possible] \
          [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] \
          [--pipeline | --no-pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] \
-         [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
+         [--mapper-threads N] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
          [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] \
          [--equalize-local-contrast] [--smooth-features SIGMA] [--detector-quality Q] \
          [--extra-descriptors] \
