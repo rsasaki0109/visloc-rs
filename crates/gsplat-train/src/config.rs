@@ -51,6 +51,12 @@ pub struct TrainConfig {
     /// CPU adapter.
     pub depth_weight: f32,
     pub depth_every: usize,
+    /// Weight of the depth-prior loss on LiDAR views (see
+    /// `Trainer::add_lidar_views`): cameras placed at the LiDAR, with the
+    /// scan as their prior and no photo. Every `lidar_every`-th step is such
+    /// a step in place of a photo step (0 = never).
+    pub lidar_weight: f32,
+    pub lidar_every: usize,
     /// brush's auxiliary losses (see `shaders/aux_loss.wgsl`): opacity-logit
     /// and scale weights, applied with weight `aux_loss_time - t` (t = step /
     /// steps, clamped to [0, 1]). 0 = off.
@@ -93,6 +99,8 @@ impl Default for TrainConfig {
             normal_start: 7000,
             depth_weight: 0.0,
             depth_every: 1,
+            lidar_weight: 0.0,
+            lidar_every: 0,
             opac_loss_weight: 0.0,
             scale_loss_weight: 0.0,
             aux_loss_time: 0.9,
