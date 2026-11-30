@@ -611,3 +611,9 @@ phase 0 70.67, 3 66.39, 5 about 63.4, 6 65.82, 8 about 63.4 (65.92 in all). Aver
 Averaging gains over its own single runs in every combination, by +0.7 to +1.7 with three runs and +1.6 with five;
 the five-run average does not beat the 0, 3, 6 one (2 of 12), whose phase 0 is the tuned draw. On the test set,
 where no phase is tuned, five runs would steady the gain rather than raise it much, at two more test runs.
+
+**The pass from the VIO** (SLAM Dunk's order without the online windows; `--ba-experiment-pass-from-vio`, runs
+46409662149 and, with 200 iterations a solve, 46409695632, stopped early): R_11_5cp +2.84 (both), sequence_1_19
+−32.27 (−23.88 with 200 iterations), sequence_1_20 −45.75. The first eighth's scale comes out right (1.0029
+against SLAM Dunk's), but from the VIO (CP 33 on sequence_1_20) the pass does not settle: the online windows are
+what brings it into reach. SLAM Dunk's seed VIO is good enough to start a whole-recording solve from; this one is not.
