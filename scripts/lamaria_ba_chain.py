@@ -82,7 +82,7 @@ def pass_work(work, pass_features=None):
 def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=False, features="sift",
           num_features=None, pass_features=None, pass_match="vio", pass_args=(), low_light_pass=True, match_args=(), flow=False,
           final=False, temperature=None, pass_feature_args=(), pass_match_args=(), pass_loop_args=(),
-          online_args=(), kf_phase=0):
+          online_args=(), kf_phase=0, pass_from_vio=False):
     """(name, lamaria_batch_ba.py arguments, output that marks it done, threaded) per step, in order.
 
     `low_light` overrides the track's choice of the low-light options (a Low light sequence shot in daylight);
@@ -102,7 +102,8 @@ def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=Fals
     900, or --kf-step 20: every second keyframe of the online windows) and `pass_match_args` for their matching
     (e.g. --ratio 0.78), `pass_loop_args` for their revisit search (e.g. --max-dist 25);
     `online_args` are extra options of the online windows (e.g. --gyro-rw-warmup 1); `kf_phase` starts the
-    keyframes at that stereo frame instead of the first (a run on other images of the same recording)."""
+    keyframes at that stereo frame instead of the first (a run on other images of the same recording);
+    `pass_from_vio` starts the pass from the VIO instead of the online windows (SLAM Dunk's order)."""
     work = Path(work)
     low = track == LOW_LIGHT if low_light is None else low_light
     solve = ["--imu", imu, "--calib", calib, "--sigma-size", "2.7", "--sigma-size-pow", "0.35"]
@@ -131,7 +132,8 @@ def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=Fals
             if temperature and not low else []
         pas = [*solve, *iters, "--gyro-rw-scale", "10", *WARMUP, *thermal, *pass_args]
         out += [
-            ("pass solve", ["solve", "--work", pw, "--vio", work / "online.tum", "--out", work / "ba1.tum",
+            ("pass solve", ["solve", "--work", pw, "--vio", vio if pass_from_vio else work / "online.tum",
+                            "--out", work / "ba1.tum",
                             "--save-states", *pas], work / "ba1.done", True),
             ("loop-correct", ["loop-correct", "--work", pw, "--calib", calib, "--states",
                               work / "ba1_states.npz", "--tum", work / "ba1.tum", "--out", work / "lc.tum"],
@@ -174,7 +176,7 @@ def run_chain(mav0, vio, imu, calib, track, work, out, jobs=4, threads=2, python
               low_light=None, rematch=False, features="sift", num_features=None, pass_features=None,
               pass_match="vio", pass_args=(), low_light_pass=True, match_args=(), flow=False, final=False,
               temperature=None, keep_matches=False, pass_feature_args=(), pass_match_args=(), pass_loop_args=(),
-              online_args=(), kf_phase=0):
+              online_args=(), kf_phase=0, pass_from_vio=False):
     work = Path(work)
     if (track == LOW_LIGHT if low_light is None else low_light):
         pass_features = None  # in low light the pass reads the low-light keypoints, as steps() plans it
@@ -187,7 +189,8 @@ def run_chain(mav0, vio, imu, calib, track, work, out, jobs=4, threads=2, python
     for name, cmd, done, threaded in steps(mav0, vio, imu, calib, track, work, jobs, low_light, rematch, features,
                                            num_features, pass_features, pass_match, pass_args, low_light_pass,
                                            match_args, flow, final, temperature, pass_feature_args,
-                                           pass_match_args, pass_loop_args, online_args, kf_phase):
+                                           pass_match_args, pass_loop_args, online_args, kf_phase,
+                                           pass_from_vio):
         if done.exists():
             log(f"{name}: done before, skipped")
             continue

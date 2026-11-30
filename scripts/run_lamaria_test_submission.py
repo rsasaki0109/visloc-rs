@@ -650,6 +650,8 @@ def main() -> int:
     parser.add_argument("--ba-experiment-online-args", default="",
                         help="the submitted chain only: options of its online windows, which it then solves itself "
                              "(e.g. \"--gyro-rw-warmup,1\")")
+    parser.add_argument("--ba-experiment-pass-from-vio", action="store_true",
+                        help="the submitted chain only: its pass starts from the VIO, not the online windows")
     parser.add_argument("--ba-kf-phase", type=int, default=0,
                         help="--ba-chain: start the keyframes (every 10th stereo frame) at this frame (default 0)")
     parser.add_argument("--ba-pass-match", choices=PASS_MATCH, default="vio",
@@ -746,7 +748,7 @@ def main() -> int:
                                      or args.ba_fisheye_model or args.ba_est_time_offsets
                                      or args.ba_fuse_accelerometers or args.ba_experiment_pass_features
                                      or args.ba_experiment_pass_match or args.ba_experiment_pass_loop_args
-                                     or args.ba_experiment_online_args)):
+                                     or args.ba_experiment_online_args or args.ba_experiment_pass_from_vio)):
         parser.error("--ba-compare requires --ba-chain, --log-dir and an experimental batch option")
     if args.ba_compare_camera_gyro and not (
             args.ba_compare and args.ba_stereo_reference is not None and args.ba_est_gyro_m
@@ -967,6 +969,8 @@ def main() -> int:
                         main_options["pass_loop_args"] = words(args.ba_experiment_pass_loop_args)
                     if args.ba_experiment_online_args:
                         main_options["online_args"] = words(args.ba_experiment_online_args)
+                    if args.ba_experiment_pass_from_vio:
+                        main_options["pass_from_vio"] = True
                     if args.ba_experiment_pass_features:  # keypoints of their own for this chain's pass
                         log(f"{seq}: {args.ba_experiment_pass_features} keypoints of their own in the pass "
                             f"({args.ba_experiment_pass_feature_args or 'default options'})")
