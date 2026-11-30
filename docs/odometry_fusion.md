@@ -480,9 +480,86 @@ pose. N = 3, as for the first offset (median of the local error in cm):
   image 32.3 → **20.0 cm**, every 10th 31.8 → 30.9 cm. The other 26 are
   identical. Without the travel condition it fired there on three weak
   fixes from a standstill (2 cm, 0.2°) and went to 58 cm.
+- **Through ROS 2** (DDS replay at 0.2x; `visloc_vio_node` with `mono`,
+  `map_prior`, `static_hold`, `map_recover`; `visloc_map_localize_node`
+  with `recover_after:=3`), median of the local error in cm:
+
+  | | all | 60–120 s | 160–180 s | 180–200 s | 200–240 s | 240–272 s |
+  |---|---:|---:|---:|---:|---:|---:|
+  | without `weak_reset_after` | 271 | 4.3 | 302 | 355 | 286 | 458 |
+  | `weak_reset_after:=3` | **11.6** | 4.8 | 391 | **79.2** | **22.9** | **10.0** |
+
+  It helps through ROS 2 too, but both replays are worse than offline
+  around 205–220 s, where the map node asks the VIO to reset 11–12 times
+  (offline: once, or not at all). The replay without it does the same
+  (211–249 s), so the weak reset does not cause it.
+
+### Would learned features close 160–180 s?
+
+No: there the robot is not where the map was recorded. For each query
+image (every 2 s in 60–120 s, every 1 s in 160–200 s) the nearest map
+images by ground truth, within 1.5 m and 30° of heading, were matched
+pairwise (fundamental-matrix RANSAC inliers, 3 px; each method keeps its
+best of three map images; median over the queries):
+
+| | ORB 3000 | ORB 3000, blurred (σ 1.5) | SuperPoint + LightGlue |
+|---|---:|---:|---:|
+| 60–120 s (20 of 31 queries have a map image) | 65 | 86 | 139 |
+| 160–177 s (0 of 18) | — | — | — |
+| 178–200 s (23 of 23) | 71 | 103 | 123 |
+
+In 160–177 s no map image looks the same way from within 1.5 m, so no
+feature can match it. In 178–200 s the blurred ORB already finds about
+100 consistent pairs, and the weak reset and the settle gate now hold that
+stretch at 7 cm. SuperPoint + LightGlue finds more (123–139), but where the
+fixes fail here it is the map's coverage, not the features: a map that
+covers the path (both directions of the corridor), or wheels, is the fix.
+
+### A wider gate while the correction settles
+
+Why the replays break there: after 50 s off the map the monocular VIO runs
+20–35% long, offline and through ROS 2 alike (the free VIOs match). When
+the correction is set again, offline happened to get fixes every 0.17 s
+by projection, all accepted, and the map prior pulled the VIO's scale back
+within a second. Through ROS 2 slightly different images localized; the
+fixes came every 0.5–1 s, by then 15–30 cm off a VIO running 30% long,
+beyond the gate (15 cm + 5 cm per metre), so none was accepted, nothing
+corrected the VIO, the correction was replaced every second, and the VIO
+ran away (5–12 m/s). Without the map prior there is no run-away (78.5 cm
+median), and feeding the prior only from accepted fixes does not help
+(42.1 cm, 26 VIO resets).
+
+`settle_gate_per_m` (`--settle-gate-per-m`, `visloc_map_localize_node -p
+settle_gate_per_m:=M`, off by default): right after the correction is set
+or replaced, until `init_fixes` (2) fixes are accepted, its gate widens by
+M per metre of travel instead of 5 cm. M = 0.15, the scale error measured
+on office1-6 (about 1.15, above), not tuned on the corridor. Through ROS 2
+(median of the local error in cm; VIO resets asked for):
+
+| | all | 60–120 s | 160–180 s | 180–200 s | 200–240 s | 240–272 s | resets |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `recover_after:=3` | 271 | 4.3 | 302 | 355 | 286 | 458 | 12 |
+| + `weak_reset_after:=3` | 11.6 | 4.8 | 391 | 79.2 | 22.9 | 10.0 | 11 |
+| + `settle_gate_per_m:=0.15` | **6.2** | 4.1 | 266 | **7.3** | **4.6** | 27.1 | **0** |
+
+The replay now matches the offline run (7.0 cm; 18.1 and 4.5 cm in
+180–200 and 200–240 s). Offline, the corridor runs and the 28 office runs
+are identical with and without it: there the fixes after each reset were
+already accepted.
 
 ## What was adopted
 
+- **A monocular VIO without wheels on a map** runs with
+  `visloc_vio_node -p profile:=mono_no_wheels` and
+  `visloc_map_localize_node -p profile:=mono_no_wheels`: the map prior,
+  the static hold, the recovery (`recover_after` 3), the weak reset
+  (`weak_reset_after` 3) and the settle gate (`settle_gate_per_m` 0.15),
+  each from a failure measured above. Over DDS it is no worse on the five
+  office pairs (office1-1 15.1 to 10.6 cm, the others within replay
+  variation) and holds the corridor at 6.2 cm median
+  ([ROS 2 README](../ros2/visloc-ros2/README.md#monocular-without-wheels-on-a-map-profilemono_no_wheels)).
+  Offline the same is `--vio --mono --vio-map-prior --vio-static-hold
+  --vio-recover 3 --weak-reset-after 3 --settle-gate-per-m 0.15`.
 - **A and C** stay as options of `basalt_euroc_localize_demo`
   (`--vio-map-prior`, `--vio-wheel-velocity`), with the factor types public
   on the Basalt estimator (`BasaltVioEstimator::add_external_factor`).
@@ -561,8 +638,9 @@ target/release/examples/basalt_euroc_localize_demo --map runs/mo11_map \
   are short (6 m), and the map's own error is a large part of every number.
 - On the corridor the matches are too sparse for a monocular VIO without
   wheels: where not even weak fixes come it drifts metres (see the
-  corridor section). The weak reset was measured offline, not replayed
-  through ROS 2.
+  corridor section). Through ROS 2 the corridor needs
+  `settle_gate_per_m` to hold where the VIO comes back onto the map with
+  its scale drifted.
 - The legged odometry is synthetic.
 - A's pose priors leave with their frame. They are not carried into the
   VIO's marginal prior.

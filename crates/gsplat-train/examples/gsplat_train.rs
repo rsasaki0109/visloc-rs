@@ -4,7 +4,8 @@
 //! cargo run --release -p visloc-gsplat-train --features gpu --example gsplat_train -- \
 //!     --data <colmap_root> --steps 7000 --out scene.ply [--eval-every 1000] \
 //!     [--max-face-size 1600] [--min-face-points 15] [--faces-dir <dir>] [--alpha-mask] \
-//!     [--depth-prior <dir> [--depth-weight 0.1] [--depth-every 1]]
+//!     [--depth-prior <dir> [--depth-weight 0.1] [--depth-every 1]] \
+//!     [--lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]]
 //! ```
 //!
 //! `--depth-prior` trains the rendered depth against a prior depth per
@@ -13,6 +14,20 @@
 //! `--depth-weight` x the mean relative L1 `|D - P| / P` over all pixels,
 //! on every `--depth-every`-th step (each such step takes the device
 //! rasterizer, slower than the host one on a CPU adapter).
+//!
+//! `--lidar-views` adds depth-only views at the LiDAR: `<dir>/views.txt`
+//! lists cameras (`name qw qx qy qz tx ty tz fx fy cx cy`, COLMAP's
+//! world-to-camera pose, pinhole intrinsics at the training image size) and
+//! `<dir>/<name>.bin` their prior depth in the `--depth-prior` format, e.g.
+//! the scan projected into pinhole faces around the sensor. Every
+//! `--lidar-every`-th step trains one of them, round robin, with
+//! `--lidar-weight` x the same relative L1 and no photometric term, in place
+//! of a photo step (`Trainer::load_lidar_views`). It trades image quality
+//! for geometry where the cameras do not look: on KITTI 0018 (613x185, LiDAR
+//! depth priors at weight 10), 696 faces from the training frames' scans at
+//! weight 10, every 4th step, took a simulated Velodyne's range error behind
+//! and beside the car from 7.7 % to 5.7 % and cost 0.85 dB of held-out PSNR;
+//! so a splat for a LiDAR simulator, not for the camera.
 //!
 //! `--alpha-mask` leaves out of the loss the pixels whose image alpha is
 //! below 128 (RGBA images: masked-out content such as blurred faces or the
@@ -53,6 +68,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut init_ply: Option<PathBuf> = None;
     let mut depth_prior: Option<PathBuf> = None;
     let mut depth_weight = 0.1f32;
+    let mut lidar_views: Option<PathBuf> = None;
+    let mut lidar_weight = 10.0f32;
+    let mut lidar_every = 4usize;
     let mut brush_strategy = false;
     let mut mean_noise: Option<f32> = None;
     let mut aux_weights: Option<(f32, f32)> = None;
@@ -97,6 +115,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--alpha-mask" => cfg.alpha_mask = true,
             "--depth-prior" => depth_prior = Some(PathBuf::from(next()?)),
             "--depth-weight" => depth_weight = next()?.parse()?,
+            "--lidar-views" => lidar_views = Some(PathBuf::from(next()?)),
+            "--lidar-weight" => lidar_weight = next()?.parse()?,
+            "--lidar-every" => lidar_every = next()?.parse()?,
             "--depth-every" => cfg.depth_every = next()?.parse()?,
             "--max-face-size" => equirect.max_face_size = next()?.parse()?,
             "--min-face-points" => equirect.min_face_points = next()?.parse()?,
@@ -112,6 +133,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let data = data.ok_or("--data <colmap root> is required")?;
+    if lidar_views.is_some() {
+        cfg.lidar_weight = lidar_weight;
+        cfg.lidar_every = lidar_every;
+    }
     if depth_prior.is_some() {
         cfg.depth_weight = depth_weight;
     }
@@ -182,6 +207,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dataset.train.len(),
             cfg.depth_weight,
             cfg.depth_every.max(1)
+        );
+    }
+    if let Some(dir) = &lidar_views {
+        let n = trainer.load_lidar_views(dir)?;
+        println!(
+            "{n} LiDAR views (weight {}, every {} steps)",
+            cfg.lidar_weight, cfg.lidar_every
         );
     }
     println!(

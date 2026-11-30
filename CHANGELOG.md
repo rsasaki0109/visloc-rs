@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- `gsplat_render_server --depth`, `gsplat_train` and every other user of the
+  host rasterizer (`Renderer::set_cpu_raster`, the default on a software
+  adapter) could panic in `bytemuck::cast_slice`
+  (`TargetAlignmentGreaterAndInputNotAligned`): the read-back helpers
+  returned `Vec<u8>`, which is only byte-aligned, and their callers viewed it
+  as `u32` / `f32`. They now return 4-byte words. The same reads in
+  `sift-gpu`'s matcher and `ba-gpu`'s solver copy instead of casting. Seen on
+  a 608k-gaussian KITTI splat, every render.
 - `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
   `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
   other equidistant models): the depth files hold camera z, but a fisheye
@@ -122,6 +130,38 @@ All notable changes to `visloc-rs` will be documented here.
   has been used. A correction started from weak fixes still steers the search. RNE
   outdoors through the nodes: 18.8 -> 1.7 cm without people, 12.2 -> 2.1 cm with
   people ahead and no wheel velocity. Office1-7 and RNE indoors unchanged.
+- `gsplat_train --lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]`
+  (`Trainer::load_lidar_views` / `add_lidar_views`, `TrainConfig::lidar_weight`
+  / `lidar_every`): depth-only views at the LiDAR, cameras with no photo whose
+  prior is the scan projected into them (`<dir>/views.txt`: `name qw qx qy qz
+  tx ty tz fx fy cx cy`, and `<name>.bin` in the `--depth-prior` format). Every
+  `--lidar-every`-th step trains one of them with the depth-prior loss in place
+  of a photo step, so the depth is supervised where the LiDAR sees and no
+  camera does. A trade: on KITTI 0018 segment c it took a Velodyne simulated
+  from the splat from 7.7 % to 5.7 % median range error outside the camera's
+  view (2.5 % to 2.2 % inside it) and cost 0.85 dB of held-out PSNR; training
+  longer to keep the photo steps cost more (1.3 dB).
+- `profile:=mono_no_wheels` for `visloc_vio_node` (`mono`, `map_prior`,
+  `static_hold`, `map_recover`) and `visloc_map_localize_node`
+  (`recover_after` 3, `weak_reset_after` 3, `settle_gate_per_m` 0.15): the
+  measured setup for a monocular VIO without wheels on a map in one
+  parameter per node. Over DDS: office1-1 15.1 to 10.6 cm, the other four
+  office pairs within replay variation, corridor1-1 271 to 6.2 cm median.
+- `OdomCorrectionConfig::settle_gate_per_m` (`basalt_euroc_localize_demo
+  --settle-gate-per-m`, `visloc_map_localize_node`'s `settle_gate_per_m`,
+  opt-in): right after the correction is set or replaced, until two fixes
+  are accepted, its gate widens by this much per metre of travel. A
+  monocular VIO back on the map after 50 s off it runs 30% long; through
+  ROS 2 its fixes were all rejected and the VIO ran away. OpenLORIS
+  corridor1-1 replayed over DDS with `weak_reset_after:=3`: 11.6 to 6.2 cm
+  median, VIO resets 11 to 0; offline runs unchanged.
+- `gsplat_render_server --camera "OPENCV_FISHEYE W H FX FY CX CY K1 K2 K3 K4"`:
+  a splat trained through a fisheye rendered through the same projection,
+  its `--depth` the distance from the camera centre (the trainer's depth
+  channel). A fisheye-trained splat rendered as a wide pinhole view gives a
+  much shorter depth near the image centre than through its own camera, so
+  its depth is measured through the fisheye.
+
 - docs: why the OpenLORIS market map keeps about a metre: market1-1's end does
   not see its start (no fix from its last 35 s on a map of its first 40 s), so
   no loop can close it; `--loop-closure-factors` gives 112 -> 108 cm.

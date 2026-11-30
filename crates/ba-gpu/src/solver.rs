@@ -488,7 +488,8 @@ impl GpuBundleAdjuster {
         let dev = &self.ctx.device;
         let queue = &self.ctx.queue;
         let read_scal = || -> Vec<f32> {
-            bytemuck::cast_slice(&read_bytes(dev, queue, &prob.bufs[22], 32)).to_vec()
+            // Copied, not cast: the bytes come back in a byte-aligned Vec.
+            bytemuck::pod_collect_to_vec(&read_bytes(dev, queue, &prob.bufs[22], 32))
         };
         if np > 0 {
             // PCG in chunks: most solves converge in a handful of

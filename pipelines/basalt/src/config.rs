@@ -100,6 +100,10 @@ const OPTIONAL_KEYS: &[&str] = &[
     // EuRoC reader starts that much later (absent: off, upstream's single
     // sample); see `BasaltConfig::init_accel_average_s`.
     "config.vio_init_accel_average_s",
+    // Start the biases from the averaged static span (absent: false, zero
+    // biases); needs vio_init_accel_average_s. See `init_static_bias` in
+    // `vio::estimator`.
+    "config.vio_init_static_bias",
     // Which camera a monocular EuRoC replay uses (absent: 0, cam0); see
     // `BasaltConfig::mono_camera`.
     "config.vio_mono_camera",
@@ -206,6 +210,7 @@ impl BasaltConfig {
             earth_rotation_up_rad_s: self.earth_rotation_up_rad_s()?,
             imu_noise_per_step: self.optional_bool("config.vio_imu_noise_per_step")?,
             visual_only: self.optional_bool("config.vio_visual_only")?,
+            init_static_bias: self.optional_bool("config.vio_init_static_bias")?,
         })
     }
     /// `config.vio_init_accel_average_s` (opt-in, not upstream): upstream

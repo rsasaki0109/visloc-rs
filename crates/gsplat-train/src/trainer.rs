@@ -198,6 +198,11 @@ pub struct Trainer {
     /// empty until [`Trainer::load_depth_priors`].
     depth_host: Vec<Option<Vec<f32>>>,
     depth_prior: Option<DepthPrior>,
+    /// LiDAR views ([`Trainer::add_lidar_views`]): a camera at the LiDAR and
+    /// its prior depth (camera z per pixel, 0 = none), trained depth-only.
+    lidar_views: Vec<(CameraView, Vec<f32>)>,
+    /// The next LiDAR view to train (round robin).
+    lidar_next: usize,
     appearance: Option<Appearance>,
     sh_degree: u32,
     /// Ground truth of the current view (the host keeps every view packed
@@ -335,6 +340,38 @@ fn bind(
         layout: &pipeline.get_bind_group_layout(0),
         entries: &entries,
     })
+}
+
+/// One `views.txt` line of [`Trainer::load_lidar_views`]: `name qw qx qy qz
+/// tx ty tz fx fy cx cy` as a camera of `w` x `h` pixels; `None` for a blank
+/// or `#` line.
+fn parse_lidar_view(line: &str, w: u32, h: u32) -> Result<Option<(String, CameraView)>, String> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return Ok(None);
+    }
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let nums: Vec<f32> = fields
+        .iter()
+        .skip(1)
+        .map(|x| x.parse::<f32>())
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if nums.len() != 11 {
+        return Err("want name qw qx qy qz tx ty tz fx fy cx cy".into());
+    }
+    let q = nalgebra::UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(
+        nums[0], nums[1], nums[2], nums[3],
+    ));
+    let camera = PinholeCamera::new(w, h, nums[7], nums[8], nums[9], nums[10]);
+    Ok(Some((
+        fields[0].to_string(),
+        CameraView::new(
+            q.to_rotation_matrix().into_inner(),
+            nalgebra::Vector3::new(nums[4], nums[5], nums[6]),
+            camera,
+        ),
+    )))
 }
 
 /// A depth map file (see [`Trainer::load_depth_priors`]) resampled to
@@ -644,6 +681,8 @@ impl Trainer {
             noise_uniforms,
             normal: None,
             depth_host: Vec::new(),
+            lidar_views: Vec::new(),
+            lidar_next: 0,
             depth_prior: None,
             appearance,
             sh_degree: init.sh_degree,
@@ -837,6 +876,58 @@ impl Trainer {
         self.depth_host.iter().filter(|d| d.is_some()).count()
     }
 
+    /// Add LiDAR views: cameras with no photo, each with a prior depth map
+    /// (camera z per pixel, row by row, 0 where there is none) at the
+    /// training image size, typically a LiDAR scan projected into pinhole
+    /// faces around the sensor. Every [`TrainConfig::lidar_every`]-th step
+    /// trains one of them (round robin) with the depth-prior loss at
+    /// [`TrainConfig::lidar_weight`] and no photometric term, so the depth
+    /// is supervised where the LiDAR sees, also outside every photo; such a
+    /// step gathers no densification statistics. A view of another size, or
+    /// whose map has the wrong length, is an error.
+    pub fn add_lidar_views(&mut self, views: Vec<(CameraView, Vec<f32>)>) -> Result<usize, String> {
+        let npix = self.width as usize * self.height as usize;
+        for (k, (v, map)) in views.iter().enumerate() {
+            if v.camera.width != self.width || v.camera.height != self.height || map.len() != npix {
+                return Err(format!(
+                    "LiDAR view {k}: {}x{} with {} depths, the training views are {}x{}",
+                    v.camera.width,
+                    v.camera.height,
+                    map.len(),
+                    self.width,
+                    self.height
+                ));
+            }
+        }
+        self.lidar_views.extend(views);
+        Ok(self.lidar_views.len())
+    }
+
+    /// [`Self::add_lidar_views`] from `dir/views.txt`: one view per line,
+    /// `name qw qx qy qz tx ty tz fx fy cx cy` (the world-to-camera rotation
+    /// and translation in COLMAP's convention, and pinhole intrinsics at the
+    /// training image size; `#` starts a comment), with its prior depth map
+    /// in `dir/<name>.bin` (the `--depth-prior` format). Returns how many
+    /// were added.
+    pub fn load_lidar_views(&mut self, dir: &std::path::Path) -> Result<usize, String> {
+        let list = std::fs::read_to_string(dir.join("views.txt"))
+            .map_err(|e| format!("{}: {e}", dir.join("views.txt").display()))?;
+        let (w, h) = (self.width, self.height);
+        let mut views = Vec::new();
+        for (number, line) in list.lines().enumerate() {
+            let Some((name, view)) = parse_lidar_view(line, w, h)
+                .map_err(|e| format!("views.txt line {}: {e}", number + 1))?
+            else {
+                continue;
+            };
+            let path = dir.join(format!("{name}.bin"));
+            let map = read_depth_map(&path, w, h)
+                .ok_or_else(|| format!("{}: missing or malformed", path.display()))?;
+            views.push((view, map));
+        }
+        self.add_lidar_views(views)
+    }
+
     /// Current number of gaussians.
     pub fn num_gaussians(&self) -> usize {
         self.st().renderer.num_gaussians()
@@ -869,18 +960,35 @@ impl Trainer {
 
     /// One optimisation step on the next training view.
     pub fn step(&mut self) -> Result<(), TrainError> {
-        let vi = self.next_view();
-        let view = self.views[vi].camera;
+        // A LiDAR step (see `add_lidar_views`): depth only, no photo.
+        let lidar = self.cfg.lidar_weight > 0.0
+            && self.cfg.lidar_every > 0
+            && !self.lidar_views.is_empty()
+            && (self.step + 1).is_multiple_of(self.cfg.lidar_every);
+        let li = self.lidar_next % self.lidar_views.len().max(1);
+        let vi = if lidar {
+            self.lidar_next += 1;
+            0
+        } else {
+            self.next_view()
+        };
+        let view = if lidar {
+            self.lidar_views[li].0
+        } else {
+            self.views[vi].camera
+        };
         let bg = self.cfg.background;
         let brush = self.cfg.brush_refine.is_some();
         // brush gathers refine statistics for the whole run (pruning never
-        // stops); the Inria rule only until densification stops.
-        let densifying = brush
-            || self
-                .cfg
-                .densify
-                .as_ref()
-                .is_some_and(|d| self.step < d.stop);
+        // stops); the Inria rule only until densification stops. A LiDAR
+        // step gathers none: its gradients come from the depth alone.
+        let densifying = !lidar
+            && (brush
+                || self
+                    .cfg
+                    .densify
+                    .as_ref()
+                    .is_some_and(|d| self.step < d.stop));
         let npix = self.width * self.height;
         let (half_w, half_h) = (self.width as f32 * 0.5, self.height as f32 * 0.5);
 
@@ -893,10 +1001,12 @@ impl Trainer {
         let active_sh = (self.cfg.sh_degree_interval > 0)
             .then(|| (self.step / self.cfg.sh_degree_interval) as u32);
         st.renderer.set_active_sh_degree(active_sh);
-        let normal_on = self.cfg.normal_weight > 0.0 && self.step >= self.cfg.normal_start;
-        let depth_on = self.cfg.depth_weight > 0.0
-            && self.step.is_multiple_of(self.cfg.depth_every.max(1))
-            && self.depth_host.get(vi).is_some_and(Option::is_some);
+        let normal_on =
+            !lidar && self.cfg.normal_weight > 0.0 && self.step >= self.cfg.normal_start;
+        let depth_on = lidar
+            || (self.cfg.depth_weight > 0.0
+                && self.step.is_multiple_of(self.cfg.depth_every.max(1))
+                && self.depth_host.get(vi).is_some_and(Option::is_some));
         st.renderer.set_geometry(normal_on || depth_on);
         let _ = st.renderer.render(&view, bg);
         if let Some(p) = self.profile.as_mut() {
@@ -904,9 +1014,12 @@ impl Trainer {
         }
         let queue = st.renderer.ctx.queue.clone();
         // Ordered after the previous step's loss work, before this one's.
-        queue.write_buffer(&self.gt, 0, bytemuck::cast_slice(&self.gt_host[vi]));
-        let ssim_on =
-            self.cfg.ssim_weight > 0.0 && self.step.is_multiple_of(self.cfg.ssim_every.max(1));
+        if !lidar {
+            queue.write_buffer(&self.gt, 0, bytemuck::cast_slice(&self.gt_host[vi]));
+        }
+        let ssim_on = !lidar
+            && self.cfg.ssim_weight > 0.0
+            && self.step.is_multiple_of(self.cfg.ssim_every.max(1));
         if self.cfg.ssim_every > 1 {
             // Pure L1 on the steps without SSIM.
             let w = if ssim_on {
@@ -921,7 +1034,7 @@ impl Trainer {
         // are slow there). Not with the appearance model, whose backward reads
         // d_image within the same pass.
         // The L1 term too, so d_image is written once from the host.
-        let host_loss = self.appearance.is_none() && st.renderer.host_image().is_some();
+        let host_loss = !lidar && self.appearance.is_none() && st.renderer.host_image().is_some();
         let host_ssim = ssim_on && host_loss;
         {
             let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -929,7 +1042,7 @@ impl Trainer {
             });
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                let app_binds = self.appearance.as_ref().map(|a| {
+                let app_binds = self.appearance.as_ref().filter(|_| !lidar).map(|a| {
                     let au = AppUniforms {
                         npix,
                         view: vi as u32,
@@ -982,7 +1095,7 @@ impl Trainer {
                     pass.set_bind_group(0, b_apply, &[]);
                     pass.dispatch_workgroups(x, y, 1);
                 }
-                if !host_loss {
+                if !host_loss && !lidar {
                     pass.set_pipeline(&self.loss_pipeline);
                     pass.set_bind_group(0, &st.loss_bind, &[]);
                     let (x, y) = groups_2d(npix);
@@ -1028,11 +1141,18 @@ impl Trainer {
                         uniforms: uniform(&dev, "depth_prior_uniforms", 16),
                         prior: storage(&dev, "depth_prior", npix as u64 * 4),
                     });
-                    let prior = self.depth_host[vi].as_ref().expect("checked above");
+                    let (prior, weight) = if lidar {
+                        (&self.lidar_views[li].1, self.cfg.lidar_weight)
+                    } else {
+                        (
+                            self.depth_host[vi].as_ref().expect("checked above"),
+                            self.cfg.depth_weight,
+                        )
+                    };
                     queue.write_buffer(&dp.prior, 0, bytemuck::cast_slice(prior));
                     let pu = PriorUniforms {
                         npix,
-                        coef: self.cfg.depth_weight / npix as f32,
+                        coef: weight / npix as f32,
                         accumulate: normal_on as u32,
                         _pad: 0,
                     };
@@ -1053,7 +1173,12 @@ impl Trainer {
             }
             queue.submit(Some(enc.finish()));
         }
-        if host_loss {
+        if lidar {
+            // No photo: the image gradient is zero, the depth one is in d_geo.
+            let d_buf = st.renderer.d_image_buffer()?.clone();
+            let zeros = vec![0.0f32; npix as usize * 3];
+            queue.write_buffer(&d_buf, 0, bytemuck::cast_slice(&zeros));
+        } else if host_loss {
             // The weighted L1 gradient (the weight the loss uniforms hold),
             // then the SSIM term, into d_image.
             let d_buf = st.renderer.d_image_buffer()?.clone();
@@ -1074,7 +1199,9 @@ impl Trainer {
             }
             queue.write_buffer(&d_buf, 0, bytemuck::cast_slice(&d));
         }
-        self.loss_steps += 1;
+        if !lidar {
+            self.loss_steps += 1;
+        }
         if let Some(p) = self.profile.as_mut() {
             p.mark(&dev, "loss");
         }
@@ -1786,6 +1913,29 @@ mod tests {
         }
         // One ray buffer per lens camera.
         assert_eq!(nl.rays.len(), 2);
+    }
+
+    #[test]
+    fn lidar_view_lines_parse() {
+        // A face 90 deg to the left of a camera at the origin: world -> camera
+        // turns +y (left) into +z (forward).
+        let h = std::f32::consts::FRAC_1_SQRT_2;
+        let line = format!("0000000764_f1 {h} {h} 0 0 0 0 0 306.5 306.5 306.5 92.5");
+        let (name, view) = super::parse_lidar_view(&line, 613, 185).unwrap().unwrap();
+        assert_eq!(name, "0000000764_f1");
+        let c = view.world_to_camera_point(nalgebra::Vector3::new(0.0, 1.0, 0.0));
+        assert!(
+            (c - nalgebra::Vector3::new(0.0, 0.0, 1.0)).norm() < 1e-6,
+            "{c:?}"
+        );
+        assert_eq!((view.camera.width, view.camera.height), (613, 185));
+        assert_eq!(view.camera.fx, 306.5);
+        assert!(super::parse_lidar_view("  # a comment", 1, 1)
+            .unwrap()
+            .is_none());
+        assert!(super::parse_lidar_view("", 1, 1).unwrap().is_none());
+        assert!(super::parse_lidar_view("v 1 0 0 0 0 0 0 1 1 1", 1, 1).is_err());
+        assert!(super::parse_lidar_view("v 1 0 0 0 0 0 0 1 1 1 x", 1, 1).is_err());
     }
 
     /// depth_prior.wgsl's gradient against `coef sign(D - P) / P`: zero

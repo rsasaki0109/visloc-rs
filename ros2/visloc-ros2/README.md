@@ -83,6 +83,7 @@ Parameters (`--name value`, `--name=value` or `--ros-args -p name:=value`):
 | `publish_tf`, `publish_path` | `true` | |
 | `path_max_length` | `2000` | |
 | `stereo_sync_tolerance_ms` | `2.0` | max left/right stamp difference |
+| `profile` | `default` | `mono_no_wheels`: a monocular VIO without wheels, localized against a map: `mono`, `map_prior`, `static_hold` and `map_recover` on. Pair it with `visloc_map_localize_node -p profile:=mono_no_wheels` ([below](#monocular-without-wheels-on-a-map-profilemono_no_wheels)). Parameters given explicitly still win; the node logs the values it uses |
 | `mono` | `false` | monocular-inertial VIO: subscribe `left/image_raw` only, each image is a frame ([below](#monocular-monotrue)) |
 | `mono_camera` | `0` | with `mono`, which camera of the calibration `left/image_raw` carries (`0` or `1`) |
 | `frame_queue` | `1` | paired frames waiting for the frontend (drop-oldest) |
@@ -185,6 +186,45 @@ visloc_vio_node \
 Metric scale comes from the IMU, so the platform must accelerate. A
 recording that starts at rest benefits from the averaged initial tilt
 (`config.vio_init_accel_average_s`).
+
+### Monocular without wheels on a map (`profile:=mono_no_wheels`)
+
+One camera and an IMU, no wheel odometry, against a saved map. Each
+setting of the profile fixes one failure measured on OpenLORIS-Scene
+([docs/odometry_fusion.md](../../docs/odometry_fusion.md#monocular-vio)):
+the map prior corrects the VIO's drift, the static hold keeps a robot that
+stands still from running away, the recovery resets a VIO the map shows
+to be wrong, the weak reset uses agreeing weak fixes once the VIO drifted
+beyond every gate, and the settle gate lets the first fixes after that
+correct a VIO whose scale drifted. The VIO config must start levelled by
+the averaged IMU (`config.vio_init_accel_average_s`, as in
+`euroc_config_mono_static_start.json`).
+
+```sh
+visloc_vio_node --calibration calib.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config_mono_static_start.json \
+  -p profile:=mono_no_wheels \
+  --remap left/image_raw=/cam0/image_raw --remap imu=/imu0
+visloc_map_localize_node --map runs/map -p profile:=mono_no_wheels \
+  --remap image=/cam0/image_raw
+```
+
+Replayed over DDS at 0.2x (RMSE in cm for the office pairs, median of the
+local error for the corridor; VIO resets asked for in brackets):
+
+| Query → map | `map_prior`, `static_hold`, `map_recover`, `recover_after:=3` | `profile:=mono_no_wheels` (adds `weak_reset_after` and `settle_gate_per_m`) |
+|---|---:|---:|
+| office1-1 → 1-6 | 15.1 (4) | **10.6** (1) |
+| office1-7 → 1-2 | 2.22 (0) | 2.24 (0) |
+| office1-6 → 1-1 | 1.85 (0) | 1.98 (0); 1.85 with the profile parameters alone |
+| office1-2 → 1-7 | 3.31 (0) | 3.55 (0) |
+| office1-3 → 1-1 | 9.17 (1) | 9.28 (1) |
+| corridor1-1 → 1-5 (stereo map) | 271 (12) | **6.2** (0) |
+
+The office differences other than office1-1 are within replay-to-replay
+variation. Where the robot runs for a long time with no fix at all, the
+VIO still drifts metres (corridor 160–180 s); wheels
+(`wheel_velocity`) are the fix for that.
 
 ### Online mapper (`mapper:=true`)
 
@@ -481,6 +521,7 @@ measurements behind the defaults.
 | `weak_min_inliers` | `15` | a map-wide localization with at least this many inliers, but fewer than `min_inliers`, is a *weak fix*: it counts only toward the first map pose, which then needs three agreeing fixes instead of two (`>= min_inliers`: off) |
 | `weak_gate_m` | `0` (off) | once the odometry has a map pose, a weak localization (also one matched by projection) within this many metres and 2 deg of the corrected odometry is used as a fix too; helps where images rarely reach `min_inliers` (OpenLORIS-Scene office1-7: 6.9 to 3.4 cm), costs a little where they often do (EuRoC: up to +0.5 cm) |
 | `weak_reset_after` | `0` (off) | once the odometry has a map pose, this many consecutive weak or rejected localizations that agree with each other, while the odometry moves farther than they agree within (`agreement_m`, 10 cm, or 3 deg of turn), replace its correction; for a monocular VIO that drifted metres while only weak localizations came (OpenLORIS-Scene corridor1-1, offline: 20.1 to 7.0 cm median) |
+| `settle_gate_per_m` | `0` (off) | right after the map pose is set or replaced, until two fixes are accepted, the fix gate widens by this much per metre of travel instead of 0.05; for a monocular VIO that comes back onto the map with its scale drifted (OpenLORIS-Scene corridor1-1 replayed with `weak_reset_after:=3`: 11.6 to 6.2 cm median, VIO resets 11 to 0, with 0.15) |
 | `max_hamming`, `ratio` | `70`, `0.8` | ORB match gates (`ratio <= 0` disables) |
 | `ransac_iterations`, `reprojection_threshold` | `1000`, `3.0` | P3P RANSAC |
 | `p3p_solver` | `grunert` | the P3P solver in RANSAC: `grunert`, or `lambda-twist` (Persson & Nordberg), which is more accurate when most landmarks in view are on walls (a room, a corridor, a building front) |
@@ -493,7 +534,7 @@ measurements behind the defaults.
 | `match_threads` | `1` | threads of the map-wide search |
 | `duplicate_radius` | `0` (off) | map-wide search: landmarks within this many metres of the best one count as the same point in the ratio test; helps merged maps (see `docs/basalt_map_localization.md`) |
 | `extra_descriptors` | `0` | with a map saved by `basalt_euroc_online_slam_demo --extra-descriptors`: match each landmark at the nearest of its main descriptor and up to this many of its other views' (finds more fixes, but less accurate ones on EuRoC; see `docs/basalt_map_localization.md`) |
-| `profile` | `default` | `dynamic_indoor`: the defaults measured with people about (`docs/dynamic_obstacle_localization.md`): `init_warmup_s` 3, `map_pose_needs_full` true, `reset_speed_m_s` 1 with `speed_reset_after` 1 and, with `fusion:=true`, `fusion_source_check_s` 1, `fusion_seed_s` 3 and `fusion_max_speed_m_s` 1.5. Parameters given explicitly still win; the node logs the values it uses |
+| `profile` | `default` | `dynamic_indoor`: the defaults measured with people about (`docs/dynamic_obstacle_localization.md`): `init_warmup_s` 3, `map_pose_needs_full` true, `reset_speed_m_s` 1 with `speed_reset_after` 1 and, with `fusion:=true`, `fusion_source_check_s` 1, `fusion_seed_s` 3 and `fusion_max_speed_m_s` 1.5. `mono_no_wheels`: for `visloc_vio_node -p profile:=mono_no_wheels`, `recover_after` 3, `weak_reset_after` 3 and `settle_gate_per_m` 0.15 ([below](#monocular-without-wheels-on-a-map-profilemono_no_wheels)). Parameters given explicitly still win; the node logs the values it uses |
 | `reset_speed_m_s` | `0` | rejected localizations consistent by their map positions at this speed (m/s) replace the correction: the odometry between them was dragged (a VIO stalled by people walking ahead); `speed_reset_after` (`2`) of them, or with `1` one consistent with the last used localization |
 | `fusion` | `false` | also fuse `odom2` with `odom` and the fixes in `visloc_localization::fusion::MapFusion` (a sliding-window pose graph); `map_pose` and `map -> odom` follow the fusion. A fix is used if the correction initializes or resets from it, or once the fusion has a pose, if it lies within 15 cm / 3 deg of the fusion's prediction |
 | `odom_noise`, `odom2_noise` | `vio`, `wheel` | drift models of the two odometries: `vio`, `wheel` or `legged` |
