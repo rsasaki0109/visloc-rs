@@ -137,6 +137,16 @@ pub struct EstimatorConfig {
     /// the gauge is 7-DoF (see `docs/mono_visual_only_vio.md`).  `false` keeps
     /// every IMU path unchanged.
     pub visual_only: bool,
+    /// Opt-in (not upstream; `config.vio_init_static_bias`).  With
+    /// `config.vio_init_accel_average_s`, the platform is assumed at rest over
+    /// the averaging span: the initial gyro bias is the mean gyro sample and
+    /// the initial accelerometer bias is the part of the mean accelerometer
+    /// sample beyond gravity (`a - 9.81 * a/|a|`, the only component a
+    /// static, levelled IMU observes).  The initial bias prior is centred on
+    /// these values.  Upstream starts both biases at zero, so a 0.17 m/s^2
+    /// accelerometer offset (UZH-FPV indoor_45_12) makes a monocular VIO climb
+    /// through a static start and diverge at take-off.  `false` keeps zero.
+    pub init_static_bias: bool,
 }
 
 /// Earth's sidereal rotation rate (WGS-84), rad/s.
@@ -175,6 +185,7 @@ impl Default for EstimatorConfig {
             earth_rotation_up_rad_s: 0.0,
             imu_noise_per_step: false,
             visual_only: false,
+            init_static_bias: false,
         }
     }
 }
@@ -1231,7 +1242,19 @@ impl BasaltVioEstimator {
             .collect::<Vec<_>>();
         let calibrated_initialization_imu =
             initialization_imu.map(|sample| self.calibrate_imu(sample));
-        for sample in &calibrated_imu {
+        // The first frame carries every IMU sample recorded before it (with
+        // `vio_init_accel_average_s`, half a second or more: 1000 samples
+        // at 4Seasons' 2 kHz). None of them is integrated, so only the
+        // newest queue-full is handed to the stream; later frames are
+        // unaffected.
+        let skip = if self.last_timestamp_ns.is_none() {
+            calibrated_imu
+                .len()
+                .saturating_sub(crate::streaming::IMU_INPUT_CAPACITY)
+        } else {
+            0
+        };
+        for sample in &calibrated_imu[skip..] {
             self.stream
                 .push_imu(*sample)
                 .map_err(|error| format!("IMU input: {error:?}"))?;
@@ -1262,6 +1285,24 @@ impl BasaltVioEstimator {
                 initialization_samples,
                 self.config.scalar_mode,
             );
+            if self.config.init_static_bias {
+                // Only when the IMU really was at rest before the first
+                // frame: a vehicle already moving (AQUALOC's ROVs) would
+                // otherwise turn its motion into bias.
+                if imu_at_rest(&calibrated_imu, timestamp_ns) {
+                    if let Some((gyro_bias, accel_bias)) = calibrated_initialization_imu
+                        .as_ref()
+                        .and_then(static_biases)
+                    {
+                        previous_nav.gyro_bias_rad_s = gyro_bias;
+                        previous_nav.accel_bias_m_s2 = accel_bias;
+                    }
+                } else {
+                    eprintln!(
+                        "init_static_bias: IMU not at rest before the first frame; biases start at zero"
+                    );
+                }
+            }
         }
         let initialization_output =
             (retain_trace_payload && previous_timestamp.is_none()).then(|| previous_nav.clone());
@@ -2913,6 +2954,20 @@ impl BasaltVioEstimator {
             if inliers < filter.min_num_obs {
                 removed += records.len();
                 removed_landmarks.push(*track_id);
+                if outlier_log_enabled() {
+                    if let Some(last) = records.iter().max_by_key(|o| o.frame_id) {
+                        eprintln!(
+                            "[outlier] frame={} track={} cam={} x={:.1} y={:.1} obs={} inliers={}",
+                            last.frame_id,
+                            track_id,
+                            last.camera_id,
+                            last.pixel.x,
+                            last.pixel.y,
+                            records.len(),
+                            inliers
+                        );
+                    }
+                }
             } else {
                 removed += records.len() - inliers;
                 records.retain(|observation| is_inlier(observation));
@@ -5253,6 +5308,47 @@ fn visual_only_two_view(left: &[Vector3<f64>], right: &[Vector3<f64>]) -> Option
             translation / depth,
         )
     })
+}
+
+/// `BASALT_VIO_OUTLIER_LOG`: one `[outlier]` line on stderr per landmark the
+/// outlier filter (`config.vio_filter_outliers`) removes, with its last
+/// observation.  Diagnostic only; read once.
+fn outlier_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BASALT_VIO_OUTLIER_LOG").is_some())
+}
+
+/// Whether the IMU samples of the last 0.5 s up to `end_ns` look like a
+/// platform at rest: every gyro sample under 0.1 rad/s and the
+/// accelerometer magnitude's standard deviation under 0.3 m/s^2 (vibration
+/// of a parked drone or robot passes; a moving vehicle does not).  `false`
+/// with fewer than 10 samples.
+fn imu_at_rest(samples: &[ImuSample], end_ns: i64) -> bool {
+    let window: Vec<&ImuSample> = samples
+        .iter()
+        .filter(|s| s.timestamp_ns <= end_ns && s.timestamp_ns >= end_ns - 500_000_000)
+        .collect();
+    if window.len() < 10 {
+        return false;
+    }
+    let norms: Vec<f64> = window.iter().map(|s| s.accel_m_s2.norm()).collect();
+    let mean = norms.iter().sum::<f64>() / norms.len() as f64;
+    let var = norms.iter().map(|n| (n - mean) * (n - mean)).sum::<f64>() / norms.len() as f64;
+    window.iter().all(|s| s.gyro_rad_s.norm() < 0.1) && var.sqrt() < 0.3
+}
+
+/// Biases implied by an IMU sample taken at rest (`init_static_bias`): the
+/// gyro reads its bias, and the accelerometer reads gravity (9.81 m/s^2,
+/// the estimator's constant) plus its bias, of which only the component
+/// along gravity is observable.  `None` for a non-finite or zero sample.
+fn static_biases(sample: &ImuSample) -> Option<(Vector3<f64>, Vector3<f64>)> {
+    let accel = sample.accel_m_s2;
+    let norm = accel.norm();
+    let finite = accel
+        .iter()
+        .chain(sample.gyro_rad_s.iter())
+        .all(|v| v.is_finite());
+    (finite && norm > 1.0e-9).then(|| (sample.gyro_rad_s, accel * (1.0 - 9.81 / norm)))
 }
 
 fn initial_nav_from_imu(
@@ -7771,6 +7867,47 @@ mod tests {
         assert!(state.velocity_world_m_s.norm() < 1.0e-12);
         assert!(state.gyro_bias_rad_s.norm() < 1.0e-12);
         assert!(state.accel_bias_m_s2.norm() < 1.0e-12);
+    }
+
+    #[test]
+    fn imu_at_rest_accepts_vibration_and_rejects_motion() {
+        let at = |i: i64, gyro: f64, accel: f64| {
+            ImuSample::new(
+                i * 5_000_000,
+                Vector3::new(gyro, 0.0, 0.0),
+                Vector3::new(0.0, 0.0, accel),
+            )
+        };
+        let still: Vec<_> = (0..200)
+            .map(|i| at(i, 0.01, 9.81 + 0.05 * ((i % 2) as f64)))
+            .collect();
+        assert!(imu_at_rest(&still, 199 * 5_000_000));
+        let turning: Vec<_> = (0..200).map(|i| at(i, 0.3, 9.81)).collect();
+        assert!(!imu_at_rest(&turning, 199 * 5_000_000));
+        let shaking: Vec<_> = (0..200)
+            .map(|i| at(i, 0.01, 9.81 + 1.0 * ((i % 2) as f64)))
+            .collect();
+        assert!(!imu_at_rest(&shaking, 199 * 5_000_000));
+        assert!(!imu_at_rest(&still[..5], 4 * 5_000_000));
+    }
+
+    #[test]
+    fn static_biases_take_gyro_and_the_accel_excess_over_gravity() {
+        // At rest, levelled along y, reading 9.98 m/s^2: 0.17 is bias.
+        let sample = ImuSample::new(
+            100,
+            Vector3::new(0.01, -0.02, 0.005),
+            Vector3::new(0.0, 9.98, 0.0),
+        );
+        let (gyro, accel) = static_biases(&sample).unwrap();
+        assert!((gyro - Vector3::new(0.01, -0.02, 0.005)).norm() < 1.0e-15);
+        assert!((accel - Vector3::new(0.0, 0.17, 0.0)).norm() < 1.0e-12);
+        // What remains after removing the bias is exactly gravity.
+        assert!(((sample.accel_m_s2 - accel).norm() - 9.81).abs() < 1.0e-12);
+        let zero = ImuSample::new(100, Vector3::zeros(), Vector3::zeros());
+        assert!(static_biases(&zero).is_none());
+        let bad = ImuSample::new(100, Vector3::new(f64::NAN, 0.0, 0.0), Vector3::z() * 9.8);
+        assert!(static_biases(&bad).is_none());
     }
 
     #[test]

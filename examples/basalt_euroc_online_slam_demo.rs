@@ -134,6 +134,13 @@ struct Args {
     /// `docs/mono_inertial_vio.md`). The mapper then has a one-camera rig
     /// and builds its landmarks from temporal matches alone.
     mono: bool,
+    /// Field priors (`visloc_basalt::vio::FieldPriorOptions`): the same
+    /// `--static-hold`, `--depth-csv`, `--velocity-prior-*` and
+    /// `--speed-limit*` flags as basalt_euroc_vio_demo, applied to the VIO
+    /// that feeds the mapper. They need the serial replay: with any of them
+    /// the default `--pipeline` falls back to serial (an explicit
+    /// `--pipeline` is rejected).
+    field_priors: visloc_basalt::vio::FieldPriorOptions,
     /// Restores the legacy diagnostic MargData LM path (per-trial landmark
     /// re-factorization + pre-solve diagnostic linearization).  Off by default:
     /// the compact path is byte-identical in trajectory and MargData bytes, so
@@ -160,6 +167,9 @@ struct Args {
     no_loop_matching: bool,
     /// Loop-match rotation gate override in degrees (None keeps the default).
     loop_match_max_rotation_error_deg: Option<f64>,
+    /// Minimum path length in metres between the keyframes of a loop match
+    /// (None keeps the default, 0 = off).
+    loop_min_travelled_m: Option<f64>,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -299,6 +309,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
     args.pipeline =
         resolve_pipeline_realtime(args.pipeline, args.pipeline_explicit, args.realtime)?;
+    if args.field_priors.any() && args.pipeline {
+        if args.pipeline_explicit {
+            return Err("the field priors (--static-hold, --depth-csv, --velocity-prior-*, --speed-limit*) are not supported together with --pipeline".into());
+        }
+        args.pipeline = false;
+    }
+    let mut field_priors = args.field_priors.build()?;
     // Sizes the process-wide rayon pool used by data-parallel stages inside
     // the adapter/estimator (PR #153). Same flag/behavior as
     // examples/basalt_euroc_vio_demo.rs's `--threads`.
@@ -399,6 +416,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loop_match_max_rotation_error_deg: args
                 .loop_match_max_rotation_error_deg
                 .unwrap_or(OnlineMapperConfig::default().loop_match_max_rotation_error_deg),
+            loop_min_travelled_m: args
+                .loop_min_travelled_m
+                .unwrap_or(OnlineMapperConfig::default().loop_min_travelled_m),
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -657,8 +677,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     thread::sleep(target - now);
                 }
             }
+            let timestamp_ns = sensor_frame.timestamp_ns;
+            field_priors.before_frame(&sensor_frame.imu);
             let output = adapter.process(sensor_frame)?;
+            let newest_state = output.estimator.state.clone();
+            let frame_observations = output.tracks.observations.len();
             handle_output(output, &mut timing)?;
+            field_priors.after_frame(
+                &mut adapter.estimator,
+                timestamp_ns,
+                &newest_state,
+                frame_observations,
+            );
         }
     }
     let vio_wall_seconds = vio_start.elapsed().as_secs_f64();
@@ -1045,6 +1075,7 @@ impl Args {
         // the same `on_output` callback the serial path already used.
         let mut pipeline = true;
         let mut pipeline_explicit = false;
+        let mut field_priors = visloc_basalt::vio::FieldPriorOptions::default();
         let mut pipeline_capacity = 4usize;
         let mut decode_threads = 3usize;
         let mut threads = None;
@@ -1061,6 +1092,7 @@ impl Args {
         let mut projection_radius_px = None;
         let mut no_loop_matching = false;
         let mut loop_match_max_rotation_error_deg = None;
+        let mut loop_min_travelled_m = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
             OnlineMapperConfig::default().loop_closure_min_correspondences;
@@ -1078,6 +1110,13 @@ impl Args {
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             let option = argument.to_string_lossy().into_owned();
+            if field_priors.take(&option, || {
+                arguments
+                    .next()
+                    .map(|value| value.to_string_lossy().into_owned())
+            })? {
+                continue;
+            }
             match option.as_str() {
                 "--help" | "-h" => return Err(Self::usage()),
                 "--euroc-dir" => euroc_dir = Some(PathBuf::from(next(&mut arguments, &option)?)),
@@ -1209,6 +1248,14 @@ impl Args {
                             .map_err(|e| format!("invalid --loop-match-max-rot-error: {e}"))?,
                     )
                 }
+                "--loop-min-travelled-m" => {
+                    loop_min_travelled_m = Some(
+                        next(&mut arguments, &option)?
+                            .to_string_lossy()
+                            .parse::<f64>()
+                            .map_err(|e| format!("invalid --loop-min-travelled-m: {e}"))?,
+                    )
+                }
                 "--loop-closure-factors" => loop_closure_factors = true,
                 "--loop-closure-min-corr" => {
                     loop_closure_min_correspondences = next(&mut arguments, &option)?
@@ -1331,6 +1378,7 @@ impl Args {
             no_urgent_keyframes,
             imu_seed_klt,
             mono,
+            field_priors,
             retained_marg_diagnostics,
             num_opt_iter,
             match_top_k,
@@ -1340,6 +1388,7 @@ impl Args {
             projection_radius_px,
             no_loop_matching,
             loop_match_max_rotation_error_deg,
+            loop_min_travelled_m,
             loop_closure_factors,
             loop_closure_min_correspondences,
             loop_closure_weight,
@@ -1359,6 +1408,7 @@ impl Args {
         "usage: basalt_euroc_online_slam_demo --euroc-dir DIR --calibration FILE \
          [--config FILE] [--out-dir DIR] [--max-frames N] [--optimize-every-k K] \
          [--periodic-iterations N] [--realtime | --as-fast-as-possible] \
+         [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] \
          [--pipeline | --no-pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] \
          [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
          [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] \
@@ -1366,7 +1416,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \

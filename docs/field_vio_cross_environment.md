@@ -1,0 +1,146 @@
+# One VIO config for the field? Five datasets, five configs
+
+Measured 2026-11-29/30. Every environment tested in this series, run with
+the same five candidate configs, to see which of the new options hold up
+everywhere and which are environment-specific.
+
+| Dataset | Environment | Sensors used | Runs | Doc |
+|---|---|---|---:|---|
+| EuRoC | indoor drone (machine hall, Vicon room) | stereo + IMU | 5 (MH_01/03/05, V1_02, V2_03) | (repo benchmarks) |
+| FoMo | boreal forest trail, four seasons + night/rain | stereo + IMU | 5 (blue loop) | [fomo_forest.md](fomo_forest.md) |
+| UZH-FPV | racing drone, indoor hangar + outdoor field | stereo + IMU (IMU-chosen yaw calibration) | 16 | [uzh_fpv_drone_racing.md](uzh_fpv_drone_racing.md) |
+| 4Seasons | car in a 3-level parking garage (indoor/outdoor) | stereo + 2 kHz IMU | 3 (parking_garage_1-3) | below |
+| AQUALOC | ROV: harbor and a 390 m deep wreck | mono + IMU + pressure depth | 13 | [aqualoc_underwater.md](aqualoc_underwater.md) |
+
+## The configs
+
+All start from Basalt's EuRoC config (`fomo_config_baseline.json`):
+
+| Name | Pyramid | KLT check | Static start (+ `--static-hold`) | Outlier filter |
+|---|---:|---:|---|---|
+| base | 3 | 0.2 px | - | - |
+| l4_static | 4 | 0.2 px | yes | - |
+| **l4_static_filt** = `configs/basalt/variants/field/field_config.json` | 4 | 0.2 px | yes | 2 px |
+| forest_static | 4 | 0.5 px | yes | - |
+| forest_static_filt = `field_config_loose_klt.json` | 4 | 0.5 px | yes | 2 px |
+
+- **Static start:** `vio_init_accel_average_s` 0.5 and
+  `vio_init_static_bias`, with `basalt_euroc_vio_demo --static-hold`.
+- **Outlier filter:** Basalt's `filterOutliers` (`vio_filter_outliers`,
+  `vio_outlier_threshold` 2.0).
+- **AQUALOC runs:** always `--mono --depth-csv`.
+
+## Results
+
+Mean ATE SE(3) in metres over the non-diverged runs. "r" is the geometric
+mean, over runs, of the ratio to the best of the five configs on that run
+(1.00 = always best). "div" counts diverged runs (ATE in the kilometres, or
+`window LM: NonFinite`).
+
+| Dataset | base | l4_static | **l4_static_filt** | forest_static | forest_static_filt |
+|---|---|---|---|---|---|
+| EuRoC (5) | 0.098, r1.33 | 0.093, r1.40 | 0.098, r1.43 | 0.079, r1.33 | **0.071, r1.10** |
+| FoMo (5) | 2.51, r1.56 | 1.63, r1.24 | 1.61, r1.24 | 1.62, r1.21 | **1.59, r1.20** |
+| UZH-FPV (16) | **0.33, r1.13, 1 div** | 0.35, r1.19 | 0.36, r1.19 | 0.35, r1.15 | 0.35, r1.14 |
+| 4Seasons (3) | 1.59, r2.21 | 1.71, r2.36 | **0.73, r1.02** | 1.57, r2.18 | 0.75, r1.05 |
+| AQUALOC (13) | 0.96, r1.71, 2 div | 0.81, r1.38, 1 div | **0.70, r1.20, 1 div** | 1.02, r1.81, 2 div | 0.43, r1.23, 3 div |
+| **All 42** | r1.42, 3 div | r1.34, 1 div | **r1.21, 1 div** | r1.40, 2 div | **r1.16**, 3 div |
+
+## What holds everywhere
+
+1. **The outlier filter is the biggest general win.**
+   - In the 4Seasons parking garage it more than halves the error
+     (1.59 -> 0.73 m, on 0.74-1.04 km drives). Cars, pillars and
+     reflections there make landmarks that do not fit the motion.
+   - At AQUALOC's deep site it removes the landmarks on drifting sediment
+     clouds.
+   - Elsewhere it costs almost nothing (EuRoC with the loose KLT check:
+     0.079 -> 0.071 m).
+   - It is off in Basalt's EuRoC config.
+2. **KLT pyramid 4 plus the static start removes the land/air
+   divergences.** No EuRoC, FoMo, UZH-FPV or 4Seasons run diverges with
+   them. The baseline loses UZH-FPV outdoor_45_1, and is 3x worse on FoMo's
+   snowfield and night (4.8 / 4.1 m -> 1.4-2.3 / 1.7-2.8 m).
+3. **The static start is safe now that it checks for rest.**
+   `vio_init_static_bias` used to turn a moving vehicle's motion into bias
+   (AQUALOC's ROVs are moving at the first frame; archaeo_06 and harbor_07
+   diverged). It now applies only when the last 0.5 s of IMU before the
+   first frame is at rest (gyro < 0.1 rad/s, |a| std < 0.3 m/s^2).
+   Otherwise it logs `init_static_bias: IMU not at rest` and starts the
+   biases at zero.
+4. **A fast IMU no longer breaks the static start.** At 2 kHz (4Seasons),
+   0.5 s of IMU before the first frame overflowed the estimator's
+   300-sample input queue (`ImuInputFull`). The first frame now hands it
+   only the newest queue-full; none of the earlier samples are integrated
+   anyway.
+
+## What depends on the environment
+
+- **KLT check (0.2 vs 0.5 px).** The looser check is better on land and in
+  the air: EuRoC 0.098 -> 0.071 m, FoMo's snowfield, UZH-FPV. Under water
+  it is worse: it diverges 3 times against 1, because it lets particle and
+  cloud tracks through. Use `field_config_loose_klt.json` on land and in
+  the air, and `field_config.json` (0.2 px) under water.
+- **Depth prior:** where a pressure sensor exists (`--depth-csv`).
+- **Stereo self-calibration:** where the published stereo rotation is off
+  (UZH-FPV, FoMo). That is a calibration fix, not a config.
+- **UZH-FPV slightly prefers no static start** (0.33 vs 0.35 m), except
+  on outdoor_45_1, where the baseline diverges. The static start's value
+  there is robustness, not accuracy.
+- **FoMo summer and October prefer the baseline** (1.22 / 0.68 m against
+  1.43-1.49 / 0.86-0.90 m), as in fomo_forest.md. Snow and night prefer the
+  field configs by 2-3x.
+
+## archaeo_02, solved with a slow-vehicle prior
+
+AQUALOC archaeo_02 diverged with all five configs, and even
+`aqualoc_config.json` only held it to 3.09 m. The run is already wrong at
+the start: it passes 1 m/s within a second, on an ROV that averages
+0.09 m/s. `--velocity-prior-sigma 0.5` (a weak zero-velocity factor on
+every frame) fixes it: archaeo_02 drops to 0.68-1.07 m, harbor_07 from
+2.37 to 0.21 m, and the AQUALOC mean from 0.94 to 0.54 m, with no
+divergence (aqualoc_underwater.md).
+
+## Recommendation
+
+| Platform | Config | Flags |
+|---|---|---|
+| Ground or air, stereo + IMU | `configs/basalt/variants/field/field_config_loose_klt.json` | `--static-hold` |
+| Under water, mono + IMU + depth | the same `field_config_loose_klt.json` | `--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.5` |
+| Unknown | `configs/basalt/variants/field/field_config.json` | `--static-hold` |
+
+One config file now covers all five environments. Under water it adds the
+platform-specific measurements (depth) and motion model (slow vehicle).
+Across the 42 runs nothing diverges with that combination. On AQUALOC,
+including four held-out deep-site runs, the mean is 0.87 m over 17 runs.
+A two-strength prior scored better on the 13 tuning runs (0.49 m) but did
+not hold up on the held-out ones (aqualoc_underwater.md).
+
+## 4Seasons parking garage
+
+`scripts/fourseasons_to_euroc.py` converts a 4Seasons recording:
+- **Images:** the rectified ("undistorted") stereo pair, linked as-is
+  (800x400, 30 cm baseline).
+- **IMU:** the 2 kHz IMU.
+- **Ground truth:** `result.txt` (the reference poses of the left camera,
+  RTK-GNSS-fused) becomes the ground truth. The rectified left camera's
+  pose in the IMU frame is `TS_cam_imu` from Transformations.txt.
+- **Check:** the baseline's Sim(3) scale is 0.991-1.000 on all three runs,
+  which confirms the frames.
+
+```bash
+R=recording_2020-12-22_12-04-35        # parking_garage_1_train
+B=https://vision.cs.tum.edu/webshare/g/4seasons-dataset
+for k in imu_gnss reference_poses stereo_images_undistorted; do
+  curl -LO $B/dataset/$R/${R}_$k.zip && unzip -q ${R}_$k.zip; done
+curl -LO $B/calibration/calibration.zip && unzip -q calibration.zip
+python3 scripts/fourseasons_to_euroc.py --recording $R --calib calibration --out /data/4s/parking_garage_1
+```
+
+## Reproduce
+
+Each dataset's converter and evaluation is in its own doc. The cross runner
+used here only loops the five configs over the converted sequences and
+calls `scripts/fomo_eval.py`. EuRoC came from a Hugging Face mirror of the
+official archives (the ETH server was down), with the per-sequence zips
+read out of the big archives over HTTP range requests.
