@@ -327,6 +327,16 @@ mean stays at 60.9 (60.91 → 60.89). The training gain of +0.96 does not carry 
 in submission 13 and moves by −1.1 (2 of 9 sequences gain) from new VIO and chain runs alone: on the test set a
 track moves by about a point between two runs of the same chain, as much as this change.
 
+**Submission 15** (score pending). Each of the 63 sequences is the average of three runs of submission 14's chain
+on keyframes starting at stereo frames 0, 3 and 6 (`--ba-kf-phase`; runs
+[46120489731](https://github.com/rsasaki0109/visloc-rs/actions/runs/46120489731),
+[46255578800](https://github.com/rsasaki0109/visloc-rs/actions/runs/46255578800) and
+[46255587345](https://github.com/rsasaki0109/visloc-rs/actions/runs/46255587345)), rigidly aligned onto the first
+and averaged (`lamaria_average_estimates.py`); the Moving platform track is then bridged with the GPS as before. On
+twelve training recordings the average scores 1.7 above the mean of the three single runs, on 11 of 12
+([One run is one draw](lamaria_slam_dunk_comparison.md#one-run-is-one-draw-the-keyframe-phase)). The three runs of
+a test sequence lie 1.1 m apart at the median (rms after a rigid alignment), 5 m at most (sequence_4_3, 5_2).
+
 ## Against GroundedSLAM, sequence by sequence
 
 GroundedSLAM's scores here are those before its upload of 2026-10-29.
