@@ -317,7 +317,8 @@ same strict check on all 17 runs:
 | 4 held-out runs | **0.36** (1 diverged) | 1.95 | 2.40 |
 | all 17 | 0.83 (1 diverged) | **0.87** | 1.08 |
 
-It costs archaeo_01, 04 and 07 2.2-2.9 m each. The deep-site runs react
+It makes archaeo_01, 04 and 07 worse by 0.6-2.2 m than the recommended
+setting, and by 2.6-2.9 m than no prior. The deep-site runs react
 strongly to small changes (archaeo_02 earlier did the same), so a single
 run that one setting fixes is weak evidence for that setting. The
 recommendation stays the loose KLT check with the 0.5 m/s prior.
