@@ -164,6 +164,42 @@ curl -LO $B/calibration/calibration.zip && unzip -q calibration.zip
 python3 scripts/fourseasons_to_euroc.py --recording $R --calib calibration --out /data/4s/parking_garage_1
 ```
 
+## Real-time performance
+
+VIO compute per frame (frontend + estimator, without image decoding), in
+ms, on one core of the cloud container used for these runs. Measured with
+the `basalt-timing-breakdown` feature (`VISLOC_BASALT_TIMING_BREAKDOWN=1`).
+
+| Run (frame budget) | base | recommended | recommended + upstream schedule |
+|---|---:|---:|---:|
+| EuRoC MH_03 (50 ms, 20 Hz) | 26.2 | 35.2 | 30.2 |
+| FoMo winter (106 ms) | 27.8 | 36.5 | 34.3 |
+| 4Seasons garage (33 ms, 30 Hz) | 20.1 | 22.7 | 21.1 |
+| AQUALOC archaeo_05 (50 ms, mono) | 17.4 | 21.7 | 19.4 |
+
+Everything runs in real time. Most of the recommended config's extra cost
+is the outlier filter's re-solve: it ran a full LM solve, dropped the
+outliers, then solved again, going from 4.9 to 6.9 linearizations per frame.
+
+Upstream Basalt instead filters after `vio_filter_iteration` (4) of
+`vio_max_iterations` (5) iterations, so the total stays at 5.
+`"config.vio_filter_upstream_schedule": true` does the same. It cuts the
+estimator by 7-16% (EuRoC goes from 1.31x to 1.52x real time).
+
+On accuracy (ATE, port order -> upstream schedule):
+
+- **Land and air:** unchanged or slightly better.
+  - EuRoC (5 runs): 0.071 -> 0.070 m.
+  - FoMo snow/night: 1.39/2.64 -> 1.35/2.37 m.
+  - Garage: 0.75 -> 0.76 m.
+- **Under water (17 runs):** the mean goes 0.87 -> 1.01 m. Several runs
+  improve (archaeo_07 2.57 -> 0.40 m), but archaeo_01 and archaeo_04 get
+  worse (0.81 -> 2.68 m, 1.32 -> 4.16 m). Deep-site runs swing with small
+  changes, but on the mean it is worse.
+
+So the schedule is off by default. Turn it on for ground and air
+platforms when compute is tight. Keep it off under water.
+
 ## Reproduce
 
 Each dataset's converter and evaluation is in its own doc. The cross runner
