@@ -2365,6 +2365,7 @@ def cmd_online(a):
     base = os.path.splitext(a.out)[0]
     t0 = time.time()
     states = None  # each window starts from the biases and velocities of the one before
+    snapshots = []
     with open(base + "_windows.log", "w") as log:
         first = min(max(a.step, getattr(a, "first_window", 0)), n)
         for k1 in [first] + [k for k in range(first + a.step, n, a.step)] + ([n] if first < n else []):
@@ -2377,7 +2378,14 @@ def cmd_online(a):
                 states = cmd_solve(w)
             os.replace(w.out, a.out)
             print(f"window {w.kf_range}: {time.time() - ti:.1f} s, {time.time() - t0:.0f} s in all", flush=True)
+            if getattr(a, "snapshot_s", 0) > 0:  # the start of the trajectory after each window (a diagnostic)
+                d = np.loadtxt(a.out)
+                d = d[d[:, 0] <= d[0, 0] + a.snapshot_s][::10]
+                snapshots.append({"kf_range": w.kf_range, "t": d[:, 0].tolist(), "xyz": d[:, 1:4].round(4).tolist()})
     os.remove(base + "_window_summary.json")
+    if snapshots:
+        with open(base + "_snapshots_summary.json", "w") as f:
+            json.dump(snapshots, f)
 
 
 def _tri_banded(cfac, b, trans="N"):
@@ -2907,6 +2915,9 @@ def main():
     solve_args(o)
     o.add_argument("--window", type=int, default=480, help="keyframes per window (the most recent ones)")
     o.add_argument("--step", type=int, default=60, help="keyframes between two windows")
+    o.add_argument("--snapshot-s", type=float, default=0.0,
+                   help="keep the first this many seconds of the trajectory after each window "
+                        "(<out>_snapshots_summary.json; a diagnostic, 0: off)")
     o.add_argument("--first-window", type=int, default=0,
                    help="keyframes of the first window (default: --step), solved from the VIO at once")
     o.set_defaults(iterations=10, ext_segments=2)  # per window
