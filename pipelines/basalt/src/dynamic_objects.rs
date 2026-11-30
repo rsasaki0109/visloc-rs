@@ -171,6 +171,157 @@ impl DynamicObjectFilter {
     }
 }
 
+/// Thresholds of the box-free moving-track test (`MovingTrackFilter`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovingTrackParams {
+    /// Scored observations a frame needs for its reference (20).
+    pub min_points: usize,
+    /// The reference is this quantile of the frame's scored errors (0.3): low
+    /// enough to come from the static scene when people fill much of the view.
+    pub reference_quantile: f64,
+    /// A track's error must be above this (3 px)...
+    pub min_residual_px: f64,
+    /// ...and above this multiple of the reference (4).
+    pub reference_ratio: f64,
+    /// Consecutive frames over both bars before a track is moving (2).
+    pub strikes: u32,
+    /// A moving track stays out this long after its last strike (1 s).
+    pub hold_ns: i64,
+}
+
+impl Default for MovingTrackParams {
+    fn default() -> Self {
+        Self {
+            min_points: 20,
+            reference_quantile: 0.3,
+            min_residual_px: 3.0,
+            reference_ratio: 4.0,
+            strikes: 2,
+            hold_ns: 1_000_000_000,
+        }
+    }
+}
+
+/// Counts of the box-free moving-track filter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MovingTrackStats {
+    /// Frames with a reference.
+    pub frames: u64,
+    /// Frames with too few scored observations for a reference.
+    pub frames_without_reference: u64,
+    /// Track-frames judged moving (including the hold).
+    pub moving_track_frames: u64,
+    /// Observations left out (all cameras).
+    pub dropped_observations: u64,
+}
+
+/// Box-free: each camera-0 track is scored against the pose the IMU predicts
+/// (as for the boxes), and a track whose error stays far above the frame's
+/// low-quantile reference for `strikes` frames is left out, in both cameras,
+/// for `hold_ns` after its last strike. No detector is needed; a person is
+/// caught track by track, once their motion shows against the IMU.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MovingTrackFilter {
+    pub params: MovingTrackParams,
+    strikes: HashMap<TrackId, u32>,
+    last_moving_ns: HashMap<TrackId, i64>,
+    pub stats: MovingTrackStats,
+}
+
+impl MovingTrackFilter {
+    pub fn new(params: MovingTrackParams) -> Self {
+        Self {
+            params,
+            ..Self::default()
+        }
+    }
+
+    /// The tracks to drop at `timestamp_ns`.
+    pub fn moving_tracks(
+        &mut self,
+        timestamp_ns: i64,
+        observations: &[ScoredObservation],
+    ) -> BTreeSet<TrackId> {
+        let params = self.params;
+        let mut errors: Vec<f64> = observations.iter().filter_map(|o| o.residual_px).collect();
+        let reference = if errors.len() >= params.min_points.max(1) {
+            errors.sort_by(f64::total_cmp);
+            let index = ((errors.len() - 1) as f64 * params.reference_quantile.clamp(0.0, 1.0))
+                .round() as usize;
+            self.stats.frames += 1;
+            Some(errors[index])
+        } else {
+            self.stats.frames_without_reference += 1;
+            None
+        };
+        let mut dropped = BTreeSet::new();
+        let mut seen = HashMap::with_capacity(observations.len());
+        for o in observations {
+            let strikes = self.strikes.get(&o.track_id).copied().unwrap_or(0);
+            let over = match (o.residual_px, reference) {
+                (Some(error), Some(reference)) => {
+                    error > params.min_residual_px && error > params.reference_ratio * reference
+                }
+                _ => false,
+            };
+            let strikes = if over {
+                strikes + 1
+            } else if reference.is_some() {
+                0
+            } else {
+                strikes
+            };
+            if strikes >= params.strikes.max(1) {
+                self.last_moving_ns.insert(o.track_id, timestamp_ns);
+            }
+            seen.insert(o.track_id, strikes);
+            if self
+                .last_moving_ns
+                .get(&o.track_id)
+                .is_some_and(|&last| timestamp_ns - last <= params.hold_ns)
+            {
+                dropped.insert(o.track_id);
+            }
+        }
+        // Forget tracks that ended.
+        self.strikes = seen;
+        self.last_moving_ns
+            .retain(|_, &mut last| timestamp_ns - last <= params.hold_ns);
+        self.stats.moving_track_frames += dropped.len() as u64;
+        dropped
+    }
+}
+
+/// Parse `PX,RATIO,STRIKES,QUANTILE,HOLD_S` into [`MovingTrackParams`]
+/// (`min_points` keeps its default).
+pub fn parse_moving_track_params(text: &str) -> Result<MovingTrackParams, String> {
+    let fields: Vec<&str> = text.split(',').map(str::trim).collect();
+    if fields.len() != 5 {
+        return Err(format!(
+            "moving-track params `{text}`: expected PX,RATIO,STRIKES,QUANTILE,HOLD_S"
+        ));
+    }
+    let number = |index: usize| {
+        fields[index]
+            .parse::<f64>()
+            .map_err(|error| format!("moving-track params `{text}`: {error}"))
+    };
+    let (px, ratio, strikes, quantile, hold_s) =
+        (number(0)?, number(1)?, number(2)?, number(3)?, number(4)?);
+    if px < 0.0 || ratio < 0.0 || strikes < 1.0 || !(0.0..=1.0).contains(&quantile) || hold_s < 0.0
+    {
+        return Err(format!("moving-track params `{text}`: out of range"));
+    }
+    Ok(MovingTrackParams {
+        min_residual_px: px,
+        reference_ratio: ratio,
+        strikes: strikes as u32,
+        reference_quantile: quantile,
+        hold_ns: (hold_s * 1e9) as i64,
+        ..MovingTrackParams::default()
+    })
+}
+
 /// The median of `values`, if there are at least `min_count` of them.
 fn median(mut values: Vec<f64>, min_count: usize) -> Option<f64> {
     if values.is_empty() || values.len() < min_count {
@@ -326,6 +477,65 @@ mod tests {
         let few: Vec<ScoredObservation> = frame(0.5, 8, 6.0).into_iter().skip(15).collect();
         assert!(filter.moving_tracks(0, &[object(200.0)], &few).is_empty());
         assert_eq!(filter.stats.undecided_boxes, 1);
+    }
+
+    fn scored(track: u64, residual: f64) -> ScoredObservation {
+        ScoredObservation {
+            track_id: track,
+            pixel: Point2::new(0.0, 0.0),
+            residual_px: Some(residual),
+        }
+    }
+
+    /// 30 static tracks at 0.5 px and tracks 100.. at `moving` px.
+    fn tracks(moving: f64, count: u64) -> Vec<ScoredObservation> {
+        (0..30)
+            .map(|t| scored(t, 0.5))
+            .chain((100..100 + count).map(|t| scored(t, moving)))
+            .collect()
+    }
+
+    #[test]
+    fn a_track_moving_against_the_imu_is_dropped_after_its_strikes() {
+        let mut filter = MovingTrackFilter::new(MovingTrackParams::default());
+        assert!(filter.moving_tracks(0, &tracks(8.0, 3)).is_empty());
+        let dropped = filter.moving_tracks(50_000_000, &tracks(8.0, 3));
+        assert_eq!(dropped, BTreeSet::from([100, 101, 102]));
+        // Static tracks are never dropped.
+        assert!(!dropped.contains(&0));
+    }
+
+    #[test]
+    fn people_filling_half_the_view_are_still_caught() {
+        let mut filter = MovingTrackFilter::new(MovingTrackParams::default());
+        filter.moving_tracks(0, &tracks(8.0, 25));
+        assert_eq!(filter.moving_tracks(50_000_000, &tracks(8.0, 25)).len(), 25);
+    }
+
+    #[test]
+    fn a_poor_prediction_raising_every_error_drops_nothing() {
+        let mut filter = MovingTrackFilter::new(MovingTrackParams::default());
+        let all: Vec<_> = (0..40).map(|t| scored(t, 6.0 + (t % 5) as f64)).collect();
+        filter.moving_tracks(0, &all);
+        assert!(filter.moving_tracks(50_000_000, &all).is_empty());
+    }
+
+    #[test]
+    fn a_single_spike_is_not_enough_and_the_hold_expires() {
+        let mut filter = MovingTrackFilter::new(MovingTrackParams::default());
+        filter.moving_tracks(0, &tracks(8.0, 1));
+        assert!(filter.moving_tracks(50_000_000, &tracks(0.5, 1)).is_empty());
+        filter.moving_tracks(100_000_000, &tracks(8.0, 1));
+        assert_eq!(filter.moving_tracks(150_000_000, &tracks(8.0, 1)).len(), 1);
+        // Still within the hold while it looks static again...
+        assert_eq!(
+            filter.moving_tracks(1_100_000_000, &tracks(0.5, 1)).len(),
+            1
+        );
+        // ...and back once the hold has passed.
+        assert!(filter
+            .moving_tracks(1_200_000_000, &tracks(0.5, 1))
+            .is_empty());
     }
 
     #[test]

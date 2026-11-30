@@ -54,6 +54,10 @@
 
 use std::collections::VecDeque;
 
+/// A single-fix speed reset (`speed_reset_after` 1) needs at least this
+/// many full fixes accepted since the offset was first set.
+const SPEED_RESET_MIN_ACCEPTED: usize = 1;
+
 /// How far back [`OdomCorrection::observe_odometry`] keeps the odometry's
 /// path. A fix older than that, relative to the newest odometry pose, falls
 /// back to the straight-line distance.
@@ -128,6 +132,22 @@ pub struct OdomCorrectionConfig {
     /// weaker than the fixes of a clear view. 0, the default: the first
     /// agreeing consecutive fixes.
     pub init_warmup_s: f64,
+    /// When positive, `speed_reset_after` consecutive rejected full fixes
+    /// also replace the offset when their map positions alone are
+    /// consistent: each within this speed (m/s) times the time since the
+    /// previous one, plus `agreement_m`, and their offsets' yaws within
+    /// `gate_yaw_deg`. The usual agreement goes through the odometry between
+    /// the fixes, which is what is wrong when people dragged it (a VIO that
+    /// stalls while people walk ahead with the camera, then jumps): the
+    /// fixes are right, but imply different offsets. The offset then comes
+    /// from the newest fix alone. 0, the default: off.
+    pub reset_speed_m_s: f64,
+    /// Rejected full fixes needed with `reset_speed_m_s` (2). With 1, a
+    /// rejected full fix consistent at that speed with the last accepted fix
+    /// resets the offset on its own, once a full fix has been accepted since
+    /// the offset was first set and the last used was full (at the very
+    /// start a single fix reset outdoors onto a noisy fix).
+    pub speed_reset_after: usize,
 }
 
 impl Default for OdomCorrectionConfig {
@@ -150,6 +170,8 @@ impl Default for OdomCorrectionConfig {
             init_min_turn_deg: 0.0,
             init_window_s: 10.0,
             init_warmup_s: 0.0,
+            reset_speed_m_s: 0.0,
+            speed_reset_after: 2,
         }
     }
 }
@@ -243,6 +265,8 @@ pub struct OdomCorrection {
     offset: Option<Offset>,
     /// Accepted fixes inside the averaging window, oldest first.
     window: VecDeque<Fix>,
+    /// Full fixes accepted by the gate since the offset was first set.
+    full_fixes_accepted: usize,
     /// Pending (before initialization) or consecutive rejected fixes.
     candidates: Vec<Fix>,
     /// Odometry position of the previous fix, and the odometry path length
@@ -268,6 +292,7 @@ impl OdomCorrection {
             config,
             offset: None,
             window: VecDeque::new(),
+            full_fixes_accepted: 0,
             candidates: Vec::new(),
             previous_odom_position: None,
             travel_since_accept_m: 0.0,
@@ -481,6 +506,7 @@ impl OdomCorrection {
             self.window.push_back(fix);
             self.refit();
             self.restart_travel(path_m);
+            self.full_fixes_accepted += 1;
             return FixOutcome::Accepted;
         }
         if self.push_rejected(fix) {
@@ -513,6 +539,55 @@ impl OdomCorrection {
     /// full, agree, or (with `weak_reset_after`) the last `weak_reset_after`
     /// do. The run then keeps only the agreeing fixes.
     fn push_rejected(&mut self, fix: Fix) -> bool {
+        if self.push_rejected_by_odometry(fix) {
+            return true;
+        }
+        self.reset_by_speed()
+    }
+
+    /// `reset_speed_m_s`: the last `speed_reset_after` candidates, all full,
+    /// consistent by their map positions alone; keeps only the newest.
+    fn reset_by_speed(&mut self) -> bool {
+        let speed = self.config.reset_speed_m_s;
+        let needed = self.config.speed_reset_after.max(1);
+        if speed <= 0.0 || self.candidates.len() < needed {
+            return false;
+        }
+        // With one, the last accepted fix leads the run.
+        let mut run: Vec<Fix> = self.candidates[self.candidates.len() - needed..].to_vec();
+        if needed == 1 {
+            // Only once the offset stands on full fixes (not at the start,
+            // when it may still rest on a weak one).
+            match self.window.back() {
+                Some(accepted)
+                    if !accepted.weak && self.full_fixes_accepted >= SPEED_RESET_MIN_ACCEPTED =>
+                {
+                    run.insert(0, accepted.clone());
+                }
+                _ => return false,
+            }
+        }
+        let yaw_gate = self.config.gate_yaw_deg.to_radians();
+        let consistent = run
+            .iter()
+            .skip(usize::from(needed == 1))
+            .all(|fix| !fix.weak)
+            && run.windows(2).all(|pair| {
+                let dt = (pair[1].timestamp_ns - pair[0].timestamp_ns) as f64 * 1e-9;
+                let moved = (pair[1].map_position - pair[0].map_position).norm();
+                let dyaw = (pair[1].yaw - pair[0].yaw + std::f64::consts::PI)
+                    .rem_euclid(std::f64::consts::TAU)
+                    - std::f64::consts::PI;
+                dt >= 0.0 && moved <= speed * dt + self.config.agreement_m && dyaw.abs() <= yaw_gate
+            });
+        if consistent {
+            let newest = self.candidates.len() - 1;
+            self.candidates.drain(..newest);
+        }
+        consistent
+    }
+
+    fn push_rejected_by_odometry(&mut self, fix: Fix) -> bool {
         let weak_needed = self.config.weak_reset_after;
         if weak_needed == 0 {
             return self.push_candidate(fix, self.config.reset_after);
@@ -832,6 +907,86 @@ mod tests {
             outcomes.push(correction.add_fix(index * SECOND / 10, &map_from_body, &odom_from_body));
         }
         outcomes
+    }
+
+    /// The body moves 0.4 m/s along x, fixes exact every 0.1 s; from fix 10
+    /// on the odometry is dragged: it stalls for four fixes, then jumps, as
+    /// a VIO among people walking ahead does. Returns each fix's outcome.
+    fn dragged_odometry(correction: &mut OdomCorrection) -> Vec<FixOutcome> {
+        let map_from_odom = truth();
+        (0..24_i64)
+            .map(|index| {
+                let true_x = index as f64 * 0.04;
+                let odom_x = match index {
+                    ..10 => true_x,
+                    10..=13 => 0.36,    // stalled
+                    _ => true_x + 0.25, // jumped past
+                };
+                let odom_from_body =
+                    SE3::new(UnitQuaternion::identity(), Vector3::new(odom_x, 0.0, 0.0));
+                let map_from_body = map_from_odom.compose(&SE3::new(
+                    UnitQuaternion::identity(),
+                    Vector3::new(true_x, 0.0, 0.0),
+                ));
+                correction.add_fix(index * SECOND / 10, &map_from_body, &odom_from_body)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fixes_consistent_at_the_robots_speed_reset_a_dragged_odometry_sooner() {
+        let mut by_odometry = OdomCorrection::new(OdomCorrectionConfig::default());
+        let usual = dragged_odometry(&mut by_odometry);
+        let mut by_speed = OdomCorrection::new(OdomCorrectionConfig {
+            reset_speed_m_s: 1.0,
+            ..OdomCorrectionConfig::default()
+        });
+        let fast = dragged_odometry(&mut by_speed);
+        let first_reset =
+            |outcomes: &[FixOutcome]| outcomes.iter().position(|o| *o == FixOutcome::Reset);
+        let (usual_at, fast_at) = (first_reset(&usual), first_reset(&fast));
+        assert!(fast_at.is_some(), "{fast:?}");
+        assert!(
+            usual_at.is_none_or(|usual_at| fast_at.unwrap() < usual_at),
+            "usual {usual:?} vs {fast:?}"
+        );
+        // The offset then holds the truth for the newest fix.
+        let last = 23;
+        let odom_from_body = SE3::new(
+            UnitQuaternion::identity(),
+            Vector3::new(last as f64 * 0.04 + 0.25, 0.0, 0.0),
+        );
+        let map_from_body = by_speed.map_from_body(&odom_from_body).unwrap();
+        let truth_body = truth().compose(&SE3::new(
+            UnitQuaternion::identity(),
+            Vector3::new(last as f64 * 0.04, 0.0, 0.0),
+        ));
+        assert_pose_close(&map_from_body, &truth_body, 0.02);
+    }
+
+    #[test]
+    fn fixes_too_far_apart_for_the_speed_do_not_reset() {
+        // Two rejected fixes 1 m apart within 0.1 s: not a robot's motion.
+        let mut correction = OdomCorrection::new(OdomCorrectionConfig {
+            reset_speed_m_s: 1.0,
+            ..OdomCorrectionConfig::default()
+        });
+        let map_from_odom = truth();
+        for index in 0..5 {
+            assert_ne!(
+                fix_at(&mut correction, index, &map_from_odom, Vector3::zeros()),
+                FixOutcome::Reset
+            );
+        }
+        for (index, shift) in [(5, 0.5), (6, -0.5)] {
+            let outcome = fix_at(
+                &mut correction,
+                index,
+                &map_from_odom,
+                Vector3::new(shift, 0.0, 0.0),
+            );
+            assert_eq!(outcome, FixOutcome::Rejected);
+        }
     }
 
     #[test]

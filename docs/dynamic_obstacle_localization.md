@@ -1,5 +1,27 @@
 # Map localization among moving people: measurements
 
+![RNE outdoor street: sixty-four people out for a parade on the west street (the parade itself is not drawn): groups of spectators pack the west and north pavements, more stand talking on the east one, two walk past. Left, the robot's camera. Middle, a top view 8 m around the robot with the map's landmarks, the people (orange: truth; crosses: tracked from the camera and placed in the map frame, numbered by track), the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale, and below it the camera-only localization's map inliers per attempt (used or not) with the share of the image inside the people's boxes](assets/crowd_localization_outdoor.gif)
+
+*Outdoors (RNE truck street), sixty-four people out for a parade on the
+west street, which is not drawn (`scenes/truck_parade_crowd_big.walkers.toml`,
+RNE PR #602). The robot does not lose itself. Without wheels (red: camera,
+IMU and map only, `--vio-map-prior --map-pose-needs-full --fusion
+--fusion-max-speed 1.5`) the pose stays within 9.7 cm (2.4 cm RMSE); with
+the wheels fused (blue, the current nodes) within 11.4 cm (1.9 cm RMSE).
+The bottom right panel shows that this is the camera's doing: map fixes keep
+coming in and being used while people's boxes cover up to about 60% of the
+image. Only at the end of the run, facing the packed pavement, do the fixes
+thin out.*
+
+![RNE Dr Johnson interior: a packed party of thirty-two, in groups of two to five talking all over the open floor, inside and round the robot's loop, and four guests mingling. Left, the robot's camera. Middle, a top view 4 m around the robot with the map's landmarks, the people (orange: truth; crosses: tracked from the camera, in the map frame), the ground truth (grey band), VIO with the map prior and no wheels (red) and the current nodes with the wheels fused (blue). Right, both errors over time on a log scale, and the camera-only localization's map inliers with the share of the image inside the people's boxes](assets/crowd_localization_indoor.gif)
+
+*Indoors (RNE Dr Johnson), a packed party of thirty-two
+(`scenes/drjohnson_crowd.walkers.toml`). The VIO alone is pulled 45 cm
+(up to 2 m) by the people; with the map it is not. Without wheels (red) the
+pose stays within 7.4 cm (1.4 cm RMSE), with the wheels fused (blue)
+within 3.4 cm (1.1 cm RMSE), and the camera-only map fixes are used
+throughout, with people's boxes over most of the image.*
+
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
 in front of the camera, before any lever. Nothing in the localization has
@@ -925,6 +947,32 @@ than scale.
   for the VIO alone (shipped calibration: 123 cm). The heading drift is
   the wheels' too.
 
+**The ground truth's clock is off, by a different amount per session.**
+Over 20 s windows, the VIO fits the ground truth best when the ground truth
+is moved by -1.06 s on market1-1 and -0.34 s on market1-2 (window SE3
+residual 17 / 14 cm, against 32 / 17 cm unshifted). On office1-1 the best
+shift is +0.1 s (2.2 cm either way) and on cafe1-1 -0.2 s. At market's
+0.85 m/s, a second is nearly a metre. With each session's ground truth
+moved by its own offset (scored on the shifted copies, the data unchanged):
+
+| | Ground truth as shipped | Shifted per session |
+| --- | --- | --- |
+| market1-1 map: SLAM ATE | 112 cm | **59.6 cm** |
+| VIO + map, fixed / local (median) | 174 / 96 cm | 131 / 42 cm |
+| wheels + map | 247 / 98 cm | 247 / 47 cm |
+| VIO + wheels + source check | 152 / 94 cm | 102 / 43 cm |
+| recommended | 153 / 98 cm | 102 / 45 cm |
+
+("Local" fits the map to the ground truth within 5 m of each pose, so the
+map's own drift drops out; median given.)
+
+The offsets halve the map's error again, but about 40 cm remains, even
+around each pose. The market VIO itself drifts 14–17 cm over 20 s windows,
+where office's drifts 2.2 cm. So these market sessions still do not
+resolve centimetres. The settings rank as before: fusing the wheels helps,
+the wheels alone are worst, and the parts for people neither help nor hurt
+here.
+
 So this map cannot be brought under about a metre from this session alone.
 That would take a map that sees the same places twice, for example built
 from more than one market session, or a session that closes its loop
@@ -1139,6 +1187,498 @@ Map pose RMSE (max), before 35 s / from 35 s on:
   gives 1.77 / 1.84 cm. The run without people is unchanged after 35 s. Its
   start is the warm-up's weak start (up to 0.9 m for about 8 s), which the
   cap cannot catch: that VIO is not running away.
+
+### No map pose before a full fix (`map_pose_needs_full`)
+
+The warm-up's weak start was the last metre-scale error: without people,
+13 weak fixes seen off the map's path agreed on a pose 56 cm off. They
+started the correction at 19.7 s, and the strong fixes only reset it at
+27.5 s. The correction cannot tell such a group from a good one. With
+people ahead, the weak start at 27.3 s was right, and the full fixes,
+judged against the runaway VIO, never agree among themselves.
+
+- **Requiring a full fix to start the correction does not work.** With
+  people ahead, it never started (no map pose at all), because the full
+  fixes never agree under a runaway VIO.
+- **Publishing only once a full fix is used does.** The correction still
+  starts from weak fixes and steers the projection search. The map pose is
+  only published once the correction or the fusion has used a full fix:
+  `map_pose_needs_full` (node, on in `profile:=dynamic_indoor`) or
+  `--map-pose-needs-full` (demo). In the demo, the map pose also steers the
+  search, so only its output is held back.
+
+Map pose RMSE (max):
+
+| Run | Before | With it |
+| --- | --- | --- |
+| RNE outdoors, no people, nodes (profile) | 18.8 (92) cm | **1.7 (3.4) cm** |
+| RNE outdoors, people ahead, nodes, no wheel velocity | 12.2 (58) cm | **2.1 (4.2) cm** |
+| RNE outdoors, people ahead, nodes, + `wheel_velocity` | 2.8 (12) cm | 2.4 (8.8) cm |
+| RNE outdoors, no people, demo (recommended) | 20.4 (90) cm | **1.7 (6.1) cm** |
+| RNE outdoors, people ahead, demo (recommended) | 5.2 (42) cm | **2.1 (4.1) cm** |
+| OpenLORIS office1-7, demo | 1.77 (3.4) cm | 1.77 (3.4) cm |
+| RNE indoors q0 / a4 / a2, demo | 1.05 / 2.26 / 1.91 cm | the same |
+| RNE indoors q0 / a4 / a2, nodes, one core | 1.1 / 1.9 / 1.2 cm | 1.0 / 2.2 / 1.2 cm |
+
+- **The cost is a later first map pose.** With people ahead it comes at
+  33.1 s instead of 27.3 s (938 map poses instead of 1054). Without them it
+  comes at 27.5 s instead of 19.7 s, when the other settings start too.
+- Each run was made once.
+
+## InCrowd-VI: real crowds with 2 cm ground truth (not measured)
+
+InCrowd-VI (https://github.com/banafshebamdad/InCrowd-VI) records stations,
+an airport and malls with Meta Aria glasses: 58 sequences, 20 of them with
+more than 10 pedestrians per frame. Its ground truth is Aria MPS SLAM, about
+2 cm. `scripts/aria_vrs_to_euroc.py` converts a recording:
+
+- the two SLAM cameras are resampled into a fitted Double Sphere model;
+- the rectified IMU is written as it is;
+- MPS's closed-loop trajectory, at device time and moved to that IMU, is
+  the ground truth.
+
+The pipeline runs on it. A map of Winterthur HB "G6 loop" (104 m, crowded)
+localizes its own images every time (151 of 151). The crowds weigh on the
+VIO: on "G6 exit" (61 m) it is 174 cm off (Sim3 135 cm, scale 1.09).
+
+It was not measured, for two reasons:
+
+- **The data.** The recordings are on one public Google Drive folder, and
+  its download quota stopped this session twice, after about 3 GB and
+  after 0.5 GB. Ranges of 10 MB work until the quota is spent.
+- **The overlap.** Each recording has its own ground-truth frame, and the
+  two downloaded (G6 loop, G6 exit) do not share any place: no fix
+  in 1,480 attempts. Neither revisits its own path. A pair that overlaps
+  (likely Zurich airport "ramp checkin2" with "checkin2 large loop",
+  8.6 GB) is the next step. Since the ground-truth frames differ, it would
+  be scored after one rigid fit over the whole query.
+
+### An earlier first map pose: a full fix confirms the weak start
+
+With `map_pose_needs_full`, the people run's first map pose came at 33.1 s,
+although the route joins the map's path at 27.3 s. A full fix came at
+27.4 s, 25 cm from the fusion's weak start, so the 15 cm gate rejected it.
+Then the people hid the view, and no full fix came until 32.9 s; the
+restart then waited for three.
+
+- **A first full fix near the weak start confirms it.** Before any full fix
+  has been used, one within 30 cm (and 6 deg) of the fusion's weak start is
+  independent evidence for it. The fusion moves onto that fix and map poses
+  begin. The bad weak start without people (56 cm off) is still not
+  confirmed.
+- **`profile:=dynamic_indoor` caps odometry speed at 1.5 m/s** (was 2). The
+  VIO is already starting to run away at 27.5 s (1.6 m/s). Under the 2 m/s
+  cap it pulled the new start 42 cm off. 1.0 m/s gives the same result here.
+
+Through the nodes (profile), map pose RMSE (max) and first map pose:
+
+| Run | Before | Now |
+| --- | --- | --- |
+| people ahead, no wheel velocity | 2.1 (4.2) cm from 33.1 s | **2.8 (10.2) cm from 27.5 s** |
+| people ahead, + `wheel_velocity` | 2.4 (8.8) cm | 2.3 (7.4) cm from 30.3 s |
+| no people | 1.7 (3.4) cm from 27.5 s | 1.7 (3.4) cm from 27.6 s |
+| RNE indoors a4 / q0 / a2, one core | 2.2 / 1.0 / 1.2 cm | 1.9 / 1.1 / 1.1 cm |
+
+The larger maximum comes while no full fix arrives. From 27.5 to 32.9 s the
+wheels alone carry the pose from one fix, and the error grows from 1 to
+11 cm. It is 2 cm again once fixes return. Offline the same: first map pose
+at 27.4 s, 2.9 (11.4) cm; office1-7 unchanged.
+
+### The walkers' motion: an artefact behind the outdoor runaway
+
+The `ahead` walkers of RNE example 113 used to slide. They faced sideways
+while carried forward with the robot, flipped 180 deg at each turn of their
+crossing, and stepped with the sideways distance only (RNE PR #602 makes
+them face the way they move and step with the distance they cover).
+
+**Outdoors, that motion was what made the VIO run away.** With the walkers
+as before, the VIO reached 1.2 m/s at 27 s and 179 m/s by the end, at a
+true 0.4 m/s. With the walkers facing their motion it stays at 0.4 m/s the
+whole run. Through the nodes on the new run:
+
+| Nodes | RMSE (max) | First map pose |
+| --- | --- | --- |
+| before the fusion fixes (visloc-rs a6a8ad1), same settings | 7.7 (40) cm | 30.3 s, 30–40 cm off for 3 s |
+| current `profile:=dynamic_indoor` | **2.6 (10.7) cm** | 32.9 s |
+
+So the outdoor sections above measure the safeguards against an odometry
+that runs away, but the people were not a realistic cause of it. With
+realistic walkers the outdoor difference is the start only: weak fixes
+30–40 cm off, published or held back. The weak-start confirmation did not
+fire here; the first full fix was not within 30 cm of the weak start.
+
+**Walkers on their own (`RNE_WALKER_MODE=crowd`, RNE PR #602).** Six
+people appear 2–9 m ahead and walk straight on at 1.0–1.4 m/s: across the
+robot's way, towards it, or ahead of it. Outdoors this is the most natural
+of the three modes. The VIO alone is 9.6 cm (max 65) after a rigid fit to
+the whole ground truth. The nodes give 1.8 (10.7) cm before the fusion fixes
+and 1.7 (8.1) cm now, both from 27.4 s.
+
+**Indoors, walkers on their own on the open floor** (`RNE_WALKER_MODE=crowd`
+with `RNE_CROWD_AREA=-3.6,-5.6,-0.2,-2.2`, so they keep off the chairs and
+the fireplace; four people, query from waypoint 2):
+
+| Setting | RMSE (max) |
+| --- | --- |
+| VIO alone (rigid fit to the ground truth) | 9.0 (39.7) cm |
+| VIO + map, no wheels (demo `--vio`) | 6.8 (34.7) cm |
+| nodes before the fusion fixes, wheels fused | 1.2 (4.2) cm |
+| current nodes, `profile:=dynamic_indoor` | **1.1 (2.7) cm** |
+
+People passing close pull the VIO by tens of centimetres, and the map alone
+does not hold it; fusing the wheels does. Without `RNE_CROWD_AREA` (walkers
+4 m around the robot, through the furniture) the nodes before the fusion
+fixes published a weak start 79 cm off for 2 s; the current ones started
+0.4 s later at 1.5 cm.
+
+**Walkers that stay for the whole run** (RNE PR #602; earlier walkers
+popped in and out):
+
+| Run | VIO alone | VIO + map, no wheels | nodes, wheels fused (`profile:=dynamic_indoor`) |
+| --- | --- | --- | --- |
+| outdoors, 6 walking the loop (`route`) | 11.1 (67) cm | 4.3 (31) cm | **1.6 (3.8) cm** |
+| indoors, 4 on the open floor (`crowd` + area) | 5.2 (15) cm | 3.5 (14) cm | **1.2 (3.3) cm** |
+
+(VIO alone after one rigid fit to the ground truth; the rest through the
+map's alignment. Each run once.) With people walking naturally, the VIO
+holds within decimetres, the map keeps it within about 30 cm, and fusing
+the wheels keeps it within 4 cm.
+
+**Walkers with something to do** (`RNE_WALKER_SCENE=FILE`, RNE PR #602).
+Walking from one random point to the next looked aimless, so a scene file
+gives each person a role for the whole run:
+
+- **visitor**: walks to the scene's points of interest in turn and stands at
+  each for a few seconds, facing it;
+- **commuter**: walks between two portals (ends of the street, doors), pausing
+  at each;
+- **follower**: walks beside a leader; at a point marked `chat` both stand
+  facing each other.
+
+All go round obstacle boxes (the truck), slow down and step aside when the
+robot is close ahead, and slow down behind each other. Scenes:
+`examples/113_drjohnson_euroc_export/scenes/{drjohnson,truck_street}.walkers.toml`.
+
+| Run | VIO alone | VIO + map, no wheels | nodes, wheels fused (`profile:=dynamic_indoor`) |
+| --- | --- | --- | --- |
+| outdoors, 6 people (3 visitors, 1 follower, 2 commuters) | 10.0 (65) cm | 4.0 (31) cm | **1.7 (3.4) cm** |
+| indoors, 4 people (2 visitors, 1 follower, 1 commuter) | 3.1 (8.9) cm | 2.1 (7.9) cm | **1.1 (2.6) cm** |
+
+Each run once. The picture is the same as with the walkers above: people
+crossing the robot's way pull VIO + map up to 31 cm outdoors, and fusing
+the wheels holds it within 4 cm. Indoors the VIO alone is closer than
+before (3.1 against 5.2 cm); with one run each that is not read as an
+effect of the roles.
+
+**Indoors the VIO still fails with them.** On RNE a4 (Dr Johnson interior,
+four people ahead) rendered again with the new walkers:
+
+- the VIO alone is 60.5 cm (max 288) off (46.6 cm before);
+- VIO + map in the demo is 65.8 cm (max 333), against 70.2 cm before.
+
+Fusing the wheels still holds it: 1.5 (2.6) cm through the nodes, both before
+the fusion fixes and now. So the indoor results stand, and the fixes since
+then do not change them.
+
+### A party and a parade (17 to 64 people)
+
+Two more roles for `RNE_WALKER_SCENE` (RNE PR #602): `guest` stands in a
+circle all run, turning now and then and stepping back when the robot
+squeezes past; `marcher` marches a closed route in its place in a
+procession (`truck_parade`; the GIF at the top shows only its spectators,
+`truck_parade_crowd`). With a scene, up to 32 people, reusing the six
+models; nobody comes closer than 0.4 m to the robot. People standing show
+the gait phase with the feet closest together, not a frozen stride. Each
+run once:
+
+| Run | VIO alone | no wheels: VIO + map prior, `--map-pose-needs-full`, fusion cap 1.5 | nodes, wheels fused (`profile:=dynamic_indoor`) |
+| --- | --- | --- | --- |
+| party indoors, 17 people | 6.4 (25) cm | 1.5 (5.6) cm | **1.1 (3.5) cm** |
+| parade outdoors, 20 people | 12.2 (54) cm | 2.0 (6.2) cm | **1.8 (3.7) cm** |
+| parade spectators outdoors, 32 people (`truck_parade_crowd`) | 9.5 (64) cm | 2.2 (5.8) cm | **1.7 (4.0) cm** |
+| packed party indoors, 32 people (`drjohnson_crowd`) | 44.9 (197) cm | 1.4 (7.4) cm | **1.1 (3.4) cm** |
+| parade crowd outdoors, 64 people (`truck_parade_crowd_big`) | 10.2 (61) cm | 2.4 (9.7) cm | **1.9 (11.4) cm** |
+
+(VIO alone after one rigid fit to the ground truth; the rest through the
+map's alignment.) Many more people change little: they stand still or keep
+to their circles and lanes, so the map sees past them. The 32 and 64 crowds
+come from `scenes/make_crowd_scene.py` (seeded groups, clear of the robot's
+path). With 32 people indoors the VIO alone is pulled up to 2 m; the map
+keeps it within centimetres, with or without wheels.
+
+**Before and after the fusion fixes on these scenes.** The nodes before the
+fusion fixes (visloc-rs a6a8ad1, same settings) give 1.4 (12.9) cm on the
+party (17) and 1.8 (4.6) cm on the 32 spectators, against 1.1 (3.5) and
+1.7 (4.0) cm now; the only difference is a start 13 cm off at the party. So
+these scenes show that localization holds among many people, not the fixes'
+effect, which shows where the odometry runs away or the start is weak (the
+sections above).
+
+**Over other crowds and repeated runs.** Two more layouts of each crowd
+(`make_crowd_scene.py`, same settings, other seeds: 13 and 17 indoors with
+32 people, 6 and 7 outdoors with 63-64), and the nodes replayed twice on
+each (they run in real time, so runs differ; the offline camera-only run
+gives the same numbers every time). People tracked online alongside
+(`visloc_people_node`, YOLOX-nano):
+
+| Crowd (seed) | no wheels (offline) | nodes, wheels fused: run 1 / run 2 | people: real / found / median error |
+| --- | --- | --- | --- |
+| indoors 32 (9) | 1.4 (7.4) cm | 1.1 (3.3) / 1.2 (3.1) cm | 99% / 42-43% / 14 cm |
+| indoors 32 (13) | 1.4 (6.4) cm | 1.1 (4.0) / 1.1 (2.6) cm | 99% / 36% / 15 cm |
+| indoors 32 (17) | 1.3 (5.1) cm | 1.1 (4.4) / 1.1 (4.4) cm | 100% / 42% / 15 cm |
+| outdoors 64 (5) | 2.4 (9.7) cm | 1.8 (8.3) / 1.7 (4.1) cm | 84% / 37-38% / 28-29 cm |
+| outdoors 64 (6) | 2.2 (5.9) cm | 1.8 (3.4) / 1.7 (3.5) cm | 78% / 38% / 29 cm |
+| outdoors 63 (7) | 2.2 (6.0) cm | 1.8 (3.7) / 1.7 (3.6) cm | 83-85% / 31-32% / 28 cm |
+
+Over the six crowds the error is 1.3-2.4 cm (max 5-10 cm) without wheels
+and 1.1-1.8 cm (max 2.6-8.3 cm) with them; the 11.4 cm maximum in the table
+above was one run (8.3 and 4.1 cm when repeated). The people's numbers move
+by a few points between crowds and hardly between runs.
+
+### Tracking the people in the map frame (first look)
+
+The crosses in the GIFs are the people tracked from the camera while the
+robot localizes, put where they stand in the map:
+
+1. `yolox_track_demo` (YOLOX-S, ByteTrack) on camera 0: boxes with track IDs.
+2. `objects_metric_offline` with the map-frame trajectory of the camera-only
+   localization (`basalt_euroc_localize_demo --vio --vio-map-prior ...`,
+   `trajectory_map.tum`) and the VIO's feature tracks: each box's foot where
+   its bottom edge meets the ground (`visloc_objects::ground`), so in the
+   map frame. New `--keep-head-cut` keeps boxes cut only by the top of the
+   image: people close to the 0.57 m high camera lose their heads, not their
+   feet.
+3. `scripts/evaluate_people_tracking.py`: the feet in the ground truth's
+   frame through the map's alignment, matched within 0.5 m to RNE's walkers.
+   Recall counts walkers whose feet are in view (box at least 120 px tall,
+   bottom inside the image).
+
+| Run | feet placed | real people (precision) | walkers found (recall) | position error, median (p90) | tracks on one person |
+| --- | --- | --- | --- | --- | --- |
+| party indoors, 32 people | 1,333 | 100% | 42% | 17 (28) cm | 41% |
+| parade crowd outdoors, 64 people | 8,162 | 77% | 47% | 26 (43) cm | 27% |
+
+**Online: `visloc_people_node`** (ROS 2) does the same while the robot
+localizes, placing people with `map_pose` as it comes. Replayed in real
+time next to the VIO and map localization nodes, on its own core with
+YOLOX-nano: 32 / 30 ms per image, 1 image dropped per run; placed people 99% /
+84% real, 42% / 38% of walkers in view found, 14 / 29 cm median error
+(indoors 32 / outdoors 64). The map pose stays at 1.2 (3.1) / 1.7 (3.7) cm.
+The GIFs' crosses are this node's output.
+
+A first look, not tuned. Where a person is placed, the place is right
+indoors and mostly right outdoors, within 20-30 cm. About half the people in
+view are found: in groups they hide each other, and the tracker's boxes
+jump between neighbours, so most tracks do not stay on one person. Better
+association in crowds (appearance, or the people's map positions) is the
+next step.
+
+**Who is missed, and the body's middle.** RNE's boxes ignore occlusion, so
+"walkers in view" also counts people hidden behind others.
+`evaluate_people_tracking.py` now also gives `recall_unoccluded`: only the
+walkers at most half covered by nearer walkers' boxes, not cut by the
+image's sides and (`--obstacle`) not behind the truck. Two thirds of the
+walkers in view indoors and half outdoors are hidden; of the rest the node
+found 87% indoors (crowd 9) but only 69% outdoors. Outdoors the missed ones
+are mostly 4-9 m away and placed, but 0.5-1 m off. Their error is a bias,
+not noise (a median over a track's last positions changes nothing): the
+person is placed 10-28 cm too close, as the box's bottom is the front of
+the feet and the walker's position is the middle of the body. The node now
+puts people `body_radius_m` (0.15 m) further along the ray. Replayed once
+each on the six crowds above:
+
+| Crowd (seed) | real | found in view | found, not hidden | median (p90) error |
+| --- | --- | --- | --- | --- |
+| indoors 32 (9) | 99% → 99% | 42% → 49% | 87% → 87% | 14 (27) → 11 (24) cm |
+| indoors 32 (13) | 99% → 97% | 36% → 41% | 75% → 75% | 15 (29) → 12 (27) cm |
+| indoors 32 (17) | 100% → 99% | 42% → 53% | 74% → 73% | 15 (26) → 14 (29) cm |
+| outdoors 64 (5) | 84% → 87% | 38% → 43% | 69% → 78% | 28 (44) → 21 (42) cm |
+| outdoors 64 (6) | 78% → 81% | 38% → 42% | 71% → 75% | 29 (44) → 21 (40) cm |
+| outdoors 63 (7) | 85% → 91% | 32% → 37% | 73% → 80% | 28 (44) → 22 (41) cm |
+
+The map pose is unchanged (1.1-1.8 cm). A larger radius fits these walkers
+a little better outdoors (0.25 m: 18 cm median), but 0.15 m is about half a
+body's depth and not tuned to the simulator.
+
+**People's IDs in the map.** ByteTrack's IDs are image tracks: in a group
+they jump to a neighbour, end when the person is hidden, and a person seen
+again on the next lap gets a new one. `visloc_people_node` now publishes an
+ID per person in the map (`PeopleIds`): a placed person within 0.4 m of one
+seen in the last 60 s (`reid_forget_s`), and not placed in this image,
+keeps that person's ID; an image track keeps its person while within
+0.6 m. `evaluate_people_tracking.py` adds the identity: `id_switches` (a
+walker's nearest track changes between the images it is found in),
+`ids_per_person` and `id_purity`. Replayed once each:
+
+| Crowd (seed) | ID switches | IDs per person | purity |
+| --- | --- | --- | --- |
+| indoors 32 (9) | 50 → 29 | 2.8 → 1.7 | 77% → 83% |
+| indoors 32 (13) | 49 → 39 | 2.7 → 2.0 | 76% → 78% |
+| indoors 32 (17) | 64 → 40 | 3.0 → 2.0 | 81% → 75% |
+| outdoors 64 (5) | 164 → 163 | 3.0 → 2.5 | 84% → 89% |
+| outdoors 64 (6) | 136 → 131 | 2.3 → 2.1 | 80% → 87% |
+| outdoors 63 (7) | 136 → 141 | 2.8 → 2.4 | 89% → 87% |
+
+Indoors, people seen again on the next lap keep their ID: a third fewer
+IDs per person and up to 40% fewer switches. Outdoors the switches stay:
+the spectators stand 0.45-0.6 m apart, about as close as a person is
+placed (21 cm median, 40 cm p90), so position alone cannot tell
+neighbours apart; that needs appearance. Placement and localization are
+unchanged.
+
+### People walking just ahead, without wheels: reset from fixes at the robot's speed
+
+On a4n (four people walking just ahead), the camera-only setting erred up
+to 36 cm. Second by second:
+
+1. **3.6-4.0 s, the VIO stalls.** The people ahead walk with the camera, and
+   the VIO slows to 0.05 m/s against a true 0.40 (19 cm by 4.0 s).
+2. **4.1-5.3 s, right fixes rejected.** Full fixes at 4.1 s (38 inliers),
+   4.4 s (30) and 5.2 s (53) are right but fall outside the gate around the
+   dragged prediction; meanwhile the VIO jumps (4.2 m/s at 4.3 s). The
+   usual reset needs rejected fixes that agree *through the odometry
+   between them*, which is exactly what is wrong, so it waits until 5.3 s.
+
+**The fix (`OdomCorrectionConfig::reset_speed_m_s`, `speed_reset_after`).**
+Rejected full fixes also agree when their map positions alone are
+consistent with the robot's speed: each within `reset_speed_m_s` times the
+time since the previous one, plus `agreement_m`, and the yaws within the
+gate. With `speed_reset_after` 1, a single rejected full fix consistent at
+that speed with the last accepted fix resets the correction to it, once a
+full fix has been accepted since the start. Demo `--reset-speed 1.0
+--speed-reset-after 1`; node `reset_speed_m_s` / `speed_reset_after`, on
+in `profile:=dynamic_indoor` (1 m/s, 1).
+
+Camera only (`--vio --vio-map-prior --init-warmup-s 3 --map-pose-needs-full
+--fusion --fusion-max-speed 1.5`), RMSE (max), each run once:
+
+| Run | before | reset at 1 m/s |
+| --- | --- | --- |
+| a4n, 4 people just ahead | 6.6 (35.8) cm | **3.0 (24.6) cm** |
+| a4, the same, earlier walkers | 6.4 (29.7) cm | **4.6 (23.6) cm** |
+| a2, 2 people just ahead | 10.9 (96.6) cm | **4.2 (43.0) cm** |
+| party indoors, 32 / parade crowd outdoors, 64 | 1.4 (7.4) / 2.4 (9.7) cm | unchanged |
+| c4s / q0 / q4 / q6 / truck without people | 1.1-2.1 cm | unchanged |
+
+On a4n the correction now resets at 4.1 s instead of 5.3 s. What is left is
+the stall before it (3.8-4.1 s), with no fix to correct it. Through the
+nodes with the wheels fused nothing changes: a4n 1.5 (2.6), a2 1.2 (3.7),
+a4 1.8 (9.4; 10.4 without the reset), party 1.1 (3.1), q0 1.1 (2.5),
+parade crowd 1.9 (11.4), truck without people 1.7 (3.4) cm.
+
+**On the way:**
+
+- **Catching the stall in the VIO (negative).** The velocity change the IMU
+  measures against the VIO's, over 0.3 s, separates nothing: on a4n the
+  people jostle the VIO all along, so the mismatch is 0.6-0.8 m/s before the
+  stall as well; only the 4.3 s jump stands out.
+- **The guard.** A single-fix reset right at the start reset the outdoor
+  run without people onto a noisy fix (3.4 -> 11.5 cm max); it now waits
+  for one full fix accepted. Waiting for three instead kept a2 at 96.6 cm.
+
+### People's boxes out of map matching (negative)
+
+Feeding the tracked people back: `basalt_euroc_localize_demo
+--query-mask-boxes FILE` drops the query keypoints inside people's boxes
+before matching against the map (`--query-mask-refill` enlarges the
+detector's budget by the masked share). Boxes from YOLOX-S (people, score
+>= 0.3); camera-only setting (`--vio --vio-map-prior --init-warmup-s 3
+--map-pose-needs-full --fusion --fusion-max-speed 1.5`), each run once:
+
+| Run | no mask | whole boxes masked | + refill | middle half of each box masked |
+| --- | --- | --- | --- | --- |
+| party indoors, 32: RMSE (max), localized | 1.4 (7.4) cm, 71% | 1.4 (4.8) cm, 40% | 1.4 (4.8) cm, 40% | 1.3 (4.3) cm, 68% |
+| parade crowd outdoors, 64 | 2.4 (9.7) cm, 47% | 2.3 (10.2) cm, 46% | 2.3 (10.2) cm, 46% | 2.3 (9.7) cm, 47% |
+| a4n, 4 people just ahead | 6.6 (36) cm, 83% | 6.9 (36) cm, 70% | 6.9 (36) cm, 70% | 6.8 (36) cm, 81% |
+
+- **Map matching already leaves the people out.** The map has no people, so
+  their keypoints find no consistent landmarks and RANSAC drops them. 46% of
+  the query keypoints indoors lie in people's boxes, and 40% of the inliers
+  too. But a box is much wider than the person, and those inliers are the
+  background between and behind people.
+- **Masking whole boxes throws that background away:** the share of images
+  localized falls from 71% to 40% indoors and from 83% to 70% on a4n, for no
+  gain in accuracy. The refill adds few keypoints: the detector is limited
+  by its quality level, not its budget.
+- **Masking the middle of each box** is neutral within one run's spread.
+- **a4n's 36 cm** comes from the VIO dragged while people hide the map
+  (above), not from matching. Masking does not reach it.
+
+So the tracked people are not fed back into the localization; the options
+stay, off by default.
+
+### Without wheels: the map prior, not a moving-track filter
+
+The "VIO + map, no wheels" rows above are `basalt_euroc_localize_demo --vio`
+alone. That is not the best that runs without wheels: feeding the map pose
+back into the VIO (`--vio-map-prior`, the VIO node's `map_prior`) with the
+output gate and the fusion's speed cap does most of the work. Each run once,
+map pose RMSE (max):
+
+| Run | `--vio` | + `--vio-map-prior --init-warmup-s 3` | + `--map-pose-needs-full --fusion --fusion-max-speed 1.5` |
+| --- | --- | --- | --- |
+| a4n (4 people just ahead, indoors) | 65.8 (333) cm | 7.4 (40) cm | **6.6 (36) cm** |
+| a4 (the same, earlier walkers) | 70.2 (373) cm | 7.1 (31) cm | **6.4 (30) cm** |
+| c4s (roles, indoors) | 2.1 (7.9) cm | 1.3 (3.4) cm | **1.1 (2.6) cm** |
+| c4p (walkers on the floor) | 3.5 (14) cm | 1.4 (5.3) cm | **1.2 (3.9) cm** |
+| truck scene (roles, outdoors) | 4.0 (31) cm | 17.8 (55) cm | **2.1 (6.7) cm** |
+| truck route | 4.3 (31) cm | 2.3 (12.7) cm | **2.1 (6.3) cm** |
+
+On the truck scene the map prior alone published a weak start 49 cm off
+for 8 s; `--map-pose-needs-full` holds it back. So without wheels the map
+keeps people from dragging the pose, except where people fill the view
+just ahead (a4, a4n).
+
+**What remains on a4n.** At 3.6 s the people ahead walk with the camera
+and the VIO slows to 0.12-0.18 m/s against a true 0.40. From 3.9 s they hide
+the map for 1.3 s (no fix), and at 4.2 s the VIO jumps at 3 m/s. The full
+fixes at 4.1, 4.4 and 5.2 s are right but rejected against the dragged
+prediction; the reset at 5.3 s brings it back. `--reset-after 2`,
+`--weak-reset-after 3`, a cap of 0.8-1.0 m/s and
+`--fusion-source-check-s 1` leave the 30-36 cm maximum as it is.
+
+**A box-free moving-track filter does not help (negative).**
+`--moving-track-filter` (`visloc_basalt::dynamic_objects::MovingTrackFilter`,
+off by default) scores each track against the IMU-predicted pose, like the
+box filter, and leaves out tracks far above the frame's 0.3 quantile. With
+the defaults or looser thresholds (1-2 px, ratio 2-3, 1-2 strikes) it
+changes no run by more than the spread, and a loose setting makes a4
+diverge. The reason, from the walkers' true boxes on a4n: 63% of the
+observations are on people, and their errors against the prediction are as
+small as the background's (median 0.3 against 0.2 px). The VIO has already
+moved with the people, so its own prediction cannot tell them apart. As an
+upper bound, dropping every track inside the true boxes takes the VIO alone
+on a4n from 60.5 to 15.2 cm (a4: 46.6 to 16.6 cm), but on c4s and c4p it
+makes things slightly worse (3.1 to 4.0 cm, 5.2 to 7.2 cm). The existing
+`vio_filter_outliers` changes nothing there either, and on a4 it diverges.
+
+### The GIF at the top
+
+```sh
+# RNE example 113 with RNE_WALKER_SCENE=examples/113_drjohnson_euroc_export/scenes/truck_parade_crowd_big.walkers.toml
+# (RNE PR #602), RNE_WALKER_COUNT=64; no wheels: basalt_euroc_localize_demo --vio --vio-map-prior
+# --init-warmup-s 3 --map-pose-needs-full --fusion --fusion-max-speed 1.5 (WORK/nw/Lfus)
+# and the current nodes replayed over DDS with profile:=dynamic_indoor
+python3 scripts/make_crowd_localization_gif.py --query WORK/truck/crowd64 \
+  --map WORK/truck/map_map --map-slam WORK/truck/map_slam/trajectory_online.tum --map-gt WORK/truck/map/gt_s.tum \
+  --before WORK/nw/Lpfus/truck_crowd64/trajectory_map.tum --before-label "VIO + map prior, no wheels" \
+  --before-short "no wheels" --after WORK/truck/e2e/crowd64_now/map_pose.tum \
+  --fixes WORK/nw/Lpfus/truck_crowd64/per_frame.csv --boxes WORK/truck/crowd64/boxes.csv \
+  --color-dir WORK/truck/crowd64/preview_rgb/cam0 --start-s 24 \
+  --out docs/assets/crowd_localization_outdoor.gif
+```
+
+```sh
+# Indoor GIF: RNE example 113, Dr Johnson, RNE_WALKER_SCENE=.../scenes/drjohnson_crowd.walkers.toml,
+# RNE_WALKER_COUNT=32, RNE_START_WAYPOINT=2
+python3 scripts/make_crowd_localization_gif.py --query WORK/rne/crowd32 --map WORK/rne/map_map \
+  --map-slam WORK/rne/map_slam/trajectory_online.tum --map-gt WORK/rne/map/gt_s.tum \
+  --before WORK/nw/Lpfus/rne_crowd32/trajectory_map.tum --before-label "VIO + map prior, no wheels" \
+  --before-short "no wheels" --after WORK/rne/e2e/crowd32_now/map_pose.tum \
+  --fixes WORK/nw/Lpfus/rne_crowd32/per_frame.csv --boxes WORK/rne/crowd32/boxes.csv \
+  --color-dir WORK/rne/crowd32/preview_rgb/cam0 --start-s 2 --every 5 --window-m 4 \
+  --out docs/assets/crowd_localization_indoor.gif
+```
 
 ## Compute budget (towards a Jetson)
 

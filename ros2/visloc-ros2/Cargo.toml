@@ -24,6 +24,11 @@ name = "visloc_ros2"
 path = "src/lib.rs"
 
 [[bin]]
+name = "visloc_people_node"
+path = "src/bin/visloc_people_node.rs"
+required-features = ["people"]
+
+[[bin]]
 name = "visloc_vio_node"
 path = "src/bin/visloc_vio_node.rs"
 
@@ -55,6 +60,13 @@ visloc-io = { path = "../../crates/io" }
 visloc-localization = { path = "../../pipelines/localization" }
 visloc-navigation = { path = "../../pipelines/navigation" }
 visloc-vision = { path = "../../crates/vision" }
+visloc-objects = { path = "../../pipelines/objects", optional = true }
+
+[features]
+# `visloc_people_node`: people tracked from the camera and placed in the map.
+# `people` builds it with the ONNX Runtime YOLOX detector (loaded at run time
+# from ORT_DYLIB_PATH).
+people = ["dep:visloc-objects", "visloc-objects/onnx-inference"]
 
 
 # The Basalt estimator and SIFT are far too slow unoptimized for the
