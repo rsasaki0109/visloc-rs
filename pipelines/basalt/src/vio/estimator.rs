@@ -162,6 +162,14 @@ pub struct OutlierFilter {
     pub min_num_obs: usize,
     /// LM iterations of the re-solve after a removal.
     pub refine_iterations: usize,
+    /// Opt-in (`config.vio_filter_upstream_schedule`): run only
+    /// `max_iterations - refine_iterations` (upstream's
+    /// `vio_filter_iteration`) LM iterations before filtering, as upstream
+    /// Basalt filters inside its iteration loop. `false` keeps this port's
+    /// full first solve followed by the re-solve, which costs about two
+    /// extra linearizations per frame (EuRoC MH_03: estimator 18.9 -> 26.9
+    /// ms/frame with the filter on).
+    pub upstream_schedule: bool,
 }
 
 impl Default for EstimatorConfig {
@@ -1484,9 +1492,21 @@ impl BasaltVioEstimator {
             let mut problem = self.build_problem();
             self.timing
                 .finish(TimingBucket::EstimatorBuildProblem, build_started);
+            let first_solver = match self.config.outlier_filter {
+                Some(filter) if filter.upstream_schedule => LmConfig {
+                    max_iterations: self
+                        .config
+                        .solver
+                        .max_iterations
+                        .saturating_sub(filter.refine_iterations)
+                        .max(1),
+                    ..self.config.solver
+                },
+                _ => self.config.solver,
+            };
             let mut solution = self.solve_window(
                 &mut problem,
-                self.config.solver,
+                first_solver,
                 retain_marg_data,
                 retain_trace_payload,
             )?;
@@ -6900,6 +6920,7 @@ mod tests {
             threshold_px: 3.0,
             min_num_obs: 4,
             refine_iterations: 3,
+            upstream_schedule: false,
         };
         assert_eq!(estimator.filter_outliers(filter), 1 + 4);
         let frames = |track_id: u64| {
