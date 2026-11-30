@@ -77,6 +77,8 @@ All notable changes to `visloc-rs` will be documented here.
   `make_crowd_localization_gif.py --people-est` (crosses per track). First look: 100% / 77%
   of placed people are real, 42% / 47% of walkers in view found, 17 / 26 cm median error
   (32 indoors / 64 outdoors).
+- docs: the crowds over two more seeded layouts each and the nodes replayed twice: 1.3-2.4 cm
+  without wheels, 1.1-1.8 cm (max 2.6-8.3) with them; people 78-100% real, 31-43% found.
 - docs: crowd GIFs with 32 people indoors and 64 outdoors (RNE generated crowds), and a
   panel of the camera-only map fixes with the people's share of the image: without wheels
   1.4 / 2.4 cm (max 7.4 / 9.7), the nodes with the wheels fused 1.1 / 1.9 cm (max 3.4 /

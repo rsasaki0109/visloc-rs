@@ -1414,6 +1414,27 @@ these scenes show that localization holds among many people, not the fixes'
 effect, which shows where the odometry runs away or the start is weak (the
 sections above).
 
+**Over other crowds and repeated runs.** Two more layouts of each crowd
+(`make_crowd_scene.py`, same settings, other seeds: 13 and 17 indoors with
+32 people, 6 and 7 outdoors with 63-64), and the nodes replayed twice on
+each (they run in real time, so runs differ; the offline camera-only run
+gives the same numbers every time). People tracked online alongside
+(`visloc_people_node`, YOLOX-nano):
+
+| Crowd (seed) | no wheels (offline) | nodes, wheels fused: run 1 / run 2 | people: real / found / median error |
+| --- | --- | --- | --- |
+| indoors 32 (9) | 1.4 (7.4) cm | 1.1 (3.3) / 1.2 (3.1) cm | 99% / 42-43% / 14 cm |
+| indoors 32 (13) | 1.4 (6.4) cm | 1.1 (4.0) / 1.1 (2.6) cm | 99% / 36% / 15 cm |
+| indoors 32 (17) | 1.3 (5.1) cm | 1.1 (4.4) / 1.1 (4.4) cm | 100% / 42% / 15 cm |
+| outdoors 64 (5) | 2.4 (9.7) cm | 1.8 (8.3) / 1.7 (4.1) cm | 84% / 37-38% / 28-29 cm |
+| outdoors 64 (6) | 2.2 (5.9) cm | 1.8 (3.4) / 1.7 (3.5) cm | 78% / 38% / 29 cm |
+| outdoors 63 (7) | 2.2 (6.0) cm | 1.8 (3.7) / 1.7 (3.6) cm | 83-85% / 31-32% / 28 cm |
+
+Over the six crowds the error is 1.3-2.4 cm (max 5-10 cm) without wheels
+and 1.1-1.8 cm (max 2.6-8.3 cm) with them; the 11.4 cm maximum in the table
+above was one run (8.3 and 4.1 cm when repeated). The people's numbers move
+by a few points between crowds and hardly between runs.
+
 ### Tracking the people in the map frame (first look)
 
 The crosses in the GIFs are the people tracked from the camera while the
