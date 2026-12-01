@@ -141,6 +141,11 @@ struct Args {
     /// (`visloc_basalt::mapper_online::MapperCatchUp`). Unset: off.
     mapper_catch_up: Option<usize>,
     mapper_catch_up_top_k: usize,
+    /// `--frame-stride N`: process every Nth camera frame (N=2 turns a 20 Hz
+    /// camera into 10 Hz). A skipped frame's images are not decoded; its IMU
+    /// samples are carried over to the next processed frame. Serial loop
+    /// only (like the field priors). Default 1.
+    frame_stride: usize,
     mapper_queue_capacity: usize,
     no_urgent_keyframes: bool,
     imu_seed_klt: bool,
@@ -326,6 +331,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.field_priors.any() && args.pipeline {
         if args.pipeline_explicit {
             return Err("the field priors (--static-hold, --depth-csv, --velocity-prior-*, --speed-limit*) are not supported together with --pipeline".into());
+        }
+        args.pipeline = false;
+    }
+    if args.frame_stride > 1 && args.pipeline {
+        if args.pipeline_explicit {
+            return Err("--frame-stride is not supported together with --pipeline".into());
         }
         args.pipeline = false;
     }
@@ -709,8 +720,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // itself) -- pacing only needs the first frame's own timestamp,
         // read directly off the dataset before `handle_output` runs.
         let mut pacing_first_timestamp_ns: Option<i64> = None;
+        let mut carried_imu = Vec::new();
         for index in 0..frame_limit {
-            let sensor_frame = dataset.frame(index)?;
+            if index % args.frame_stride != 0 {
+                carried_imu.extend(dataset.frame_imu(index)?);
+                continue;
+            }
+            let mut sensor_frame = dataset.frame(index)?;
+            if !carried_imu.is_empty() {
+                carried_imu.append(&mut sensor_frame.imu);
+                sensor_frame.imu = std::mem::take(&mut carried_imu);
+            }
             if args.realtime {
                 let first = *pacing_first_timestamp_ns.get_or_insert(sensor_frame.timestamp_ns);
                 let target_offset =
@@ -1126,6 +1146,7 @@ impl Args {
         let mut mapper_threads = None;
         let mut mapper_catch_up = None;
         let mut mapper_catch_up_top_k = 2;
+        let mut frame_stride = 1;
         let mut mapper_queue_capacity = DEFAULT_MAPPER_QUEUE_CAPACITY;
         let mut no_urgent_keyframes = false;
         let mut imu_seed_klt = false;
@@ -1273,6 +1294,15 @@ impl Args {
                             .parse::<usize>()
                             .map_err(|error| format!("invalid --mapper-catch-up: {error}"))?,
                     );
+                }
+                "--frame-stride" => {
+                    frame_stride = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<usize>()
+                        .map_err(|error| format!("invalid --frame-stride: {error}"))?;
+                    if frame_stride == 0 {
+                        return Err("--frame-stride must be positive".into());
+                    }
                 }
                 "--mapper-catch-up-top-k" => {
                     mapper_catch_up_top_k = next(&mut arguments, &option)?
@@ -1448,6 +1478,7 @@ impl Args {
             mapper_threads,
             mapper_catch_up,
             mapper_catch_up_top_k,
+            frame_stride,
             mapper_queue_capacity,
             no_urgent_keyframes,
             imu_seed_klt,
@@ -1484,7 +1515,7 @@ impl Args {
          [--periodic-iterations N] [--realtime | --as-fast-as-possible] \
          [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] \
          [--pipeline | --no-pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] \
-         [--mapper-threads N] [--mapper-catch-up N] [--mapper-catch-up-top-k K] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
+         [--mapper-threads N] [--mapper-catch-up N] [--mapper-catch-up-top-k K] [--frame-stride N] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
          [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] \
          [--equalize-local-contrast] [--smooth-features SIGMA] [--detector-quality Q] \
          [--extra-descriptors] \

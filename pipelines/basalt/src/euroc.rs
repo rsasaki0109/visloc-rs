@@ -58,6 +58,9 @@ pub struct EurocSensorDataset {
     cam0_manifest_count: usize,
     cam1_by_timestamp: BTreeMap<TimestampNs, EurocImageEntry>,
     imu_samples: Vec<ImuSample>,
+    /// `imu_samples` is in time order, so a frame's IMU interval is found
+    /// by binary search (`imu_interval`).
+    imu_sorted: bool,
     calibration: BasaltCalibration,
     config: BasaltConfig,
     monocular: bool,
@@ -253,6 +256,7 @@ impl EurocSensorDataset {
             cam0_images,
             cam0_manifest_count,
             cam1_by_timestamp,
+            imu_sorted: imu_samples.is_sorted_by_key(|sample| sample.timestamp_ns),
             imu_samples,
             calibration,
             config,
@@ -297,6 +301,43 @@ impl EurocSensorDataset {
 
     pub fn cam1_timestamp_count(&self) -> usize {
         self.cam1_by_timestamp.len()
+    }
+
+    /// The IMU samples of frame `index` (the same half-open interval
+    /// [`Self::frame`] returns) without decoding its images, e.g. to carry a
+    /// skipped frame's IMU over to the next processed frame.
+    pub fn frame_imu(&self, index: usize) -> Result<Vec<ImuSample>, EurocReaderError> {
+        let cam0 = self
+            .cam0_images
+            .get(index)
+            .ok_or(EurocReaderError::FrameIndex { index })?;
+        let previous_timestamp = index
+            .checked_sub(1)
+            .and_then(|previous| self.cam0_images.get(previous))
+            .map(|entry| entry.timestamp_ns);
+        Ok(self.imu_interval(previous_timestamp, cam0.timestamp_ns))
+    }
+
+    /// Samples with `previous < t <= current` (all `t <= current` without a
+    /// previous frame), in file order. A binary search when the samples are
+    /// time-sorted, as EuRoC files are; the same filter as before otherwise.
+    fn imu_interval(&self, previous: Option<i64>, current: i64) -> Vec<ImuSample> {
+        let samples = &self.imu_samples;
+        if self.imu_sorted {
+            let start = previous.map_or(0, |previous| {
+                samples.partition_point(|sample| sample.timestamp_ns <= previous)
+            });
+            let end = samples.partition_point(|sample| sample.timestamp_ns <= current);
+            return samples[start..end.max(start)].to_vec();
+        }
+        samples
+            .iter()
+            .filter(|sample| {
+                previous.is_none_or(|previous| sample.timestamp_ns > previous)
+                    && sample.timestamp_ns <= current
+            })
+            .copied()
+            .collect()
     }
 
     /// Decodes one cam0/cam1 pair and selects its half-open IMU interval.
@@ -345,15 +386,7 @@ impl EurocSensorDataset {
             None => (None, None),
         };
 
-        let imu = self
-            .imu_samples
-            .iter()
-            .filter(|sample| {
-                previous_timestamp.is_none_or(|previous| sample.timestamp_ns > previous)
-                    && sample.timestamp_ns <= cam0.timestamp_ns
-            })
-            .copied()
-            .collect();
+        let imu = self.imu_interval(previous_timestamp, cam0.timestamp_ns);
 
         Ok(EurocSensorFrame {
             frame_id: index as FrameId,
@@ -758,6 +791,27 @@ mod tests {
         assert_eq!(second.imu.len(), 2);
         assert_eq!(second.imu[0].timestamp_ns, 150);
         assert_eq!(second.imu[1].timestamp_ns, 200);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `frame_imu` returns the same interval as `frame`, and the binary
+    /// search returns the same samples as the linear filter it replaces.
+    #[test]
+    fn frame_imu_and_binary_search_match_the_linear_filter() {
+        let (root, calibration, config) = make_dataset();
+        let mut dataset = EurocSensorDataset::open(&root, calibration, config).unwrap();
+        assert!(dataset.imu_sorted);
+        let mut via_search = Vec::new();
+        for index in 0..dataset.frame_count() {
+            let imu = dataset.frame_imu(index).unwrap();
+            assert_eq!(imu, dataset.frame(index).unwrap().imu);
+            via_search.push(imu);
+        }
+        dataset.imu_sorted = false;
+        for (index, imu) in via_search.iter().enumerate() {
+            assert_eq!(&dataset.frame_imu(index).unwrap(), imu);
+        }
+        assert!(dataset.frame_imu(dataset.frame_count()).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

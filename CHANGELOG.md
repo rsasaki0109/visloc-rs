@@ -16,7 +16,12 @@ All notable changes to `visloc-rs` will be documented here.
   (bit-identical): mapper match time on the FoMo trail is 928 -> 168 s.
   `--mapper-catch-up N` (`run_mapper_thread_with_catch_up`): while more
   than N packets wait, the mapper ingests them with fewer match candidates
-  instead of letting its queue fill and block the VIO. See `docs/realtime_edge.md`, which
+  instead of letting its queue fill and block the VIO.
+  `--frame-stride N` processes every Nth camera frame. It decodes no images
+  for skipped frames and carries their IMU over to the next processed
+  frame (`EurocSensorDataset::frame_imu`; a frame's IMU interval is now
+  found by binary search). On two simulated half-speed cores it makes
+  EuRoC MH_03 and UZH-FPV real time at the same accuracy. See `docs/realtime_edge.md`, which
   also covers the aarch64 cross-build.
 
 - Field VIO across five datasets (FoMo forest, UZH-FPV racing drone, EuRoC,

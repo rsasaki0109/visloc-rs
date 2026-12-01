@@ -70,6 +70,12 @@ before it is in the map.
      to `--mapper-catch-up-top-k` (default 2). Matching is the mapper's
      main per-packet cost, so it catches up. Off by default.
 
+6. **`--frame-stride N`** processes every Nth camera frame. A skipped
+   frame's images are never decoded, and its IMU samples go to the next
+   processed frame. A frame's IMU interval is now found by binary search
+   instead of a scan of the whole IMU file (`EurocSensorDataset::frame_imu`,
+   same samples).
+
 ## Results
 
 `field_edge_config.json`, `--mapper-threads 1 --realtime`, two cores:
@@ -125,6 +131,45 @@ Since the BoW fix, the whole VI-SLAM also keeps pace on one core.
   online ATE varies between runs. The two forest numbers (1.19 / 1.66 m)
   are within that spread, not an effect of catch-up.
 
+### Slower cores (simulated)
+
+No ARM board was available. A small board's core (for example a Cortex-A76
+in a Raspberry Pi 5) is roughly half as fast as the x86 core used here. To
+approximate that, the runs below hold the process to half of each core
+with a cgroup CFS quota (`scripts/run_with_cpu_quota.sh`):
+
+- pinned to two cores with `taskset`;
+- one core's worth of CPU time in total (`cpu.cfs_quota_us` 10000 per
+  10000 us period).
+
+This scales compute only. Memory bandwidth and cache, which differ on a
+real board, are not modelled.
+
+| Sequence | Settings | rtf | Online ATE | Mapper lag mean / max |
+|---|---|---:|---:|---:|
+| FoMo winter | edge config, top-k 15 | 0.99 | 1.17 m | 0.4 / 7.0 s |
+| AQUALOC harbor_02 | `field_slam_config.json`, top-k 15, mono | 0.98 | 0.045 m | 0.05 / 1.2 s |
+| EuRoC MH_03 | edge config, top-k 5 | **0.77** | 0.025 m | 0.4 / 2.6 s |
+| EuRoC MH_03 | same, `--frame-stride 2` (10 Hz) | **1.00** | 0.024 m | 0.09 / 1.1 s |
+| UZH-FPV indoor_forward_9 | edge config, top-k 5 | **0.79** | 0.040 m | 0.2 / 2.0 s |
+| UZH-FPV indoor_forward_9 | same, `--frame-stride 2` | **1.00** | 0.033 m | 0.07 / 0.9 s |
+| EuRoC MH_03, one half-speed core | edge config, top-k 5 | 0.52 | 0.025 m | 40 / 84 s |
+
+All runs use `--mapper-threads 1 --mapper-catch-up 8 --realtime`.
+
+- **Slow vehicles stay about real time** on two half-speed cores: the
+  forest robot at 9 Hz and the ROV.
+- **Drones at 20-30 Hz** need half the frames there: the VIO alone does
+  not keep up at 20 Hz.
+  - `--frame-stride 2` processes every second frame. It decodes no images
+    for skipped frames and carries their IMU over to the next processed
+    frame.
+  - On MH_03 and the racing drone it costs nothing in accuracy.
+- **Exception: violent, blurred motion.** On V2_03 at full core speed,
+  `--frame-stride 2` raises the error from 0.028 to 0.085 m: KLT loses
+  more tracks over the longer gap.
+- **One half-speed core is not enough** for the whole VI-SLAM on a drone.
+
 ### Catch-up under overload
 
 To check catch-up as a safety net, the mapper queue was cut to 16 packets
@@ -170,6 +215,9 @@ cargo build --profile release-rt --target aarch64-unknown-linux-gnu \
 | 1+ | `basalt_euroc_online_slam_demo --config field_edge_config.json --static-hold --mapper-threads 1 --mapper-catch-up 8 --realtime`, with `--match-top-k 15` for slow ground robots and `--match-top-k 5` for drones |
 | 2+, under water (mono + depth) | the same with `--config field_slam_config.json --match-top-k 15 --mono --depth-csv depth.csv --velocity-prior-sigma 0.5` |
 | 4+ | `field_slam_config.json` (50 px grid) everywhere, for the last bit of accuracy |
+
+On slower cores (an ARM board), add `--frame-stride 2` for drones whose
+camera runs at 20 Hz or more, unless they fly violent, blurred manoeuvres.
 
 On a slower core than the x86 core measured here, check `rtf` and
 `lag_mean` in the summary line. If the mapper still lags, lower
