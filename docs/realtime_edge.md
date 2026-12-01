@@ -57,6 +57,18 @@ before it is in the map.
    - The postings now carry the weights, and scores are summed in the
      same order, so they are bit-identical.
    - Mapper match time on FoMo winter drops from 928 s to 168 s.
+5. **`--mapper-catch-up N`: a mapper that is behind catches up instead of
+   blocking the VIO.**
+   - Every packet must still reach the mapper: its poses and
+     marginalization prior keep the pose graph connected. Before, a mapper
+     that fell 256 packets behind filled the channel, and the VIO then
+     waited on it.
+   - With this flag, the mapper thread moves waiting packets into its own
+     queue between packets
+     (`visloc_basalt::mapper_online::run_mapper_thread_with_catch_up`).
+     While more than N wait, it ingests them with `--match-top-k` lowered
+     to `--mapper-catch-up-top-k` (default 2). Matching is the mapper's
+     main per-packet cost, so it catches up. Off by default.
 
 ## Results
 
@@ -73,29 +85,60 @@ before it is in the map.
 | FoMo winter (snow) | 15 | **1.20 m** | 1.00 | 0.2 / 4.0 s | 1.1 GB | 0.99 m |
 | FoMo winter (snow) | 5 | 1.68 m | 1.00 | 0.1 / 1.2 s | 966 MB | |
 | FoMo night (rain) | 15 | **1.47 m** | 1.00 | 0.2 / 0.7 s | 633 MB | 1.62 m |
-| AQUALOC harbor_02 (mono) | 15 | 0.132 m | 1.00 | 0.09 / 0.5 s | 322 MB | 0.045 m |
+| AQUALOC harbor_02 (mono), `field_slam_config.json` | 15 | **0.045 m** | 1.00 | 0.03 / 0.4 s | 381 MB | 0.045 m |
+| AQUALOC harbor_02 (mono) | 15 | 0.132 m | 1.00 | 0.09 / 0.5 s | 322 MB | |
 | AQUALOC harbor_02 (mono) | 5 | 0.218 m | 1.00 | 0.08 / 0.4 s | 291 MB | |
+| AQUALOC harbor_06 (mono), `field_slam_config.json` | 15 | **0.074 m** | 1.00 | 0.08 / 0.5 s | 281 MB | 0.074 m |
+| AQUALOC harbor_06 (mono) | 15 | 0.453 m | 1.00 | 0.08 / 0.4 s | 225 MB | |
 
 The VIO alone with `field_edge_config.json` gives 1.60 m on the snow run
 and 1.77 m on the night run.
 
 - **All five environments run the whole VI-SLAM in real time on two
-  cores**, close to the full config's accuracy. The harbor is the
-  exception: 0.13 m against 0.045 m.
+  cores**, at about the full config's accuracy.
+- **Under water, keep the 50 px grid (`field_slam_config.json`).**
+  - The murky mono images have few good corners, and the coarser edge
+    grid costs most of the loop-closure gain: harbor_02 0.13 m and
+    harbor_06 0.45 m, against 0.045 m and 0.074 m.
+  - Mono VIO is light enough that the 50 px grid still runs in real time
+    on two cores.
 - **`--match-top-k`:**
   - **Slow vehicles** (forest robot, ROV) need 15 loop candidates to find
     their loops. With 5, the forest falls back to about the VIO's error.
   - **Drones at 20 Hz** make keyframes fast, so on two cores 15 candidates
     leave the VIO just under real time (rtf 0.95-0.98). Use 5 there; it
     costs nothing in accuracy.
-- **One core:** the VIO keeps pace (MH_03 rtf 1.12), but the mapper falls
-  a minute behind. On one core, run the VIO only (`basalt_euroc_vio_demo`
-  with the same config).
-- **Before the BoW fix**, the forest was not real time even on 3 cores
-  (rtf 0.89, mapper 2 minutes behind). If the mapper's queue (256
-  packets) ever fills, the VIO still waits for it. A mapper that drops
-  work instead of blocking is still to do, for longer runs or slower
-  cores.
+
+### One core
+
+Since the BoW fix, the whole VI-SLAM also keeps pace on one core.
+`field_edge_config.json`, `--mapper-threads 1 --realtime`:
+
+| Sequence | `--match-top-k` | `--mapper-catch-up` | Online ATE | rtf | Mapper lag mean / max | Catch-up packets |
+|---|---:|---|---:|---:|---:|---:|
+| EuRoC MH_03 | 5 | - | 0.025 m | 1.00 | 2.0 / 11.7 s | |
+| EuRoC MH_03 | 5 | 8 | 0.025 m | 1.00 | 0.9 / 4.3 s | 21 / 368 |
+| FoMo winter | 15 | - | 1.66 m | 1.00 | 1.0 / 7.1 s | |
+| FoMo winter | 15 | 8 | 1.19 m | 1.00 | 0.9 / 7.7 s | 25 / 1077 |
+
+- Loop verification uses a wall-clock-seeded RANSAC, as upstream, so
+  online ATE varies between runs. The two forest numbers (1.19 / 1.66 m)
+  are within that spread, not an effect of catch-up.
+
+### Catch-up under overload
+
+To check catch-up as a safety net, the mapper queue was cut to 16 packets
+(`--mapper-queue-capacity 16`). The run is EuRoC MH_03 on one core with
+`--match-top-k 15`.
+
+| `--mapper-catch-up` | rtf | Online ATE | Mapper lag mean / max | Catch-up packets |
+|---|---:|---:|---:|---:|
+| - | **0.81** (VIO blocked on the full queue) | 0.023 m | 6.9 / 14.5 s | |
+| 4 | **1.00** | 0.023 m | 1.9 / 10.1 s | 184 / 368 |
+
+Without it, the VIO falls behind real time as soon as the queue is full.
+With it, the mapper sheds matching work instead and the run keeps pace at
+the same accuracy.
 
 ## Edge build (aarch64)
 
@@ -124,6 +167,11 @@ cargo build --profile release-rt --target aarch64-unknown-linux-gnu \
 
 | Cores | What to run |
 |---|---|
-| 1 | `basalt_euroc_vio_demo --config field_edge_config.json --static-hold` (VIO only) |
-| 2+ | `basalt_euroc_online_slam_demo --config field_edge_config.json --static-hold --mapper-threads 1 --realtime`, with `--match-top-k 15` for slow vehicles (ground robots, ROVs; add the underwater flags) and `--match-top-k 5` for drones |
-| 4+ | `field_slam_config.json` (50 px grid) for the last bit of accuracy |
+| 1+ | `basalt_euroc_online_slam_demo --config field_edge_config.json --static-hold --mapper-threads 1 --mapper-catch-up 8 --realtime`, with `--match-top-k 15` for slow ground robots and `--match-top-k 5` for drones |
+| 2+, under water (mono + depth) | the same with `--config field_slam_config.json --match-top-k 15 --mono --depth-csv depth.csv --velocity-prior-sigma 0.5` |
+| 4+ | `field_slam_config.json` (50 px grid) everywhere, for the last bit of accuracy |
+
+On a slower core than the x86 core measured here, check `rtf` and
+`lag_mean` in the summary line. If the mapper still lags, lower
+`--match-top-k` or `--mapper-catch-up`. If the VIO itself is below real
+time, run `basalt_euroc_vio_demo` alone.

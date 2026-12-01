@@ -70,7 +70,8 @@ use serde_json::json;
 use visloc_basalt::{
     contrast::LocalContrast,
     mapper_online::{
-        run_mapper_thread, OnlineIngestReport, OnlineMapperConfig, OnlineNfrMapper, SentImageFilter,
+        run_mapper_thread_with_catch_up, MapperCatchUp, OnlineIngestReport, OnlineMapperConfig,
+        OnlineNfrMapper, SentImageFilter,
     },
     smoothing::GaussianSmoothing,
     vio::{FramePoseData, FrameStateData, MargData},
@@ -133,6 +134,13 @@ struct Args {
     /// uses, so a busy mapper falls behind instead of slowing the VIO.
     /// Unset: the shared pool (the previous behavior).
     mapper_threads: Option<usize>,
+    /// `--mapper-catch-up N`: while more than N mapper packets wait, ingest
+    /// them with `--match-top-k` lowered to `--mapper-catch-up-top-k`
+    /// (default 2), so a mapper that falls behind catches up instead of
+    /// filling its queue and blocking the VIO
+    /// (`visloc_basalt::mapper_online::MapperCatchUp`). Unset: off.
+    mapper_catch_up: Option<usize>,
+    mapper_catch_up_top_k: usize,
     mapper_queue_capacity: usize,
     no_urgent_keyframes: bool,
     imu_seed_klt: bool,
@@ -475,27 +483,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ),
         None => None,
     };
+    let catch_up = args.mapper_catch_up.map(|backlog_threshold| MapperCatchUp {
+        backlog_threshold,
+        reduced_top_k: args.mapper_catch_up_top_k,
+    });
     let mapper_handle = thread::spawn(move || {
         let mapper_processed = std::sync::atomic::AtomicU64::new(0);
         let run = move || {
-            run_mapper_thread(online_mapper, receiver, None, move |report| {
-                if let Some(sent_at) = send_times_for_mapper.lock().expect("lock").pop_front() {
-                    lag_seconds_for_mapper
-                        .lock()
-                        .expect("lock")
-                        .push(sent_at.elapsed().as_secs_f64());
-                }
-                aggregate_for_mapper.lock().expect("lock").add(report);
-                let processed =
-                    mapper_processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                // Live progress: this is the only visibility into the mapper
-                // thread once the VIO thread's own frame-count log has finished
-                // (mapper packets can queue up behind a slow keyframe, and a
-                // periodic optimize's own cost only shows up here). Print every
-                // packet during the (typically short) tail so a queue drain or
-                // an unexpectedly slow optimize pass is visible live rather than
-                // only in the final aggregate JSON.
-                let merge_note = match report.optimize_merge {
+            run_mapper_thread_with_catch_up(
+                online_mapper,
+                receiver,
+                None,
+                catch_up,
+                move |report| {
+                    if let Some(sent_at) = send_times_for_mapper.lock().expect("lock").pop_front() {
+                        lag_seconds_for_mapper
+                            .lock()
+                            .expect("lock")
+                            .push(sent_at.elapsed().as_secs_f64());
+                    }
+                    aggregate_for_mapper.lock().expect("lock").add(report);
+                    let processed =
+                        mapper_processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    // Live progress: this is the only visibility into the mapper
+                    // thread once the VIO thread's own frame-count log has finished
+                    // (mapper packets can queue up behind a slow keyframe, and a
+                    // periodic optimize's own cost only shows up here). Print every
+                    // packet during the (typically short) tail so a queue drain or
+                    // an unexpectedly slow optimize pass is visible live rather than
+                    // only in the final aggregate JSON.
+                    let merge_note = match report.optimize_merge {
                 Some(breakdown) => format!(
                     " MERGED(total={:.2}s build_tracks={:.2}s setup_opt={:.2}s lm={:.2}s filter={:.2}s)",
                     breakdown.total_seconds,
@@ -506,7 +523,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 None => String::new(),
             };
-                eprintln!(
+                    eprintln!(
                 "mapper packet={processed} new_keys={} detect={:.2}s stereo={:.2}s match={:.2}s \
                  optimize_triggered={} accepted_loops={}{merge_note}",
                 report.new_key_count,
@@ -516,7 +533,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 report.optimize_triggered,
                 report.accepted_loop_pair_count,
             );
-            })
+                },
+            )
         };
         match mapper_pool {
             Some(pool) => pool.install(run),
@@ -1106,6 +1124,8 @@ impl Args {
         let mut decode_threads = 3usize;
         let mut threads = None;
         let mut mapper_threads = None;
+        let mut mapper_catch_up = None;
+        let mut mapper_catch_up_top_k = 2;
         let mut mapper_queue_capacity = DEFAULT_MAPPER_QUEUE_CAPACITY;
         let mut no_urgent_keyframes = false;
         let mut imu_seed_klt = false;
@@ -1245,6 +1265,20 @@ impl Args {
                         return Err("--mapper-threads must be positive".into());
                     }
                     mapper_threads = Some(value);
+                }
+                "--mapper-catch-up" => {
+                    mapper_catch_up = Some(
+                        next(&mut arguments, &option)?
+                            .to_string_lossy()
+                            .parse::<usize>()
+                            .map_err(|error| format!("invalid --mapper-catch-up: {error}"))?,
+                    );
+                }
+                "--mapper-catch-up-top-k" => {
+                    mapper_catch_up_top_k = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<usize>()
+                        .map_err(|error| format!("invalid --mapper-catch-up-top-k: {error}"))?;
                 }
                 "--mapper-queue-capacity" => {
                     mapper_queue_capacity = next(&mut arguments, &option)?
@@ -1412,6 +1446,8 @@ impl Args {
             decode_threads,
             threads,
             mapper_threads,
+            mapper_catch_up,
+            mapper_catch_up_top_k,
             mapper_queue_capacity,
             no_urgent_keyframes,
             imu_seed_klt,
@@ -1448,7 +1484,7 @@ impl Args {
          [--periodic-iterations N] [--realtime | --as-fast-as-possible] \
          [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] \
          [--pipeline | --no-pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] \
-         [--mapper-threads N] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
+         [--mapper-threads N] [--mapper-catch-up N] [--mapper-catch-up-top-k K] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
          [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] \
          [--equalize-local-contrast] [--smooth-features SIGMA] [--detector-quality Q] \
          [--extra-descriptors] \

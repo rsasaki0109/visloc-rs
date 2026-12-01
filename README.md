@@ -364,7 +364,9 @@ that run's own VIO trajectory.
 - **Few cores and edge devices:** with `field_edge_config.json` and
   `--mapper-threads 1`, the whole VI-SLAM runs in real time on 2 x86 cores
   in all five environments (EuRoC MH_03 0.025 m, racing drone 0.040 m,
-  snowy forest 1.20 m). The aarch64 cross-build was checked under qemu only, not on
+  snowy forest 1.20 m, harbor 0.045 m with the 50 px grid). It also keeps
+  pace on 1 core, and `--mapper-catch-up` keeps the VIO real time if the
+  mapper falls behind. The aarch64 cross-build was checked under qemu only, not on
   ARM hardware: [real-time and edge notes](docs/realtime_edge.md).
 
 ```bash

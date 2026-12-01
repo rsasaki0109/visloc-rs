@@ -2164,6 +2164,35 @@ impl OnlineNfrMapper {
     }
 }
 
+impl OnlineNfrMapper {
+    /// The BoW candidates matched per new keyframe
+    /// ([`OnlineMapperConfig::match_top_k`]).
+    pub fn match_top_k(&self) -> usize {
+        self.config.match_top_k
+    }
+
+    /// Changes [`OnlineMapperConfig::match_top_k`] for the packets ingested
+    /// from now on (used by [`run_mapper_thread_with_catch_up`]).
+    pub fn set_match_top_k(&mut self, match_top_k: usize) {
+        self.config.match_top_k = match_top_k;
+    }
+}
+
+/// Catch-up policy for [`run_mapper_thread_with_catch_up`]: while more than
+/// `backlog_threshold` packets wait, ingest with `match_top_k` lowered to
+/// `reduced_top_k`.
+///
+/// Every packet is still ingested (its poses and marginalization prior go
+/// into the map, so the pose graph stays connected); only the loop and
+/// temporal candidate matching, the mapper's dominant per-packet cost, is
+/// cut. A mapper that has fallen behind catches up instead of growing its
+/// queue until the VIO blocks on the full channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapperCatchUp {
+    pub backlog_threshold: usize,
+    pub reduced_top_k: usize,
+}
+
 /// Reason a packet source stopped feeding [`run_mapper_thread`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapperThreadStopReason {
@@ -2194,9 +2223,29 @@ pub enum MapperThreadStopReason {
 /// unaffected by this. Purely a scheduler hint: it cannot change any
 /// packet's ingested result.
 pub fn run_mapper_thread(
+    mapper: OnlineNfrMapper,
+    receiver: Receiver<MargData>,
+    seed: Option<u32>,
+    on_packet: impl FnMut(&OnlineIngestReport),
+) -> (
+    OnlineNfrMapper,
+    MapperThreadStopReason,
+    Vec<OnlineMapperError>,
+) {
+    run_mapper_thread_with_catch_up(mapper, receiver, seed, None, on_packet)
+}
+
+/// [`run_mapper_thread`] with an optional [`MapperCatchUp`] policy. With
+/// `None` it ingests every packet as it arrives, exactly as before. With a
+/// policy it moves every packet already waiting in the channel into a local
+/// queue between packets, so it knows its backlog, and lowers
+/// `match_top_k` while the backlog is above the threshold. It prints how
+/// many packets were ingested in catch-up mode when the channel closes.
+pub fn run_mapper_thread_with_catch_up(
     mut mapper: OnlineNfrMapper,
     receiver: Receiver<MargData>,
     seed: Option<u32>,
+    catch_up: Option<MapperCatchUp>,
     mut on_packet: impl FnMut(&OnlineIngestReport),
 ) -> (
     OnlineNfrMapper,
@@ -2205,23 +2254,61 @@ pub fn run_mapper_thread(
 ) {
     crate::rt_priority::set_current_thread_priority_below_normal_best_effort();
     let mut errors = Vec::new();
+    let normal_top_k = mapper.match_top_k();
+    let mut pending = std::collections::VecDeque::new();
+    let mut closed = false;
+    let mut caught_up_packets = 0_usize;
+    let mut total_packets = 0_usize;
     loop {
-        match receiver.recv_timeout(Duration::from_secs(3600)) {
-            Ok(mut packet) => match mapper.ingest_packet(&mut packet, seed) {
-                Ok(report) => on_packet(&report),
-                Err(error) => errors.push(error),
-            },
-            Err(RecvTimeoutError::Disconnected) => {
-                return (mapper, MapperThreadStopReason::ChannelClosed, errors)
+        if pending.is_empty() {
+            if closed {
+                break;
             }
-            Err(RecvTimeoutError::Timeout) => {
+            match receiver.recv_timeout(Duration::from_secs(3600)) {
+                Ok(packet) => pending.push_back(packet),
                 // No packet in an hour: treat like a closed channel rather
                 // than spinning forever. A live VIO stream at EuRoC's ~20 Hz
                 // camera rate never approaches this.
-                return (mapper, MapperThreadStopReason::ChannelClosed, errors);
+                Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
             }
         }
+        if catch_up.is_some() {
+            loop {
+                match receiver.try_recv() {
+                    Ok(packet) => pending.push_back(packet),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(mut packet) = pending.pop_front() else {
+            continue;
+        };
+        if let Some(policy) = catch_up {
+            let behind = pending.len() > policy.backlog_threshold;
+            mapper.set_match_top_k(if behind {
+                policy.reduced_top_k.min(normal_top_k)
+            } else {
+                normal_top_k
+            });
+            caught_up_packets += usize::from(behind);
+        }
+        total_packets += 1;
+        match mapper.ingest_packet(&mut packet, seed) {
+            Ok(report) => on_packet(&report),
+            Err(error) => errors.push(error),
+        }
     }
+    if catch_up.is_some() {
+        mapper.set_match_top_k(normal_top_k);
+        eprintln!(
+            "mapper catch-up: {caught_up_packets} of {total_packets} packets ingested with match_top_k lowered"
+        );
+    }
+    (mapper, MapperThreadStopReason::ChannelClosed, errors)
 }
 
 /// Producer-side filter that drops raw images already sent to the mapper.
@@ -3524,6 +3611,51 @@ mod tests {
         // optimize_pass runs on an empty problem -- finalize must still not
         // panic.
         let _ = online.finalize();
+    }
+
+    /// With a backlog over the threshold, catch-up still ingests every
+    /// packet (poses and priors stay connected), lowers `match_top_k` only
+    /// for the packets behind, and restores it afterwards.
+    #[test]
+    fn mapper_thread_catch_up_ingests_every_packet_and_restores_top_k() {
+        let (packet_one, packet_two) = two_packets_with_images();
+        let config = OnlineMapperConfig {
+            optimize_every_k: usize::MAX,
+            ..OnlineMapperConfig::default()
+        };
+        let normal_top_k = config.match_top_k;
+        let online = OnlineNfrMapper::new(
+            MapperConfig::default(),
+            feature_calibration(),
+            OfflineMapperConfig::default(),
+            GlobalBaConfig::default(),
+            config,
+        );
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<MargData>(2);
+        sender.send(packet_one).expect("queue packet one");
+        sender.send(packet_two).expect("queue packet two");
+        drop(sender);
+        let mut reports = Vec::new();
+        let (online, reason, errors) = run_mapper_thread_with_catch_up(
+            online,
+            receiver,
+            Some(TEST_SEED),
+            Some(MapperCatchUp {
+                backlog_threshold: 0,
+                reduced_top_k: 0,
+            }),
+            |report| {
+                reports.push(report.accepted_temporal_pair_count + report.accepted_loop_pair_count)
+            },
+        );
+        assert_eq!(reason, MapperThreadStopReason::ChannelClosed);
+        assert!(errors.is_empty());
+        assert_eq!(reports.len(), 2, "both packets are ingested");
+        // The first packet had one more waiting (over threshold 0), so it
+        // matched no candidates; the second had none waiting.
+        assert_eq!(reports[0], 0);
+        assert_eq!(online.match_top_k(), normal_top_k);
+        assert!(!online.mapper.frame_poses.is_empty());
     }
 
     #[test]

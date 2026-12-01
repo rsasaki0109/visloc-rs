@@ -13,7 +13,10 @@ All notable changes to `visloc-rs` will be documented here.
   field environments. The online mapper computes each candidate's mutual
   matches once, in one fused pass (`mutual_descriptor_matches_fused`). It
   scores BoW candidates from the inverted index's postings
-  (bit-identical): mapper match time on the FoMo trail is 928 -> 168 s. See `docs/realtime_edge.md`, which
+  (bit-identical): mapper match time on the FoMo trail is 928 -> 168 s.
+  `--mapper-catch-up N` (`run_mapper_thread_with_catch_up`): while more
+  than N packets wait, the mapper ingests them with fewer match candidates
+  instead of letting its queue fill and block the VIO. See `docs/realtime_edge.md`, which
   also covers the aarch64 cross-build.
 
 - Field VIO across five datasets (FoMo forest, UZH-FPV racing drone, EuRoC,
