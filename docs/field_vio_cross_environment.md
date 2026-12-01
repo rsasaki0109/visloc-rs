@@ -173,7 +173,7 @@ beside it: keyframe map, loop detection, and global optimization, scoring
 `trajectory_online.tum` (causal: each frame's pose as published at that
 time). The config is `configs/basalt/variants/field/field_slam_config.json`,
 the loose-KLT field config with the loose loop thresholds from
-[fomo_forest.md](fomo_forest.md#online-mapper--loop-closure)
+[fomo_forest.md](fomo_forest.md) ("Online mapper / loop closure")
 (`mapper_frames_to_match_threshold` 0.01, `mapper_min_matches` 15,
 `mapper_detection_num_points` 1500), plus `--match-top-k 15
 --optimize-every-k 100 --periodic-iterations 4` and the same field flags.
