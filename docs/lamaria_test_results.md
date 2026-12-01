@@ -35,8 +35,9 @@ Scores are the leaderboard's means per challenge.
 | 11 (2026-11-21) | 70.6 | 57.0 | 53.5 | 65.8 | 44.7 | 58.3 |
 | 12 (2026-11-22) | 70.6 | 57.0 | 53.5 | 65.8 | 46.8 | 58.7 |
 | 13 (2026-11-27) | 75.4 | 58.9 | 56.0 | **68.2** | 46.0 | 60.9 |
-| 14 (2026-11-29) | 75.0 | 58.8 | 56.2 | 67.1 | **47.3** | 60.9 |
-| 15 (2026-11-30) | **75.7** | **59.3** | **58.0** | 67.5 | 46.4 | **61.4** |
+| 14 (2026-11-29) | 75.0 | 58.8 | 56.2 | 67.1 | 47.3 | 60.9 |
+| 15 (2026-11-30) | **75.7** | **59.3** | **58.0** | 67.5 | 46.4 | 61.4 |
+| 16 (2026-12-01) | **75.7** | **59.3** | **58.0** | 67.5 | **48.0** | **61.7** |
 | Aria's SLAM (reference) | 90.7 | 78.5 | 70.9 | 84.2 | 55.0 | 75.9 |
 | SLAM Dunk | 89.6 | 78.9 | 71.1 | 85.4 | 52.3 | 75.5 |
 | FlexVIO (listed 2026-11-13) | 88.5 | 81.8 | 79.3 | 82.4 | 34.0 | 73.2 |
@@ -344,12 +345,16 @@ sequence_3_16 (+19.1), 3_9 (+11.2) and 2_3 (+10.5), the largest losses 2_2 (−1
 Moving platform track, averaged before its bridging, gains on 3 of 10; averaging runs whose rides are bridged
 first, or keeping one run there, is untested.
 
-**Submission 16** (score pending). Submission 15 with the Moving platform track rebuilt: each of the three runs
+**Submission 16.** Submission 15 with the Moving platform track rebuilt: each of the three runs
 is bridged with the GPS first and the bridged runs are averaged, instead of averaging first. Averaging runs whose
 rides are placed differently mixes the jumps; the training Moving recordings have no ride to decide it on (both
 orders give the same there), so the order is chosen by that reasoning, after submission 15 showed the Moving
 track down 0.9. The 53 walks are submission 15's. Seven Moving sequences change, by 0.2 to 7.2 m rms (5_3, 5_8 and
 5_10 have no step).
+
+The Moving platform track goes from 46.4 to 48.0 (sequence_5_4 30.3 → 39.4, 5_6 30.1 → 33.9, 5_2 47.5 → 50.2, 5_9
++0.5, 5_7 −0.1, the five unchanged or without a step as they were); the four walking tracks score as in submission
+15, and the mean rises from 61.4 to 61.7, the best so far.
 
 ## Against GroundedSLAM, sequence by sequence
 
