@@ -656,3 +656,15 @@ IMU-camera rotations, about 0.5° off, set the scale, and the estimated rotation
 them in 8 time segments (`--ext-segments`), which in a 480-keyframe online window means a rotation every 30 s:
 room to trade scale between parts of the window. Next: one rotation per camera a window (`--ext-segments 1`), in
 the online windows, and in the pass too.
+
+**Three online-window variants on four recordings** (paired against the default chain; the jobs that lost the ETH
+server at scoring were scored locally):
+
+| Online windows | sequence_1_20 | R_12_10cp | sequence_1_19 | R_11_5cp | Start of 1_20 after 0:480 |
+|---|---:|---:|---:|---:|---:|
+| Accelerometer bias walk ×0.3 (run 46639560368) | +3.91 | +0.12 | +0.22 | +0.92 | 1.0192 |
+| One camera rotation a window (`--ext-segments 1`, run 46665949980) | +0.74 | +0.45 | +0.38 | +0.23 | 1.0165 |
+| The same, and one rotation in the pass too (run 46665993084) | +1.40 | −0.67 | −6.36 | −1.28 | 1.0165 |
+
+Neither stops the start from growing, but the first two gain on all four. The tighter accelerometer walk in the
+online windows goes to all thirteen at keyframe phases 0, 3 and 6, to be judged on the averaged phases.
