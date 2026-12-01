@@ -1225,7 +1225,7 @@ Map pose RMSE (max):
   comes at 27.5 s instead of 19.7 s, when the other settings start too.
 - Each run was made once.
 
-## InCrowd-VI: real crowds with 2 cm ground truth (not measured)
+## InCrowd-VI: real crowds with 2 cm ground truth
 
 InCrowd-VI (https://github.com/banafshebamdad/InCrowd-VI) records stations,
 an airport and malls with Meta Aria glasses: 58 sequences, 20 of them with
@@ -1252,6 +1252,42 @@ It was not measured, for two reasons:
   (likely Zurich airport "ramp checkin2" with "checkin2 large loop",
   8.6 GB) is the next step. Since the ground-truth frames differ, it would
   be scored after one rigid fit over the whole query.
+
+### Zurich airport: across two days, in a map put on the ground truth
+
+That pair is measured now: "checkin2 large loop" (June 18, morning; 348 m
+round the check-in hall, 5 min, back within 0.4 m of its start) is the map,
+"ramp checkin2" (June 17, afternoon; 3.7 min) the query.
+
+- **The other way round fails.** On the ramp's moving walkway the handrail
+  fills the image and moves with the camera, in a dark hall: the VIO runs
+  away at 29 s and its map is useless.
+- **The loop's SLAM map is bent by metres.** Its VIO is 2.8 m off over the
+  loop (0.8%); the online SLAM, with 651 loop detections, is 3.3 m (max
+  7.2 m): no better. Localized in it, the ramp is 1.2 m off with either
+  setting: that measures the map.
+- **So the map is put on the ground truth.**
+  `scripts/rebase_map_to_reference.py` moves each keyframe to the MPS pose
+  at its time and each landmark with the keyframes that see it (median of
+  its position in each), keeping the SLAM's local structure. The map's
+  world is then the loop's ground truth (z up).
+
+Scored after one rigid fit, on the single-image fixes, between the two
+ground truths:
+
+| Ramp in the loop's map (on the ground truth) | n | RMSE | median | max |
+| --- | --- | --- | --- | --- |
+| single-image fixes, `--vio` (base) | 243 | 10.4 cm | 7.3 cm | 36 cm |
+| map poses where the sessions overlap (base) | 513 | 9.1 cm | 7.1 cm | 19 cm |
+| map poses where they overlap (`--vio-map-prior --map-pose-needs-full --fusion --fusion-max-speed 1.5 --reset-speed 1.0 --speed-reset-after 1`) | 410 | 7.3 cm | 4.7 cm | 30 cm |
+
+The two sessions share only 14-17 m (163-177 s of the ramp), so 27% of its
+frames get a map pose; after that stretch the map pose is the VIO's and
+drifts 1.7-2.9 m. In a map that is right, a day-old session localizes to
+7-10 cm. That stretch is not crowded (a few people), so the crowds are still
+not measured on real data: that needs a pair that shares a crowded stretch.
+The real-data problem it shows is the map: a SLAM map built through the
+crowd is bent by metres (F3).
 
 ### An earlier first map pose: a full fix confirms the weak start
 

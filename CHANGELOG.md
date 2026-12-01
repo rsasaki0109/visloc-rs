@@ -57,6 +57,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/rebase_map_to_reference.py`: put a saved map's keyframes at reference poses (a dataset's
+  ground truth), landmarks carried with them. InCrowd-VI Zurich airport, across two days: the
+  loop's SLAM map is bent by 3.3 m, so the ramp localizes to 1.2 m in it; in the map on the ground
+  truth to 7-10 cm where the two sessions overlap (14-17 m, few people).
+
 - `OdomCorrectionConfig::reset_speed_m_s` / `speed_reset_after` (demo `--reset-speed`,
   `--speed-reset-after`; node `reset_speed_m_s`, `speed_reset_after`, on in
   `profile:=dynamic_indoor` at 1 m/s, 1): rejected full fixes consistent by their map positions
