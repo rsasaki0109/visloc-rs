@@ -12,6 +12,7 @@ needed to build or run them**, and they still join an ordinary ROS 2 graph.
 | `visloc_localize_node` | Map-based localization: loads a COLMAP model plus a landmark descriptor store at start, extracts SIFT on each incoming image, matches against the map and solves PnP-RANSAC. Publishes the camera pose, inlier count and diagnostics. |
 | `visloc_map_localize_node` | Robot-style map localization: loads a map saved by the stereo-inertial SLAM (`basalt_euroc_online_slam_demo --save-map`), localizes camera images against it and corrects the VIO odometry into the map frame. Publishes `/tf` `map -> odom` (REP-105), the body pose in the map and diagnostics. |
 | `visloc_wheel_calibration_node` | A robot's wheel odometry calibrated while driving, against `visloc_vio_node` and `visloc_map_localize_node`'s localizations: where the wheel odometry is measured relative to `base_link`, the lean of `base_link`, and the map's scale. Publishes the wheel odometry as `base_link`'s pose and `odom -> base_link`, for `visloc_map_localize_node`. |
+| `visloc_people_node` | The people around the robot, from its camera, placed in the map while it localizes: YOLOX and ByteTrack on camera 0, each tracked person's foot on the floor with `visloc_map_localize_node`'s `map_pose`. Publishes `people` (`sensor_msgs/PointCloud2`: x, y, z, track ID). Built with `--features people` (ONNX Runtime). |
 | `visloc_nav_sim_node` | A simulated camera robot (`visloc_navigation::sim`) localized by visloc in its map, for driving with Nav2 without a robot: takes `cmd_vel`, publishes wheel odometry, a depth scan and `map -> odom` (in place of AMCL). See [docs/navigation.md](../../docs/navigation.md). |
 
 This crate is **not** a member of the root Cargo workspace (it is listed in
@@ -533,7 +534,8 @@ measurements behind the defaults.
 | `match_threads` | `1` | threads of the map-wide search |
 | `duplicate_radius` | `0` (off) | map-wide search: landmarks within this many metres of the best one count as the same point in the ratio test; helps merged maps (see `docs/basalt_map_localization.md`) |
 | `extra_descriptors` | `0` | with a map saved by `basalt_euroc_online_slam_demo --extra-descriptors`: match each landmark at the nearest of its main descriptor and up to this many of its other views' (finds more fixes, but less accurate ones on EuRoC; see `docs/basalt_map_localization.md`) |
-| `profile` | `default` | `dynamic_indoor`: the defaults measured with people about (`docs/dynamic_obstacle_localization.md`): `init_warmup_s` 3 and, with `fusion:=true`, `fusion_source_check_s` 1, `fusion_seed_s` 3 and `fusion_max_speed_m_s` 2. `mono_no_wheels`: for `visloc_vio_node -p profile:=mono_no_wheels`, `recover_after` 3, `weak_reset_after` 3 and `settle_gate_per_m` 0.15 ([below](#monocular-without-wheels-on-a-map-profilemono_no_wheels)). Parameters given explicitly still win; the node logs the values it uses |
+| `profile` | `default` | `dynamic_indoor`: the defaults measured with people about (`docs/dynamic_obstacle_localization.md`): `init_warmup_s` 3, `map_pose_needs_full` true, `reset_speed_m_s` 1 with `speed_reset_after` 1 and, with `fusion:=true`, `fusion_source_check_s` 1, `fusion_seed_s` 3 and `fusion_max_speed_m_s` 1.5. `mono_no_wheels`: for `visloc_vio_node -p profile:=mono_no_wheels`, `recover_after` 3, `weak_reset_after` 3 and `settle_gate_per_m` 0.15 ([below](#monocular-without-wheels-on-a-map-profilemono_no_wheels)). Parameters given explicitly still win; the node logs the values it uses |
+| `reset_speed_m_s` | `0` | rejected localizations consistent by their map positions at this speed (m/s) replace the correction: the odometry between them was dragged (a VIO stalled by people walking ahead); `speed_reset_after` (`2`) of them, or with `1` one consistent with the last used localization |
 | `fusion` | `false` | also fuse `odom2` with `odom` and the fixes in `visloc_localization::fusion::MapFusion` (a sliding-window pose graph); `map_pose` and `map -> odom` follow the fusion. A fix is used if the correction initializes or resets from it, or once the fusion has a pose, if it lies within 15 cm / 3 deg of the fusion's prediction |
 | `odom_noise`, `odom2_noise` | `vio`, `wheel` | drift models of the two odometries: `vio`, `wheel` or `legged` |
 | `odom2_body_offset` | identity | `odom2`'s body in `odom`'s body frame (`T_body_body2`), `tx,ty,tz,qx,qy,qz,qw`, e.g. a VIO's IMU <- `base_link` |
@@ -1109,6 +1111,57 @@ enough for the lean only, and the VIO turns 180° only at the end of the
 36 s session. A saved calibration from a drive with turns and straight
 runs stays the best start; these sessions are too short for refining to
 improve on it.
+
+## `visloc_people_node`
+
+People tracked from the camera and placed in the map, alongside
+`visloc_map_localize_node` (`visloc_ros2::people`).
+
+- **Detection and tracking:** YOLOX (ONNX Runtime, loaded at run time from
+  `ORT_DYLIB_PATH`; nano at 416 px by default) and ByteTrack on camera 0,
+  people only. Images come faster than the detector runs: the newest waiting
+  image is taken.
+- **Placement:** each tracked box's foot, where the ray through the middle of
+  its bottom edge meets the floor, with the body's map pose at the image's
+  time (`visloc_objects::ground`). The pose comes after the image, as the
+  localization takes its time: detected images wait for it in a queue
+  (`pose_wait_ms`), so the detector keeps running meanwhile.
+- **The floor:** from the saved map (`map`: the densest layer of the map's
+  points below the path its keyframes were taken along), or a fixed
+  `camera_height_m`.
+- **Cut boxes:** boxes cut by the sides or bottom of the image are skipped
+  (no foot); those cut only at the top are kept (`keep_head_cut`), as
+  people close to a low camera lose their heads first.
+- **Where the person stands:** the box's bottom is the front of the feet, so
+  the person is put `body_radius_m` (0.15 m) further along the ray, where
+  the middle of the body is.
+- **IDs in the map:** published IDs are people's, not image tracks': a
+  person placed within `reid_gate_m` (0.4 m) of one seen in the last
+  `reid_forget_s` (60 s) keeps their ID, so they keep it when hidden for a
+  while or seen again on the next lap (`reid_forget_s:=0`: ByteTrack's IDs).
+
+```sh
+cargo build --release --features people --bin visloc_people_node
+ORT_DYLIB_PATH=/path/to/libonnxruntime.so visloc_people_node \
+  --model yolox_nano.onnx --calibration calib.json --map map_dir \
+  --ros-args -r image:=cam0/image_raw
+```
+
+On RNE's crowds, replayed in real time with `visloc_vio_node` (map prior),
+`visloc_map_localize_node` (`profile:=dynamic_indoor`, wheels fused) and this
+node on its own core (YOLOX-nano, CPU), scored with
+`scripts/evaluate_people_tracking.py` against the walkers' true positions:
+
+| Run | per image | dropped | placed people real | walkers in view found (not hidden) | position error, median (p90) | map pose |
+| --- | --- | --- | --- | --- | --- | --- |
+| party indoors, 32 people | 31 ms | 1 / 800 | 99% | 49% (87%) | 11 (24) cm | 1.1 (3.1) cm |
+| parade crowd outdoors, 64 people | 33 ms | 4 / 1,600 | 87% | 43% (78%) | 21 (42) cm | 1.8 (10.1) cm |
+
+The localization is as accurate as without the node. "Walkers in view"
+counts everyone whose feet are in the image, hidden or not (RNE's boxes
+ignore occlusion); "not hidden" leaves out those more than half behind
+nearer people, cut by the image's sides, or behind the truck. Most of the
+people missed are hidden by others in their group.
 
 ## `visloc_nav_sim_node`
 

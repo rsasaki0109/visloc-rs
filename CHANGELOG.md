@@ -94,6 +94,91 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `OdomCorrectionConfig::reset_speed_m_s` / `speed_reset_after` (demo `--reset-speed`,
+  `--speed-reset-after`; node `reset_speed_m_s`, `speed_reset_after`, on in
+  `profile:=dynamic_indoor` at 1 m/s, 1): rejected full fixes consistent by their map positions
+  at the robot's speed reset the correction, where people walking ahead stalled the VIO and
+  the usual reset, judging agreement through that odometry, waited. Camera only: a4n 6.6 ->
+  3.0 cm (max 35.8 -> 24.6), a4 6.4 -> 4.6, a2 10.9 -> 4.2 (max 96.6 -> 43.0); other scenes
+  and the nodes with wheels unchanged.
+- `basalt_euroc_localize_demo --query-mask-boxes FILE [--query-mask-refill]`: query keypoints
+  inside people's boxes dropped before map matching. Negative on RNE's crowds and a4n: map
+  matching already rejects people (no people in the map); whole boxes lose the background
+  between people (localized 71% -> 40% indoors), the middle half is neutral. Off by default.
+- ROS 2 `visloc_people_node` (`--features people`): people tracked from camera 0 (YOLOX,
+  ByteTrack) and placed on the floor in the map with `map_pose` as it comes, published as
+  `people` (PointCloud2 x, y, z, id). Real time next to the VIO and map localization on
+  RNE's crowds (30 ms per image with YOLOX-nano on one core), localization unchanged.
+- People tracked in the map frame: `objects_metric_offline --keep-head-cut` (keeps boxes cut
+  only at the top), `scripts/evaluate_people_tracking.py` (feet vs RNE's walkers), and
+  `make_crowd_localization_gif.py --people-est` (crosses per track). First look: 100% / 77%
+  of placed people are real, 42% / 47% of walkers in view found, 17 / 26 cm median error
+  (32 indoors / 64 outdoors).
+- `visloc_people_node`: people's IDs in the map (`PeopleIds`, `reid_forget_s` 60 s, `reid_gate_m`
+  0.4 m) instead of ByteTrack's image tracks. Indoors on RNE's crowds 1.7-2.0 instead of 2.7-3.0
+  IDs per person and up to 40% fewer ID switches; outdoors, with spectators 0.5 m apart, 10-17%
+  fewer IDs per person but as many switches. `evaluate_people_tracking.py` adds `id_switches`,
+  `ids_per_person`, `id_purity`.
+- `visloc_people_node`: `body_radius_m` (0.15 m) puts each person beyond the box's bottom (the
+  front of the feet), where the middle of the body stands. On RNE's six crowds the median error
+  drops from 14-15 to 11-14 cm indoors and 28-29 to 21-22 cm outdoors, and 37-53% instead of
+  32-42% of walkers in view are found. `evaluate_people_tracking.py` adds `recall_unoccluded`
+  (walkers not hidden by nearer ones, the image's sides or an `--obstacle`): 73-87%.
+- docs: the crowds over two more seeded layouts each and the nodes replayed twice: 1.3-2.4 cm
+  without wheels, 1.1-1.8 cm (max 2.6-8.3) with them; people 78-100% real, 31-43% found.
+- docs: crowd GIFs with 32 people indoors and 64 outdoors (RNE generated crowds), and a
+  panel of the camera-only map fixes with the people's share of the image: without wheels
+  1.4 / 2.4 cm (max 7.4 / 9.7), the nodes with the wheels fused 1.1 / 1.9 cm (max 3.4 /
+  11.4); the VIO alone indoors 45 cm (max 2 m). The nodes before the fusion fixes do as
+  well on these scenes except for one start.
+- docs: outdoor crowd GIF now 32 spectators of a parade in groups (RNE `truck_parade_crowd`):
+  without wheels 2.2 cm (max 5.8), the nodes with the wheels fused 1.7 cm (max 4.0); the
+  party re-rendered with people standing feet together: 1.5 (5.6) and 1.1 (3.5) cm.
+- docs: crowd GIFs of a party (17 people, indoors) and a parade (20, outdoors) from RNE's
+  new `guest` and `marcher` roles: without wheels (map prior) 1.4 / 2.0 cm (max 6.1 /
+  6.2), the nodes with the wheels fused 1.1 / 1.8 cm (max 7.6 / 3.7).
+- docs: the crowd GIFs' no-wheels line is now the map-prior setting (2.1 / 1.1 cm, max
+  6.7 / 2.6, outdoors / indoors) instead of `--vio` alone.
+- VIO: box-free moving-track filter (`MovingTrackFilter`; demos `--moving-track-filter`,
+  `--moving-track-params`), off by default. Negative on RNE: people's errors against the
+  IMU prediction are as small as the background's once the VIO follows them.
+- docs: without wheels, `--vio-map-prior` + `--map-pose-needs-full` + the fusion's speed
+  cap gives 1.1-2.1 cm on the role and walker runs (was 2.1-4.3 cm with `--vio` alone)
+  and 6.4-6.6 cm (max 30-36) with four people just ahead (was 66-70 cm).
+- docs: crowd GIFs with walkers that have something to do (RNE `RNE_WALKER_SCENE`:
+  visitors standing at points of interest, a pair that chats, people crossing; all go
+  round the truck and step aside for the robot): VIO + map without wheels 4.0 / 2.1 cm
+  (max 31 / 7.9) outdoors / indoors, the nodes with the wheels fused 1.7 / 1.1 cm (max
+  3.4 / 2.6).
+- docs: crowd GIFs with walkers that stay all run (RNE `route` outdoors, `crowd` on an
+  area indoors): VIO + map without wheels 4.3 / 3.5 cm (max 31 / 14), the nodes with the
+  wheels fused 1.6 / 1.2 cm (max 3.8 / 3.3).
+- docs: indoor crowd GIF (RNE Dr Johnson, walkers on their own on the open floor): VIO +
+  map without wheels 6.8 cm (max 35), the nodes with the wheels fused 1.1 cm (max 2.7).
+- docs: with walkers that walk on their own outdoors (RNE `RNE_WALKER_MODE=crowd`) the
+  VIO holds (9.6 cm) and the nodes give 1.7 cm (1.8 cm before the fusion fixes); the
+  crowd GIF now shows that run.
+- docs: the outdoor VIO runaway with people ahead came from RNE's sliding `ahead`
+  walkers. With walkers that face their motion (RNE PR #602) the VIO holds outdoors,
+  and the nodes give 2.6 cm (7.7 cm before the fusion fixes, from a bad start).
+  Indoors (a4) the VIO still fails (60 cm) and fusing the wheels still holds 1.5 cm.
+- With `map_pose_needs_full`, a first full fix within 30 cm of the fusion's weak start
+  confirms it (map poses begin), and `profile:=dynamic_indoor` caps odometry speed at
+  1.5 m/s. RNE outdoors with people ahead, through the nodes: first map pose at
+  27.5 s instead of 33.1 s, 2.8 cm RMSE.
+- `scripts/aria_vrs_to_euroc.py`: Project Aria recordings (InCrowd-VI) to EuRoC, with
+  Double Sphere resampling and MPS ground truth at the IMU. The crowded InCrowd-VI
+  evaluation is not done: Google Drive's download quota and two non-overlapping
+  sequences stopped it (docs/dynamic_obstacle_localization.md).
+- docs: OpenLORIS market's ground truth is off in time by a different amount per
+  session (-1.06 s on market1-1, -0.34 s on market1-2; office about 0.1 s). Shifted,
+  the market map's ATE is 60 cm instead of 112 cm, and localization around each
+  pose about 43 cm instead of 95 cm (median): still not centimetres.
+- `visloc_map_localize_node`'s `map_pose_needs_full` (on in `profile:=dynamic_indoor`)
+  and `basalt_euroc_localize_demo --map-pose-needs-full`: no map pose until a full fix
+  has been used. A correction started from weak fixes still steers the search. RNE
+  outdoors through the nodes: 18.8 -> 1.7 cm without people, 12.2 -> 2.1 cm with
+  people ahead and no wheel velocity. Office1-7 and RNE indoors unchanged.
 - `gsplat_train --lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]`
   (`Trainer::load_lidar_views` / `add_lidar_views`, `TrainConfig::lidar_weight`
   / `lidar_every`): depth-only views at the LiDAR, cameras with no photo whose

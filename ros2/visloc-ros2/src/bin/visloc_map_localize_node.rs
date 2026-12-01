@@ -45,9 +45,10 @@ USAGE:
 PARAMETERS (--name value  or  -p name:=value):
   profile                default, dynamic_indoor or mono_no_wheels. dynamic_indoor: the
                          defaults measured with people about
-                         (docs/dynamic_obstacle_localization.md): init_warmup_s 3 and,
-                         with fusion, fusion_source_check_s 1, fusion_seed_s 3 and
-                         fusion_max_speed_m_s 2. mono_no_wheels: for a monocular VIO
+                         (docs/dynamic_obstacle_localization.md): init_warmup_s 3,
+                         map_pose_needs_full true, reset_speed_m_s 1 (speed_reset_after 1)
+                         and, with fusion, fusion_source_check_s 1, fusion_seed_s 3 and
+                         fusion_max_speed_m_s 1.5. mono_no_wheels: for a monocular VIO
                          without wheels (visloc_vio_node profile mono_no_wheels):
                          recover_after 3, weak_reset_after 3, settle_gate_per_m 0.15
                          (docs/odometry_fusion.md);
@@ -78,6 +79,12 @@ PARAMETERS (--name value  or  -p name:=value):
                          rejected localizations that agree, over more travel than they
                          agree within, replace its correction (an odometry that drifted
                          metres while only weak localizations came)               [0: off]
+  reset_speed_m_s        rejected localizations consistent by their map positions at this
+                         speed (m/s) replace the correction: the odometry between them was
+                         dragged (a VIO stalled by people walking ahead)
+                         [0: off; dynamic_indoor: 1]
+  speed_reset_after      ... this many of them; 1: one, consistent with the last used
+                         localization                       [2; dynamic_indoor: 1]
   settle_gate_per_m      right after the map pose is set or replaced, the fix gate widens
                          by this much per metre of travel (instead of 0.05) until two
                          fixes are accepted (a monocular VIO whose scale drifted)  [0: off]
@@ -119,6 +126,8 @@ PARAMETERS (--name value  or  -p name:=value):
   projection_fresh_m     ... and this many metres of odometry travel from it          [2]
   reset_prior_s          after a VIO reset (odom_reset), the last map pose is the
                          prior for this many seconds (0: off)                         [30]
+  map_pose_needs_full    publish no map pose until a full fix has been used (a start
+                         from weak fixes can be off; they still steer the search)  [false]
   recover_after          after this many full fixes in a row are rejected without
                          agreeing (the odometry left the map), ask the VIO to reset
                          on vio_recover (0: off)                                      [0]
@@ -230,6 +239,30 @@ fn run() -> Result<(), String> {
     }
     options.correction.weak_reset_after =
         args.parsed_or("weak_reset_after", options.correction.weak_reset_after)?;
+    // dynamic_indoor: a rejected full fix consistent at 1 m/s with the last
+    // used one replaces the correction (people walking ahead with the
+    // camera stall the VIO, then it jumps; the fixes stay right).
+    options.correction.reset_speed_m_s = args.parsed_or(
+        "reset_speed_m_s",
+        if dynamic_indoor {
+            1.0
+        } else {
+            options.correction.reset_speed_m_s
+        },
+    )?;
+    if !(options.correction.reset_speed_m_s >= 0.0
+        && options.correction.reset_speed_m_s.is_finite())
+    {
+        return Err("reset_speed_m_s must be a non-negative number".into());
+    }
+    options.correction.speed_reset_after = args.parsed_or(
+        "speed_reset_after",
+        if dynamic_indoor {
+            1
+        } else {
+            options.correction.speed_reset_after
+        },
+    )?;
     options.correction.settle_gate_per_m =
         args.parsed_or("settle_gate_per_m", options.correction.settle_gate_per_m)?;
     if !(options.correction.settle_gate_per_m >= 0.0
@@ -246,12 +279,13 @@ fn run() -> Result<(), String> {
     if !(options.correction.init_warmup_s >= 0.0 && options.correction.init_warmup_s.is_finite()) {
         return Err("init_warmup_s must be a non-negative number".into());
     }
+    options.map_pose_needs_full = args.flag("map_pose_needs_full", dynamic_indoor)?;
     if args.flag("fusion", false)? {
         let mut fusion = FusionOptions::default();
         if dynamic_indoor {
             fusion.source_check_window_s = 1.0;
             fusion.seed_s = 3.0;
-            fusion.max_speed_m_s = 2.0;
+            fusion.max_speed_m_s = 1.5;
         }
         if let Some(name) = args.string("odom_noise") {
             fusion.noise = odometry_noise_by_name(&name).map_err(|e| format!("odom_noise: {e}"))?;
@@ -294,8 +328,12 @@ fn run() -> Result<(), String> {
     }
     if dynamic_indoor {
         eprintln!(
-            "visloc_map_localize_node: profile dynamic_indoor: init_warmup_s {}{}",
+            "visloc_map_localize_node: profile dynamic_indoor: init_warmup_s {}, map_pose_needs_full {}, \
+             reset_speed_m_s {} (after {}){}",
             options.correction.init_warmup_s,
+            options.map_pose_needs_full,
+            options.correction.reset_speed_m_s,
+            options.correction.speed_reset_after,
             options.fusion.as_ref().map_or_else(
                 || ", no fusion (set fusion:=true with a wheel odometry on odom2)".to_owned(),
                 |f| format!(

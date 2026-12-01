@@ -32,6 +32,8 @@ pub mod msgs;
 pub mod nav_sim;
 pub mod odom_bridge;
 pub mod params;
+#[cfg(feature = "people")]
+pub mod people;
 pub mod queue;
 pub mod sync;
 pub mod tf_tree;

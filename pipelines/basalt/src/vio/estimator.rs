@@ -24,7 +24,8 @@ use super::window::{
 };
 use crate::camera::DoubleSphereCamera;
 use crate::dynamic_objects::{
-    DynamicObjectFilter, DynamicObjectParams, DynamicObjectStats, ObjectBox, ScoredObservation,
+    DynamicObjectFilter, DynamicObjectParams, DynamicObjectStats, MovingTrackFilter,
+    MovingTrackParams, MovingTrackStats, ObjectBox, ScoredObservation,
 };
 use crate::fma::FusedMulAdd;
 use crate::imu::{
@@ -595,6 +596,8 @@ pub struct BasaltVioEstimator {
     /// Moving-object filter; `None` until boxes are supplied
     /// ([`Self::set_object_boxes`]).
     dynamic_objects: Option<DynamicObjectFilter>,
+    /// Box-free moving-track filter (`set_moving_track_filter`), off by default.
+    moving_tracks: Option<MovingTrackFilter>,
     imu_links: Vec<(u64, u64, ImuPreintegratedDelta)>,
     prior: Option<WindowPrior>,
     anchor_point: Option<DVector<f64>>,
@@ -725,6 +728,7 @@ impl BasaltVioEstimator {
             track_history: BTreeMap::new(),
             landmark_world: BTreeMap::new(),
             dynamic_objects: None,
+            moving_tracks: None,
             imu_links: Vec::new(),
             prior: None,
             anchor_point: None,
@@ -917,6 +921,19 @@ impl BasaltVioEstimator {
         self.dynamic_objects = Some(DynamicObjectFilter::new(boxes, params));
     }
 
+    /// Turn on the box-free moving-track filter
+    /// (`MovingTrackFilter`): tracks whose motion
+    /// disagrees with the IMU-predicted pose are left out. Independent of, and
+    /// combinable with, the boxes.
+    pub fn set_moving_track_filter(&mut self, params: MovingTrackParams) {
+        self.moving_tracks = Some(MovingTrackFilter::new(params));
+    }
+
+    /// Counts of the box-free moving-track filter, if on.
+    pub fn moving_track_stats(&self) -> Option<MovingTrackStats> {
+        self.moving_tracks.as_ref().map(|filter| filter.stats)
+    }
+
     /// Counts of the moving-object filter, if boxes were supplied.
     pub fn dynamic_object_stats(&self) -> Option<DynamicObjectStats> {
         self.dynamic_objects.as_ref().map(|filter| filter.stats)
@@ -971,7 +988,8 @@ impl BasaltVioEstimator {
     }
 
     /// The observations without the tracks of moving objects, or `None` when
-    /// the filter is off, the frame has no boxes, or nothing is moving.
+    /// both filters are off, the box filter has no boxes for the frame and
+    /// the box-free one is off, or nothing is moving.
     fn drop_moving_object_observations(
         &mut self,
         timestamp_ns: i64,
@@ -980,9 +998,12 @@ impl BasaltVioEstimator {
     ) -> Option<Vec<TrackObservation>> {
         let boxes = self
             .dynamic_objects
-            .as_ref()?
-            .boxes_at(timestamp_ns)?
-            .to_vec();
+            .as_ref()
+            .and_then(|filter| filter.boxes_at(timestamp_ns))
+            .map(<[ObjectBox]>::to_vec);
+        if boxes.is_none() && self.moving_tracks.is_none() {
+            return None;
+        }
         let scored = observations
             .iter()
             .filter(|observation| observation.camera_id == 0)
@@ -992,17 +1013,42 @@ impl BasaltVioEstimator {
                 residual_px: self.moving_object_residual_px(observation, predicted_nav),
             })
             .collect::<Vec<_>>();
-        let filter = self.dynamic_objects.as_mut()?;
-        let moving = filter.moving_tracks(timestamp_ns, &boxes, &scored);
-        if moving.is_empty() {
+        let mut moving = BTreeSet::new();
+        if let (Some(boxes), Some(filter)) = (&boxes, self.dynamic_objects.as_mut()) {
+            moving = filter.moving_tracks(timestamp_ns, boxes, &scored);
+        }
+        let from_boxes = moving.len();
+        let mut box_free = BTreeSet::new();
+        if let Some(filter) = self.moving_tracks.as_mut() {
+            box_free = filter.moving_tracks(timestamp_ns, &scored);
+        }
+        if moving.is_empty() && box_free.is_empty() {
             return None;
         }
+        let dropped = |set: &BTreeSet<TrackId>| {
+            observations
+                .iter()
+                .filter(|observation| set.contains(&observation.track_id))
+                .count() as u64
+        };
+        if from_boxes > 0 {
+            let count = dropped(&moving);
+            if let Some(filter) = self.dynamic_objects.as_mut() {
+                filter.stats.dropped_observations += count;
+            }
+        }
+        if !box_free.is_empty() {
+            let count = dropped(&box_free);
+            if let Some(filter) = self.moving_tracks.as_mut() {
+                filter.stats.dropped_observations += count;
+            }
+        }
+        moving.extend(box_free);
         let kept = observations
             .iter()
             .filter(|observation| !moving.contains(&observation.track_id))
             .cloned()
             .collect::<Vec<_>>();
-        filter.stats.dropped_observations += (observations.len() - kept.len()) as u64;
         Some(kept)
     }
 
