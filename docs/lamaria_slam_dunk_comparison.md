@@ -648,3 +648,11 @@ step by step (+5° to +9° against SLAM Dunk at 250–600 s). Next: the online w
 1.0121 after 0:480 instead of 1.0189, 1.0095 after 60:540 instead of 1.0162 — but it still grows, and CP moves by
 R_11_5cp +0.72, R_12_10cp −1.19, sequence_1_19 +1.06, 1_20 −2.22. The focal estimate carries part of the trade,
 not all of it; next suspects are the per-segment camera rotations and the IMU's bias walk in the online windows.
+
+**The camera rotations hold the scale.** The online windows without the focal estimate and without the camera
+rotations (`--no-est-focal --est-extrinsic=`, run 46639523152, stopped): sequence_1_20's start falls to 0.94 and
+then 0.93 against SLAM Dunk and its CP from 87.52 to 45.88 (R_11_5cp +2.43, R_12_10cp −0.21): the factory
+IMU-camera rotations, about 0.5° off, set the scale, and the estimated rotations correct it. Each solve estimates
+them in 8 time segments (`--ext-segments`), which in a 480-keyframe online window means a rotation every 30 s:
+room to trade scale between parts of the window. Next: one rotation per camera a window (`--ext-segments 1`), in
+the online windows, and in the pass too.
