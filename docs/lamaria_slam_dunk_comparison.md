@@ -643,3 +643,8 @@ segments: with almost no stereo, the per-segment focal scale (`--est-focal`, als
 first suspect. On R_12_10cp the start's scale stays at 0.99–1.00 and the windows remove a heading error of the VIO
 step by step (+5° to +9° against SLAM Dunk at 250–600 s). Next: the online windows without the focal estimate
 (`--no-est-focal`).
+
+**The online windows without the focal estimate** (run 46527694361): the start of sequence_1_20 grows less —
+1.0121 after 0:480 instead of 1.0189, 1.0095 after 60:540 instead of 1.0162 — but it still grows, and CP moves by
+R_11_5cp +0.72, R_12_10cp −1.19, sequence_1_19 +1.06, 1_20 −2.22. The focal estimate carries part of the trade,
+not all of it; next suspects are the per-segment camera rotations and the IMU's bias walk in the online windows.
