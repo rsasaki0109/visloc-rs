@@ -104,6 +104,9 @@ const OPTIONAL_KEYS: &[&str] = &[
     // biases); needs vio_init_accel_average_s. See `init_static_bias` in
     // `vio::estimator`.
     "config.vio_init_static_bias",
+    // Filter outliers after vio_filter_iteration LM iterations (upstream's
+    // schedule) instead of after a full solve (absent: false).
+    "config.vio_filter_upstream_schedule",
     // Which camera a monocular EuRoC replay uses (absent: 0, cam0); see
     // `BasaltConfig::mono_camera`.
     "config.vio_mono_camera",
@@ -284,6 +287,7 @@ impl BasaltConfig {
             threshold_px,
             min_num_obs: 4,
             refine_iterations: max_iterations.saturating_sub(filter_iteration).max(1),
+            upstream_schedule: self.optional_bool("config.vio_filter_upstream_schedule")?,
         }))
     }
     /// An optional boolean key; absent means `false`.
@@ -540,7 +544,18 @@ mod tests {
                 threshold_px: 3.0,
                 min_num_obs: 4,
                 refine_iterations: 3,
+                upstream_schedule: false,
             })
+        );
+
+        v["value0"]["config.vio_filter_upstream_schedule"] = serde_json::json!(true);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        assert!(
+            c.estimator_config()
+                .unwrap()
+                .outlier_filter
+                .unwrap()
+                .upstream_schedule
         );
 
         v["value0"]["config.vio_outlier_threshold"] = serde_json::json!(0.0);

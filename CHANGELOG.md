@@ -4,6 +4,43 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Added
+
+- `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
+  parallel work in its own below-normal-priority pool. With
+  `configs/basalt/variants/field/field_edge_config.json` (70 px feature
+  grid), the field VI-SLAM runs in real time on two cores in all five
+  field environments. The online mapper computes each candidate's mutual
+  matches once, in one fused pass (`mutual_descriptor_matches_fused`). It
+  scores BoW candidates from the inverted index's postings
+  (bit-identical): mapper match time on the FoMo trail is 928 -> 168 s.
+  `--mapper-catch-up N` (`run_mapper_thread_with_catch_up`): while more
+  than N packets wait, the mapper ingests them with fewer match candidates
+  instead of letting its queue fill and block the VIO.
+  `--frame-stride N` processes every Nth camera frame. It decodes no images
+  for skipped frames and carries their IMU over to the next processed
+  frame (`EurocSensorDataset::frame_imu`; a frame's IMU interval is now
+  found by binary search). On two simulated half-speed cores it makes
+  EuRoC MH_03 and UZH-FPV real time at the same accuracy. See `docs/realtime_edge.md`, which
+  also covers the aarch64 cross-build.
+
+- Field VIO across five datasets (FoMo forest, UZH-FPV racing drone, EuRoC,
+  4Seasons parking garage, AQUALOC underwater). One config,
+  `configs/basalt/variants/field/field_config_loose_klt.json`, diverges on
+  none of 42 runs. Seven environment GIFs and a README montage
+  (`scripts/make_field_vio_gif.py`, `scripts/make_field_montage.py`).
+- `configs/basalt/variants/field/field_slam_config.json`: the field config
+  with loose loop thresholds, for `basalt_euroc_online_slam_demo`. Loop
+  closure improves every land and air run (EuRoC 0.067 -> 0.027 m), helps
+  in the AQUALOC harbor, and hurts in the 4Seasons parking garage (false
+  loops between look-alike floors). `make_field_vio_gif.py --slam-estimate`
+  draws the loop-closed trajectory.
+- `config.vio_filter_upstream_schedule`: run Basalt's outlier filter after
+  `vio_filter_iteration` iterations, as upstream does, instead of
+  re-solving after a full solve. The estimator is 7-16% faster, with
+  land/air accuracy unchanged. It is off by default because it is worse
+  on the AQUALOC mean.
+
 ### Fixed
 
 - `gsplat_render_server --depth`, `gsplat_train` and every other user of the

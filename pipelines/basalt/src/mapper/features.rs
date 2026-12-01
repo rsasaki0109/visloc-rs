@@ -2292,6 +2292,26 @@ pub fn match_temporal_ransac_seeded(
     run_opengv_ransac(left, right, &raw_matches, config, seed)
 }
 
+/// [`match_temporal_ransac_seeded`] on mutual matches the caller already
+/// has (from [`mutual_descriptor_matches`] on the same features and
+/// config, in its order), so a caller that also needs the raw matches
+/// computes them once.
+pub fn match_temporal_ransac_with_matches(
+    left: &MapperImageFeatures,
+    right: &MapperImageFeatures,
+    raw_matches: &[DescriptorMatch],
+    config: OfflineMapperConfig,
+    seed: Option<u32>,
+) -> TemporalRansacResult {
+    run_opengv_ransac(
+        left,
+        right,
+        raw_matches,
+        config,
+        seed.unwrap_or_else(opengv_time_seed),
+    )
+}
+
 /// Production-compatible temporal RANSAC entry point.  OpenGV's default
 /// `randomSeed=true` is `time(0)+clock()`; the Rust helper uses equivalent
 /// wall-clock invocation variability.  Golden fixtures must use the seeded
@@ -2383,6 +2403,83 @@ pub fn match_stereo_features(
         raw_matches,
         essential_inliers,
     })
+}
+
+/// [`mutual_descriptor_matches`] (upstream's `matchDescriptors`: two one-way
+/// brute-force passes, then the mutual check), fused. Both directions are computed from one sweep over the N x M
+/// Hamming distances: the outer loop runs over `left` and the inner over
+/// `right` in ascending order, so each row's and each column's best /
+/// second-best update in exactly the order of the two separate passes
+/// (ties included). Output is identical to
+/// [`mutual_descriptor_matches`] at half the distance evaluations.
+pub fn mutual_descriptor_matches_fused(
+    left: &[[u8; 32]],
+    right: &[[u8; 32]],
+    config: OfflineMapperConfig,
+) -> Vec<DescriptorMatch> {
+    const NONE: usize = usize::MAX;
+    let threshold = config.max_hamming;
+    let ratio = config.second_best_ratio;
+    let accept = |best_index: usize, best: u32, second: u32| {
+        best_index != NONE && best < threshold && best as f64 * ratio <= second as f64
+    };
+    // Per column (right descriptor): best/second distance over the left ones.
+    let mut col_best = vec![500_u32; right.len()];
+    let mut col_second = vec![500_u32; right.len()];
+    let mut col_index = vec![NONE; right.len()];
+    let mut forward_accepted = BTreeMap::new();
+    for (left_index, left_descriptor) in left.iter().enumerate() {
+        let mut best_index = NONE;
+        let mut best_distance = 500_u32;
+        let mut second_distance = 500_u32;
+        for (right_index, right_descriptor) in right.iter().enumerate() {
+            let distance = hamming_distance(left_descriptor, right_descriptor);
+            // Intentionally <=, matching upstream's tie behavior (the
+            // latest candidate wins the best slot), in both directions.
+            if distance <= best_distance {
+                second_distance = best_distance;
+                best_distance = distance;
+                best_index = right_index;
+            } else if distance < second_distance {
+                second_distance = distance;
+            }
+            if distance <= col_best[right_index] {
+                col_second[right_index] = col_best[right_index];
+                col_best[right_index] = distance;
+                col_index[right_index] = left_index;
+            } else if distance < col_second[right_index] {
+                col_second[right_index] = distance;
+            }
+        }
+        if accept(best_index, best_distance, second_distance) {
+            forward_accepted.insert(left_index, best_index);
+        }
+    }
+    // The forward pass's accepted keys in libstdc++ `unordered_map` order
+    // (see `mutual_descriptor_matches`).
+    libstdcxx_unordered_keys(forward_accepted.keys().map(|&key| key as u64))
+        .into_iter()
+        .filter_map(|key| {
+            let left_index = key as usize;
+            let right_index = forward_accepted[&left_index];
+            // Upstream's `matches_2_1[kv.second]` inserts a missing reverse
+            // key with value zero: a rejected column reads as left index 0.
+            let reverse = if accept(
+                col_index[right_index],
+                col_best[right_index],
+                col_second[right_index],
+            ) {
+                col_index[right_index]
+            } else {
+                0
+            };
+            (reverse == left_index).then_some(DescriptorMatch {
+                left: left_index as u64,
+                right: right_index as u64,
+                distance: hamming_distance(&left[left_index], &right[right_index]),
+            })
+        })
+        .collect()
 }
 
 pub fn mutual_descriptor_matches(
@@ -3137,5 +3234,55 @@ mod tests {
             &(0..matches.len()).collect::<Vec<_>>(),
         );
         eprintln!("M8C_FIXED_ORACLE_MODEL={model:?}");
+    }
+}
+
+#[cfg(test)]
+mod fused_matching_tests {
+    use super::{mutual_descriptor_matches, mutual_descriptor_matches_fused};
+    use crate::mapper::OfflineMapperConfig;
+
+    /// Descriptors from a tiny xorshift generator; `bits` limits how many
+    /// bytes vary, so small values give many equal distances (ties).
+    fn descriptors(count: usize, seed: u64, varying_bytes: usize) -> Vec<[u8; 32]> {
+        let mut state = seed;
+        (0..count)
+            .map(|_| {
+                let mut descriptor = [0_u8; 32];
+                for byte in descriptor.iter_mut().take(varying_bytes) {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    *byte = state as u8;
+                }
+                descriptor
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fused_matches_equal_two_pass_including_ties() {
+        let config = OfflineMapperConfig::default();
+        for (seed, varying, n, m) in [
+            (1, 32, 300, 280),
+            (2, 4, 200, 220),
+            (3, 2, 150, 150),
+            (4, 1, 60, 90),
+            (5, 32, 0, 50),
+            (6, 32, 50, 0),
+            (7, 8, 1, 1),
+        ] {
+            let left = descriptors(n, seed, varying);
+            let mut right = descriptors(m, seed * 7919 + 1, varying);
+            // Shared descriptors so there are true mutual matches.
+            for (index, descriptor) in left.iter().take(m / 3).enumerate() {
+                right[(index * 3) % m.max(1)] = *descriptor;
+            }
+            assert_eq!(
+                mutual_descriptor_matches_fused(&left, &right, config),
+                mutual_descriptor_matches(&left, &right, config),
+                "seed {seed} varying {varying} {n}x{m}"
+            );
+        }
     }
 }

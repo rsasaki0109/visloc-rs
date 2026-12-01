@@ -12,6 +12,35 @@ everywhere and which are environment-specific.
 | 4Seasons | car in a 3-level parking garage (indoor/outdoor) | stereo + 2 kHz IMU | 3 (parking_garage_1-3) | below |
 | AQUALOC | ROV: harbor and a 390 m deep wreck | mono + IMU + pressure depth | 13 | [aqualoc_underwater.md](aqualoc_underwater.md) |
 
+## Gallery
+
+Each GIF shows the recommended setup running on one environment. On the
+left is the camera image, with the points tracked in that frame: orange for
+new tracks, shading to teal for tracks that have lived about 30 frames. On
+the right, the estimate (blue) grows against the ground truth (grey), both
+aligned by a rigid fit over the whole run. Where loop closure helps
+(forest, drones, harbor), the online VI-SLAM output of the same run is drawn
+in magenta, and the blue is that run's VIO. Made with
+`scripts/make_field_vio_gif.py`.
+
+| | |
+|---|---|
+| ![Boreal forest in January snow](assets/field/fomo_winter.gif) | ![Same forest at night, in rain](assets/field/fomo_night.gif) |
+| ![Racing drone, UZH-FPV](assets/field/fpv_racing.gif) | ![Indoor drone, EuRoC V2_03](assets/field/euroc_v203.gif) |
+| ![Car in a 3-level parking garage](assets/field/parking_garage.gif) | ![ROV in a murky harbor](assets/field/harbor.gif) |
+| ![ROV over a wreck 390 m deep](assets/field/deep_wreck.gif) | |
+
+What the tracks show:
+
+- **Snowfield:** tracks on the bare snow die young (orange), and only
+  the tree line keeps long-lived (teal) tracks.
+- **Night:** nearly nothing survives. The median track lives one frame and
+  only 1% reach five frames (snowfield: 9%), with many points on image
+  noise in the dark sky. The VIO gets through on the IMU and those short
+  tracks (2.6 m over 583 m).
+- **Deep wreck:** the sediment cloud on the right half carries only young
+  tracks. Long-lived tracks stay on the gravel.
+
 ## The configs
 
 All start from Basalt's EuRoC config (`fomo_config_baseline.json`):
@@ -105,7 +134,7 @@ divergence (aqualoc_underwater.md).
 
 | Platform | Config | Flags |
 |---|---|---|
-| Ground or air, stereo + IMU | `configs/basalt/variants/field/field_config_loose_klt.json` | `--static-hold` |
+| Ground or air, stereo + IMU | `configs/basalt/variants/field/field_config_loose_klt.json` (VIO), or `field_slam_config.json` with `basalt_euroc_online_slam_demo` for loop closure (not in look-alike garages) | `--static-hold` |
 | Under water, mono + IMU + depth | the same `field_config_loose_klt.json` | `--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.5` |
 | Unknown | `configs/basalt/variants/field/field_config.json` | `--static-hold` |
 
@@ -136,6 +165,99 @@ for k in imu_gnss reference_poses stereo_images_undistorted; do
 curl -LO $B/calibration/calibration.zip && unzip -q calibration.zip
 python3 scripts/fourseasons_to_euroc.py --recording $R --calib calibration --out /data/4s/parking_garage_1
 ```
+
+## With loop closure (online VI-SLAM)
+
+`basalt_euroc_online_slam_demo` runs the same VIO with the online mapper
+beside it: keyframe map, loop detection, and global optimization, scoring
+`trajectory_online.tum` (causal: each frame's pose as published at that
+time). The config is `configs/basalt/variants/field/field_slam_config.json`,
+the loose-KLT field config with the loose loop thresholds from
+[fomo_forest.md](fomo_forest.md) ("Online mapper / loop closure")
+(`mapper_frames_to_match_threshold` 0.01, `mapper_min_matches` 15,
+`mapper_detection_num_points` 1500), plus `--match-top-k 15
+--optimize-every-k 100 --periodic-iterations 4` and the same field flags.
+
+ATE SE(3) in metres. The VIO column is the VIO trajectory of the same run
+(`trajectory_vio.tum`).
+
+| Dataset | Runs | VIO | **+ loop closure** | Better with loops |
+|---|---:|---:|---:|---:|
+| EuRoC (MH_01/03/05, V1_02, V2_03) | 5 | 0.067 | **0.027** | 5/5 |
+| UZH-FPV indoor_forward_9 | 1 | 0.196 | **0.037** | 1/1 |
+| FoMo snow / night | 2 | 1.35 / 1.65 | **0.99 / 1.62** | 2/2 |
+| AQUALOC harbor | 7 | 0.31 | **0.29** (harbor_02: 0.21 -> 0.045) | 5/7 |
+| AQUALOC deep site (archaeo) | 10 | 1.17 | 1.07 (archaeo_10: 3.37 -> 1.24) | 3/10 |
+| 4Seasons parking garage | 3 | **0.83** | 2.49 (default loop thresholds: 2.11) | 0/3 |
+
+- **Land and air: loop closure wins every run.** On EuRoC and the racing
+  drone the error drops 2.5-5x. In the forest it closes the loop at the
+  start/end of the trail (snow 1.35 -> 0.99 m).
+- **Under water it depends on revisits.**
+  - **Harbor:** the ROV crosses its own path, and loop closure helps
+    (harbor_02 0.21 -> 0.045 m).
+  - **Deep site:** the ROV surveys mostly new ground, and only 3 of 10
+    runs improve. The one big win is archaeo_10, which loop closure rescues
+    from its scale collapse (3.37 -> 1.24 m).
+  - **Mean of the 17 runs:** 0.81 -> 0.75 m.
+- **The parking garage gets worse (0.83 -> 2.1-2.5 m).** Its floors repeat
+  the same pillars and bays.
+  - About 1 in 8 accepted loop matches (198 of 1,584) pairs keyframes
+    more than 5 m apart in the ground truth, so many of these are wrong
+    matches between look-alike bays.
+  - With loop matching off, the mapper alone gives 0.89 m, so the loops
+    are what hurt.
+  - Tightening the loop rotation check (`--loop-match-max-rot-error` 5
+    or 2 degrees) does not help (2.6 / 2.4 m).
+  - In a garage, use the VIO.
+- **Speed:** the VIO keeps its real-time pace, but on the 4-core container
+  used here (three runs at once) the mapper falls behind on the long runs.
+  On the garage and AQUALOC, the slowest of the online mapper's global
+  optimizations took tens of seconds. The online output then carries the
+  latest correction it has.
+
+```bash
+target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibration CALIB \
+  --config configs/basalt/variants/field/field_slam_config.json --static-hold \
+  --match-top-k 15 --optimize-every-k 100 --periodic-iterations 4 --out-dir OUT
+# under water add: --mono --depth-csv depth.csv --velocity-prior-sigma 0.5
+```
+
+## Real-time performance
+
+VIO compute per frame (frontend + estimator, without image decoding), in
+ms, on one core of the cloud container used for these runs. Measured with
+the `basalt-timing-breakdown` feature (`VISLOC_BASALT_TIMING_BREAKDOWN=1`).
+
+| Run (frame budget) | base | recommended | recommended + upstream schedule |
+|---|---:|---:|---:|
+| EuRoC MH_03 (50 ms, 20 Hz) | 26.2 | 35.2 | 30.2 |
+| FoMo winter (106 ms) | 27.8 | 36.5 | 34.3 |
+| 4Seasons garage (33 ms, 30 Hz) | 20.1 | 22.7 | 21.1 |
+| AQUALOC archaeo_05 (50 ms, mono) | 17.4 | 21.7 | 19.4 |
+
+Everything runs in real time. Most of the recommended config's extra cost
+is the outlier filter's re-solve: it ran a full LM solve, dropped the
+outliers, then solved again, going from 4.9 to 6.9 linearizations per frame.
+
+Upstream Basalt instead filters after `vio_filter_iteration` (4) of
+`vio_max_iterations` (5) iterations, so the total stays at 5.
+`"config.vio_filter_upstream_schedule": true` does the same. It cuts the
+estimator by 7-16% (EuRoC goes from 1.31x to 1.52x real time).
+
+On accuracy (ATE, port order -> upstream schedule):
+
+- **Land and air:** unchanged or slightly better.
+  - EuRoC (5 runs): 0.071 -> 0.070 m.
+  - FoMo snow/night: 1.39/2.64 -> 1.35/2.37 m.
+  - Garage: 0.75 -> 0.76 m.
+- **Under water (17 runs):** the mean goes 0.87 -> 1.01 m. Several runs
+  improve (archaeo_07 2.57 -> 0.40 m), but archaeo_01 and archaeo_04 get
+  worse (0.81 -> 2.68 m, 1.32 -> 4.16 m). Deep-site runs swing with small
+  changes, but on the mean it is worse.
+
+So the schedule is off by default. Turn it on for ground and air
+platforms when compute is tight. Keep it off under water.
 
 ## Reproduce
 
