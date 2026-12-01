@@ -222,6 +222,21 @@ pub struct OnlineMapperConfig {
     /// accepted as loops. They add no global information, pull in local
     /// drift, and slow down the global optimisation. `0` (the default) disables the gate.
     pub loop_min_travelled_m: f64,
+    /// Reject a loop match whose two keyframes are farther apart in the
+    /// current map than `loop_max_map_distance_m +
+    /// loop_max_map_distance_per_m * travelled` (`reject-far`), where
+    /// `travelled` is the map path length between them.
+    ///
+    /// Repetitive structure passes the appearance and RANSAC checks. In
+    /// the 4Seasons parking garage, the bays and pillars of one floor match
+    /// another floor's or a neighbouring bay's. 198 of 1584 accepted loops
+    /// joined keyframes more than 5 m apart in the ground truth, and they
+    /// lay 9.5 m apart in the map (median) against 1.7 m for the true ones.
+    /// `0` for both (the default) disables the gate.
+    pub loop_max_map_distance_m: f64,
+    /// Allowed drift per metre travelled, added to
+    /// [`Self::loop_max_map_distance_m`].
+    pub loop_max_map_distance_per_m: f64,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -338,6 +353,8 @@ impl Default for OnlineMapperConfig {
             loop_matching: true,
             loop_match_max_rotation_error_deg: 30.0,
             loop_min_travelled_m: 0.0,
+            loop_max_map_distance_m: 0.0,
+            loop_max_map_distance_per_m: 0.0,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -1193,7 +1210,12 @@ impl OnlineNfrMapper {
             }
             if is_loop {
                 let rotation_error = self.loop_match_rotation_error_deg(left_id, right_id, &t_i_j);
-                let geometry = if self.config.loop_min_travelled_m > 0.0 || loop_log_enabled() {
+                let distance_gate = self.config.loop_max_map_distance_m > 0.0
+                    || self.config.loop_max_map_distance_per_m > 0.0;
+                let geometry = if self.config.loop_min_travelled_m > 0.0
+                    || distance_gate
+                    || loop_log_enabled()
+                {
                     self.loop_match_geometry(left_id, right_id)
                 } else {
                     None
@@ -1202,8 +1224,16 @@ impl OnlineNfrMapper {
                     && geometry.is_some_and(|(_, travelled, _)| {
                         travelled < self.config.loop_min_travelled_m
                     });
+                let too_far = distance_gate
+                    && geometry.is_some_and(|(distance, travelled, _)| {
+                        distance
+                            > self.config.loop_max_map_distance_m
+                                + self.config.loop_max_map_distance_per_m * travelled
+                    });
                 let verdict = if too_short {
                     "reject-short"
+                } else if too_far {
+                    "reject-far"
                 } else if self.config.loop_match_max_rotation_error_deg < 180.0
                     && rotation_error
                         .is_some_and(|angle| angle > self.config.loop_match_max_rotation_error_deg)

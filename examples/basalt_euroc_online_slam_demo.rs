@@ -189,6 +189,10 @@ struct Args {
     /// Minimum path length in metres between the keyframes of a loop match
     /// (None keeps the default, 0 = off).
     loop_min_travelled_m: Option<f64>,
+    /// `--loop-max-map-distance M[:PER_M]`: reject loop matches whose
+    /// keyframes are farther apart in the map than M metres plus PER_M per
+    /// metre travelled between them (`OnlineMapperConfig::loop_max_map_distance_m`).
+    loop_max_map_distance: Option<(f64, f64)>,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -444,6 +448,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loop_min_travelled_m: args
                 .loop_min_travelled_m
                 .unwrap_or(OnlineMapperConfig::default().loop_min_travelled_m),
+            loop_max_map_distance_m: args.loop_max_map_distance.map_or(0.0, |(m, _)| m),
+            loop_max_map_distance_per_m: args.loop_max_map_distance.map_or(0.0, |(_, per)| per),
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1161,6 +1167,7 @@ impl Args {
         let mut no_loop_matching = false;
         let mut loop_match_max_rotation_error_deg = None;
         let mut loop_min_travelled_m = None;
+        let mut loop_max_map_distance = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
             OnlineMapperConfig::default().loop_closure_min_correspondences;
@@ -1349,6 +1356,19 @@ impl Args {
                             .map_err(|e| format!("invalid --loop-match-max-rot-error: {e}"))?,
                     )
                 }
+                "--loop-max-map-distance" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (base, per) = value.split_once(':').unwrap_or((value.as_str(), "0"));
+                    let parse = |text: &str| {
+                        text.parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v >= 0.0)
+                            .ok_or_else(|| format!("invalid --loop-max-map-distance: {value}"))
+                    };
+                    loop_max_map_distance = Some((parse(base)?, parse(per)?));
+                }
                 "--loop-min-travelled-m" => {
                     loop_min_travelled_m = Some(
                         next(&mut arguments, &option)?
@@ -1494,6 +1514,7 @@ impl Args {
             no_loop_matching,
             loop_match_max_rotation_error_deg,
             loop_min_travelled_m,
+            loop_max_map_distance,
             loop_closure_factors,
             loop_closure_min_correspondences,
             loop_closure_weight,
@@ -1521,7 +1542,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \
