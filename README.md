@@ -361,6 +361,11 @@ that run's own VIO trajectory.
   per frame against 33–106 ms frame budgets).
 - **More:** GIFs, configs, timing and the garage analysis are in the
   [cross-environment notes](docs/field_vio_cross_environment.md).
+- **Few cores and edge devices:** with `field_edge_config.json` and
+  `--mapper-threads 1`, the whole VI-SLAM runs in real time on 2 x86 cores
+  on the drone and harbor sequences (EuRoC MH_03 0.025 m, racing drone
+  0.040 m). The aarch64 cross-build was checked under qemu only, not on
+  ARM hardware: [real-time and edge notes](docs/realtime_edge.md).
 
 ```bash
 # VI-SLAM with loop closure (land, air, harbor)

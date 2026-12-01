@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
+  parallel work in its own below-normal-priority pool. With
+  `configs/basalt/variants/field/field_edge_config.json` (70 px feature
+  grid), the field VI-SLAM runs in real time on two cores (EuRoC MH_03,
+  V2_03, UZH-FPV, AQUALOC harbor). The online mapper computes each
+  candidate's mutual matches once, in one fused pass
+  (`mutual_descriptor_matches_fused`). See `docs/realtime_edge.md`, which
+  also covers the aarch64 cross-build.
+
 - Field VIO across five datasets (FoMo forest, UZH-FPV racing drone, EuRoC,
   4Seasons parking garage, AQUALOC underwater). One config,
   `configs/basalt/variants/field/field_config_loose_klt.json`, diverges on
