@@ -46,36 +46,56 @@ before it is in the map.
    - Fewer keyframes (`vio_max_kfs` 5) would be faster still, but it is
      worse in the forest (night 3.4 m).
 
+4. **BoW candidates are scored from the inverted index.**
+   - The index already narrowed the candidates to keyframes sharing a
+     visual word with the query. Each one was then scored by looking every
+     query word up in that keyframe's word list by linear search. With
+     1500 points per keyframe and a map of 2000 keyframes, that is about
+     10^9 operations per query.
+   - On the FoMo trail the per-packet match time grew from 0.2 to 1.3 s
+     over the run.
+   - The postings now carry the weights, and scores are summed in the
+     same order, so they are bit-identical.
+   - Mapper match time on FoMo winter drops from 928 s to 168 s.
+
 ## Results
 
-`field_edge_config.json`, `--mapper-threads 1 --match-top-k 5 --realtime`,
-two cores:
+`field_edge_config.json`, `--mapper-threads 1 --realtime`, two cores:
 
-| Sequence | Online ATE | rtf | Mapper lag mean / max | Peak RSS | Full config, 4 cores, offline |
-|---|---:|---:|---:|---:|---:|
-| EuRoC MH_03 | 0.025 m | 1.00 | 0.5 / 4.5 s | 393 MB | 0.022 m |
-| EuRoC V2_03 | 0.028 m | 1.00 | 0.07 / 0.4 s | 261 MB | 0.027 m |
-| UZH-FPV indoor_forward_9 | 0.040 m | 1.00 | 0.4 / 2.0 s | 341 MB | 0.037 m |
-| AQUALOC harbor_02 (mono), `--match-top-k 15` | 0.132 m | 1.00 | 0.09 / 0.5 s | 322 MB | 0.045 m |
-| FoMo winter, 3 cores, `--mapper-threads 2` | 1.17 m | **0.89** | 131 / 345 s | 2.2 GB | 0.99 m |
-| FoMo winter, mapper 800 points | 1.78 m | 1.00 | 12 / 44 s | 1.7 GB | |
+| Sequence | `--match-top-k` | Online ATE | rtf | Mapper lag mean / max | Peak RSS | Full config, 4 cores, offline |
+|---|---:|---:|---:|---:|---:|---:|
+| EuRoC MH_03 | 5 | 0.025 m | 1.00 | 0.5 / 4.5 s | 393 MB | 0.022 m |
+| EuRoC MH_03 | 15 | 0.023 m | 0.95 | 2.6 / 14 s | 484 MB | |
+| EuRoC V2_03 | 5 | 0.028 m | 1.00 | 0.07 / 0.4 s | 261 MB | 0.027 m |
+| EuRoC V2_03 | 15 | 0.026 m | 1.00 | 0.06 / 0.6 s | 283 MB | |
+| UZH-FPV indoor_forward_9 | 5 | 0.040 m | 1.00 | 0.4 / 2.0 s | 341 MB | 0.037 m |
+| UZH-FPV indoor_forward_9 | 15 | 0.039 m | 0.98 | 1.8 / 8.3 s | 415 MB | |
+| FoMo winter (snow) | 15 | **1.20 m** | 1.00 | 0.2 / 4.0 s | 1.1 GB | 0.99 m |
+| FoMo winter (snow) | 5 | 1.68 m | 1.00 | 0.1 / 1.2 s | 966 MB | |
+| FoMo night (rain) | 15 | **1.47 m** | 1.00 | 0.2 / 0.7 s | 633 MB | 1.62 m |
+| AQUALOC harbor_02 (mono) | 15 | 0.132 m | 1.00 | 0.09 / 0.5 s | 322 MB | 0.045 m |
+| AQUALOC harbor_02 (mono) | 5 | 0.218 m | 1.00 | 0.08 / 0.4 s | 291 MB | |
 
-- **Two cores:** the whole VI-SLAM runs in real time on the drone and
-  harbor sequences, close to the full config's accuracy. In the harbor,
-  the default `--match-top-k 5` finds too few loops (0.218 m), and 15
-  candidates are still real time on two cores.
+The VIO alone with `field_edge_config.json` gives 1.60 m on the snow run
+and 1.77 m on the night run.
+
+- **All five environments run the whole VI-SLAM in real time on two
+  cores**, close to the full config's accuracy. The harbor is the
+  exception: 0.13 m against 0.045 m.
+- **`--match-top-k`:**
+  - **Slow vehicles** (forest robot, ROV) need 15 loop candidates to find
+    their loops. With 5, the forest falls back to about the VIO's error.
+  - **Drones at 20 Hz** make keyframes fast, so on two cores 15 candidates
+    leave the VIO just under real time (rtf 0.95-0.98). Use 5 there; it
+    costs nothing in accuracy.
 - **One core:** the VIO keeps pace (MH_03 rtf 1.12), but the mapper falls
   a minute behind. On one core, run the VIO only (`basalt_euroc_vio_demo`
   with the same config).
-- **The forest trail is not real time yet on 3 cores.**
-  - Its 960x600 images with 1500 mapper points per keyframe make each
-    loop candidate expensive.
-  - The single global optimizations grow to 54-69 s on the 0.56 km loop.
-  - The mapper queue (256 packets) fills, and a full queue blocks the VIO.
-  - Dropping to 800 mapper points makes it real time but loses the loop
-    closures (1.78 m, the VIO alone gives 1.60 m).
-  - Making that real time needs a mapper that does not block the VIO when
-    it is behind, and cheaper loop verification. Both are still to do.
+- **Before the BoW fix**, the forest was not real time even on 3 cores
+  (rtf 0.89, mapper 2 minutes behind). If the mapper's queue (256
+  packets) ever fills, the VIO still waits for it. A mapper that drops
+  work instead of blocking is still to do, for longer runs or slower
+  cores.
 
 ## Edge build (aarch64)
 
@@ -105,5 +125,5 @@ cargo build --profile release-rt --target aarch64-unknown-linux-gnu \
 | Cores | What to run |
 |---|---|
 | 1 | `basalt_euroc_vio_demo --config field_edge_config.json --static-hold` (VIO only) |
-| 2+ | `basalt_euroc_online_slam_demo --config field_edge_config.json --static-hold --mapper-threads 1 --match-top-k 5 --realtime` (`--match-top-k 15` for mono underwater) |
-| 4+, forest-size images | as above with `field_slam_config.json`; not real time on the FoMo trail yet |
+| 2+ | `basalt_euroc_online_slam_demo --config field_edge_config.json --static-hold --mapper-threads 1 --realtime`, with `--match-top-k 15` for slow vehicles (ground robots, ROVs; add the underwater flags) and `--match-top-k 5` for drones |
+| 4+ | `field_slam_config.json` (50 px grid) for the last bit of accuracy |
