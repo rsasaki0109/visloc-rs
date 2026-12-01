@@ -62,8 +62,8 @@ use crate::{
 use crate::mapper::{
     features::{
         extract_mapper_features_with, match_stereo_features, match_temporal_ransac_with_matches,
-        mutual_descriptor_matches_fused, query_bow_candidates, BowQueryCandidate,
-        FeaturePipelineError, MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
+        mutual_descriptor_matches_fused, BowQueryCandidate, FeaturePipelineError,
+        MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
     },
     hamming_distance,
     session::{
@@ -458,7 +458,12 @@ pub struct OnlineNfrMapper {
     /// detected image -- is an *exact* reduction of the candidate set
     /// `query_bow_candidates` scans, not an approximation: see
     /// `tests::inverted_index_candidates_equal_full_scan` below.
-    hash_index: std::collections::BTreeMap<u32, BTreeSet<TimeCamId>>,
+    ///
+    /// Each posting also carries that image's weight for the hash, so a
+    /// query's scores are accumulated from the postings alone
+    /// (`bow_candidates_via_index`), without searching every candidate's
+    /// `bow_vector`.
+    hash_index: std::collections::BTreeMap<u32, std::collections::BTreeMap<TimeCamId, f64>>,
     /// At most one background optimize job in flight at a time (rule 3):
     /// `ingest_packet` never blocks on it, but also never starts a second
     /// one while the first is still running, so the mapper thread's own
@@ -917,8 +922,20 @@ impl OnlineNfrMapper {
         frame_id: u64,
         features: MapperImageFeatures,
     ) {
+        if let Some(previous) = self.mapper.feature_corners.get(&key) {
+            for entry in &previous.bow_vector {
+                if let Some(postings) = self.hash_index.get_mut(&entry.hash) {
+                    postings.remove(&key);
+                }
+            }
+        }
         for entry in &features.bow_vector {
-            self.hash_index.entry(entry.hash).or_default().insert(key);
+            // `bow_vector` holds each hash once (`compute_hash_bow`), so this
+            // is the weight `query_bow_candidates`' `find` would return.
+            self.hash_index
+                .entry(entry.hash)
+                .or_default()
+                .insert(key, entry.weight);
         }
         self.mapper.feature_corners.insert(key, features);
         self.keyframe_rank.entry(frame_id).or_insert_with(|| {
@@ -1041,28 +1058,49 @@ impl OnlineNfrMapper {
         query_features: &MapperImageFeatures,
         match_window: usize,
     ) -> Vec<BowQueryCandidate> {
-        let candidate_ids = query_features
-            .bow_vector
-            .iter()
-            .filter_map(|entry| self.hash_index.get(&entry.hash))
-            .flatten()
-            .copied()
-            .collect::<BTreeSet<TimeCamId>>();
-        let database = candidate_ids
-            .iter()
-            .filter_map(|&id| {
-                self.mapper
-                    .feature_corners
-                    .get(&id)
-                    .map(|features| (MapperImageId::from(id), features))
+        // `query_bow_candidates` scores a database image by walking the
+        // query's `bow_vector` in order and adding one term per hash the
+        // image shares. Walking the same query entries in the same order and
+        // adding each posting's term to that image's running sum performs
+        // the identical sequence of floating-point additions per image, so
+        // the scores are bit-identical, at a cost of the postings visited
+        // instead of (query hashes x candidate hashes) per candidate.
+        let mut scores = std::collections::BTreeMap::<TimeCamId, f64>::new();
+        for query_entry in &query_features.bow_vector {
+            let Some(postings) = self.hash_index.get(&query_entry.hash) else {
+                continue;
+            };
+            for (&id, &weight) in postings {
+                if id.frame_id >= query_id.frame_id
+                    || !self.mapper.feature_corners.contains_key(&id)
+                {
+                    continue;
+                }
+                *scores.entry(id).or_insert(0.0) +=
+                    (query_entry.weight - weight).abs() - query_entry.weight.abs() - weight.abs();
+            }
+        }
+        let mut candidates = scores
+            .into_iter()
+            .map(|(id, score)| BowQueryCandidate {
+                image: MapperImageId::from(id),
+                score: -score / 2.0,
             })
             .collect::<Vec<_>>();
-        query_bow_candidates(
-            MapperImageId::from(query_id),
-            query_features,
-            &database,
-            match_window,
-        )
+        // The same ordering and truncation as `query_bow_candidates`.
+        candidates.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.image.cmp(&right.image))
+        });
+        candidates.truncate(match_window);
+        candidates.sort_by(|left, right| {
+            left.image
+                .cmp(&right.image)
+                .then_with(|| right.score.total_cmp(&left.score))
+        });
+        candidates
     }
 
     fn match_new_keyframe(&mut self, query_id: TimeCamId, seed: Option<u32>) -> (usize, usize) {
@@ -3419,7 +3457,7 @@ mod tests {
                 .iter()
                 .map(|(&id, features)| (MapperImageId::from(id), features))
                 .collect::<Vec<_>>();
-            let via_full_scan = query_bow_candidates(
+            let via_full_scan = crate::mapper::features::query_bow_candidates(
                 MapperImageId::from(query_id),
                 &query_features,
                 &full_database,
