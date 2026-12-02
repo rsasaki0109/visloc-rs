@@ -1528,9 +1528,12 @@ impl OnlineNfrMapper {
             let s = (ac * bb - ab * bc) / det;
             let u = (ab * ac - aa * bc) / det;
             let point_0 = (a * s + baseline + b * u) / 2.0;
-            // In front of both cameras, within stereo range (~40 m at a
-            // 0.3 m baseline means a 0.4 degree parallax).
-            if s <= 0.0 || u <= 0.0 || point_0.norm() > 40.0 {
+            // In front of both cameras, and near enough for its depth to be
+            // reliable: the stereo depth error grows with the square of the
+            // depth (about 0.3 m at 10 m for a 0.3 m baseline and a 0.5 px
+            // disparity error), and far points made the 3D-3D fit worse than
+            // the map it is meant to check.
+            if s <= 0.0 || u <= 0.0 || point_0.norm() > STEREO_POINT_MAX_DEPTH_M {
                 continue;
             }
             if image.cam_id == 0 {
@@ -2464,6 +2467,9 @@ pub struct MapperCatchUp {
     pub backlog_threshold: usize,
     pub reduced_top_k: usize,
 }
+
+/// Stereo points farther than this are left out of the loop metric check.
+const STEREO_POINT_MAX_DEPTH_M: f64 = 8.0;
 
 /// `T_l_r` with `left ~ T_l_r * right` from 3D-3D point pairs: RANSAC over
 /// 3-point Kabsch fits (a pair is an inlier within 0.1 m + 5% of its depth),
