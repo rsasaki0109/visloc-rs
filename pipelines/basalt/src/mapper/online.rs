@@ -1354,11 +1354,13 @@ impl OnlineNfrMapper {
                 let unverified =
                     metric_check && self.config.loop_metric_check_strict && metric.is_none();
                 // (matches kept, matches checked) of the point-by-point check.
+                let mut pointwise_pose = None;
                 let pointwise = if self.config.loop_pointwise_check_deg > 0.0 {
                     let before = inliers.len();
                     match self.loop_pointwise_matches(left_id, right_id, &inliers) {
-                        Some((kept, checked)) => {
+                        Some((kept, checked, rotation, translation)) => {
                             inliers = kept;
+                            pointwise_pose = Some((rotation, translation));
                             Some((inliers.len(), checked, before))
                         }
                         None => {
@@ -1415,6 +1417,18 @@ impl OnlineNfrMapper {
                         pointwise.map_or(0, |(_, checked, _)| checked),
                         pointwise.map_or(0, |(_, _, of)| of),
                     );
+                    if let Some((rotation, translation)) = pointwise_pose {
+                        let q = nalgebra::UnitQuaternion::from_matrix(&rotation);
+                        eprintln!(
+                            "[loop-pointwise] left_ts={} right_ts={} left_cam={} right_cam={} t={:.4},{:.4},{:.4} q={:.6},{:.6},{:.6},{:.6}",
+                            timestamp(left_id),
+                            timestamp(right_id),
+                            left_id.cam_id,
+                            right_id.cam_id,
+                            translation.x, translation.y, translation.z,
+                            q.i, q.j, q.k, q.w,
+                        );
+                    }
                     if let Some((_, _, fit, map)) =
                         self.loop_metric_fit(left_id, right_id, &inliers)
                     {
@@ -1609,7 +1623,7 @@ impl OnlineNfrMapper {
         left_id: TimeCamId,
         right_id: TimeCamId,
         inliers: &[(u64, u64)],
-    ) -> Option<(Vec<(u64, u64)>, usize)> {
+    ) -> Option<(Vec<(u64, u64)>, usize, Matrix3<f64>, Vector3<f64>)> {
         let left_features = self.mapper.feature_corners.get(&left_id)?;
         let right_features = self.mapper.feature_corners.get(&right_id)?;
         let left_points = self.stereo_points_within(left_id, POINTWISE_MAX_DEPTH_M);
@@ -1667,7 +1681,7 @@ impl OnlineNfrMapper {
             .filter(|(_, v)| **v == Some(true))
             .map(|(m, _)| *m)
             .collect();
-        Some((kept, checked))
+        Some((kept, checked, rotation, translation))
     }
 
     /// The loop's metric disagreement with the map: the translation
