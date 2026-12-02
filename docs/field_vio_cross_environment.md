@@ -333,8 +333,71 @@ hurts it.**
   check and join different physical points into one landmark. This is not
   measured yet.
 
-Until then, use the VIO in garages. The gate and the rotation prior are
-kept as options.
+**5. The tracks: loop matches merge look-alike points.**
+
+`scripts/check_map_track_consistency.py` re-triangulates every landmark of
+a map saved with `--save-map`. It uses the ground-truth camera poses, or
+the VIO's with `--trajectory`, instead of the map's own. Each track's
+largest ray residual is then compared with a threshold (1 degree):
+
+| parking_garage_1 map | ATE | Tracks over 1 degree, ground truth / VIO / map poses | Residual p90 |
+|---|---:|---:|---:|
+| no loop matching | 0.64 m | 0.4% / 0.7% / 0.3% | 0.2 degrees |
+| loops | 2.80 m | **40% / 36%** / 0.3% | **179 degrees** |
+| loops, `--rotation-prior-ransac` | 2.86 m | 41% / - / 0.2% | 179 degrees |
+| loops, `--loop-match-max-rot-error 10` | 2.70 m | 40% / - / 0.3% | 179 degrees |
+| EuRoC MH_05, loops (reference) | 0.058 m | 12% / - / 0.01% | 1.05 degrees |
+
+- **The loops join observations of different points into one track.** With
+  loop matching, 40% of the tracks hold rays that point away from each
+  other (a residual near 180 degrees). This holds under the ground truth
+  and under the VIO, so the tracks are wrong, not the ground truth.
+- **The map hides it.** The optimization bends the map to fit these
+  tracks: under the map's own poses they look fine (0.3%), so the
+  post-optimization outlier filter keeps them.
+- **Neither earlier fix reaches them.** These matches lie on the right
+  epipolar lines (the facade's perforated pattern repeats along them), so
+  the rotation prior and the rotation gate do not remove them.
+
+**`--track-check-max-residual-deg D`** (`OnlineMapperConfig::track_check_max_residual_deg`,
+`drop_tracks_inconsistent_with_poses`) keeps each keyframe's first VIO pose.
+Before each optimize pass, it drops tracks that do not meet at one point
+under those poses.
+
+| ATE, online | VIO alone | no loop matching | loops | loops + track check 10 deg |
+|---|---:|---:|---:|---:|
+| parking_garage_1 | 0.71 m | **0.64 m** | 1.79-2.80 m | 1.36 m (3 deg: 1.75 m) |
+| parking_garage_2 | 0.79 m | 1.07 m | 1.84-2.18 m | 1.83 m |
+| parking_garage_3 | 1.00 m | **0.92 m** | 1.30-2.48 m | 1.84 m |
+| EuRoC MH_05 | | | 0.058 m | 0.058 m |
+| UZH-FPV indoor_forward_9 | | | 0.037 m | 0.038 m |
+| FoMo winter | | | 0.98-1.29 m | 1.42 m |
+| AQUALOC harbor_02 | | | 0.045 m | **0.101 m** |
+
+- **The check removes the gross mixes.** On parking_garage_1 the 99th
+  percentile residual drops from 179 to 16 degrees, and the ATE from 2.80
+  to 1.36 m.
+- **Smaller mixes remain.** 17-23% of the tracks are still over 1 degree,
+  and the garage stays worse than without loops.
+- **It hurts elsewhere.** In the harbor it halves the loops it keeps (31
+  of 62): under drifting mono VIO, true revisit tracks miss by more than
+  10 degrees.
+- **It stays off by default.**
+
+**Where this leaves the garage.** Without loop matching, the mapper alone
+gives 0.64 / 1.07 / 0.92 m (mean 0.88 m), about the VIO's 0.83 m. In a
+garage with look-alike floors, run the VIO, or the mapper with
+`--no-loop-matching`.
+
+A real fix has to reject aliased matches before they join tracks. Two
+options:
+
+- a loop accepted only when consecutive keyframes agree on it, as
+  ORB-SLAM does;
+- a 3D-3D check of the loop's matches against the stereo depth of both
+  keyframes.
+
+Neither is implemented.
 
 ## Real-time performance
 

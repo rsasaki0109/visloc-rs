@@ -17,6 +17,12 @@ All notable changes to `visloc-rs` will be documented here.
   other environments unchanged). The garage ATE does not improve yet
   (`docs/field_vio_cross_environment.md`). `examples/mapper_ransac_probe.rs`
   compares the mapper's two-view RANSAC with a trajectory on image pairs.
+  `--track-check-max-residual-deg D` (`drop_tracks_inconsistent_with_poses`)
+  drops feature tracks that do not meet at one point under the keyframes'
+  first VIO poses, and `scripts/check_map_track_consistency.py` measures
+  that on a saved map. In the garage, 40% of the loop-closed map's tracks
+  merged different points. The check removes the gross ones (parking_garage_1
+  2.80 -> 1.36 m) but hurts the AQUALOC harbor, so it stays off by default.
 
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With
