@@ -138,8 +138,10 @@ divergence (aqualoc_underwater.md).
 | Under water, mono + IMU + depth | the same `field_config_loose_klt.json` | `--mono --static-hold --depth-csv FILE --velocity-prior-sigma 0.5` |
 | Unknown | `configs/basalt/variants/field/field_config.json` | `--static-hold` |
 
-One config file now covers all five environments. Under water it adds the
-platform-specific measurements (depth) and motion model (slow vehicle).
+One config file now covers all five environments, tuned on these
+datasets with some runs held out. Each platform still needs its own
+flags: under water the mono camera, the depth sensor and the slow-vehicle
+motion model; loop closure uses `field_slam_config.json`.
 Across the 42 runs nothing diverges with that combination. On AQUALOC,
 including four held-out deep-site runs, the mean is 0.87 m over 17 runs.
 A two-strength prior scored better on the 13 tuning runs (0.49 m) but did
