@@ -204,6 +204,9 @@ struct Args {
     /// 3D-3D pose is off from the map's by more than M metres plus PER_M
     /// per metre travelled (`OnlineMapperConfig::loop_metric_check_max_m`).
     loop_metric_check: Option<(f64, f64)>,
+    /// `--loop-metric-check-strict`: also reject loops the metric check
+    /// cannot check (`OnlineMapperConfig::loop_metric_check_strict`).
+    loop_metric_check_strict: bool,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -465,6 +468,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             track_check_max_residual_deg: args.track_check_max_residual_deg,
             loop_metric_check_max_m: args.loop_metric_check.map_or(0.0, |(m, _)| m),
             loop_metric_check_per_m: args.loop_metric_check.map_or(0.0, |(_, per)| per),
+            loop_metric_check_strict: args.loop_metric_check_strict,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1186,6 +1190,7 @@ impl Args {
         let mut rotation_prior_ransac = false;
         let mut track_check_max_residual_deg = 0.0;
         let mut loop_metric_check = None;
+        let mut loop_metric_check_strict = false;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
             OnlineMapperConfig::default().loop_closure_min_correspondences;
@@ -1383,6 +1388,7 @@ impl Args {
                         .filter(|value| value.is_finite() && *value >= 0.0)
                         .ok_or("invalid --track-check-max-residual-deg")?;
                 }
+                "--loop-metric-check-strict" => loop_metric_check_strict = true,
                 "--loop-metric-check" => {
                     let value = next(&mut arguments, &option)?
                         .to_string_lossy()
@@ -1558,6 +1564,7 @@ impl Args {
             rotation_prior_ransac,
             track_check_max_residual_deg,
             loop_metric_check,
+            loop_metric_check_strict,
             loop_closure_factors,
             loop_closure_min_correspondences,
             loop_closure_weight,
@@ -1585,7 +1592,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \

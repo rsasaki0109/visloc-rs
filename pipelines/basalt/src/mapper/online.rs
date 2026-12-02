@@ -280,6 +280,9 @@ pub struct OnlineMapperConfig {
     /// Allowed drift per metre travelled, added to
     /// [`Self::loop_metric_check_max_m`].
     pub loop_metric_check_per_m: f64,
+    /// With the metric check on, also reject loops it cannot check (fewer
+    /// than 8 inliers with a stereo point on both sides): `reject-unverified`.
+    pub loop_metric_check_strict: bool,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -402,6 +405,7 @@ impl Default for OnlineMapperConfig {
             track_check_max_residual_deg: 0.0,
             loop_metric_check_max_m: 0.0,
             loop_metric_check_per_m: 0.0,
+            loop_metric_check_strict: false,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -1326,12 +1330,16 @@ impl OnlineNfrMapper {
                             > self.config.loop_metric_check_max_m
                                 + self.config.loop_metric_check_per_m * travelled
                     });
+                let unverified =
+                    metric_check && self.config.loop_metric_check_strict && metric.is_none();
                 let verdict = if too_short {
                     "reject-short"
                 } else if too_far {
                     "reject-far"
                 } else if too_inconsistent {
                     "reject-metric"
+                } else if unverified {
+                    "reject-unverified"
                 } else if self.config.loop_match_max_rotation_error_deg < 180.0
                     && rotation_error
                         .is_some_and(|angle| angle > self.config.loop_match_max_rotation_error_deg)
