@@ -248,6 +248,20 @@ pub struct OnlineMapperConfig {
     /// 0.7 on EuRoC), while the VIO's relative rotation is within 0.5 degrees
     /// of the ground truth. Default off.
     pub rotation_prior_ransac: bool,
+    /// Before each optimize pass, drop feature tracks whose observations do
+    /// not meet at one point under the keyframes' first VIO poses: a track
+    /// is triangulated from its rays, and dropped when any ray misses the
+    /// point by more than this many degrees (`drop_tracks_inconsistent_with_poses`).
+    ///
+    /// Repetitive texture can join observations of different physical
+    /// points into one track. On the 4Seasons parking garage's perforated
+    /// facade, loop matches pass RANSAC (they lie on the epipolar lines),
+    /// and 36-40% of the map's tracks then mix observations that point
+    /// away from each other (ray residual near 180 degrees under both the
+    /// ground truth and the VIO). The map bends to fit them, so the
+    /// post-optimization outlier filter no longer sees them. `0` (the
+    /// default) disables the check.
+    pub track_check_max_residual_deg: f64,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -367,6 +381,7 @@ impl Default for OnlineMapperConfig {
             loop_max_map_distance_m: 0.0,
             loop_max_map_distance_per_m: 0.0,
             rotation_prior_ransac: false,
+            track_check_max_residual_deg: 0.0,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -449,6 +464,10 @@ pub struct OnlineFinalReport {
 /// for the design rationale.
 pub struct OnlineNfrMapper {
     mapper: NfrMapper,
+    /// Each keyframe's pose as the VIO first delivered it (`T_w_i`), before
+    /// any optimize pass moved it: the reference for
+    /// [`OnlineMapperConfig::track_check_max_residual_deg`].
+    reference_poses: std::collections::BTreeMap<u64, SE3>,
     config: OnlineMapperConfig,
     last_imu_factor_keyframe: Option<u64>,
     // Cumulative history; poses are looked up afresh at each optimize pass.
@@ -571,6 +590,7 @@ impl OnlineNfrMapper {
             total_optimize_passes: 0,
             keyframe_rank: std::collections::BTreeMap::new(),
             next_keyframe_rank: 0,
+            reference_poses: std::collections::BTreeMap::new(),
             hash_index: std::collections::BTreeMap::new(),
             pending_optimizer: None,
             last_optimize_started_at: None,
@@ -639,6 +659,16 @@ impl OnlineNfrMapper {
         self.mapper
             .add_marg_data_with_velocity_bias(data, retain_velocity_bias)
             .map_err(OnlineMapperError::Ingest)?;
+        {
+            let first_new = self
+                .reference_poses
+                .keys()
+                .next_back()
+                .map_or(0, |&last| last + 1);
+            for (&id, pose) in self.mapper.frame_poses.range(first_new..) {
+                self.reference_poses.insert(id, pose.clone());
+            }
+        }
         if self.config.imu_preintegration_weight > 0.0 {
             use std::ops::Bound::{Excluded, Unbounded};
             // An unbounded initial range includes the legitimate frame ID zero.
@@ -1957,6 +1987,13 @@ impl OnlineNfrMapper {
         OnlineMapperError,
     > {
         let _ = self.mapper.build_tracks();
+        if self.config.track_check_max_residual_deg > 0.0 {
+            drop_tracks_inconsistent_with_poses(
+                &mut self.mapper,
+                &self.reference_poses,
+                self.config.track_check_max_residual_deg,
+            );
+        }
         let _ = self
             .mapper
             .setup_opt()
@@ -2127,6 +2164,12 @@ impl OnlineNfrMapper {
         let use_joint = !imu_factors.is_empty() || !bias_factors.is_empty();
         let gravity_world = crate::mapper::imu_factor::gravity_world();
         let mut snapshot = self.mapper.optimizer_snapshot();
+        let track_check = (self.config.track_check_max_residual_deg > 0.0).then(|| {
+            (
+                self.reference_poses.clone(),
+                self.config.track_check_max_residual_deg,
+            )
+        });
         let periodic_iterations = self.config.periodic_iterations;
         let outlier_threshold = self.config.headless.outlier_threshold;
         let min_num_obs = self.config.headless.min_num_obs;
@@ -2153,6 +2196,13 @@ impl OnlineNfrMapper {
                 let total_start = Instant::now();
                 let start = Instant::now();
                 let _ = snapshot.build_tracks();
+                if let Some((reference_poses, max_residual_deg)) = &track_check {
+                    drop_tracks_inconsistent_with_poses(
+                        &mut snapshot,
+                        reference_poses,
+                        *max_residual_deg,
+                    );
+                }
                 let build_tracks_seconds = start.elapsed().as_secs_f64();
 
                 let start = Instant::now();
@@ -2251,6 +2301,73 @@ impl OnlineNfrMapper {
 pub struct MapperCatchUp {
     pub backlog_threshold: usize,
     pub reduced_top_k: usize,
+}
+
+/// Drops the tracks in `mapper.feature_tracks` whose observations do not
+/// meet at one point under `reference_poses` (`T_w_i` by frame id): each
+/// track with at least two usable observations is triangulated (least
+/// squares over its world rays) and removed when any ray misses the point
+/// by more than `max_residual_deg`, a point behind a camera included.
+/// Observations without a reference pose, camera or valid ray are left out
+/// of the test. Returns `(tracks checked, tracks dropped)`.
+pub fn drop_tracks_inconsistent_with_poses(
+    mapper: &mut NfrMapper,
+    reference_poses: &std::collections::BTreeMap<u64, SE3>,
+    max_residual_deg: f64,
+) -> (usize, usize) {
+    let Some(calibration) = mapper.calibration.as_ref() else {
+        return (0, 0);
+    };
+    let min_cos = max_residual_deg.to_radians().cos();
+    let mut checked = 0;
+    let mut dropped = Vec::new();
+    for (&track_id, track) in &mapper.feature_tracks {
+        let mut rays = Vec::with_capacity(track.len());
+        for (&image, &feature) in track {
+            let (Some(pose), Some(camera), Some(t_i_c), Some(features)) = (
+                reference_poses.get(&image.frame_id),
+                calibration.camera(image.cam_id),
+                calibration.camera_to_imu(image.cam_id),
+                mapper.feature_corners.get(&image),
+            ) else {
+                continue;
+            };
+            let Some(corner) = features.corners.get(feature as usize) else {
+                continue;
+            };
+            let Some(ray) = camera.unproject(corner) else {
+                continue;
+            };
+            let t_w_c = pose.compose(t_i_c);
+            rays.push((t_w_c.translation, t_w_c.transform_vector(&ray).normalize()));
+        }
+        if rays.len() < 2 {
+            continue;
+        }
+        checked += 1;
+        let mut a = Matrix3::zeros();
+        let mut b = Vector3::zeros();
+        for (center, direction) in &rays {
+            let projector = Matrix3::identity() - direction * direction.transpose();
+            a += projector;
+            b += projector * center;
+        }
+        let Some(point) = a.try_inverse().map(|inverse| inverse * b) else {
+            continue;
+        };
+        let consistent = rays.iter().all(|(center, direction)| {
+            let to_point = point - center;
+            let norm = to_point.norm();
+            norm > 1e-9 && direction.dot(&(to_point / norm)) >= min_cos
+        });
+        if !consistent {
+            dropped.push(track_id);
+        }
+    }
+    for track_id in &dropped {
+        mapper.feature_tracks.remove(track_id);
+    }
+    (checked, dropped.len())
 }
 
 /// Reason a packet source stopped feeding [`run_mapper_thread`].

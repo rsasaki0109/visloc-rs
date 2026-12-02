@@ -83,6 +83,9 @@ def main() -> int:
     p.add_argument("--sequence", type=Path, required=True)
     p.add_argument("--calibration", type=Path, required=True)
     p.add_argument("--max-residual-deg", type=float, default=1.0)
+    p.add_argument("--trajectory", type=Path,
+                   help="use these IMU poses (TUM, T_w_imu, e.g. trajectory_vio.tum) "
+                        "instead of gt_base.tum as the reference poses")
     p.add_argument("--json", type=Path)
     args = p.parse_args()
 
@@ -93,7 +96,9 @@ def main() -> int:
         for e in calib["T_imu_cam"]
     ]
     t_base_imu = np.array(json.loads((args.sequence / "extrinsics.json").read_text())["T_base_imu"])
-    gt = np.loadtxt(args.sequence / "gt_base.tum")
+    gt = np.loadtxt(args.trajectory or args.sequence / "gt_base.tum")
+    if args.trajectory:
+        t_base_imu = np.eye(4)  # the trajectory already holds IMU poses
 
     def gt_cam(ts_ns, cam):
         t = ts_ns * 1e-9
@@ -149,6 +154,7 @@ def main() -> int:
     gt_res, map_res = np.array(gt_res), np.array(map_res)
     out = {
         "tracks_checked": stats["tracks"],
+        "reference_poses": str(args.trajectory or "gt_base.tum"),
         "share_bad_under_gt_poses": round(stats["gt_bad"] / max(1, stats["tracks"]), 4),
         "share_bad_under_map_poses": round(stats["map_bad"] / max(1, stats["tracks"]), 4),
         "gt_max_residual_deg_p50_p90_p99": np.percentile(gt_res, [50, 90, 99]).round(3).tolist() if len(gt_res) else [],
