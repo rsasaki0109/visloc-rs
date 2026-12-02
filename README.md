@@ -43,16 +43,20 @@ maps and photorealistic scenes, and localizes new images against those maps.
 Everything is Rust: no C++, OpenCV or CUDA toolchain to build. GPU work runs
 on any GPU through wgpu. Models are read and written in COLMAP format.
 
-| What | Headline result (measured, real data) | Details |
-| --- | --- | --- |
-| **Photo SfM** | ETH3D Electro 1,200 images: **3.46× faster** than COLMAP CPU, **25% lower** camera-centre error; 9,996 / 10,008 cameras registered on ETH3D many-view | [SfM](docs/results.md#structure-from-motion) |
-| **GPU SfM** (video) | EuRoC: faster than COLMAP 4.1 CUDA on **8/8** sequences, more accurate on 4/8 | [EuRoC vs COLMAP](docs/euroc_gpu_sfm_vs_colmap.md) |
-| **Stereo-inertial VI-SLAM** | **Real time on 11/11** EuRoC sequences; **beats ORB-SLAM3 on 9/11** | [VI-SLAM](docs/results.md#visual-inertial-slam-basalt-rust-port) |
-| **Field VI-SLAM** | Forest, night, racing drone, parking garage, underwater: **42 runs, none diverge** | [Field](docs/results.md#in-the-field-forest-drones-parking-garage-underwater) |
-| **Egocentric VI-SLAM** (Project Aria) | LaMAria leaderboard: mean Score **57.8**, sixth | [LaMAria](docs/results.md#project-aria-glasses-lamaria) |
-| **Photos → 3DGS + mesh** | **Faster than brush on 5/5** scenes, PSNR within 0.05 dB on 4 | [Splat](docs/photos_to_splat.md) |
-| **Map localization** | EuRoC cross-flight: 3,039 / 3,040 frames at 1.9 cm; OpenLORIS robot: 98.96% localized | [Localization](docs/results.md#localize-against-a-map) |
-| **Stereo / RGB-D VO** | KITTI 00 **1.23 m**, 09 **2.07 m** (ORB-SLAM2: 1.3 / 3.2 m) | [More](docs/results.md#more-results) |
+### Performance at a glance
+
+Measured on public real data. ATE / error: lower is better.
+
+| Task | Dataset | visloc-rs | Baseline |
+| --- | --- | ---: | ---: |
+| Photo SfM | ETH3D Electro, 1,200 images | **3.50 cm**, mapper **3.46× faster** | COLMAP 3.9 CPU 4.68 cm |
+| GPU SfM | EuRoC MH_05, 200 frames | **2.58 cm, 102 s** | COLMAP 4.1 CUDA 193.7 cm, 764 s |
+| Stereo-inertial SLAM | EuRoC, 11 sequences (mean ATE) | **0.031 m**, real time on 11/11 | ORB-SLAM3 0.035 m (wins 2/11) |
+| Field VI-SLAM | 5 datasets, 42 runs | **0 diverged** | Basalt's EuRoC config: 3 diverged |
+| Egocentric VI-SLAM | LaMAria test set (Score, higher is better) | 57.8 (sixth) | Aria's SLAM 75.9 |
+| Photos → 3DGS | 5 benchmark scenes | faster on **5/5**, PSNR within 0.05 dB on 4/5 | brush 0.3 |
+| Map localization | EuRoC MH_02 in an MH_01 map | **3,039 / 3,040** frames, 1.9 cm | — |
+| Stereo VO | KITTI 00 / 09 | **1.23 m / 2.07 m** | ORB-SLAM2 1.3 m / 3.2 m |
 
 **Where it still loses:** COLMAP CUDA is more accurate on 3/8 EuRoC
 sequences; ORB-SLAM3 wins MH_04 and MH_05; five methods are ahead on
