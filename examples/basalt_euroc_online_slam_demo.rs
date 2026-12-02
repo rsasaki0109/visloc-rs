@@ -193,6 +193,9 @@ struct Args {
     /// keyframes are farther apart in the map than M metres plus PER_M per
     /// metre travelled between them (`OnlineMapperConfig::loop_max_map_distance_m`).
     loop_max_map_distance: Option<(f64, f64)>,
+    /// `--rotation-prior-ransac`: verify match candidates with the map's
+    /// relative rotation (`OnlineMapperConfig::rotation_prior_ransac`).
+    rotation_prior_ransac: bool,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -450,6 +453,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or(OnlineMapperConfig::default().loop_min_travelled_m),
             loop_max_map_distance_m: args.loop_max_map_distance.map_or(0.0, |(m, _)| m),
             loop_max_map_distance_per_m: args.loop_max_map_distance.map_or(0.0, |(_, per)| per),
+            rotation_prior_ransac: args.rotation_prior_ransac,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1168,6 +1172,7 @@ impl Args {
         let mut loop_match_max_rotation_error_deg = None;
         let mut loop_min_travelled_m = None;
         let mut loop_max_map_distance = None;
+        let mut rotation_prior_ransac = false;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
             OnlineMapperConfig::default().loop_closure_min_correspondences;
@@ -1356,6 +1361,7 @@ impl Args {
                             .map_err(|e| format!("invalid --loop-match-max-rot-error: {e}"))?,
                     )
                 }
+                "--rotation-prior-ransac" => rotation_prior_ransac = true,
                 "--loop-max-map-distance" => {
                     let value = next(&mut arguments, &option)?
                         .to_string_lossy()
@@ -1515,6 +1521,7 @@ impl Args {
             loop_match_max_rotation_error_deg,
             loop_min_travelled_m,
             loop_max_map_distance,
+            rotation_prior_ransac,
             loop_closure_factors,
             loop_closure_min_correspondences,
             loop_closure_weight,
@@ -1542,7 +1549,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \

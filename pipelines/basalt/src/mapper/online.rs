@@ -61,9 +61,9 @@ use crate::{
 
 use crate::mapper::{
     features::{
-        extract_mapper_features_with, match_stereo_features, match_temporal_ransac_with_matches,
-        mutual_descriptor_matches_fused, BowQueryCandidate, FeaturePipelineError,
-        MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
+        extract_mapper_features_with, match_stereo_features, match_temporal_ransac_rotation_prior,
+        match_temporal_ransac_with_matches, mutual_descriptor_matches_fused, BowQueryCandidate,
+        FeaturePipelineError, MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
     },
     hamming_distance,
     session::{
@@ -237,6 +237,17 @@ pub struct OnlineMapperConfig {
     /// Allowed drift per metre travelled, added to
     /// [`Self::loop_max_map_distance_m`].
     pub loop_max_map_distance_per_m: f64,
+    /// Verify each candidate pair with a 2-point, translation-only RANSAC
+    /// whose rotation is the pair's relative camera rotation in the current
+    /// map (`match_temporal_ransac_rotation_prior`), and fall back to the
+    /// 5-point solver when that finds too few inliers.
+    ///
+    /// In low-parallax forward motion (the 4Seasons parking garage) the
+    /// 5-point solver mistakes forward motion for sideways motion plus a few
+    /// degrees of yaw (5.3 degrees median disagreement with the map, against
+    /// 0.7 on EuRoC), while the VIO's relative rotation is within 0.5 degrees
+    /// of the ground truth. Default off.
+    pub rotation_prior_ransac: bool,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -355,6 +366,7 @@ impl Default for OnlineMapperConfig {
             loop_min_travelled_m: 0.0,
             loop_max_map_distance_m: 0.0,
             loop_max_map_distance_per_m: 0.0,
+            rotation_prior_ransac: false,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -1162,10 +1174,27 @@ impl OnlineNfrMapper {
         // consistent with rising host contention across the measurement
         // session rather than a real effect of pool choice, so the simpler
         // shared-pool version is what's kept.)
+        // With `rotation_prior_ransac`, each candidate's relative camera
+        // rotation in the current map (read here, before the parallel part).
+        let rotation_priors = candidates
+            .iter()
+            .map(|candidate| {
+                if !self.config.rotation_prior_ransac {
+                    return None;
+                }
+                let other = TimeCamId::from(candidate.image);
+                let query_pose = self.mapper.frame_poses.get(&query_id.frame_id)?;
+                let other_pose = self.mapper.frame_poses.get(&other.frame_id)?;
+                let relative =
+                    self.camera_relative_pose(query_id, query_pose, other, other_pose)?;
+                Some(relative.rotation.to_rotation_matrix().into_inner())
+            })
+            .collect::<Vec<_>>();
         let feature_corners = &self.mapper.feature_corners;
         let outcomes: Vec<Option<CandidateMatchOutcome>> = candidates
             .par_iter()
-            .map(|candidate| {
+            .zip(rotation_priors.par_iter())
+            .map(|(candidate, rotation_prior)| {
                 evaluate_match_candidate(
                     feature_corners,
                     query_id,
@@ -1173,6 +1202,7 @@ impl OnlineNfrMapper {
                     config,
                     match_config,
                     seed,
+                    *rotation_prior,
                 )
             })
             .collect();
@@ -2490,6 +2520,7 @@ fn evaluate_match_candidate(
     config: OfflineMapperConfig,
     match_config: OfflineMapperConfig,
     seed: Option<u32>,
+    rotation_prior: Option<Matrix3<f64>>,
 ) -> Option<CandidateMatchOutcome> {
     if candidate.image.frame_id == query_id.frame_id
         || candidate.score <= config.frames_to_match_threshold
@@ -2509,7 +2540,17 @@ fn evaluate_match_candidate(
     if mutual.len() <= match_config.min_matches {
         return None;
     }
-    let result = match_temporal_ransac_with_matches(left, right, &mutual, match_config, seed);
+    // With a rotation prior, a 2-point translation-only RANSAC first; the
+    // 5-point solver when it does not find enough inliers (e.g. a loop the
+    // map has drifted on).
+    let result = rotation_prior
+        .map(|rotation| {
+            match_temporal_ransac_rotation_prior(left, right, &mutual, match_config, rotation, seed)
+        })
+        .filter(|result| result.accepted && !result.refined_inlier_ids.is_empty())
+        .unwrap_or_else(|| {
+            match_temporal_ransac_with_matches(left, right, &mutual, match_config, seed)
+        });
     if !result.accepted || result.refined_inlier_ids.is_empty() {
         return None;
     }
