@@ -15,8 +15,9 @@ folder (undistorted_calib_0.txt, undistorted_calib_stereo.txt).
 The rectified left camera's pose in the IMU frame is the inverse of
 `TS_cam_imu` in Transformations.txt; the right camera sits the stereo
 baseline along +x from it. `result.txt` (the reference poses of the left
-camera) becomes gt_base.tum, with extrinsics.json's T_base_imu = TS_cam_imu
-for `fomo_eval.py`.
+camera) becomes gt_base.tum, with extrinsics.json's T_base_imu =
+transform_S_AS * TS_cam_imu for `fomo_eval.py`: the reference frame is
+rotated from the camera by transform_S_AS (about 5.5 degrees).
 
   python3 scripts/fourseasons_to_euroc.py --recording /data/4s/recording_2020-12-22_12-04-35 \\
       --calib /data/4s/calibration --out /data/4s/euroc/parking_garage_1
@@ -82,6 +83,10 @@ def main() -> int:
     baseline = -stereo.reshape(4, 4)[0, 3]  # T_cam1_cam0 translation is -b along x
     tf = transformations(args.recording / "Transformations.txt")
     cam_imu = tf["TS_cam_imu"]  # rectified left camera <- IMU
+    # result.txt holds T_w_S. S is the camera frame rotated by
+    # transform_S_AS (about 5.5 degrees in the 4Seasons recordings).
+    # Without it the reference orientation is off by that rotation.
+    s_as = tf.get("transform_S_AS", np.eye(4))
     imu_cam0 = np.linalg.inv(cam_imu)
     cam0_cam1 = np.eye(4)
     cam0_cam1[0, 3] = baseline
@@ -142,7 +147,8 @@ def main() -> int:
     (args.out / "gt_base.tum").write_text("\n".join(" ".join(r[:8]) for r in gt) + "\n")
     p = np.array([[float(x) for x in r[1:4]] for r in gt])
     (args.out / "extrinsics.json").write_text(json.dumps({
-        "T_base_imu": cam_imu.tolist(), "note": "ground truth (result.txt) is the rectified left camera",
+        "T_base_imu": (s_as @ cam_imu).tolist(),
+        "note": "ground truth (result.txt) is the S frame: T_S_imu = transform_S_AS * TS_cam_imu",
         "baseline_m": baseline}, indent=2) + "\n")
     print(json.dumps({"stereo_pairs": len(common), "imu_samples": len(rows) - 1,
                       "ground_truth_samples": len(gt), "baseline_m": baseline,
