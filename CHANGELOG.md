@@ -36,6 +36,12 @@ All notable changes to `visloc-rs` will be documented here.
   A 2 m map-distance gate removes them, but the ATE stays about 1.8 m:
   true loops still merge points of the facade's repeating pattern into one
   track.
+  `--loop-pointwise-check DEG[:MIN]` checks each loop match against the
+  stereo depth of both keyframes. Its fitted loop poses show that the
+  garages' ground truth drifts 1-5 degrees in yaw between passes, as much
+  as or more than the VIO, so the garage ATE cannot judge loop closure.
+  `scripts/fourseasons_to_euroc.py` now applies `transform_S_AS`, which
+  rotates the 4Seasons reference frame by up to 5.5 degrees.
 
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With

@@ -464,31 +464,48 @@ loops is false. The ATE stays high all the same (three runs each):
 | `--loop-max-map-distance 2:0.002` | 1.69 (1.29-2.32) | 1.70 (1.15-2.19) | 1.73 (1.27-1.98) | 1.71 m |
 | `--loop-max-map-distance 2.5` | 2.10 (1.53-2.46) | 1.45 (0.83-2.23) | 1.84 (1.67-1.98) | 1.80 m |
 
-**True loops still merge different points.** In parking_garage_3 with the
-2 m gate:
+**The garage ground truth cannot judge loop closure.** Two findings:
 
-- The loop region, in the middle of the run, is as accurate as without
-  loops.
-- The start and the end swing away. Aligned on the middle segment, the
-  first twelfth is off by 5.6 m against 3.0 m without loops. The last
-  twelfth is off by 2.2 m against 0.5 m.
-- The map's tracks show why. Re-triangulated under the VIO's own poses
-  (`check_map_track_consistency.py --trajectory trajectory_vio.tum`),
-  24% of them miss by more than 1 degree, against 8% without loops. The
-  90th-percentile residual is 11.5 degrees against 0.4.
+- **The converter ignored a rotation.** `scripts/fourseasons_to_euroc.py`
+  dropped `transform_S_AS` from the recording's `Transformations.txt`: 5.5
+  degrees in parking_garage_3, 0.3 and 1.0 degrees in the others. With it
+  applied, the ground truth's 2 s relative rotation agrees with the VIO's to
+  0.15 degrees in all three garages (1.65 degrees before in
+  parking_garage_3). Positions, and with them ATE, barely change. The
+  track-consistency shares under the ground truth above used the wrong
+  orientation.
+- **The ground truth drifts between passes.** Each accepted loop gives a
+  relative pose from the images alone. `--loop-pointwise-check` fits it to
+  both keyframes' stereo points. Mapped through a trajectory, each loop
+  then gives the rigid transform that the trajectory puts between its two
+  passes. It is the identity for a trajectory that agrees with the
+  images. Within each stretch of loops, these transforms agree to a few
+  tenths of a degree, so the stereo fits are consistent. They show:
 
-The two-view check only tests the epipolar constraint, and the facade's
-repeating pattern lies along the epipolar lines. A match one pattern
-period off then passes, even between two views of the same place. A
-track check against the VIO poses cannot separate those matches from
-true loop matches either, since across a loop the VIO has drifted
-(`--track-check-max-residual-deg 3` on parking_garage_1: 1.75 m).
+| loop stretch (new / old pass) | ground truth | VIO | loop-closed map |
+|---|---|---|---|
+| parking_garage_3, 61-74 s / 39-52 s | 2.1 deg | 1.3 deg | 0.0 deg |
+| parking_garage_3, 128-134 s / 52-59 s | 4.8 deg | 3.0 deg | 0.0 deg |
+| parking_garage_2, 92-104 s / 74-88 s | 1.0 deg | 1.1 deg | 0.1 deg |
+| parking_garage_2, 132-141 s / 44-56 s | 4.9 deg | 4.1 deg | -0.1 deg |
+| parking_garage_1, 217-220 s / 195-198 s | 1.7-2.1 deg | 1.2-1.5 deg | 1.0-1.5 deg |
 
-**Where this leaves the garage.** In a garage with look-alike floors, run
-the VIO, or the mapper with `--no-loop-matching`. A fix has to check each
-loop match point by point, not each loop. One way is to project the
-other keyframe's stereo points with the loop's relative pose and accept
-only matches that land on their own projection. It is not implemented.
+  (yaw of the transform between the passes; the same check on EuRoC MH_05,
+  whose ground truth comes from a laser tracker, gives 0.0-1.5 degrees)
+
+The garage has no GNSS, and its reference poses come from
+visual-inertial odometry. Between passes they are off from the images by
+1-5 degrees of yaw, as much as or more than our VIO. A map that closes
+the loop agrees with the images and so moves away from that ground truth.
+The higher ATE with loops in the garages measures this disagreement. It
+does not show that the loops make the map worse.
+
+**What is left.** The false loops between look-alike bays are real
+(ground truth more than 3 m apart, where its drift is under a metre), and
+`--loop-max-map-distance 2` removes them. Whether the remaining true loops
+improve the garage map cannot be measured with this ground truth. In a
+garage with look-alike floors, use `--loop-max-map-distance 2`, or the
+VIO.
 
 ## Real-time performance
 
