@@ -283,6 +283,25 @@ pub struct OnlineMapperConfig {
     /// With the metric check on, also reject loops it cannot check (fewer
     /// than 8 inliers with a stereo point on both sides): `reject-unverified`.
     pub loop_metric_check_strict: bool,
+    /// Point-by-point check of loop matches against stereo depth: each
+    /// keyframe's stereo points (up to [`POINTWISE_MAX_DEPTH_M`]) are
+    /// projected into the other keyframe with a relative pose fitted to
+    /// them (RANSAC from the map's relative rotation, then Gauss-Newton),
+    /// and a match is kept only when its point lands within this many
+    /// degrees of its observed ray (`loop_pointwise_matches`). Matches
+    /// without a stereo point on either side are dropped. A loop left with
+    /// fewer than `loop_pointwise_min_matches` matches is rejected
+    /// (`reject-pointwise`).
+    ///
+    /// The two-view RANSAC only tests the epipolar constraint, and a
+    /// repeating pattern lies along the epipolar lines (the 4Seasons parking
+    /// garage's facade): a match one period off passes it even between two
+    /// views of the same place, and joins different points into one track.
+    /// With the stereo depth, such a match projects one period away from its
+    /// observation. `0` (the default) disables the check.
+    pub loop_pointwise_check_deg: f64,
+    /// Matches a loop must keep after [`Self::loop_pointwise_check_deg`].
+    pub loop_pointwise_min_matches: usize,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -406,6 +425,8 @@ impl Default for OnlineMapperConfig {
             loop_metric_check_max_m: 0.0,
             loop_metric_check_per_m: 0.0,
             loop_metric_check_strict: false,
+            loop_pointwise_check_deg: 0.0,
+            loop_pointwise_min_matches: 15,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -1270,7 +1291,7 @@ impl OnlineNfrMapper {
                 right_id,
                 t_i_j,
                 raw_matches,
-                inliers,
+                mut inliers,
             } = outcome;
             // Compare keyframe *rank* (assignment order), not raw
             // frame_id: frame_id is the VIO's per-frame index and
@@ -1332,6 +1353,25 @@ impl OnlineNfrMapper {
                     });
                 let unverified =
                     metric_check && self.config.loop_metric_check_strict && metric.is_none();
+                // (matches kept, matches checked) of the point-by-point check.
+                let pointwise = if self.config.loop_pointwise_check_deg > 0.0 {
+                    let before = inliers.len();
+                    match self.loop_pointwise_matches(left_id, right_id, &inliers) {
+                        Some((kept, checked)) => {
+                            inliers = kept;
+                            Some((inliers.len(), checked, before))
+                        }
+                        None => {
+                            inliers.clear();
+                            Some((0, 0, before))
+                        }
+                    }
+                } else {
+                    None
+                };
+                let pointwise_failed = pointwise.is_some_and(|(kept, _, _)| {
+                    kept < self.config.loop_pointwise_min_matches.max(1)
+                });
                 let verdict = if too_short {
                     "reject-short"
                 } else if too_far {
@@ -1340,6 +1380,8 @@ impl OnlineNfrMapper {
                     "reject-metric"
                 } else if unverified {
                     "reject-unverified"
+                } else if pointwise_failed {
+                    "reject-pointwise"
                 } else if self.config.loop_match_max_rotation_error_deg < 180.0
                     && rotation_error
                         .is_some_and(|angle| angle > self.config.loop_match_max_rotation_error_deg)
@@ -1359,7 +1401,7 @@ impl OnlineNfrMapper {
                             .unwrap_or(-1)
                     };
                     eprintln!(
-                        "[loop] {verdict} left={} right={} left_ts={} right_ts={} gap={gap} inliers={} raw={} rot_err_deg={:.2} dist_m={distance:.2} travelled_m={travelled:.1} dt_s={seconds:.1} metric_offset_m={:.2} metric_inliers={}",
+                        "[loop] {verdict} left={} right={} left_ts={} right_ts={} gap={gap} inliers={} raw={} rot_err_deg={:.2} dist_m={distance:.2} travelled_m={travelled:.1} dt_s={seconds:.1} metric_offset_m={:.2} metric_inliers={} pointwise_kept={} pointwise_checked={} pointwise_of={}",
                         left_id.frame_id,
                         right_id.frame_id,
                         timestamp(left_id),
@@ -1369,6 +1411,9 @@ impl OnlineNfrMapper {
                         rotation_error.unwrap_or(f64::NAN),
                         metric.map_or(f64::NAN, |(offset, _)| offset),
                         metric.map_or(0, |(_, count)| count),
+                        pointwise.map_or(0, |(kept, _, _)| kept),
+                        pointwise.map_or(0, |(_, checked, _)| checked),
+                        pointwise.map_or(0, |(_, _, of)| of),
                     );
                     if let Some((_, _, fit, map)) =
                         self.loop_metric_fit(left_id, right_id, &inliers)
@@ -1491,6 +1536,15 @@ impl OnlineNfrMapper {
     /// feature index of `image`, in `image`'s camera frame. Empty without a
     /// stored stereo match for the frame.
     fn stereo_points(&self, image: TimeCamId) -> std::collections::BTreeMap<u64, Vector3<f64>> {
+        self.stereo_points_within(image, STEREO_POINT_MAX_DEPTH_M)
+    }
+
+    /// [`Self::stereo_points`] up to `max_depth` metres.
+    fn stereo_points_within(
+        &self,
+        image: TimeCamId,
+        max_depth: f64,
+    ) -> std::collections::BTreeMap<u64, Vector3<f64>> {
         let mut points = std::collections::BTreeMap::new();
         let left_key = TimeCamId::new(image.frame_id, 0);
         // The stereo pair is stored under (frame cam0, frame cam1).
@@ -1533,7 +1587,7 @@ impl OnlineNfrMapper {
             // depth (about 0.3 m at 10 m for a 0.3 m baseline and a 0.5 px
             // disparity error), and far points made the 3D-3D fit worse than
             // the map it is meant to check.
-            if s <= 0.0 || u <= 0.0 || point_0.norm() > STEREO_POINT_MAX_DEPTH_M {
+            if s <= 0.0 || u <= 0.0 || point_0.norm() > max_depth {
                 continue;
             }
             if image.cam_id == 0 {
@@ -1543,6 +1597,77 @@ impl OnlineNfrMapper {
             }
         }
         points
+    }
+
+    /// The loop inliers that pass the point-by-point stereo check
+    /// ([`OnlineMapperConfig::loop_pointwise_check_deg`]), and how many of
+    /// the inliers had a stereo point on either side. `None` when the
+    /// relative pose cannot be fitted (too few stereo points, or no map
+    /// poses for the rotation prior).
+    fn loop_pointwise_matches(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+    ) -> Option<(Vec<(u64, u64)>, usize)> {
+        let left_features = self.mapper.feature_corners.get(&left_id)?;
+        let right_features = self.mapper.feature_corners.get(&right_id)?;
+        let left_points = self.stereo_points_within(left_id, POINTWISE_MAX_DEPTH_M);
+        let right_points = self.stereo_points_within(right_id, POINTWISE_MAX_DEPTH_M);
+        let left_pose = self.mapper.frame_poses.get(&left_id.frame_id)?;
+        let right_pose = self.mapper.frame_poses.get(&right_id.frame_id)?;
+        let prior = self
+            .camera_relative_pose(left_id, left_pose, right_id, right_pose)?
+            .rotation
+            .to_rotation_matrix()
+            .into_inner();
+        let ray = |features: &MapperImageFeatures, index: u64| {
+            features
+                .rays
+                .get(index as usize)
+                .map(|r| Vector3::new(r[0], r[1], r[2]).normalize())
+        };
+        let mut observations = Vec::new();
+        for (k, &(l, r)) in inliers.iter().enumerate() {
+            if let (Some(point), Some(bearing)) = (right_points.get(&r), ray(left_features, l)) {
+                observations.push(PointwiseObservation {
+                    match_index: k,
+                    point: *point,
+                    bearing,
+                    point_in_left: false,
+                });
+            }
+            if let (Some(point), Some(bearing)) = (left_points.get(&l), ray(right_features, r)) {
+                observations.push(PointwiseObservation {
+                    match_index: k,
+                    point: *point,
+                    bearing,
+                    point_in_left: true,
+                });
+            }
+        }
+        let checked = observations
+            .iter()
+            .map(|o| o.match_index)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let threshold = self.config.loop_pointwise_check_deg.to_radians();
+        let (rotation, translation) = fit_pose_pointwise(&observations, &prior, threshold)?;
+        // A match passes when every stereo point it has projects onto its
+        // observation.
+        let mut verdict = vec![None::<bool>; inliers.len()];
+        for o in &observations {
+            let ok = pointwise_residual(o, &rotation, &translation) <= threshold;
+            let entry = &mut verdict[o.match_index];
+            *entry = Some(entry.unwrap_or(true) && ok);
+        }
+        let kept = inliers
+            .iter()
+            .zip(&verdict)
+            .filter(|(_, v)| **v == Some(true))
+            .map(|(m, _)| *m)
+            .collect();
+        Some((kept, checked))
     }
 
     /// The loop's metric disagreement with the map: the translation
@@ -2470,6 +2595,172 @@ pub struct MapperCatchUp {
 
 /// Stereo points farther than this are left out of the loop metric check.
 const STEREO_POINT_MAX_DEPTH_M: f64 = 8.0;
+
+/// Stereo depth limit of the point-by-point loop check. The check compares
+/// angles, and a far point's depth error moves its projection only by the
+/// loop's translation over its depth, so it can use far points.
+pub const POINTWISE_MAX_DEPTH_M: f64 = 40.0;
+
+/// One stereo point of a loop match and the other keyframe's ray to it.
+#[derive(Clone, Copy, Debug)]
+struct PointwiseObservation {
+    match_index: usize,
+    /// In the frame of the camera that triangulated it.
+    point: Vector3<f64>,
+    /// Unit ray in the other camera.
+    bearing: Vector3<f64>,
+    /// `point` is in the left camera (its ray is in the right one).
+    point_in_left: bool,
+}
+
+/// The point in the observing camera's frame, under `T_l_r = (rotation,
+/// translation)` (`p_left = rotation * p_right + translation`).
+fn pointwise_predicted(
+    o: &PointwiseObservation,
+    rotation: &Matrix3<f64>,
+    translation: &Vector3<f64>,
+) -> Vector3<f64> {
+    if o.point_in_left {
+        rotation.transpose() * (o.point - translation)
+    } else {
+        rotation * o.point + translation
+    }
+}
+
+/// Angle (radians) between an observation's ray and its predicted point.
+fn pointwise_residual(
+    o: &PointwiseObservation,
+    rotation: &Matrix3<f64>,
+    translation: &Vector3<f64>,
+) -> f64 {
+    let predicted = pointwise_predicted(o, rotation, translation);
+    let norm = predicted.norm();
+    if norm < 1e-9 {
+        return std::f64::consts::PI;
+    }
+    (o.bearing.dot(&predicted) / norm).clamp(-1.0, 1.0).acos()
+}
+
+/// Least-squares translation for a fixed rotation from the linear
+/// constraints `bearing x predicted = 0`.
+fn pointwise_translation(
+    observations: &[&PointwiseObservation],
+    rotation: &Matrix3<f64>,
+) -> Option<Vector3<f64>> {
+    let mut a = Matrix3::zeros();
+    let mut b = Vector3::zeros();
+    for o in observations {
+        // bearing x (M t + c) = 0, with M, c from the point's direction.
+        let skew = skew_vector(&o.bearing);
+        let (m, c) = if o.point_in_left {
+            (-rotation.transpose(), rotation.transpose() * o.point)
+        } else {
+            (Matrix3::identity(), rotation * o.point)
+        };
+        let j = skew * m;
+        a += j.transpose() * j;
+        b -= j.transpose() * (skew * c);
+    }
+    a.try_inverse().map(|inverse| inverse * b)
+}
+
+/// `T_l_r` fitted to stereo-point observations: RANSAC over 2-point
+/// translations with the rotation prior, then Gauss-Newton over rotation
+/// and translation on the inliers (angle residuals within `threshold`).
+fn fit_pose_pointwise(
+    observations: &[PointwiseObservation],
+    prior: &Matrix3<f64>,
+    threshold: f64,
+) -> Option<(Matrix3<f64>, Vector3<f64>)> {
+    const MIN_OBSERVATIONS: usize = 8;
+    const ITERATIONS: usize = 200;
+    if observations.len() < MIN_OBSERVATIONS {
+        return None;
+    }
+    let inliers_of = |rotation: &Matrix3<f64>, translation: &Vector3<f64>| {
+        observations
+            .iter()
+            .filter(|o| pointwise_residual(o, rotation, translation) <= threshold)
+            .collect::<Vec<_>>()
+    };
+    // Deterministic xorshift, as in `fit_rigid_ransac`.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ observations.len() as u64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut best: Option<(usize, Vector3<f64>)> = None;
+    for _ in 0..ITERATIONS {
+        let (i, j) = (next(observations.len()), next(observations.len()));
+        if i == j {
+            continue;
+        }
+        let Some(translation) = pointwise_translation(&[&observations[i], &observations[j]], prior)
+        else {
+            continue;
+        };
+        let count = inliers_of(prior, &translation).len();
+        if best.is_none_or(|(best_count, _)| count > best_count) {
+            best = Some((count, translation));
+        }
+    }
+    let (_, mut translation) = best?;
+    let mut rotation = *prior;
+    // Gauss-Newton on the inliers: rotation update exp(w) * R, numeric
+    // Jacobian of the ray-minus-unit-prediction residual.
+    for _ in 0..5 {
+        let inliers = inliers_of(&rotation, &translation);
+        if inliers.len() < MIN_OBSERVATIONS {
+            return None;
+        }
+        let residual = |rotation: &Matrix3<f64>, translation: &Vector3<f64>| {
+            inliers
+                .iter()
+                .flat_map(|o| {
+                    let p = pointwise_predicted(o, rotation, translation);
+                    let r = p / p.norm().max(1e-9) - o.bearing;
+                    [r.x, r.y, r.z]
+                })
+                .collect::<Vec<_>>()
+        };
+        let apply = |delta: &[f64; 6]| {
+            let w = Vector3::new(delta[0], delta[1], delta[2]);
+            let update = nalgebra::Rotation3::new(w).into_inner();
+            (
+                update * rotation,
+                translation + Vector3::new(delta[3], delta[4], delta[5]),
+            )
+        };
+        let r0 = residual(&rotation, &translation);
+        let mut jacobian = nalgebra::DMatrix::<f64>::zeros(r0.len(), 6);
+        const H: f64 = 1e-6;
+        for k in 0..6 {
+            let mut delta = [0.0; 6];
+            delta[k] = H;
+            let (rk, tk) = apply(&delta);
+            for (row, (a, b)) in residual(&rk, &tk).iter().zip(&r0).enumerate() {
+                jacobian[(row, k)] = (a - b) / H;
+            }
+        }
+        let r0 = nalgebra::DVector::from_vec(r0);
+        let jt = jacobian.transpose();
+        let Some(step) = (&jt * &jacobian)
+            .try_inverse()
+            .map(|inverse| -(inverse * (jt * r0)))
+        else {
+            break;
+        };
+        let delta = [step[0], step[1], step[2], step[3], step[4], step[5]];
+        (rotation, translation) = apply(&delta);
+        if step.norm() < 1e-9 {
+            break;
+        }
+    }
+    (inliers_of(&rotation, &translation).len() >= MIN_OBSERVATIONS)
+        .then_some((rotation, translation))
+}
 
 /// `T_l_r` with `left ~ T_l_r * right` from 3D-3D point pairs: RANSAC over
 /// 3-point Kabsch fits (a pair is an inlier within 0.1 m + 5% of its depth),
@@ -4088,6 +4379,43 @@ mod tests {
 
     /// The 3D-3D loop fit recovers a known pose with a third of the pairs
     /// replaced by outliers.
+    #[test]
+    fn pointwise_fit_rejects_matches_shifted_along_a_pattern() {
+        // T_l_r: a small yaw and a 1.5 m sideways offset.
+        let rotation = nalgebra::Rotation3::from_euler_angles(0.0, 0.03, 0.0).into_inner();
+        let translation = Vector3::new(1.5, 0.0, 0.2);
+        let mut observations = Vec::new();
+        for k in 0..60 {
+            let point_r = Vector3::new(
+                -4.0 + (k % 10) as f64 * 0.8,
+                -1.0 + (k / 10) as f64 * 0.4,
+                8.0 + (k % 7) as f64,
+            );
+            let mut in_left = rotation * point_r + translation;
+            // Every fifth match is one pattern period (0.4 m) off.
+            if k % 5 == 0 {
+                in_left.x += 0.4;
+            }
+            observations.push(PointwiseObservation {
+                match_index: k,
+                point: point_r,
+                bearing: in_left.normalize(),
+                point_in_left: false,
+            });
+        }
+        // The prior is off by 1 degree of yaw, as a drifted map would be.
+        let prior =
+            nalgebra::Rotation3::from_euler_angles(0.0, 0.03 + 1f64.to_radians(), 0.0).into_inner();
+        let threshold = 0.5f64.to_radians();
+        let (r, t) = fit_pose_pointwise(&observations, &prior, threshold).unwrap();
+        assert!((t - translation).norm() < 0.05, "t = {t}");
+        assert!((r - rotation).norm() < 1e-3);
+        for o in &observations {
+            let ok = pointwise_residual(o, &r, &t) <= threshold;
+            assert_eq!(ok, o.match_index % 5 != 0, "match {}", o.match_index);
+        }
+    }
+
     #[test]
     fn fit_rigid_ransac_recovers_pose_with_outliers() {
         let truth = SE3::new(

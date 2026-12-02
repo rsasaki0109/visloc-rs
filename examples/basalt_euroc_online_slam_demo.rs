@@ -207,6 +207,9 @@ struct Args {
     /// `--loop-metric-check-strict`: also reject loops the metric check
     /// cannot check (`OnlineMapperConfig::loop_metric_check_strict`).
     loop_metric_check_strict: bool,
+    /// `--loop-pointwise-check DEG[:MIN]`
+    /// (`OnlineMapperConfig::loop_pointwise_check_deg`, `_min_matches`).
+    loop_pointwise_check: Option<(f64, usize)>,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -469,6 +472,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loop_metric_check_max_m: args.loop_metric_check.map_or(0.0, |(m, _)| m),
             loop_metric_check_per_m: args.loop_metric_check.map_or(0.0, |(_, per)| per),
             loop_metric_check_strict: args.loop_metric_check_strict,
+            loop_pointwise_check_deg: args.loop_pointwise_check.map_or(0.0, |(deg, _)| deg),
+            loop_pointwise_min_matches: args.loop_pointwise_check.map_or(
+                OnlineMapperConfig::default().loop_pointwise_min_matches,
+                |(_, min)| min,
+            ),
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1191,6 +1199,7 @@ impl Args {
         let mut track_check_max_residual_deg = 0.0;
         let mut loop_metric_check = None;
         let mut loop_metric_check_strict = false;
+        let mut loop_pointwise_check = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
             OnlineMapperConfig::default().loop_closure_min_correspondences;
@@ -1389,6 +1398,21 @@ impl Args {
                         .ok_or("invalid --track-check-max-residual-deg")?;
                 }
                 "--loop-metric-check-strict" => loop_metric_check_strict = true,
+                "--loop-pointwise-check" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (deg, min) = value.split_once(':').unwrap_or((value.as_str(), "15"));
+                    let deg = deg
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                        .ok_or("invalid --loop-pointwise-check")?;
+                    let min = min
+                        .parse::<usize>()
+                        .map_err(|_| "invalid --loop-pointwise-check")?;
+                    loop_pointwise_check = Some((deg, min));
+                }
                 "--loop-metric-check" => {
                     let value = next(&mut arguments, &option)?
                         .to_string_lossy()
@@ -1565,6 +1589,7 @@ impl Args {
             track_check_max_residual_deg,
             loop_metric_check,
             loop_metric_check_strict,
+            loop_pointwise_check,
             loop_closure_factors,
             loop_closure_min_correspondences,
             loop_closure_weight,
@@ -1592,7 +1617,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \
