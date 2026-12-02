@@ -90,6 +90,94 @@ cargo run --example localize_dummy
 - **ROS 2:** VIO and map-localization nodes, no ROS install needed to build ([ros2/visloc-ros2](ros2/visloc-ros2/README.md)), with Nav2 integration ([navigation](docs/navigation.md))
 - **Prebuilt binaries:** `gsplat_photos`, `visloc_mvs`, `colmap_incremental_mapper` and `visloc_web` for Linux, Windows and macOS on each [release](https://github.com/rsasaki0109/visloc-rs/releases), or the container image `ghcr.io/rsasaki0109/visloc-rs` ([docker](docs/docker.md))
 
+## Sensor support
+
+| Sensor setup | Tasks | Status |
+| --- | --- | --- |
+| Monocular photos / video | SfM, 3DGS, mesh, dense MVS | **Benchmarked** (MVS experimental) |
+| Monocular + IMU | VIO + mapping | Experimental |
+| Stereo, RGB-D | VO / SLAM | **Benchmarked** |
+| Stereo + IMU | VIO + mapping, map save / localize | **Benchmarked** |
+| Multi-camera rig | SfM, relocalization | Experimental / **Benchmarked** |
+| Wheel odometry, GNSS | Corrected into a map frame / pose-graph fusion | Experimental |
+
+LiDAR is not supported. Headline numbers and entry points per setup:
+[full sensor matrix](docs/results.md#sensor-support).
+
+## Structure from Motion
+
+A COLMAP incremental-mapper port with GPU SIFT and matching. On the 13 ETH3D
+DSLR training scenes, with the same COLMAP features and matches for all three
+mappers:
+
+| Mapper (4 threads) | Mean AUC@1° / 3° / 5° | Registered | Mapper time |
+| --- | ---: | ---: | ---: |
+| visloc-rs | 50.9 / 75.5 / 82.1 | 445 / 454 | **28.4 s** |
+| COLMAP 4.2 incremental | 50.4 / 75.2 / 81.7 | 445 / 454 | 200.7 s |
+| COLMAP 4.2 global (GLOMAP) | 51.6 / 75.5 / 81.7 | 454 / 454 | 184.4 s |
+
+<p align="center">
+  <img src="docs/assets/euroc_mh05_vs_colmap.gif" alt="EuRoC MH_05: COLMAP 4.1 GPU trajectory breaks (ATE 193.7 cm, 764 s) while visloc-rs stays on ground truth (2.58 cm, 102 s), then a 3D Gaussian Splatting flythrough trained from the visloc-rs poses" width="720"><br>
+  <sub>EuRoC MH_05, same 200 frames, same GPU: COLMAP 4.1 CUDA breaks (193.7 cm, 764 s), visloc-rs stays at <b>2.58 cm</b> in <b>102 s</b>.</sub>
+</p>
+
+Details: [SfM results](docs/results.md#structure-from-motion),
+[EuRoC vs COLMAP](docs/euroc_gpu_sfm_vs_colmap.md).
+
+## Visual-inertial SLAM
+
+A faithful Rust port of [Basalt](https://github.com/VladyslavUsenko/basalt)
+(stereo-inertial VIO plus a keyframe / loop-closure mapper), matching native
+Basalt's ATE to within 0.1% on all 11 EuRoC sequences. With the online
+mapper it runs in real time on all 11 and beats ORB-SLAM3 on 9 of them:
+
+<p align="center">
+  <img src="docs/assets/basalt_online_vs_orbslam3.png" alt="Bar chart of full-trajectory SE(3) ATE, visloc-rs online VI-SLAM vs measured ORB-SLAM3, across all 11 EuRoC sequences" width="720">
+</p>
+
+One field config also covers forest, night, drones, a parking garage and
+underwater (42 runs, none diverge), and runs in real time on 2 x86 cores.
+Details: [VI-SLAM results](docs/results.md#visual-inertial-slam-basalt-rust-port),
+[field](docs/results.md#in-the-field-forest-drones-parking-garage-underwater),
+[LaMAria](docs/results.md#project-aria-glasses-lamaria).
+
+## Photos to splat and mesh
+
+One `gsplat_photos` command runs SfM, trains a 3D Gaussian Splatting scene on
+hand-written wgpu passes (faster than brush 0.3 on 5/5 benchmark scenes) and
+fuses a mesh. `--equirect` takes 360° panoramas.
+
+<p align="center">
+  <img src="docs/assets/photos_to_mesh.gif" alt="south-building: each raw input photo next to the trained Gaussian splat and the extracted mesh rendered from the same recovered pose" width="720"><br>
+  <sub>COLMAP's south-building, 128 raw JPGs: each photo next to the trained splat and the mesh, all registered, held-out PSNR 22.77, 37 min end to end.</sub>
+</p>
+
+Details: [photos to splat and mesh](docs/photos_to_splat.md).
+
+## Localize against a map
+
+The stereo-inertial SLAM saves its map as a COLMAP model, and another session
+localizes in it without running SLAM again:
+
+```bash
+# 1. Map MH_01 and save the map
+cargo run --release --example basalt_euroc_online_slam_demo -- \
+  --euroc-dir /path/to/MH_01_easy \
+  --calibration configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+  --out-dir target/mh01_slam --save-map target/mh01_map
+
+# 2. Localize MH_02 against it
+cargo run --release --example basalt_euroc_localize_demo -- \
+  --map target/mh01_map --euroc-dir /path/to/MH_02_easy --out-dir target/mh02_on_mh01
+```
+
+With `--vio`, the VIO is corrected into the map frame and every frame gets a
+map pose. Maps of several sessions merge with `basalt_map_merge`, and the
+ROS 2 nodes publish `map -> odom` for Nav2. Details:
+[localization results](docs/results.md#localize-against-a-map),
+[navigation](docs/navigation.md).
+
 ## Documentation
 
 - [Results in detail](docs/results.md): every table, figure and run command
