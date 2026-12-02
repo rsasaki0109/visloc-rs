@@ -31,6 +31,11 @@ All notable changes to `visloc-rs` will be documented here.
   these options makes garage loop closure safe. The online map's mean ATE is
   0.88 m without loop matching (VIO 0.83 m), 2.13 m with loops, 1.72 m with
   `--loop-max-map-distance 5`, and 2.11 m with `--track-check-max-residual-deg 10`.
+  Requiring consecutive keyframes to agree on a loop would not change the
+  share of false loops (replayed on loop logs: 42/44/36% -> 42/42/35%).
+  A 2 m map-distance gate removes them, but the ATE stays about 1.8 m:
+  true loops still merge points of the facade's repeating pattern into one
+  track.
 
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With

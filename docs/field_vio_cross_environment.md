@@ -442,14 +442,53 @@ spread comes only from the mapper.
 - **Without loops the mapper is stable.** It stays within 0.15-0.25 m of
   the VIO in every run.
 
-**Where this leaves the garage.** In a garage with look-alike floors, run
-the VIO, or the mapper with `--no-loop-matching`. None of the options
-above makes loop closure safe there.
+**Consecutive-keyframe agreement does not help here.** ORB-SLAM accepts a
+loop only when several consecutive keyframes find it. Replayed on the
+accepted loops of one run per garage, that rule hardly changes the share
+of false loops (ground truth more than 3 m apart): 42% / 44% / 36%
+before, and 42% / 42% / 35% after, for 2-4 consecutive keyframes. The
+false loops join one bay to a neighbouring bay on the same floor (median
+5.5 m apart), and a car driving past the bays keeps matching the same
+wrong bay. It was not implemented.
 
-A real fix has to reject aliased matches before they join tracks. The
-3D-3D stereo check (`--loop-metric-check`) was tried and is too coarse on
-this rig. The option left is to accept a loop only when consecutive
-keyframes agree on it, as ORB-SLAM does. It is not implemented.
+**A tight distance gate removes the false loops but not the error.** In
+the same logs, the map distance separates the false loops: under 2 m,
+0 / 21 / 0 of them are left. In real runs with `--loop-max-map-distance 2`,
+none of the 906 (parking_garage_3) or 1637 (parking_garage_1) accepted
+loops is false. The ATE stays high all the same (three runs each):
+
+| setting | parking_garage_1 | parking_garage_2 | parking_garage_3 | mean |
+|---|---|---|---|---|
+| `--no-loop-matching` | 0.88 | 0.80 | 0.95 | **0.88 m** |
+| `--loop-max-map-distance 2` | 1.98 (1.54-2.33) | 1.49 (0.91-1.80) | 1.92 (1.90-1.95) | 1.80 m |
+| `--loop-max-map-distance 2:0.002` | 1.69 (1.29-2.32) | 1.70 (1.15-2.19) | 1.73 (1.27-1.98) | 1.71 m |
+| `--loop-max-map-distance 2.5` | 2.10 (1.53-2.46) | 1.45 (0.83-2.23) | 1.84 (1.67-1.98) | 1.80 m |
+
+**True loops still merge different points.** In parking_garage_3 with the
+2 m gate:
+
+- The loop region, in the middle of the run, is as accurate as without
+  loops.
+- The start and the end swing away. Aligned on the middle segment, the
+  first twelfth is off by 5.6 m against 3.0 m without loops. The last
+  twelfth is off by 2.2 m against 0.5 m.
+- The map's tracks show why. Re-triangulated under the VIO's own poses
+  (`check_map_track_consistency.py --trajectory trajectory_vio.tum`),
+  24% of them miss by more than 1 degree, against 8% without loops. The
+  90th-percentile residual is 11.5 degrees against 0.4.
+
+The two-view check only tests the epipolar constraint, and the facade's
+repeating pattern lies along the epipolar lines. A match one pattern
+period off then passes, even between two views of the same place. A
+track check against the VIO poses cannot separate those matches from
+true loop matches either, since across a loop the VIO has drifted
+(`--track-check-max-residual-deg 3` on parking_garage_1: 1.75 m).
+
+**Where this leaves the garage.** In a garage with look-alike floors, run
+the VIO, or the mapper with `--no-loop-matching`. A fix has to check each
+loop match point by point, not each loop. One way is to project the
+other keyframe's stereo points with the loop's relative pose and accept
+only matches that land on their own projection. It is not implemented.
 
 ## Real-time performance
 
