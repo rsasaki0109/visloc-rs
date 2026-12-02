@@ -1370,6 +1370,16 @@ impl OnlineNfrMapper {
                         metric.map_or(f64::NAN, |(offset, _)| offset),
                         metric.map_or(0, |(_, count)| count),
                     );
+                    if let Some((_, _, fit, map)) =
+                        self.loop_metric_fit(left_id, right_id, &inliers)
+                    {
+                        eprintln!(
+                            "[loop-metric] left_ts={} right_ts={} t_fit={:.3},{:.3},{:.3} t_map={:.3},{:.3},{:.3}",
+                            timestamp(left_id),
+                            timestamp(right_id),
+                            fit.x, fit.y, fit.z, map.x, map.y, map.z,
+                        );
+                    }
                 }
                 if verdict != "accept" {
                     mapper_trace!("match_new_keyframe: {verdict} loop {left_id:?}/{right_id:?}");
@@ -1543,6 +1553,19 @@ impl OnlineNfrMapper {
         right_id: TimeCamId,
         inliers: &[(u64, u64)],
     ) -> Option<(f64, usize)> {
+        self.loop_metric_fit(left_id, right_id, inliers)
+            .map(|(offset, count, _, _)| (offset, count))
+    }
+
+    /// [`Self::loop_metric_offset`] with the two relative camera
+    /// translations it compares: `(offset, count, t_fit, t_map)`, both in
+    /// the left camera frame.
+    fn loop_metric_fit(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+    ) -> Option<(f64, usize, Vector3<f64>, Vector3<f64>)> {
         const MIN_POINTS: usize = 8;
         let left_points = self.stereo_points(left_id);
         let right_points = self.stereo_points(right_id);
@@ -1560,7 +1583,12 @@ impl OnlineNfrMapper {
         let left_pose = self.mapper.frame_poses.get(&left_id.frame_id)?;
         let right_pose = self.mapper.frame_poses.get(&right_id.frame_id)?;
         let map = self.camera_relative_pose(left_id, left_pose, right_id, right_pose)?;
-        Some(((t_l_r.translation - map.translation).norm(), count))
+        Some((
+            (t_l_r.translation - map.translation).norm(),
+            count,
+            t_l_r.translation,
+            map.translation,
+        ))
     }
 
     fn loop_match_geometry(
