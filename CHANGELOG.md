@@ -10,9 +10,13 @@ All notable changes to `visloc-rs` will be documented here.
   (`OnlineMapperConfig::loop_max_map_distance_m`, `_per_m`): reject loop
   matches whose keyframes are far apart in the current map. It removes
   most false loops between look-alike bays in the 4Seasons parking garage.
-  The garage ATE does not improve yet, because the mapper's two-view
-  rotation is off there by about 5 degrees
-  (`docs/field_vio_cross_environment.md`).
+  `--rotation-prior-ransac` (`match_temporal_ransac_rotation_prior`):
+  verify match candidates with a 2-point, translation-only RANSAC whose
+  rotation is the map's. This fixes the 5-point solver's yaw/sideways
+  ambiguity in forward motion (garage rotation error 5.3 -> 0 degrees,
+  other environments unchanged). The garage ATE does not improve yet
+  (`docs/field_vio_cross_environment.md`). `examples/mapper_ransac_probe.rs`
+  compares the mapper's two-view RANSAC with a trajectory on image pairs.
 
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With

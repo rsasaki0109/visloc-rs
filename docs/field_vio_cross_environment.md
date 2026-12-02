@@ -209,7 +209,7 @@ ATE SE(3) in metres. The VIO column is the VIO trajectory of the same run
     are what hurt.
   - Tightening the loop rotation check (`--loop-match-max-rot-error` 5
     or 2 degrees) does not help (2.6 / 2.4 m).
-  - In a garage, use the VIO. See "Parking garage: false loops and a wrong
+  - In a garage, use the VIO. See "Parking garage: false loops and the
     two-view rotation" below.
 - **Speed:** the VIO keeps its real-time pace, but on the 4-core container
   used here (three runs at once) the mapper falls behind on the long runs.
@@ -224,7 +224,7 @@ target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibrat
 # under water add: --mono --depth-csv depth.csv --velocity-prior-sigma 0.5
 ```
 
-## Parking garage: false loops and a wrong two-view rotation
+## Parking garage: false loops and the two-view rotation
 
 Measured 2026-12-01/02, `field_slam_config.json` with `--match-top-k 15`.
 Loop matches were logged with `BASALT_ONLINE_MAPPER_LOOP_LOG=1` and
@@ -274,10 +274,67 @@ The two-view geometry of the garage's loop matches is itself off:
   alpha = 0, the rectified 800x400 images).
 
 So even true place matches carry a wrong relative rotation into the map
-in this scene. A likely cause is RANSAC models fitted to aliased matches
-on the repetitive pillars and bays, but this is not confirmed. Until it
-is, use the VIO in garages. The gate is kept as an option for scenes with
-repetitive structure.
+in this scene.
+
+**3. The cause of the rotation error: the 5-point solver's ambiguity in
+forward motion.**
+
+`examples/mapper_ransac_probe.rs` runs the mapper's feature extraction,
+matching and 5-point RANSAC on image pairs (i, i + gap) of one sequence and
+compares the result with the VIO's relative rotation.
+
+- **Reproduced offline.** The garage error grows with the gap (1.1 / 2.5
+  / 7.1 degrees at gaps 2 / 10 / 30; MH_05 0.3 / 0.3 / 0.7), although the
+  true relative rotation stays small (1.8 degrees at gap 10).
+- **It is a yaw about the camera's vertical axis.** The median error axis
+  is (0.3, 2.5, 0.2) degrees, and RANSAC's translation points sideways
+  (median |t_x| 0.78) while the car drives forward. With far, low-parallax
+  structure, a little yaw and a sideways step move the image alike, and
+  the 5-point solver trades one for the other. The garage's narrow
+  vertical field of view (43 degrees, against 55 on EuRoC) and its distant
+  walls make that ambiguity worse.
+- **The camera model is not the cause.** Changing the principal point
+  (cy 150-200, cx 400) or the focal length (plus or minus 5%) leaves the
+  error at 2.4-3.7 degrees.
+- **The car's hood is not the cause either.** It fills the bottom 80 rows
+  and reflects the facade, but masking 60 or 90 rows does not change the
+  error.
+
+**The fix: `--rotation-prior-ransac`** (`OnlineMapperConfig::rotation_prior_ransac`,
+`match_temporal_ransac_rotation_prior`).
+
+- With the pair's relative rotation taken from the map, the epipolar
+  constraint `a . (t x R b) = 0` fixes the translation direction from two
+  matches.
+- It uses the same inlier test and threshold as the 5-point path, and falls
+  back to the 5-point solver when it finds too few inliers (for example,
+  a loop the map has drifted on).
+- The loop rotation error in the garage drops from 5.3 degrees to 0.
+- The other environments are unchanged: MH_05 0.058 m, UZH-FPV 0.038 m,
+  harbor_02 0.045 m, FoMo winter 0.98 m.
+
+**4. The garage ATE still does not improve, so the rotation is not what
+hurts it.**
+
+| ATE, online | VIO alone | loops | + rotation prior | + rotation prior + gate 5 m |
+|---|---:|---:|---:|---:|
+| parking_garage_1 | 0.71 m | 1.79 m | 1.63 m | 2.40 m |
+| parking_garage_2 | 0.79 m | 2.06 m | 2.18 m | 1.83 m |
+| parking_garage_3 | 1.00 m | 2.48 m | 1.54 m | 1.81 m |
+
+- **The RANSAC result never reaches the map.** Without
+  `--loop-closure-factors`, the two-view pose `t_i_j` only selects the
+  inlier matches. The map is built from feature tracks and the VIO's
+  relative-pose priors.
+- **The mapper alone already loses accuracy.** With loop matching off it
+  gives 0.89 m against the VIO's 0.71 m on parking_garage_1.
+- **A likely next suspect is the tracks.** The facade's perforated pattern
+  repeats along the epipolar lines, so aliased matches pass the epipolar
+  check and join different physical points into one landmark. This is not
+  measured yet.
+
+Until then, use the VIO in garages. The gate and the rotation prior are
+kept as options.
 
 ## Real-time performance
 
