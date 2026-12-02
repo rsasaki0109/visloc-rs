@@ -27,6 +27,10 @@ All notable changes to `visloc-rs` will be documented here.
   loops against the map with a stereo 3D-3D fit. On this rig the fit is
   less accurate than the map itself, so it does not separate the garage's
   aliases. It stays off by default.
+  Three repeated runs per setting on the three garages show that none of
+  these options makes garage loop closure safe. The online map's mean ATE is
+  0.88 m without loop matching (VIO 0.83 m), 2.13 m with loops, 1.72 m with
+  `--loop-max-map-distance 5`, and 2.11 m with `--track-check-max-residual-deg 10`.
 
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With

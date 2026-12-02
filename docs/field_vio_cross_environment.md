@@ -413,23 +413,43 @@ upstream does, and the background optimize merges when it finishes.
 Repeated garage runs with the same settings therefore spread widely: with
 `--loop-metric-check 1.5 --loop-metric-check-strict`, parking_garage_1
 came out at 1.98 m in one run and 0.80 m in another. Single garage runs do
-not separate the options above. A fair comparison needs several runs per
-setting.
+not separate the options above.
 
-**Where this leaves the garage.** Without loop matching, the mapper alone
-gives 0.64 / 1.07 / 0.92 m (mean 0.88 m), about the VIO's 0.83 m. In a
-garage with look-alike floors, run the VIO, or the mapper with
-`--no-loop-matching`.
+**Repeated runs.** Each garage ran three times per setting on the
+`release-rt` build: `field_slam_config.json`, `--static-hold
+--optimize-every-k 100 --periodic-iterations 4 --mapper-threads 1
+--match-top-k 15`, two cores per run. The table gives the online map's
+ATE, mean (min-max) over the three runs. The VIO is the same run's
+`trajectory_vio.tum`. It is identical in all 12 runs of a garage, so the
+spread comes only from the mapper.
 
-A real fix has to reject aliased matches before they join tracks. Two
-options:
+| setting | parking_garage_1 | parking_garage_2 | parking_garage_3 | mean |
+|---|---|---|---|---|
+| VIO | 0.71 | 0.79 | 1.00 | 0.83 m |
+| `--no-loop-matching` | 0.88 (0.73-0.99) | 0.80 (0.74-0.92) | 0.95 (0.92-0.97) | **0.88 m** |
+| loops | 2.08 (0.96-2.71) | 1.74 (0.86-2.19) | 2.56 (2.46-2.71) | 2.13 m |
+| `--loop-max-map-distance 5` | 1.47 (0.76-2.44) | 1.72 (1.38-1.98) | 1.97 (1.82-2.05) | 1.72 m |
+| `--track-check-max-residual-deg 10` | 2.40 (2.26-2.48) | 1.93 (1.84-2.03) | 2.00 (1.97-2.05) | 2.11 m |
 
-- a loop accepted only when consecutive keyframes agree on it, as
-  ORB-SLAM does;
-- a 3D-3D check of the loop's matches against the stereo depth of both
-  keyframes.
+- **Loops hurt in every garage.** 9 of the 9 loop runs are worse than
+  the no-loop mean of the same garage, and only 2 of 9 stay under 1 m.
+- **The distance gate helps on average but does not fix it.** It brings
+  the mean from 2.13 to 1.72 m. It is still about twice the no-loop
+  error.
+- **The track check gives no gain.** It removes the spread but not the
+  error. The earlier single-run gain on parking_garage_1 (2.80 -> 1.36 m)
+  was within the spread.
+- **Without loops the mapper is stable.** It stays within 0.15-0.25 m of
+  the VIO in every run.
 
-Neither is implemented.
+**Where this leaves the garage.** In a garage with look-alike floors, run
+the VIO, or the mapper with `--no-loop-matching`. None of the options
+above makes loop closure safe there.
+
+A real fix has to reject aliased matches before they join tracks. The
+3D-3D stereo check (`--loop-metric-check`) was tried and is too coarse on
+this rig. The option left is to accept a loop only when consecutive
+keyframes agree on it, as ORB-SLAM does. It is not implemented.
 
 ## Real-time performance
 
