@@ -11,6 +11,7 @@ everywhere and which are environment-specific.
 | UZH-FPV | racing drone, indoor hangar + outdoor field | stereo + IMU (IMU-chosen yaw calibration) | 16 | [uzh_fpv_drone_racing.md](uzh_fpv_drone_racing.md) |
 | 4Seasons | car in a 3-level parking garage (indoor/outdoor) | stereo + 2 kHz IMU | 3 (parking_garage_1-3) | below |
 | AQUALOC | ROV: harbor and a 390 m deep wreck | mono + IMU + pressure depth | 13 | [aqualoc_underwater.md](aqualoc_underwater.md) |
+| SubT-MRS | ground robot through a smoke-filled hall | mono + IMU | 1 | [smoke_subt_mrs.md](smoke_subt_mrs.md) |
 
 ## Gallery
 

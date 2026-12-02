@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Smoke test on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md`,
+  `scripts/subt_mrs_to_euroc.py`). Mono VIO tracks to about 6 cm in clear
+  air and holds in thin smoke. A 10 s white-out makes it diverge, and
+  `--speed-limit 0.7 --speed-limit-sigma 0.05` prevents that: 2.1 m ATE
+  over 107 m.
 - `basalt_euroc_online_slam_demo --loop-max-map-distance M[:PER_M]`
   (`OnlineMapperConfig::loop_max_map_distance_m`, `_per_m`): reject loop
   matches whose keyframes are far apart in the current map. It removes
