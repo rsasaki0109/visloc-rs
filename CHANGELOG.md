@@ -23,6 +23,10 @@ All notable changes to `visloc-rs` will be documented here.
   that on a saved map. In the garage, 40% of the loop-closed map's tracks
   merged different points. The check removes the gross ones (parking_garage_1
   2.80 -> 1.36 m) but hurts the AQUALOC harbor, so it stays off by default.
+  `--loop-metric-check M[:PER_M]` (+ `--loop-metric-check-strict`) checks
+  loops against the map with a stereo 3D-3D fit. On this rig the fit is
+  less accurate than the map itself, so it does not separate the garage's
+  aliases. It stays off by default.
 
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With

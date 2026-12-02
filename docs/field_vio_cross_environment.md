@@ -384,6 +384,38 @@ under those poses.
   10 degrees.
 - **It stays off by default.**
 
+**6. A metric loop check from stereo depth does not work here.**
+
+`--loop-metric-check M[:PER_M]` (`OnlineMapperConfig::loop_metric_check_max_m`,
+with `--loop-metric-check-strict`) fits a 3D-3D relative pose to each
+loop's matches that have stereo points in both keyframes. It rejects the
+loop when that pose's translation is off from the map's by more than M
+metres. The loop log reports the fit, and comparing it with the ground
+truth shows the fit is the weaker estimate:
+
+| Stereo points used | Sequence | Loops checked | fit vs ground truth, median / p90 | map vs ground truth, median / p90 |
+|---|---|---:|---:|---:|
+| up to 40 m | parking_garage_1 | 802 of 4279 | 1.87 / 4.48 m | 0.76 / 1.04 m |
+| up to 40 m | EuRoC MH_05 | 694 of 1149 | 0.45 / 1.38 m | 0.15 / 0.28 m |
+| up to 8 m | parking_garage_1 | 0 | - | - |
+| up to 8 m | EuRoC MH_05 | 298 | 0.32 / 0.89 m | 0.14 / 0.24 m |
+
+- **Stereo depth is too coarse for this check.** The depth error grows
+  with the square of the distance: about 0.3 m at 10 m with this rig's
+  0.3 m baseline. The garage's points are far, so the fit cannot separate
+  a 2.5 m alias from a true revisit.
+- **Near points cannot fix that here.** Kept to points within 8 m, the
+  garage has none left to check.
+- **The option stays, off by default.**
+
+**Run-to-run spread.** Loop verification seeds RANSAC from the clock, as
+upstream does, and the background optimize merges when it finishes.
+Repeated garage runs with the same settings therefore spread widely: with
+`--loop-metric-check 1.5 --loop-metric-check-strict`, parking_garage_1
+came out at 1.98 m in one run and 0.80 m in another. Single garage runs do
+not separate the options above. A fair comparison needs several runs per
+setting.
+
 **Where this leaves the garage.** Without loop matching, the mapper alone
 gives 0.64 / 1.07 / 0.92 m (mean 0.88 m), about the VIO's 0.83 m. In a
 garage with look-alike floors, run the VIO, or the mapper with
