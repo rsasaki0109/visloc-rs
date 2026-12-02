@@ -262,6 +262,24 @@ pub struct OnlineMapperConfig {
     /// post-optimization outlier filter no longer sees them. `0` (the
     /// default) disables the check.
     pub track_check_max_residual_deg: f64,
+    /// Metric check of loop matches against the map, from stereo depth:
+    /// the loop's inlier matches that have a stereo point in both keyframes
+    /// give a 3D-3D relative pose (RANSAC + Kabsch, `loop_metric_offset`),
+    /// and the loop is rejected (`reject-metric`) when its translation
+    /// differs from the map's relative camera pose by more than
+    /// `loop_metric_check_max_m + loop_metric_check_per_m * travelled`.
+    ///
+    /// Look-alike places (parking bays 2.5 m apart, the same spot one floor
+    /// up) match in appearance and pass the two-view epipolar check: the
+    /// 4Seasons parking garage's facade pattern repeats along the epipolar
+    /// lines. Their metric pose, however, is off from the map's by the
+    /// distance between the look-alikes, while a true revisit's is off only
+    /// by the VIO's drift. Loops without enough stereo points (mono rigs)
+    /// are not checked. `0` for both (the default) disables the check.
+    pub loop_metric_check_max_m: f64,
+    /// Allowed drift per metre travelled, added to
+    /// [`Self::loop_metric_check_max_m`].
+    pub loop_metric_check_per_m: f64,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -382,6 +400,8 @@ impl Default for OnlineMapperConfig {
             loop_max_map_distance_per_m: 0.0,
             rotation_prior_ransac: false,
             track_check_max_residual_deg: 0.0,
+            loop_metric_check_max_m: 0.0,
+            loop_metric_check_per_m: 0.0,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -1272,8 +1292,11 @@ impl OnlineNfrMapper {
                 let rotation_error = self.loop_match_rotation_error_deg(left_id, right_id, &t_i_j);
                 let distance_gate = self.config.loop_max_map_distance_m > 0.0
                     || self.config.loop_max_map_distance_per_m > 0.0;
+                let metric_check = self.config.loop_metric_check_max_m > 0.0
+                    || self.config.loop_metric_check_per_m > 0.0;
                 let geometry = if self.config.loop_min_travelled_m > 0.0
                     || distance_gate
+                    || metric_check
                     || loop_log_enabled()
                 {
                     self.loop_match_geometry(left_id, right_id)
@@ -1290,10 +1313,25 @@ impl OnlineNfrMapper {
                             > self.config.loop_max_map_distance_m
                                 + self.config.loop_max_map_distance_per_m * travelled
                     });
+                // (metric offset from the map in metres, 3D-3D inliers)
+                let metric = if metric_check || loop_log_enabled() {
+                    self.loop_metric_offset(left_id, right_id, &inliers)
+                } else {
+                    None
+                };
+                let too_inconsistent = metric_check
+                    && metric.is_some_and(|(offset, _)| {
+                        let travelled = geometry.map_or(0.0, |(_, travelled, _)| travelled);
+                        offset
+                            > self.config.loop_metric_check_max_m
+                                + self.config.loop_metric_check_per_m * travelled
+                    });
                 let verdict = if too_short {
                     "reject-short"
                 } else if too_far {
                     "reject-far"
+                } else if too_inconsistent {
+                    "reject-metric"
                 } else if self.config.loop_match_max_rotation_error_deg < 180.0
                     && rotation_error
                         .is_some_and(|angle| angle > self.config.loop_match_max_rotation_error_deg)
@@ -1313,7 +1351,7 @@ impl OnlineNfrMapper {
                             .unwrap_or(-1)
                     };
                     eprintln!(
-                        "[loop] {verdict} left={} right={} left_ts={} right_ts={} gap={gap} inliers={} raw={} rot_err_deg={:.2} dist_m={distance:.2} travelled_m={travelled:.1} dt_s={seconds:.1}",
+                        "[loop] {verdict} left={} right={} left_ts={} right_ts={} gap={gap} inliers={} raw={} rot_err_deg={:.2} dist_m={distance:.2} travelled_m={travelled:.1} dt_s={seconds:.1} metric_offset_m={:.2} metric_inliers={}",
                         left_id.frame_id,
                         right_id.frame_id,
                         timestamp(left_id),
@@ -1321,6 +1359,8 @@ impl OnlineNfrMapper {
                         inliers.len(),
                         raw_matches.len(),
                         rotation_error.unwrap_or(f64::NAN),
+                        metric.map_or(f64::NAN, |(offset, _)| offset),
+                        metric.map_or(0, |(_, count)| count),
                     );
                 }
                 if verdict != "accept" {
@@ -1429,6 +1469,92 @@ impl OnlineNfrMapper {
     /// Current-map geometry of a loop pair: (distance between the two
     /// keyframes' positions, path length along the keyframes in between,
     /// seconds between them). `None` when either pose is unknown.
+    /// Points triangulated from the stereo pair of `image`'s frame, by
+    /// feature index of `image`, in `image`'s camera frame. Empty without a
+    /// stored stereo match for the frame.
+    fn stereo_points(&self, image: TimeCamId) -> std::collections::BTreeMap<u64, Vector3<f64>> {
+        let mut points = std::collections::BTreeMap::new();
+        let left_key = TimeCamId::new(image.frame_id, 0);
+        // The stereo pair is stored under (frame cam0, frame cam1).
+        let right_key = TimeCamId::new(image.frame_id, 1);
+        let Some(data) = self.mapper.feature_match_data.get(&(left_key, right_key)) else {
+            return points;
+        };
+        let (Some(left), Some(right)) = (
+            self.mapper.feature_corners.get(&left_key),
+            self.mapper.feature_corners.get(&right_key),
+        ) else {
+            return points;
+        };
+        // `t_i_j` of a stereo entry is T_c0_c1.
+        let rotation = data.t_i_j.rotation.to_rotation_matrix().into_inner();
+        let baseline = data.t_i_j.translation;
+        let ray = |features: &MapperImageFeatures, index: u64| {
+            features
+                .rays
+                .get(index as usize)
+                .map(|r| Vector3::new(r[0], r[1], r[2]))
+        };
+        for &(left_index, right_index) in &data.inliers {
+            let (Some(a), Some(b)) = (ray(left, left_index), ray(right, right_index)) else {
+                continue;
+            };
+            let b = rotation * b;
+            // a * s = baseline + b * u, least squares in (s, u).
+            let (aa, ab, bb) = (a.dot(&a), a.dot(&b), b.dot(&b));
+            let (ac, bc) = (a.dot(&baseline), b.dot(&baseline));
+            let det = aa * bb - ab * ab;
+            if det.abs() < 1e-9 {
+                continue;
+            }
+            let s = (ac * bb - ab * bc) / det;
+            let u = (ab * ac - aa * bc) / det;
+            let point_0 = (a * s + baseline + b * u) / 2.0;
+            // In front of both cameras, within stereo range (~40 m at a
+            // 0.3 m baseline means a 0.4 degree parallax).
+            if s <= 0.0 || u <= 0.0 || point_0.norm() > 40.0 {
+                continue;
+            }
+            if image.cam_id == 0 {
+                points.insert(left_index, point_0);
+            } else {
+                points.insert(right_index, rotation.transpose() * (point_0 - baseline));
+            }
+        }
+        points
+    }
+
+    /// The loop's metric disagreement with the map: the translation
+    /// difference (m) between the relative camera pose from a 3D-3D fit of
+    /// the loop inliers' stereo points and the map's relative camera pose,
+    /// and the fit's inlier count. `None` with fewer than 8 inliers with a
+    /// stereo point on both sides, or without the map poses.
+    fn loop_metric_offset(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+    ) -> Option<(f64, usize)> {
+        const MIN_POINTS: usize = 8;
+        let left_points = self.stereo_points(left_id);
+        let right_points = self.stereo_points(right_id);
+        let pairs = inliers
+            .iter()
+            .filter_map(|(l, r)| Some((*left_points.get(l)?, *right_points.get(r)?)))
+            .collect::<Vec<_>>();
+        if pairs.len() < MIN_POINTS {
+            return None;
+        }
+        let (t_l_r, count) = fit_rigid_ransac(&pairs)?;
+        if count < MIN_POINTS {
+            return None;
+        }
+        let left_pose = self.mapper.frame_poses.get(&left_id.frame_id)?;
+        let right_pose = self.mapper.frame_poses.get(&right_id.frame_id)?;
+        let map = self.camera_relative_pose(left_id, left_pose, right_id, right_pose)?;
+        Some(((t_l_r.translation - map.translation).norm(), count))
+    }
+
     fn loop_match_geometry(
         &self,
         left_id: TimeCamId,
@@ -2301,6 +2427,78 @@ impl OnlineNfrMapper {
 pub struct MapperCatchUp {
     pub backlog_threshold: usize,
     pub reduced_top_k: usize,
+}
+
+/// `T_l_r` with `left ~ T_l_r * right` from 3D-3D point pairs: RANSAC over
+/// 3-point Kabsch fits (a pair is an inlier within 0.1 m + 5% of its depth),
+/// then Kabsch over the inliers. Deterministic. Returns the pose and the
+/// inlier count.
+fn fit_rigid_ransac(pairs: &[(Vector3<f64>, Vector3<f64>)]) -> Option<(SE3, usize)> {
+    fn kabsch(pairs: &[(Vector3<f64>, Vector3<f64>)], subset: &[usize]) -> Option<SE3> {
+        let n = subset.len() as f64;
+        let mean_l = subset.iter().map(|&i| pairs[i].0).sum::<Vector3<f64>>() / n;
+        let mean_r = subset.iter().map(|&i| pairs[i].1).sum::<Vector3<f64>>() / n;
+        let mut h = Matrix3::zeros();
+        for &i in subset {
+            h += (pairs[i].1 - mean_r) * (pairs[i].0 - mean_l).transpose();
+        }
+        let svd = h.svd(true, true);
+        let (u, v_t) = (svd.u?, svd.v_t?);
+        let mut rotation = v_t.transpose() * u.transpose();
+        if rotation.determinant() < 0.0 {
+            let mut v = v_t.transpose();
+            v.column_mut(2).neg_mut();
+            rotation = v * u.transpose();
+        }
+        let translation = mean_l - rotation * mean_r;
+        Some(SE3::new(
+            nalgebra::UnitQuaternion::from_matrix(&rotation),
+            translation,
+        ))
+    }
+    let inliers_of = |pose: &SE3| {
+        pairs
+            .iter()
+            .enumerate()
+            .filter(|(_, (l, r))| {
+                let predicted = pose.transform_point(&Point3::from(*r)).coords;
+                (predicted - l).norm() < 0.1 + 0.05 * l.norm()
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let n = pairs.len();
+    if n < 3 {
+        return None;
+    }
+    let mut best: Vec<usize> = Vec::new();
+    // Deterministic sample triples spread over the set.
+    let mut state = 0x9e37_79b9_u64 ^ n as u64;
+    for _ in 0..200 {
+        let mut pick = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let sample = [pick(), pick(), pick()];
+        if sample[0] == sample[1] || sample[1] == sample[2] || sample[0] == sample[2] {
+            continue;
+        }
+        let Some(pose) = kabsch(pairs, &sample) else {
+            continue;
+        };
+        let inliers = inliers_of(&pose);
+        if inliers.len() > best.len() {
+            best = inliers;
+        }
+    }
+    if best.len() < 3 {
+        return None;
+    }
+    let pose = kabsch(pairs, &best)?;
+    let count = inliers_of(&pose).len();
+    Some((pose, count))
 }
 
 /// Drops the tracks in `mapper.feature_tracks` whose observations do not
@@ -3844,6 +4042,41 @@ mod tests {
         assert_eq!(reports[0], 0);
         assert_eq!(online.match_top_k(), normal_top_k);
         assert!(!online.mapper.frame_poses.is_empty());
+    }
+
+    /// The 3D-3D loop fit recovers a known pose with a third of the pairs
+    /// replaced by outliers.
+    #[test]
+    fn fit_rigid_ransac_recovers_pose_with_outliers() {
+        let truth = SE3::new(
+            UnitQuaternion::from_euler_angles(0.05, -0.3, 0.1),
+            Vector3::new(1.2, -0.4, 2.5),
+        );
+        let mut state = 11_u64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 10_000) as f64 / 10_000.0
+        };
+        let pairs = (0..60)
+            .map(|i| {
+                let right = Vector3::new(
+                    uniform() * 8.0 - 4.0,
+                    uniform() * 3.0 - 1.5,
+                    3.0 + uniform() * 15.0,
+                );
+                let mut left = truth.transform_point(&Point3::from(right)).coords;
+                if i % 3 == 0 {
+                    left += Vector3::new(2.5, 0.0, 0.0);
+                }
+                (left, right)
+            })
+            .collect::<Vec<_>>();
+        let (pose, count) = fit_rigid_ransac(&pairs).expect("fit");
+        assert!((38..=42).contains(&count), "{count} inliers");
+        assert!((pose.translation - truth.translation).norm() < 1e-6);
+        assert!(pose.rotation.angle_to(&truth.rotation) < 1e-6);
     }
 
     #[test]
