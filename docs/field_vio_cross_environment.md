@@ -209,7 +209,8 @@ ATE SE(3) in metres. The VIO column is the VIO trajectory of the same run
     are what hurt.
   - Tightening the loop rotation check (`--loop-match-max-rot-error` 5
     or 2 degrees) does not help (2.6 / 2.4 m).
-  - In a garage, use the VIO.
+  - In a garage, use the VIO. See "Parking garage: false loops and a wrong
+    two-view rotation" below.
 - **Speed:** the VIO keeps its real-time pace, but on the 4-core container
   used here (three runs at once) the mapper falls behind on the long runs.
   On the garage and AQUALOC, the slowest of the online mapper's global
@@ -222,6 +223,61 @@ target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibrat
   --match-top-k 15 --optimize-every-k 100 --periodic-iterations 4 --out-dir OUT
 # under water add: --mono --depth-csv depth.csv --velocity-prior-sigma 0.5
 ```
+
+## Parking garage: false loops and a wrong two-view rotation
+
+Measured 2026-12-01/02, `field_slam_config.json` with `--match-top-k 15`.
+Loop matches were logged with `BASALT_ONLINE_MAPPER_LOOP_LOG=1` and
+compared with the ground truth.
+
+**1. False loops between look-alike bays: a map-distance gate.**
+
+- `--loop-max-map-distance M[:PER_M]` (`OnlineMapperConfig::loop_max_map_distance_m`)
+  rejects a loop whose two keyframes are more than M metres apart in the
+  current map (plus PER_M per metre travelled between them).
+- On parking_garage_1 the false loops lay 9.5 m apart in the map
+  (median), and the true ones 1.7 m.
+- No true loop elsewhere is farther apart than 4.1 m:
+
+  | Sequence | True loops' map distance, median / max |
+  |---|---:|
+  | FoMo winter | 2.7 / 3.8 m |
+  | EuRoC MH_05 | 0.5 / 3.3 m |
+  | UZH-FPV | 0.2 / 4.1 m |
+  | AQUALOC harbor_02 | 0.8 / 1.0 m |
+
+- At 5 m the gate leaves MH_05 (0.058 m), UZH-FPV (0.037 m) and harbor_02
+  (0.045 m) unchanged. On parking_garage_1 it cuts the loops more than
+  5 m apart in the ground truth from 198 to 36.
+
+**2. The garage ATE still does not improve.**
+
+| ATE, online | VIO alone | loops, no gate | gate 5 m | gate 3 m | gate 2.5 m |
+|---|---:|---:|---:|---:|---:|
+| parking_garage_1 | 0.71 m | 1.79 m | 2.40 m | 1.67 m | 2.20 m |
+| parking_garage_2 | 0.79 m | 2.06 m | 1.84 m | 1.81 m | 1.81 m |
+| parking_garage_3 | 1.00 m | 2.48 m | 1.30 m | 2.03 m | 1.88 m |
+
+The two-view geometry of the garage's loop matches is itself off:
+
+- **The mapper's two-view rotation disagrees with the map.** For every
+  accepted loop, the relative rotation from the mapper's 5-point RANSAC
+  differs from the map's relative rotation by 5.3 degrees (median) in the
+  garage, against 0.7 degrees on MH_05 and 1.1 on UZH-FPV.
+- **The VIO is not the one that is wrong.** Its relative rotation between
+  the same keyframe pairs agrees with the ground truth to 0.5 degrees in
+  the garage, as well as on MH_05 (0.6).
+- **The camera-IMU extrinsics are not the cause either.** The error is
+  already about 4 degrees for keyframe pairs that are rotated less than 5
+  degrees apart. An extrinsic rotation error would vanish there.
+- **The camera model is a plain pinhole** (Double Sphere with xi = 0,
+  alpha = 0, the rectified 800x400 images).
+
+So even true place matches carry a wrong relative rotation into the map
+in this scene. A likely cause is RANSAC models fitted to aliased matches
+on the repetitive pillars and bays, but this is not confirmed. Until it
+is, use the VIO in garages. The gate is kept as an option for scenes with
+repetitive structure.
 
 ## Real-time performance
 

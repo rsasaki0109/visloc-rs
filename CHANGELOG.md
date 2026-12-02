@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_online_slam_demo --loop-max-map-distance M[:PER_M]`
+  (`OnlineMapperConfig::loop_max_map_distance_m`, `_per_m`): reject loop
+  matches whose keyframes are far apart in the current map. It removes
+  most false loops between look-alike bays in the 4Seasons parking garage.
+  The garage ATE does not improve yet, because the mapper's two-view
+  rotation is off there by about 5 degrees
+  (`docs/field_vio_cross_environment.md`).
+
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With
   `configs/basalt/variants/field/field_edge_config.json` (70 px feature
