@@ -544,7 +544,10 @@ mod tests {
         let c = BasaltConfig::from_json(&v.to_string()).unwrap();
         let e = c.estimator_config().unwrap();
         assert_eq!(e.camera_observation_stddev, [0.5, 2.0, 0.0, 0.0]);
-        for bad in [serde_json::json!([0.5, 0.0]), serde_json::json!([1.0; 5])] {
+        for bad in [
+            serde_json::json!([0.5, 0.0]),
+            serde_json::json!([1.0, 1.0, 1.0, 1.0, 1.0]),
+        ] {
             v["value0"]["config.vio_obs_std_dev_per_camera"] = bad;
             let c = BasaltConfig::from_json(&v.to_string()).unwrap();
             assert!(c.estimator_config().is_err());

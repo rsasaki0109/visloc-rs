@@ -59,8 +59,8 @@ truth is the dataset's LiDAR-inertial trajectory.
   it costs metres.
 - For a platform that must work inside thick smoke, radar or thermal is the
   right sensor in principle. Thermal alone is worse than RGB on this
-  recording, but RGB + thermal beats RGB alone (1.4 m against 2.1 m); see
-  below.
+  recording, but RGB + thermal beats RGB alone (0.45 m against 2.1 m);
+  see below.
 - Dust is not tested: no public visual-inertial dataset with dust and
   ground truth was found yet.
 
@@ -102,10 +102,20 @@ Both cameras in one VIO: RGB as cam0, thermal as cam1, one IMU.
   24.5 and 30 Hz) into a two-camera sequence.
 - `configs/basalt/variants/field/field_config_rgb_thermal.json`: the field
   config plus the multi-camera keys. Each camera detects and tracks its own
-  corners, and landmarks can live in either camera.
-- `config.optical_flow_matching_guess_type: "NONE"` (new) turns off the
-  stereo match from cam0 into cam1. A KLT match from an RGB patch into a
-  thermal image is meaningless.
+  corners, and landmarks can live in either camera. Two new keys:
+  - `config.optical_flow_matching_guess_type: "NONE"` turns off the stereo
+    match from cam0 into cam1. A KLT match from an RGB patch into a
+    thermal image is meaningless.
+  - `config.vio_obs_std_dev_per_camera: [0.5, 2.0]` gives the thermal
+    observations a 2 px standard deviation instead of 0.5 px, so the
+    noisier camera counts for less.
+- The thermal images are blurred (`thermal_flat_field.py --blur 5`). In the
+  corridors the thermal walls are blank, and the corners land on what is
+  left of the fixed pattern. Those corners do not move while the robot
+  drives at 0.5 m/s (median optical flow 0.2 px against 5-18 px in RGB,
+  checked with OpenCV), and they pull the estimated speed down. A blur
+  leaves only real structure: the share of corners that stay put drops from
+  about 70 % to about 10 % (sigma 3).
 
 | Setting | clear (120-220 s) | smoke (220-300 s) | after (320-420 s) | ATE |
 |---|---|---|---|---|
@@ -113,26 +123,32 @@ Both cameras in one VIO: RGB as cam0, thermal as cam1, one IMU.
 | thermal only, flat-field | 0.16-0.6 m | 5.6-25 m | 3-18 m | 9.2 m |
 | RGB + thermal, with RGB-to-thermal matching | 0.03-0.05 m | 0.3-8.1 m | 3.4-15 m | 6.1 m |
 | RGB + thermal, no cross matching | 0.03-0.06 m | 0.7-8.4 m | 4.2-9.7 m | 4.4 m |
-| + thermal blurred, sigma 3 px | | | | 2.3 m |
-| **+ thermal blurred, sigma 5 px** | 0.18-0.22 m | 0.8-2.7 m | 1.2-3.5 m | **1.4 m** |
-| + thermal blurred, sigma 8 px | | | | 1.3 m |
+| + thermal blurred (sigma 5) | 0.18-0.22 m | 0.8-2.7 m | 1.2-3.5 m | 1.4 m |
+| **+ thermal at 2 px std (the config)** | 0.10-0.11 m | 0.7-1.4 m | 0.5-1.3 m | **0.45 m** |
 
-- **Fusion helps, after the thermal image is cleaned up.** With the
-  thermal camera blurred (`thermal_flat_field.py --blur 5`) the pair gets
-  1.4 m, against 2.1 m for RGB alone. It needs no speed limit.
-- **Why the blur:** in the corridors the thermal walls are blank, and the
-  corners land on what is left of the fixed pattern. Those corners do not
-  move while the robot drives at 0.5 m/s (median optical flow 0.2 px
-  against 5-18 px in RGB, checked with OpenCV), and they pull the
-  estimated speed down. A 5 px blur leaves only real structure: the share
-  of corners that stay put drops from about 70 % to about 10 % (sigma 3).
-- **The price is clear air:** 0.2 m instead of 0.03-0.06 m, because the
-  blurred thermal corners are less precise. Thermal alone with the same
-  blur diverges.
-- **It is fragile.** The speed limit, which RGB alone needs, makes the
-  blurred pair worse (sigma 5: 1.5 m; sigma 3: 5.1 m instead of 2.3 m).
-  This is one 7-minute recording, so these numbers show what is possible,
-  not a tuned setting.
+### Is it robust?
+
+One run of one recording can be lucky: neighbouring settings scatter
+(thermal blur 8 at 2 px: 16 m; no blur at 1 px: diverges). So each
+setting was also run from three later start times (10, 25 and 40 s; the
+robot stands still for the first 100 s, so the scene is the same, but the
+start-up differs):
+
+| Setting | start 0 s | 10 s | 25 s | 40 s |
+|---|---|---|---|---|
+| RGB only, speed limit 0.7 | 2.13 m | 3.07 m | 0.91 m | 1.37 m |
+| RGB + thermal blur 5, one std | 1.44 m | 2.51 m | 1.63 m | 1.34 m |
+| **RGB + thermal blur 5, thermal 2 px** | **0.45 m** | **0.43 m** | **0.55 m** | **0.46 m** |
+| RGB + thermal blur 3, thermal 2 px | 0.72 m | 0.42 m | 0.42 m | 0.66 m |
+
+- **The config is consistent: 0.43-0.55 m in all four runs,** against
+  0.9-3.1 m for RGB alone. It needs no speed limit.
+- **Clear air costs a little:** 0.10 m instead of 0.06 m for RGB alone.
+- **Thermal alone with the same blur diverges;** the blur is only useful
+  next to RGB.
+- This is still one 7-minute recording. Other thermal cameras have other
+  fixed patterns, so the blur and the 2 px are a starting point, not a
+  tuned setting.
 
 ## Reproduce
 

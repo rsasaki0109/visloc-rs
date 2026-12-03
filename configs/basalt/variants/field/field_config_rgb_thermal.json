@@ -58,6 +58,10 @@
         "config.optical_flow_matching_guess_type": "NONE",
         "config.optical_flow_detect_all_cameras": true,
         "config.vio_landmarks_all_cameras": true,
-        "config.vio_kf_connectivity_all_cameras": true
+        "config.vio_kf_connectivity_all_cameras": true,
+        "config.vio_obs_std_dev_per_camera": [
+            0.5,
+            2.0
+        ]
     }
 }
