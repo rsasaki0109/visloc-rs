@@ -75,6 +75,10 @@ pub struct EstimatorConfig {
     /// visual residuals' standard deviation and Huber threshold.
     pub observation_stddev: f64,
     pub observation_huber: f64,
+    /// Opt-in (not upstream; `config.vio_obs_std_dev_per_camera`): the
+    /// visual standard deviation per observing camera, overriding
+    /// `observation_stddev`; `0.0` entries keep it.
+    pub camera_observation_stddev: [f64; crate::vio::aom::MAX_STDDEV_CAMERAS],
     /// Opt-in adaptive keyframe spacing (not upstream).  When the connected
     /// ratio falls below `threshold`, a keyframe may be taken once
     /// `frames_after_kf > min_frames_after_kf` instead of the regular
@@ -183,6 +187,7 @@ impl Default for EstimatorConfig {
             min_triangulation_distance: 0.05,
             observation_stddev: 0.5,
             observation_huber: 1.0,
+            camera_observation_stddev: [0.0; crate::vio::aom::MAX_STDDEV_CAMERAS],
             urgent_kf: None,
             solver: LmConfig::default(),
             initial_pose_weight: 1.0e8,
@@ -2898,6 +2903,7 @@ impl BasaltVioEstimator {
             factor_config: FactorConfig {
                 observation_stddev: self.config.observation_stddev,
                 huber_delta: self.config.observation_huber,
+                camera_observation_stddev: self.config.camera_observation_stddev,
                 ..FactorConfig::default()
             },
             visual_only: if self.config.visual_only {
