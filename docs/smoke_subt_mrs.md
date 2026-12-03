@@ -150,6 +150,13 @@ start-up differs):
   fixed patterns, so the blur and the 2 px are a starting point, not a
   tuned setting.
 
+### Cost
+
+On two cores (`taskset -c 0-1`, serial replay, FlashLight), the second
+camera adds 3.4 ms per frame: 13.3 ms against 9.9 ms for RGB alone
+(frontend 5.8 against 3.3 ms, estimator 7.5 against 6.6 ms). The frame
+period at 24.5 Hz is 41 ms, so the pair still runs at about 3x real time.
+
 ## Second recording: FlashLight
 
 Does the RGB + thermal config hold on a recording it was not tuned on?
