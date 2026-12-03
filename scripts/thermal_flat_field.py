@@ -9,7 +9,9 @@ thinks the robot is standing still.
 
 The fixed pattern is estimated as the mean high-pass image over the moving
 part of the recording (the scene averages out, the pattern does not),
-subtracted from every frame, then the frame is contrast-equalized (CLAHE).
+subtracted from every frame, then the frame is contrast-equalized (CLAHE)
+and optionally blurred (`--blur`): the pattern is not removed completely,
+and on a blank wall the corners still land on what is left of it.
 This uses the whole recording, so it is an offline calibration step, like
 a flat-field shot taken once per camera.
 
@@ -38,6 +40,9 @@ def main() -> int:
     p.add_argument("--step", type=int, default=10, help="use every n-th frame for the estimate")
     p.add_argument("--sigma", type=float, default=12.0, help="high-pass blur sigma (px)")
     p.add_argument("--clahe-clip", type=float, default=3.0)
+    p.add_argument("--blur", type=float, default=0.0,
+                   help="Gaussian blur sigma (px) after CLAHE: suppresses the remaining "
+                        "pixel-level pattern, so corners land on real structure")
     p.add_argument("--mask-bottom", type=int, default=80)
     args = p.parse_args()
 
@@ -56,6 +61,8 @@ def main() -> int:
     def correct(path: str) -> None:
         image = np.clip(cv2.imread(path, cv2.IMREAD_GRAYSCALE) - pattern, 0, 255).astype(np.uint8)
         image = clahe.apply(image)
+        if args.blur > 0:
+            image = cv2.GaussianBlur(image, (0, 0), args.blur)
         if args.mask_bottom:
             image[-args.mask_bottom:] = 0
         cv2.imwrite(os.path.join(out_dir, os.path.basename(path)), image)

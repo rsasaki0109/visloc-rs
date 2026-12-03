@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- RGB + thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#rgb--thermal`):
+  `config.optical_flow_matching_guess_type: "NONE"` turns off cam0-to-cam1
+  matching for cameras of different kinds,
+  `configs/basalt/variants/field/field_config_rgb_thermal.json`,
+  `scripts/pair_cameras_euroc.py`, and `thermal_flat_field.py --blur`.
+  The pair gets 1.4 m ATE through the smoke, against 2.1 m for RGB alone,
+  at the cost of 0.2 m instead of 0.05 m in clear air.
 - Thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#thermal`,
   `scripts/thermal_flat_field.py`). The thermal camera's fixed pattern
   makes the tracker think the robot is still in the low-contrast room;

@@ -58,8 +58,9 @@ truth is the dataset's LiDAR-inertial trajectory.
   (a speed limit is the least intrusive one) to avoid diverging. Even then
   it costs metres.
 - For a platform that must work inside thick smoke, radar or thermal is the
-  right sensor in principle. Thermal VIO on this recording is worse than
-  RGB, though; see below.
+  right sensor in principle. Thermal alone is worse than RGB on this
+  recording, but RGB + thermal beats RGB alone (1.4 m against 2.1 m); see
+  below.
 - Dust is not tested: no public visual-inertial dataset with dust and
   ground truth was found yet.
 
@@ -88,10 +89,50 @@ config).
 - The thermal camera's narrower field of view (about 78° against 93° for
   the remapped RGB) and the robot driving straight down an aisle add to
   it: the features near the image center barely move.
-- **Conclusion for this recording:** RGB with a speed limit (2.1 m) beats
-  every thermal setting. Thermal is not an automatic fix for smoke; it
-  trades smoke for low thermal contrast indoors. Fusing both cameras is
-  the next thing to try; it is not implemented.
+- **Thermal alone:** RGB with a speed limit (2.1 m) beats every thermal
+  setting. Thermal is not an automatic fix for smoke; it trades smoke for
+  low thermal contrast indoors.
+
+## RGB + thermal
+
+Both cameras in one VIO: RGB as cam0, thermal as cam1, one IMU.
+
+- `scripts/pair_cameras_euroc.py` pairs each RGB frame with the nearest
+  thermal frame (median 8 ms, at most 19 ms apart; the cameras run at
+  24.5 and 30 Hz) into a two-camera sequence.
+- `configs/basalt/variants/field/field_config_rgb_thermal.json`: the field
+  config plus the multi-camera keys. Each camera detects and tracks its own
+  corners, and landmarks can live in either camera.
+- `config.optical_flow_matching_guess_type: "NONE"` (new) turns off the
+  stereo match from cam0 into cam1. A KLT match from an RGB patch into a
+  thermal image is meaningless.
+
+| Setting | clear (120-220 s) | smoke (220-300 s) | after (320-420 s) | ATE |
+|---|---|---|---|---|
+| RGB only, speed limit 0.7 | 0.05-0.07 m | 0.4-1.0 m | 4.7-5.1 m | 2.1 m |
+| thermal only, flat-field | 0.16-0.6 m | 5.6-25 m | 3-18 m | 9.2 m |
+| RGB + thermal, with RGB-to-thermal matching | 0.03-0.05 m | 0.3-8.1 m | 3.4-15 m | 6.1 m |
+| RGB + thermal, no cross matching | 0.03-0.06 m | 0.7-8.4 m | 4.2-9.7 m | 4.4 m |
+| + thermal blurred, sigma 3 px | | | | 2.3 m |
+| **+ thermal blurred, sigma 5 px** | 0.18-0.22 m | 0.8-2.7 m | 1.2-3.5 m | **1.4 m** |
+| + thermal blurred, sigma 8 px | | | | 1.3 m |
+
+- **Fusion helps, after the thermal image is cleaned up.** With the
+  thermal camera blurred (`thermal_flat_field.py --blur 5`) the pair gets
+  1.4 m, against 2.1 m for RGB alone. It needs no speed limit.
+- **Why the blur:** in the corridors the thermal walls are blank, and the
+  corners land on what is left of the fixed pattern. Those corners do not
+  move while the robot drives at 0.5 m/s (median optical flow 0.2 px
+  against 5-18 px in RGB, checked with OpenCV), and they pull the
+  estimated speed down. A 5 px blur leaves only real structure: the share
+  of corners that stay put drops from about 70 % to about 10 % (sigma 3).
+- **The price is clear air:** 0.2 m instead of 0.03-0.06 m, because the
+  blurred thermal corners are less precise. Thermal alone with the same
+  blur diverges.
+- **It is fragile.** The speed limit, which RGB alone needs, makes the
+  blurred pair worse (sigma 5: 1.5 m; sigma 3: 5.1 m instead of 2.3 m).
+  This is one 7-minute recording, so these numbers show what is possible,
+  not a tuned setting.
 
 ## Reproduce
 
@@ -108,4 +149,11 @@ python3 scripts/fomo_eval.py --sequence smoke_room --estimate out/trajectory.tum
 # thermal
 python3 scripts/subt_mrs_to_euroc.py --camera thermal ... --out smoke_room_thermal
 python3 scripts/thermal_flat_field.py --src smoke_room_thermal --dst th_ff --from-frame 3000
+
+# RGB + thermal
+python3 scripts/thermal_flat_field.py --src smoke_room_thermal --dst th_ffb5 --from-frame 3000 --blur 5
+python3 scripts/pair_cameras_euroc.py --cam0 smoke_room --cam1 th_ffb5 --out fused
+basalt_euroc_vio_demo --euroc-dir fused --calibration fused/calibration.json \
+    --config configs/basalt/variants/field/field_config_rgb_thermal.json \
+    --out-dir out --static-hold
 ```

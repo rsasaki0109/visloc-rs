@@ -304,7 +304,9 @@ impl BasaltConfig {
     ///
     /// * `config.optical_flow_matching_guess_type`: `"SAME_PIXEL"` (default)
     ///   or `"REPROJ_FIX_DEPTH"`, as in newer upstream Basalt.
-    ///   `"REPROJ_AVG_DEPTH"` is not implemented and is rejected.
+    ///   `"REPROJ_AVG_DEPTH"` is not implemented and is rejected.  `"NONE"`
+    ///   (not upstream) turns cam0 to cam1 matching off, for cameras of
+    ///   different kinds (RGB + thermal).
     /// * `config.optical_flow_matching_default_depth`: metres along the cam0
     ///   ray for `REPROJ_FIX_DEPTH` (default 2.0, upstream's default).
     /// * `config.optical_flow_detect_all_cameras`: also replenish cam1.
@@ -327,9 +329,10 @@ impl BasaltConfig {
             match guess.as_str() {
                 "SAME_PIXEL" => StereoMatchingGuess::SamePixel,
                 "REPROJ_FIX_DEPTH" => StereoMatchingGuess::ReprojectFixedDepth { depth_m },
+                "NONE" => StereoMatchingGuess::Disabled,
                 other => {
                     return Err(ConfigError::Value(format!(
-                        "{guess_key}: unsupported value {other:?} (expected \"SAME_PIXEL\" or \"REPROJ_FIX_DEPTH\")"
+                        "{guess_key}: unsupported value {other:?} (expected \"SAME_PIXEL\", \"REPROJ_FIX_DEPTH\" or \"NONE\")"
                     )))
                 }
             }
@@ -505,6 +508,13 @@ mod tests {
         assert_eq!(
             c.multi_camera_flow_options().unwrap().stereo_guess,
             StereoMatchingGuess::ReprojectFixedDepth { depth_m: 2.0 }
+        );
+        // "NONE" turns cross-camera matching off (RGB + thermal rigs).
+        v["value0"]["config.optical_flow_matching_guess_type"] = serde_json::json!("NONE");
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        assert_eq!(
+            c.multi_camera_flow_options().unwrap().stereo_guess,
+            StereoMatchingGuess::Disabled
         );
         for bad in [
             (
