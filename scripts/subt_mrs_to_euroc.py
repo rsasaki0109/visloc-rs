@@ -10,6 +10,10 @@ image is remapped to a pinhole camera (Double Sphere with xi = alpha = 0)
 and converted to grayscale. The PNGs are read from the zip one at a time,
 so the zip does not need to be extracted.
 
+`--camera thermal` converts the 16-bit thermal camera instead: undistorted
+to its own pinhole, and tone-mapped to 8 bit with a slowly following
+percentile stretch.
+
 The ground truth (`integrated_odom/odometry_data.csv` from the separate
 ground-truth zip) is the IMU pose: gt_base.tum with T_base_imu = identity.
 
@@ -62,6 +66,37 @@ def mei_maps(intr: str, width: int, height: int, focal: float):
     return (g1 * xd + u0).astype(np.float32), (g2 * yd + v0).astype(np.float32)
 
 
+def pinhole_maps(intr: str, width: int, height: int):
+    """cv2.remap maps undistorting the thermal camera (pinhole + radtan) to
+    the same pinhole without distortion, and that pinhole's (fx, fy, cx, cy)."""
+    section = intr[intr.index("thermal_camera"):]
+    k1, k2, p1, p2 = (yaml_number(section, k) for k in ("k1", "k2", "p1", "p2"))
+    fx, fy, cx, cy = (yaml_number(section, k) for k in ("fx", "fy", "cx", "cy"))
+    k = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
+    map_x, map_y = cv2.initUndistortRectifyMap(k, np.array([k1, k2, p1, p2]), None, k,
+                                               (width, height), cv2.CV_32FC1)
+    return map_x, map_y, (fx, fy, cx, cy)
+
+
+class ToneMap:
+    """16-bit thermal to 8-bit: a 1-99 percentile stretch whose range follows
+    the scene slowly (exponential average), so that the brightness does not
+    jump from frame to frame and break the optical-flow tracking."""
+
+    def __init__(self, rate: float = 0.05):
+        self.rate, self.lo, self.hi = rate, None, None
+
+    def __call__(self, image: np.ndarray) -> np.ndarray:
+        lo, hi = np.percentile(image, [1, 99])
+        if self.lo is None:
+            self.lo, self.hi = lo, hi
+        else:
+            self.lo += self.rate * (lo - self.lo)
+            self.hi += self.rate * (hi - self.hi)
+        scale = 255.0 / max(self.hi - self.lo, 1.0)
+        return np.clip((image.astype(np.float32) - self.lo) * scale, 0, 255).astype(np.uint8)
+
+
 def transform_json(t: np.ndarray) -> dict:
     r = t[:3, :3]
     w = np.sqrt(max(1e-12, 1 + np.trace(r))) / 2
@@ -79,7 +114,10 @@ def main() -> int:
     p.add_argument("--extrinsics", type=Path, required=True)
     p.add_argument("--ground-truth", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--focal", type=float, default=300.0, help="pinhole focal length (px)")
+    p.add_argument("--camera", choices=["rgb", "thermal"], default="rgb",
+                   help="rgb: cam_0 (MEI, remapped to pinhole, grayscale); thermal: the "
+                        "16-bit thermal camera (undistorted, tone-mapped to 8 bit)")
+    p.add_argument("--focal", type=float, default=300.0, help="rgb: pinhole focal length (px)")
     p.add_argument("--mask-bottom", type=int, default=0,
                    help="black out this many bottom rows (the robot's own body)")
     p.add_argument("--width", type=int, default=640)
@@ -91,23 +129,40 @@ def main() -> int:
     args = p.parse_args()
 
     intr = args.intrinsics.read_text()
-    t_imu_cam = yaml_matrix(args.extrinsics.read_text(), "rgb_camera_to_imu")
-    map_x, map_y = mei_maps(intr, args.width, args.height, args.focal)
+    thermal = args.camera == "thermal"
+    t_imu_cam = yaml_matrix(args.extrinsics.read_text(),
+                            "thermal_camera_to_imu" if thermal else "rgb_camera_to_imu")
+    t_imu_cam[3] = [0, 0, 0, 1]  # the thermal entry's last row is all zeros in the file
+    if thermal:
+        args.width, args.height = 640, 512
+        map_x, map_y, (fx, fy, cx, cy) = pinhole_maps(intr, args.width, args.height)
+        tone = ToneMap()
+    else:
+        map_x, map_y = mei_maps(intr, args.width, args.height, args.focal)
+        fx = fy = args.focal
+        cx, cy = args.width / 2, args.height / 2
+    folder = "thermal" if thermal else "cam_0"
 
     z = zipfile.ZipFile(args.zip)
     names = z.namelist()
     prefix = next(n for n in names if n.endswith("cam_0/timestamps.txt"))[:-len("cam_0/timestamps.txt")]
-    stamps = [int(s) for s in z.read(prefix + "cam_0/timestamps.txt").split()]
+    stamps = [int(s) for s in z.read(prefix + f"{folder}/timestamps.txt").split()]
     cam_dir = args.out / "mav0" / "cam0" / "data"
     cam_dir.mkdir(parents=True, exist_ok=True)
     rows = ["#timestamp [ns],filename"]
     for index, stamp in enumerate(stamps):
-        name = f"{prefix}cam_0/{index}.png"
+        name = f"{prefix}{folder}/{index}.png"
         if name not in names:
             continue
         out = cam_dir / f"{stamp}.png"
-        if not out.exists():
+        if thermal:
+            # Tone-map every frame in order, so the running range is right.
+            image = tone(cv2.imdecode(np.frombuffer(z.read(name), np.uint8), cv2.IMREAD_UNCHANGED))
+        elif not out.exists():
             image = cv2.imdecode(np.frombuffer(z.read(name), np.uint8), cv2.IMREAD_GRAYSCALE)
+        else:
+            image = None
+        if image is not None and not out.exists():
             image = cv2.remap(image, map_x, map_y, cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_CONSTANT, borderValue=0)
             if args.mask_bottom:
@@ -125,7 +180,7 @@ def main() -> int:
     (imu_dir / "data.csv").write_text("\n".join(lines) + "\n")
 
     intr_json = {"camera_type": "ds", "intrinsics": {
-        "fx": args.focal, "fy": args.focal, "cx": args.width / 2, "cy": args.height / 2,
+        "fx": fx, "fy": fy, "cx": cx, "cy": cy,
         "xi": 0.0, "alpha": 0.0}}
     calibration = {"value0": {
         "T_imu_cam": [transform_json(t_imu_cam)],
