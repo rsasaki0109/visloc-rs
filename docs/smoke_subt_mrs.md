@@ -150,6 +150,29 @@ start-up differs):
   fixed patterns, so the blur and the 2 px are a starting point, not a
   tuned setting.
 
+## Second recording: FlashLight
+
+Does the RGB + thermal config hold on a recording it was not tuned on?
+SubT-MRS FlashLight is the same sensor rig, carried 156 m in 271 s (up to
+0.87 m/s) through dim halls with changing light and people walking in
+front of the cameras. It has no smoke and no standing start. The thermal
+camera's bottom 100 rows are masked (the robot's own warm body).
+
+| Setting | ATE |
+|---|---|
+| RGB only (no speed limit: the platform goes faster than 0.7 m/s) | 0.44 m |
+| thermal only, flat-field | diverges |
+| RGB + thermal, the config (thermal blur 5, 2 px) | 0.47 m |
+| RGB + thermal, one std for both | 0.39 m |
+
+- **The fusion does no harm where RGB copes:** within 0.05 m of RGB alone
+  in every 20 s bin.
+- **Thermal alone fails** here too: the hot people dominate the image and
+  the rest is dim.
+- So on these two recordings the pair is never clearly worse than RGB, and
+  much better in smoke. That is two recordings from one rig, not a general
+  result.
+
 ## Reproduce
 
 ```bash
@@ -169,6 +192,7 @@ python3 scripts/thermal_flat_field.py --src smoke_room_thermal --dst th_ff --fro
 # RGB + thermal
 python3 scripts/thermal_flat_field.py --src smoke_room_thermal --dst th_ffb5 --from-frame 3000 --blur 5
 python3 scripts/pair_cameras_euroc.py --cam0 smoke_room --cam1 th_ffb5 --out fused
+# FlashLight: same, with --mask-bottom 100 for thermal_flat_field.py
 basalt_euroc_vio_demo --euroc-dir fused --calibration fused/calibration.json \
     --config configs/basalt/variants/field/field_config_rgb_thermal.json \
     --out-dir out --static-hold
