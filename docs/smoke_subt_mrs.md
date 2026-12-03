@@ -165,7 +165,7 @@ camera's bottom 100 rows are masked (the robot's own warm body).
 | RGB + thermal, the config (thermal blur 5, 2 px) | 0.47 m |
 | RGB + thermal, one std for both | 0.39 m |
 
-- **The fusion does no harm where RGB copes:** within 0.05 m of RGB alone
+- **The fusion does no harm where RGB copes:** within 0.1 m of RGB alone
   in every 20 s bin.
 - **Thermal alone fails** here too: the hot people dominate the image and
   the rest is dim.
