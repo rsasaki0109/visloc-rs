@@ -4,7 +4,8 @@ How the field VIO copes with smoke, on a real recording: the SubT-MRS
 [SmokeRoom](https://superodometry.com/datasets) sequence (Zhao et al.,
 CVPR 2024). A small ground robot drives 107 m in 419 s (up to 0.56 m/s)
 through a hall that fills with smoke. It carries a wide-angle RGB camera
-(24.5 Hz), an IMU (200 Hz) and a thermal camera (not used). The ground
+(24.5 Hz), an IMU (200 Hz) and a thermal camera (640x512, 30 Hz; see
+[Thermal](#thermal) below). The ground
 truth is the dataset's LiDAR-inertial trajectory.
 
 ## Setup
@@ -57,9 +58,40 @@ truth is the dataset's LiDAR-inertial trajectory.
   (a speed limit is the least intrusive one) to avoid diverging. Even then
   it costs metres.
 - For a platform that must work inside thick smoke, radar or thermal is the
-  right sensor. SubT-MRS records thermal too; using it is not implemented.
+  right sensor in principle. Thermal VIO on this recording is worse than
+  RGB, though; see below.
 - Dust is not tested: no public visual-inertial dataset with dust and
   ground truth was found yet.
+
+## Thermal
+
+The same VIO on the thermal camera instead (`subt_mrs_to_euroc.py --camera
+thermal`: undistorted, 16 bit tone-mapped to 8 bit, mono + IMU, same
+config).
+
+| Thermal image | clear (120-220 s) | 220-240 s | ATE | ATE with `--speed-limit 0.7` |
+|---|---|---|---|---|
+| tone-mapped only | about 0.3 m | diverges | 52 m | 8.3 m |
+| + CLAHE | 0.06-0.09 m | 5.3 m | 24 m | 13 m |
+| + flat-field + CLAHE (`scripts/thermal_flat_field.py`) | 0.16-0.22 m | 5.6 m | **9.2 m** | 9.1 m |
+| RGB (for comparison) | 0.06 m | 0.4-1.0 m | 60 m | **2.1 m** |
+
+- **Thermal does not see a white-out,** but it fails earlier: at 220 s the
+  robot enters the room, where everything is at room temperature. The
+  thermal image is then a dim, noisy picture with little structure.
+- **The camera has a fixed pattern** (per-pixel noise and round blobs)
+  that the tracker follows instead of the scene. The VIO then thinks the
+  robot is nearly still: 0.04-0.25 m/s estimated against 0.5 m/s true at
+  230-260 s. Subtracting the pattern (flat-field) removes the blobs and cuts
+  the ATE from 24 m to 9 m, and the VIO recovers after the room (3 m error at the
+  end instead of 60 m). It does not fix the room itself.
+- The thermal camera's narrower field of view (about 78° against 93° for
+  the remapped RGB) and the robot driving straight down an aisle add to
+  it: the features near the image center barely move.
+- **Conclusion for this recording:** RGB with a speed limit (2.1 m) beats
+  every thermal setting. Thermal is not an automatic fix for smoke; it
+  trades smoke for low thermal contrast indoors. Fusing both cameras is
+  the next thing to try; it is not implemented.
 
 ## Reproduce
 
@@ -72,4 +104,8 @@ basalt_euroc_vio_demo --euroc-dir smoke_room --calibration smoke_room/calibratio
     --config configs/basalt/variants/field/field_config_loose_klt.json \
     --out-dir out --mono --static-hold --speed-limit 0.7 --speed-limit-sigma 0.05
 python3 scripts/fomo_eval.py --sequence smoke_room --estimate out/trajectory.tum
+
+# thermal
+python3 scripts/subt_mrs_to_euroc.py --camera thermal ... --out smoke_room_thermal
+python3 scripts/thermal_flat_field.py --src smoke_room_thermal --dst th_ff --from-frame 3000
 ```

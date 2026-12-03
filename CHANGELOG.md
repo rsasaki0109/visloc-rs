@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#thermal`,
+  `scripts/thermal_flat_field.py`). The thermal camera's fixed pattern
+  makes the tracker think the robot is still in the low-contrast room;
+  flat-field + CLAHE cuts the ATE from 24 m to 9 m, but RGB with a speed
+  limit (2.1 m) is still better on this recording.
 - Smoke test on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md`,
   `scripts/subt_mrs_to_euroc.py`). Mono VIO tracks to about 6 cm in clear
   air and holds in thin smoke. A 10 s white-out makes it diverge, and
