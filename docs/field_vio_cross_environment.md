@@ -220,10 +220,32 @@ ATE SE(3) in metres. The VIO column is the VIO trajectory of the same run
   optimizations took tens of seconds. The online output then carries the
   latest correction it has.
 
+**Skip loops while standing still (`--loop-min-travelled-m 1`).** On
+SubT-MRS the robot stands still for 100 s, and loops between those
+keyframes made one global optimization take 115 s
+([smoke_subt_mrs.md](smoke_subt_mrs.md)). A 1 m gate along the map path
+removes them. Re-measured 2026-12-04 on all 27 runs above (except
+MH_01), `release-rt` binary:
+
+- 23 runs change by less than 0.05 m. The other 4 runs, rerun with
+  the same binary without the gate:
+
+  | Run | No gate | Gate 1 m |
+  |---|---:|---:|
+  | FoMo snow (winter_blue) | 1.03, 1.28 | 1.42, 1.04 |
+  | archaeo_10 | 3.09 | 2.65 |
+  | archaeo_02 | 1.12 | 1.06 |
+  | parking_garage_2 | 2.17 | 2.06 |
+
+- Online SLAM varies run to run by up to ~0.4 m (thread timing decides
+  when the mapper optimizes; archaeo_10 without the gate gave 1.24 m in
+  the earlier batch and 3.09 m here). Within that spread the gate is
+  neutral, so it is now part of the recommended command.
+
 ```bash
 target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibration CALIB \
   --config configs/basalt/variants/field/field_slam_config.json --static-hold \
-  --match-top-k 15 --optimize-every-k 100 --periodic-iterations 4 --out-dir OUT
+  --match-top-k 15 --loop-min-travelled-m 1 --optimize-every-k 100 --periodic-iterations 4 --out-dir OUT
 # under water add: --mono --depth-csv depth.csv --velocity-prior-sigma 0.5
 ```
 

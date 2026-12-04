@@ -6,6 +6,9 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Docs: the field SLAM recipe now includes `--loop-min-travelled-m 1`.
+  Re-measured on 27 field runs, it is neutral within the online run-to-run
+  spread (~0.4 m); see `docs/field_vio_cross_environment.md`.
 - `basalt_euroc_online_slam_demo --mapper-cam0-only`
   (`OnlineMapperConfig::cam0_only`): the online mapper uses cam0 only, for
   rigs whose cameras are not a stereo pair. RGB + thermal VI-SLAM gets
