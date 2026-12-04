@@ -210,6 +210,9 @@ struct Args {
     /// `--loop-pointwise-check DEG[:MIN]`
     /// (`OnlineMapperConfig::loop_pointwise_check_deg`, `_min_matches`).
     loop_pointwise_check: Option<(f64, usize)>,
+    /// `--mapper-cam0-only`: map with cam0 only
+    /// (`OnlineMapperConfig::cam0_only`), e.g. for an RGB + thermal rig.
+    mapper_cam0_only: bool,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -477,6 +480,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 OnlineMapperConfig::default().loop_pointwise_min_matches,
                 |(_, min)| min,
             ),
+            cam0_only: args.mapper_cam0_only,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1199,6 +1203,7 @@ impl Args {
         let mut track_check_max_residual_deg = 0.0;
         let mut loop_metric_check = None;
         let mut loop_metric_check_strict = false;
+        let mut mapper_cam0_only = false;
         let mut loop_pointwise_check = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
@@ -1398,6 +1403,7 @@ impl Args {
                         .ok_or("invalid --track-check-max-residual-deg")?;
                 }
                 "--loop-metric-check-strict" => loop_metric_check_strict = true,
+                "--mapper-cam0-only" => mapper_cam0_only = true,
                 "--loop-pointwise-check" => {
                     let value = next(&mut arguments, &option)?
                         .to_string_lossy()
@@ -1589,6 +1595,7 @@ impl Args {
             track_check_max_residual_deg,
             loop_metric_check,
             loop_metric_check_strict,
+            mapper_cam0_only,
             loop_pointwise_check,
             loop_closure_factors,
             loop_closure_min_correspondences,
@@ -1617,7 +1624,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \

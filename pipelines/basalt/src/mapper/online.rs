@@ -302,6 +302,12 @@ pub struct OnlineMapperConfig {
     pub loop_pointwise_check_deg: f64,
     /// Matches a loop must keep after [`Self::loop_pointwise_check_deg`].
     pub loop_pointwise_min_matches: usize,
+    /// Map with cam0 only: the other cameras' images are not ingested and
+    /// no cam0/cam1 stereo match is made, as for a mono rig.  For rigs whose
+    /// cameras do not form a stereo pair, e.g. RGB + thermal: their
+    /// "stereo" matches and cross-camera loop matches would be wrong.
+    /// `false` (the default) maps every camera.
+    pub cam0_only: bool,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -427,6 +433,7 @@ impl Default for OnlineMapperConfig {
             loop_metric_check_strict: false,
             loop_pointwise_check_deg: 0.0,
             loop_pointwise_min_matches: 15,
+            cam0_only: false,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -865,6 +872,9 @@ impl OnlineNfrMapper {
                 if !self.mapper.frame_poses.contains_key(&image.frame_id) {
                     continue;
                 }
+                if self.config.cam0_only && image.camera_id != 0 {
+                    continue;
+                }
                 let key = TimeCamId::new(image.frame_id, image.camera_id);
                 if self.mapper.feature_corners.contains_key(&key) {
                     continue;
@@ -1062,7 +1072,7 @@ impl OnlineNfrMapper {
         // from temporal matches between keyframes alone, which
         // `match_new_keyframe` already provides; a stereo rig never takes
         // this branch.
-        if calibration.cameras.len() < 2 {
+        if calibration.cameras.len() < 2 || self.config.cam0_only {
             return Ok(());
         }
         let camera_0 = calibration
