@@ -188,7 +188,7 @@ RGB + thermal keys for the pair) and `--match-top-k 15 --optimize-every-k
 
 | Recording | RGB only: VIO | RGB only: + loops | RGB + thermal: VIO | RGB + thermal: + loops |
 |---|---|---|---|---|
-| SmokeRoom | 1.21 m | 1.26 m | 0.40 m | **0.38 m** |
+| SmokeRoom | 1.21 m | 1.26 m (1 m gate: 1.22 m) | 0.40 m | 0.38 m (**1 m gate: 0.22 m**) |
 | FlashLight | 0.49 m | 0.16 m | 0.46 m | **0.16 m** |
 
 - **The mapper must use the RGB camera only** (`--mapper-cam0-only`,
@@ -200,6 +200,31 @@ RGB + thermal keys for the pair) and `--match-top-k 15 --optimize-every-k
   pair avoids that drift, so it ends at 0.38 m against 1.26 m.
 - RGB only on SmokeRoom: `--mono --static-hold --speed-limit 0.7
   --speed-limit-sigma 0.05`; the pair: `--static-hold --mapper-cam0-only`.
+
+### Loops while standing still
+
+SmokeRoom starts and ends with the robot standing still. Every keyframe of
+those spans matches every other one, and the mapper accepts them all as
+loops: 10,245 loop pairs, and one global optimization of 115 s (FlashLight,
+which never stops: 618 pairs, at most 10 s). `--loop-min-travelled-m M`
+(an existing gate) rejects loops between keyframes less than M metres
+apart along the map path:
+
+| Run | no gate | 1 m | 5 m |
+|---|---|---|---|
+| SmokeRoom, RGB + thermal | 0.38 m, 10,245 loops, 115 s | **0.22 m**, 1,329 loops, 28 s | 0.37 m, 837 loops, 19 s |
+| SmokeRoom, RGB only | 1.26 m, 10,305 loops | 1.22 m, 1,255 loops | 1.98 m |
+| FlashLight, RGB + thermal | 0.16 m, 618 loops | 0.16 m, 500 loops | 0.36 m |
+| EuRoC MH_03 / V1_02 (stereo) | 0.023 / 0.012 m | 0.022 / 0.012 m | |
+
+(m = online ATE, s = slowest global optimization.)
+
+- **1 m removes the standing-still loops and keeps the real ones:** never
+  worse, and the RGB + thermal SmokeRoom error drops from 0.38 to 0.22 m.
+  The RGB-only SmokeRoom run also finishes in 444 s instead of 1,374 s.
+- **5 m is too much:** it also drops short real loops (FlashLight 0.16 ->
+  0.36 m).
+- Use `--loop-min-travelled-m 1` on a platform that stands still for long.
 
 ## Reproduce
 

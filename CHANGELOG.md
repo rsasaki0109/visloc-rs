@@ -9,7 +9,10 @@ All notable changes to `visloc-rs` will be documented here.
 - `basalt_euroc_online_slam_demo --mapper-cam0-only`
   (`OnlineMapperConfig::cam0_only`): the online mapper uses cam0 only, for
   rigs whose cameras are not a stereo pair. RGB + thermal VI-SLAM gets
-  0.38 m on SmokeRoom (RGB only: 1.26 m) and 0.16 m on FlashLight.
+  0.38 m on SmokeRoom (RGB only: 1.26 m) and 0.16 m on FlashLight. With
+  `--loop-min-travelled-m 1`, which drops the thousands of loops between
+  standing-still keyframes, SmokeRoom gets 0.22 m and its slowest global
+  optimization drops from 115 s to 28 s (EuRoC MH_03 / V1_02 unchanged).
 - RGB + thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#rgb--thermal`):
   `config.optical_flow_matching_guess_type: "NONE"` turns off cam0-to-cam1
   matching for cameras of different kinds,
