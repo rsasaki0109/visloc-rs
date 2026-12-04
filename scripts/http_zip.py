@@ -12,6 +12,7 @@ import argparse
 import http.client
 import io
 import os
+import random
 import sys
 import time
 import urllib.request
@@ -27,7 +28,8 @@ def retry_delay(attempt, error=None):
     one, else exponential, at most MAX_DELAY."""
     headers = getattr(error, "headers", None)
     after = headers.get("Retry-After", "") if headers else ""
-    return min(int(after) if after.isdigit() else 2 ** attempt, MAX_DELAY)
+    base = min(int(after) if after.isdigit() else 2 ** attempt, MAX_DELAY)
+    return base * (1.0 + 0.5 * random.random()) if attempt > 2 else base  # jitter: jobs out of step
 
 
 def probe(url, attempts=8):
@@ -53,7 +55,7 @@ def probe(url, attempts=8):
 class HttpFile(io.RawIOBase):
     """A read-only, seekable file over HTTP range requests, read CHUNK bytes at a time."""
 
-    ATTEMPTS = 8  # per request; a caller facing a rate-limited server can raise it
+    ATTEMPTS = 14  # per request: about 20 min of 429s (a server just back up rate-limits for a while)
 
     def __init__(self, url, size=None):
         self.url = url

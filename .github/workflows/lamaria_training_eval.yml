@@ -31,7 +31,7 @@ env:
   # options of the batch pass's solves in both chains, e.g. an IMU model to compare the experiment on top of
   COMMON_PASS_ARGS: ""
   # further driver options for both chains, e.g. "--no-ba-temperature"
-  DRIVER_ARGS: "--ba-kf-phase 6"
+  DRIVER_ARGS: "--ba-kf-phase 0"
 
 jobs:
   build:
@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 3
       matrix:
         sequence: ${{ fromJSON(inputs.sequences || '["R_11_5cp", "R_12_10cp", "R_13_15cp", "sequence_1_19", "sequence_1_20", "sequence_2_11", "sequence_2_12", "sequence_3_17", "sequence_3_18", "sequence_4_10", "sequence_4_11", "sequence_5_11", "sequence_5_12"]') }}
     env:
