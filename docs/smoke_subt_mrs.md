@@ -180,6 +180,27 @@ camera's bottom 100 rows are masked (the robot's own warm body).
   much better in smoke. That is two recordings from one rig, not a general
   result.
 
+## With loop closure
+
+`basalt_euroc_online_slam_demo` with `field_slam_config.json` (plus the
+RGB + thermal keys for the pair) and `--match-top-k 15 --optimize-every-k
+100 --periodic-iterations 4`. Online trajectory (causal), ATE SE(3):
+
+| Recording | RGB only: VIO | RGB only: + loops | RGB + thermal: VIO | RGB + thermal: + loops |
+|---|---|---|---|---|
+| SmokeRoom | 1.21 m | 1.26 m | 0.40 m | **0.38 m** |
+| FlashLight | 0.49 m | 0.16 m | 0.46 m | **0.16 m** |
+
+- **The mapper must use the RGB camera only** (`--mapper-cam0-only`,
+  new). Otherwise it treats RGB + thermal as a stereo pair and matches
+  across them: loops then make FlashLight worse (0.46 -> 0.53 m) instead
+  of better.
+- **FlashLight:** loops cut the error 3x, the same with or without thermal.
+- **SmokeRoom:** loops cannot undo the white-out drift of RGB alone; the
+  pair avoids that drift, so it ends at 0.38 m against 1.26 m.
+- RGB only on SmokeRoom: `--mono --static-hold --speed-limit 0.7
+  --speed-limit-sigma 0.05`; the pair: `--static-hold --mapper-cam0-only`.
+
 ## Reproduce
 
 ```bash
