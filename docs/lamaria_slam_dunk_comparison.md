@@ -675,3 +675,12 @@ R_13 −0.17, sequence_1_19 −0.11, 1_20 +3.96, 2_11 +0.21, 2_12 −2.89, 3_17 
 5_11 −0.32, 5_12 −0.93: mean −0.27, 6 of 13 gain. The four-recording gain does not hold (the online windows' options
 reach the low-light chain too, where 4_11 loses 3.7). Not kept, and not run at the other phases. Next: one camera
 rotation per online window (`--ext-segments 1`, +0.45 on four) on the thirteen.
+
+**One camera rotation per online window on the thirteen, at three phases** (`--ext-segments 1` in the online
+windows; runs 47479729111, 47530352016, 47530366464). Per phase, mean change over the thirteen: phase 0 −0.47
+(sequence_2_12 −10.89), phase 3 −0.51 (4_10 −4.07, 4_11 −3.52), phase 6 −0.23 (1_20 −4.44). The three phases
+averaged against the three baselines averaged, on the twelve with local ground truth: R_11 +0.19, R_12 +0.76,
+sequence_1_19 +0.47, 1_20 −1.29, 2_11 −0.36, 2_12 −3.25, 3_17 +2.41, 3_18 −0.11, 4_10 −4.18, 4_11 −1.75, 5_11
++0.12, 5_12 +0.16: mean −0.57, 6 of 12 gain. Not kept: the four-recording gain (+0.45, 4 of 4) was the four's.
+Both online-window changes that gained on four recordings lose on the thirteen; the start's scale on
+sequence_1_20 stays unexplained by a single knob of the online windows.
