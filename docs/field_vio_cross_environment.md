@@ -242,6 +242,26 @@ MH_01), `release-rt` binary:
   the earlier batch and 3.09 m here). Within that spread the gate is
   neutral, so it is now part of the recommended command.
 
+**Reproducible runs (`--mapper-deterministic`).** The run-to-run spread
+comes from the mapper thread: a background global optimization is merged
+whenever it happens to finish, the next one waits a wall-clock cooldown,
+and loop RANSAC is seeded from the clock. `--mapper-deterministic`
+(`OnlineMapperConfig::deterministic`) merges each optimization at the
+next packet, drops the cooldown, and fixes the seed, so the output
+depends only on the input. Use it to compare settings; leave it off on a
+robot, where the VIO must not wait for the mapper.
+
+| Run (gate 1 m) | Normal runs | Deterministic, 2 runs |
+|---|---:|---:|
+| EuRoC V1_02 | 0.012 | 0.0124, identical (3 runs, also `--threads 1`) |
+| FoMo snow (winter_blue) | 1.42, 1.04 | 0.991, identical |
+| archaeo_10 | 2.65 | 0.914, identical |
+
+The two runs of each wrote byte-identical trajectories although the
+mapper's backlog differed between them. With the flag the mapper falls
+further behind (archaeo_10: 85 min wall time on this container), so it
+is an evaluation mode.
+
 ```bash
 target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibration CALIB \
   --config configs/basalt/variants/field/field_slam_config.json --static-hold \

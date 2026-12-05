@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_online_slam_demo --mapper-deterministic`
+  (`OnlineMapperConfig::deterministic`): reproducible online SLAM for
+  evaluation. The background optimize is merged at the next packet, the
+  wall-clock cooldown is skipped, and loop RANSAC uses a fixed seed. Two
+  runs give byte-identical trajectories (EuRoC V1_02, FoMo winter_blue,
+  AQUALOC archaeo_10), where normal runs differed by up to 1.8 m.
 - Docs: the field SLAM recipe now includes `--loop-min-travelled-m 1`.
   Re-measured on 27 field runs, it is neutral within the online run-to-run
   spread (~0.4 m); see `docs/field_vio_cross_environment.md`.
