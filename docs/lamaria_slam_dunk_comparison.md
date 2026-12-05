@@ -668,3 +668,10 @@ server at scoring were scored locally):
 
 Neither stops the start from growing, but the first two gain on all four. The tighter accelerometer walk in the
 online windows goes to all thirteen at keyframe phases 0, 3 and 6, to be judged on the averaged phases.
+
+**The tighter accelerometer walk on the thirteen** (online windows `--accel-rw-scale 0.3`, phase 0, run
+47405655423, after the ETH data server's outage of 1–4 December and its rate limiting): R_11 +0.89, R_12 +0.12,
+R_13 −0.17, sequence_1_19 −0.11, 1_20 +3.96, 2_11 +0.21, 2_12 −2.89, 3_17 −0.93, 3_18 +0.19, 4_10 +0.15, 4_11 −3.73,
+5_11 −0.32, 5_12 −0.93: mean −0.27, 6 of 13 gain. The four-recording gain does not hold (the online windows' options
+reach the low-light chain too, where 4_11 loses 3.7). Not kept, and not run at the other phases. Next: one camera
+rotation per online window (`--ext-segments 1`, +0.45 on four) on the thirteen.
