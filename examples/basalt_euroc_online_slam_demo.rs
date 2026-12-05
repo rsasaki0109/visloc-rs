@@ -213,6 +213,9 @@ struct Args {
     /// `--mapper-cam0-only`: map with cam0 only
     /// (`OnlineMapperConfig::cam0_only`), e.g. for an RGB + thermal rig.
     mapper_cam0_only: bool,
+    /// `--mapper-deterministic`: reproducible mapper scheduling for
+    /// evaluation (`OnlineMapperConfig::deterministic`).
+    mapper_deterministic: bool,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -481,6 +484,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 |(_, min)| min,
             ),
             cam0_only: args.mapper_cam0_only,
+            deterministic: args.mapper_deterministic,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1204,6 +1208,7 @@ impl Args {
         let mut loop_metric_check = None;
         let mut loop_metric_check_strict = false;
         let mut mapper_cam0_only = false;
+        let mut mapper_deterministic = false;
         let mut loop_pointwise_check = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
@@ -1404,6 +1409,7 @@ impl Args {
                 }
                 "--loop-metric-check-strict" => loop_metric_check_strict = true,
                 "--mapper-cam0-only" => mapper_cam0_only = true,
+                "--mapper-deterministic" => mapper_deterministic = true,
                 "--loop-pointwise-check" => {
                     let value = next(&mut arguments, &option)?
                         .to_string_lossy()
@@ -1596,6 +1602,7 @@ impl Args {
             loop_metric_check,
             loop_metric_check_strict,
             mapper_cam0_only,
+            mapper_deterministic,
             loop_pointwise_check,
             loop_closure_factors,
             loop_closure_min_correspondences,
@@ -1624,7 +1631,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] [--mapper-deterministic] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \

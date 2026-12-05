@@ -308,6 +308,14 @@ pub struct OnlineMapperConfig {
     /// "stereo" matches and cross-camera loop matches would be wrong.
     /// `false` (the default) maps every camera.
     pub cam0_only: bool,
+    /// Reproducible scheduling for evaluation: a background optimize is
+    /// joined (blocking) at the start of the next packet instead of being
+    /// merged whenever it happens to finish, and the wall-clock cooldown
+    /// between optimizes is skipped. The mapper's output then depends only
+    /// on the packet stream, not on thread timing or machine load. The VIO
+    /// thread may wait on a full channel more often. `false` (the default)
+    /// keeps the real-time behaviour.
+    pub deterministic: bool,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -434,6 +442,7 @@ impl Default for OnlineMapperConfig {
             loop_pointwise_check_deg: 0.0,
             loop_pointwise_min_matches: 15,
             cam0_only: false,
+            deterministic: false,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -688,12 +697,17 @@ impl OnlineNfrMapper {
     /// introduced, then (if the trigger policy fires) a periodic
     /// optimization pass. `seed` is `None` in production (matching
     /// `NfrMapper::match_all`'s wall-clock RANSAC seed) and `Some` only for
-    /// deterministic tests.
+    /// deterministic tests. With [`OnlineMapperConfig::deterministic`] a
+    /// `None` seed becomes [`DETERMINISTIC_RANSAC_SEED`].
     pub fn ingest_packet(
         &mut self,
         data: &mut MargData,
         seed: Option<u32>,
     ) -> Result<OnlineIngestReport, OnlineMapperError> {
+        let seed = seed.or(self
+            .config
+            .deterministic
+            .then_some(DETERMINISTIC_RANSAC_SEED));
         mapper_trace!("ingest_packet: enter, images={}", data.of_images.len());
         // Non-blocking: pick up a background optimize job's result if one
         // finished since the last packet (rule 3). Ingestion below proceeds
@@ -993,9 +1007,10 @@ impl OnlineNfrMapper {
         // in `feature_matches`/`feature_match_data` immediately (rule 2 is
         // unaffected); they are simply picked up by whichever optimize job
         // runs next instead of each forcing their own.
-        let cooldown_elapsed = self.last_optimize_started_at.is_none_or(|started| {
-            started.elapsed() >= self.last_optimize_duration.saturating_mul(2)
-        });
+        let cooldown_elapsed = self.config.deterministic
+            || self.last_optimize_started_at.is_none_or(|started| {
+                started.elapsed() >= self.last_optimize_duration.saturating_mul(2)
+            });
         let should_trigger = self.pending_optimizer.is_none()
             && !new_keys.is_empty()
             && self.keyframes_since_optimize >= self.config.optimize_every_k
@@ -2412,7 +2427,7 @@ impl OnlineNfrMapper {
         let finished = self
             .pending_optimizer
             .as_ref()
-            .is_some_and(JoinHandle::is_finished);
+            .is_some_and(|handle| self.config.deterministic || handle.is_finished());
         if !finished {
             return None;
         }
@@ -3042,6 +3057,10 @@ pub fn run_mapper_thread_with_catch_up(
     }
     (mapper, MapperThreadStopReason::ChannelClosed, errors)
 }
+
+/// RANSAC seed used under [`OnlineMapperConfig::deterministic`] when the
+/// caller passes none.
+pub const DETERMINISTIC_RANSAC_SEED: u32 = 0x5eed;
 
 /// Producer-side filter that drops raw images already sent to the mapper.
 ///
@@ -3945,6 +3964,39 @@ mod tests {
             "joint_vi_ba_weight-only ingest must retain navigation states, \
              the same way imu_preintegration_weight-only ingest does"
         );
+    }
+
+    /// Deterministic mode merges a background optimize at the next packet,
+    /// however long it runs, and two runs with no caller seed agree exactly.
+    #[test]
+    fn deterministic_mode_merges_at_next_packet_and_repeats_exactly() {
+        let run = || {
+            let (mut packet_one, mut packet_two) = overlapping_packets_with_images();
+            let mut online = OnlineNfrMapper::new(
+                MapperConfig::default(),
+                feature_calibration(),
+                OfflineMapperConfig::default(),
+                GlobalBaConfig::default(),
+                OnlineMapperConfig {
+                    optimize_every_k: 1,
+                    deterministic: true,
+                    ..OnlineMapperConfig::default()
+                },
+            );
+            let first = online
+                .ingest_packet(&mut packet_one, None)
+                .expect("ingest 1");
+            assert!(first.optimize_triggered, "packet 1 starts an optimize");
+            let second = online
+                .ingest_packet(&mut packet_two, None)
+                .expect("ingest 2");
+            assert!(
+                second.optimize_merge.is_some(),
+                "packet 2 must wait for and merge packet 1's optimize"
+            );
+            online.finalize().expect("finalize").trajectory_tum
+        };
+        assert_eq!(run(), run());
     }
 
     #[test]
