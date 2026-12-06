@@ -307,8 +307,13 @@ are now derived per pair.)
 - night_blue: 1.62 -> 2.12. The mapper accepts no loop there (night
   video), and a better-converged map optimization without loops is worse
   than the VIO (1.65). Either flag alone (`--num-opt-iter 50` or
-  `--mapper-propagate-correction`) gives the same 2.12. When the run
-  log shows `loops=0`, use the VIO trajectory instead.
+  `--mapper-propagate-correction`) gives the same 2.12. Falling back to
+  the VIO whenever `loops=0` does not help: of the six runs with no
+  accepted loop, the mapper output beats the VIO on four (archaeo_06
+  0.13 vs 0.25, harbor_01 0.61 vs 0.63, harbor_06 0.07 vs 0.14,
+  harbor_07 0.18 vs 0.22) and loses on two (harbor_05 0.61 vs 0.42,
+  night_blue 2.12 vs 1.65); summed, 3.72 m vs 3.31 m, driven by
+  night_blue alone. Loop count is not a usable switch.
 - Garage is still dominated by false loops (next section).
 
 ```bash

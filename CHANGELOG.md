@@ -12,7 +12,8 @@ All notable changes to `visloc-rs` will be documented here.
   ransac_seed}`). With cooldown 0, propagation and `--num-opt-iter 50`, real-time
   online SLAM on AQUALOC improves from 0.809 to 0.714 m mean ATE (archaeo_10
   2.65 -> 0.92 m) and FoMo winter_blue from 1.42 to 0.97 m. night_blue, which
-  has no accepted loop, gets worse (1.62 -> 2.12 m); use the VIO output there.
+  has no accepted loop, gets worse (1.62 -> 2.12 m); a VIO fallback on
+  `loops=0` was checked and rejected (the mapper wins on 4 of 6 such runs).
   Config/deterministic RANSAC seeds are derived per keyframe pair.
 - `basalt_euroc_online_slam_demo --mapper-deterministic`
   (`OnlineMapperConfig::deterministic`): reproducible online SLAM for
