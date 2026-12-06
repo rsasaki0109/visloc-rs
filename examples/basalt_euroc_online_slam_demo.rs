@@ -218,7 +218,8 @@ struct Args {
     mapper_deterministic: bool,
     /// `--mapper-cooldown-factor F` (`OnlineMapperConfig::optimize_cooldown_factor`).
     mapper_cooldown_factor: f64,
-    /// `--mapper-seed N`: fixed loop RANSAC seed (default: wall clock).
+    /// `--mapper-seed N` (`OnlineMapperConfig::ransac_seed`): base seed for
+    /// loop RANSAC, one derived seed per image pair (default: wall clock).
     mapper_seed: Option<u32>,
     /// `--mapper-propagate-correction`
     /// (`OnlineMapperConfig::propagate_merge_correction`).
@@ -494,6 +495,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             deterministic: args.mapper_deterministic,
             optimize_cooldown_factor: args.mapper_cooldown_factor,
             propagate_merge_correction: args.mapper_propagate_correction,
+            ransac_seed: args.mapper_seed,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -548,14 +550,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         backlog_threshold,
         reduced_top_k: args.mapper_catch_up_top_k,
     });
-    let mapper_seed = args.mapper_seed;
     let mapper_handle = thread::spawn(move || {
         let mapper_processed = std::sync::atomic::AtomicU64::new(0);
         let run = move || {
             run_mapper_thread_with_catch_up(
                 online_mapper,
                 receiver,
-                mapper_seed,
+                None,
                 catch_up,
                 move |report| {
                     if let Some(sent_at) = send_times_for_mapper.lock().expect("lock").pop_front() {

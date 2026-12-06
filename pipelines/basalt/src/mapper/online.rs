@@ -331,6 +331,10 @@ pub struct OnlineMapperConfig {
     /// applied to those keyframes at the merge and to every keyframe pose
     /// ingested after it. `false` (the default) keeps the raw poses.
     pub propagate_merge_correction: bool,
+    /// Fixed base seed for loop/temporal RANSAC when the caller passes none:
+    /// each image pair gets its own seed derived from it and the pair's
+    /// ids. `None` (the default) seeds every RANSAC from the wall clock.
+    pub ransac_seed: Option<u32>,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -460,6 +464,7 @@ impl Default for OnlineMapperConfig {
             deterministic: false,
             optimize_cooldown_factor: 2.0,
             propagate_merge_correction: false,
+            ransac_seed: None,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -719,17 +724,14 @@ impl OnlineNfrMapper {
     /// introduced, then (if the trigger policy fires) a periodic
     /// optimization pass. `seed` is `None` in production (matching
     /// `NfrMapper::match_all`'s wall-clock RANSAC seed) and `Some` only for
-    /// deterministic tests. With [`OnlineMapperConfig::deterministic`] a
-    /// `None` seed becomes [`DETERMINISTIC_RANSAC_SEED`].
+    /// deterministic tests. With a `None` seed,
+    /// [`OnlineMapperConfig::ransac_seed`] (or, under `deterministic`,
+    /// [`DETERMINISTIC_RANSAC_SEED`]) seeds each image pair separately.
     pub fn ingest_packet(
         &mut self,
         data: &mut MargData,
         seed: Option<u32>,
     ) -> Result<OnlineIngestReport, OnlineMapperError> {
-        let seed = seed.or(self
-            .config
-            .deterministic
-            .then_some(DETERMINISTIC_RANSAC_SEED));
         mapper_trace!("ingest_packet: enter, images={}", data.of_images.len());
         // Non-blocking: pick up a background optimize job's result if one
         // finished since the last packet (rule 3). Ingestion below proceeds
@@ -1280,6 +1282,16 @@ impl OnlineNfrMapper {
     }
 
     fn match_new_keyframe(&mut self, query_id: TimeCamId, seed: Option<u32>) -> (usize, usize) {
+        // A config seed (`ransac_seed`, or the deterministic default) gives
+        // each image pair its own seed; a caller seed is shared as before.
+        let pair_seed_base = if seed.is_none() {
+            self.config.ransac_seed.or(self
+                .config
+                .deterministic
+                .then_some(DETERMINISTIC_RANSAC_SEED))
+        } else {
+            None
+        };
         let config = self.mapper.feature_config;
         let mut match_config = config;
         match_config.max_hamming = 70;
@@ -1348,7 +1360,11 @@ impl OnlineNfrMapper {
                     candidate,
                     config,
                     match_config,
-                    seed,
+                    pair_seed_base
+                        .map(|base| {
+                            pair_ransac_seed(base, query_id, TimeCamId::from(candidate.image))
+                        })
+                        .or(seed),
                     *rotation_prior,
                 )
             })
@@ -3281,6 +3297,25 @@ struct CandidateMatchOutcome {
 /// replaced exactly -- same gate order, same RANSAC entry point selection,
 /// same final `mutual_descriptor_matches` recomputation for the accepted
 /// pair's stored raw matches.
+/// A per-pair RANSAC seed from a base seed: a fixed seed shared by every
+/// pair would make every RANSAC draw the same index sequence, which on FoMo
+/// night_blue cost 0.1 m of ATE against the wall-clock seed.
+fn pair_ransac_seed(base: u32, query: TimeCamId, other: TimeCamId) -> u32 {
+    // SplitMix64 finalizer over the base seed and both image ids.
+    let mut x = u64::from(base)
+        ^ query.frame_id.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ other
+            .frame_id
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9)
+            .rotate_left(17)
+        ^ (u64::from(query.cam_id) << 48)
+        ^ (u64::from(other.cam_id) << 56);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    x as u32
+}
+
 fn evaluate_match_candidate(
     feature_corners: &std::collections::BTreeMap<TimeCamId, MapperImageFeatures>,
     query_id: TimeCamId,
