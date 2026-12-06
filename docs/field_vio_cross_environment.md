@@ -275,10 +275,47 @@ normal-mode results moved by more than 0.1 m:
 All within 0.03 m: the earlier 0.4-1.4 m differences were run-to-run
 spread, not the gate.
 
+**Real-time settings that close most of the gap.** Three flags, each
+default-off, target what deterministic mode fixes, without making the VIO
+wait for the mapper:
+
+- `--mapper-cooldown-factor 0`: start the next background optimization
+  as soon as the trigger fires (default waits 2x the last duration).
+- `--num-opt-iter 50`: let the final optimization in `finalize()`
+  converge (it stops early on convergence; default 10).
+- `--mapper-propagate-correction`: when a background result is merged,
+  apply its correction to keyframes ingested after its snapshot, and to
+  later packets, so the map has no step at the merge boundary.
+
+(`--mapper-seed N` fixes RANSAC seeds per keyframe pair; it gave no
+accuracy gain and is not part of the recipe. A single shared seed made
+every RANSAC draw the same indices and cost night_blue 0.13 m, so seeds
+are now derived per pair.)
+
+27 field runs, normal (real-time) mode, ATE SE3 in m, dataset means:
+
+| Dataset (runs) | VIO | Gate 1 m | + three flags |
+|---|---:|---:|---:|
+| EuRoC (4) | 0.076 | 0.030 | 0.030 |
+| UZH-FPV (1) | 0.196 | 0.038 | 0.038 |
+| AQUALOC (17) | 0.813 | 0.809 | **0.714** |
+| 4Seasons garage (3) | 0.830 | 2.441 | 2.413 |
+| FoMo (2) | 1.500 | 1.517 | 1.546 |
+
+- archaeo_10: 2.65 -> 0.92 (now as good as deterministic mode, 0.91);
+  winter_blue: 1.42 -> 0.97 (deterministic 0.99). Other runs within 0.07 m.
+- night_blue: 1.62 -> 2.12. The mapper accepts no loop there (night
+  video), and a better-converged map optimization without loops is worse
+  than the VIO (1.65). Either flag alone (`--num-opt-iter 50` or
+  `--mapper-propagate-correction`) gives the same 2.12. When the run
+  log shows `loops=0`, use the VIO trajectory instead.
+- Garage is still dominated by false loops (next section).
+
 ```bash
 target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibration CALIB \
   --config configs/basalt/variants/field/field_slam_config.json --static-hold \
-  --match-top-k 15 --loop-min-travelled-m 1 --optimize-every-k 100 --periodic-iterations 4 --out-dir OUT
+  --match-top-k 15 --loop-min-travelled-m 1 --optimize-every-k 100 --periodic-iterations 4 \
+  --mapper-cooldown-factor 0 --num-opt-iter 50 --mapper-propagate-correction --out-dir OUT
 # under water add: --mono --depth-csv depth.csv --velocity-prior-sigma 0.5
 ```
 
