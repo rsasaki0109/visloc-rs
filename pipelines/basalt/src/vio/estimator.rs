@@ -111,10 +111,10 @@ pub struct EstimatorConfig {
     /// keeps the pinned behaviour.
     pub outlier_filter: Option<OutlierFilter>,
     /// Opt-in (not upstream; `config.vio_obs_std_dev_adaptive_max`).  When
-    /// set, each camera's visual standard deviation follows the median
-    /// reprojection error of its observations in the solved window (a
-    /// running estimate, see [`ADAPTIVE_STDDEV_ALPHA`]), never below the
-    /// configured value and never above this cap (pixels).  A camera that
+    /// set, each camera's visual standard deviation is its configured value
+    /// times the ratio of its running residual scale (median reprojection
+    /// error in the solved window, see [`ADAPTIVE_STDDEV_ALPHA`]) to the
+    /// best-fitting camera's, capped at this value (pixels).  A camera that
     /// degrades, e.g. RGB in smoke or thermal in a room at uniform
     /// temperature, then counts for less without a hand-set weight.
     pub adaptive_stddev_max: Option<f64>,
@@ -666,7 +666,7 @@ pub struct BasaltVioEstimator {
     last_kf_to_marg: Vec<(u64, u64)>,
     last_marg_targets: MarginalizationTargets,
     last_lost_landmarks: Vec<u64>,
-    /// Per-camera running visual standard deviation (pixels) for
+    /// Per-camera running residual scale (pixels) for
     /// [`EstimatorConfig::adaptive_stddev_max`]; `0.0` until measured.
     adaptive_stddev: [f64; crate::vio::aom::MAX_STDDEV_CAMERAS],
     /// Captured before the active window is shifted.  Upstream emits
@@ -1639,8 +1639,8 @@ impl BasaltVioEstimator {
             self.window_poses = problem.poses.clone();
             self.window_states = problem.states.clone();
             self.apply_landmark_writeback(&problem.landmarks);
-            if let Some(max_px) = self.config.adaptive_stddev_max {
-                self.update_adaptive_stddev(max_px);
+            if self.config.adaptive_stddev_max.is_some() {
+                self.update_adaptive_stddev();
             }
             let plan = self.marginalization_plan(frame_id);
             let needs_marginalization = !plan.drop_states.is_empty()
@@ -2995,20 +2995,37 @@ impl BasaltVioEstimator {
     /// `computeError` does.  The host observation is never tested.  Returns
     /// the number of removed observations, including those of removed
     /// landmarks.
-    /// The configured per-camera visual standard deviation, raised to the
-    /// running estimate when [`EstimatorConfig::adaptive_stddev_max`] is on.
+    /// The configured per-camera visual standard deviation.  With
+    /// [`EstimatorConfig::adaptive_stddev_max`] on, each camera's value is
+    /// scaled by how much larger its running residual scale is than the
+    /// best-fitting camera's: the camera that fits best keeps its configured
+    /// value, the others count for less in proportion, up to the cap.
+    /// Ratios, not absolute residuals: the solved window fits its own
+    /// observations, so absolute residuals underestimate the noise.
     fn effective_camera_stddev(&self) -> [f64; crate::vio::aom::MAX_STDDEV_CAMERAS] {
         let mut out = self.config.camera_observation_stddev;
-        if self.config.adaptive_stddev_max.is_none() {
+        let Some(max_px) = self.config.adaptive_stddev_max else {
+            return out;
+        };
+        let reference = self
+            .adaptive_stddev
+            .iter()
+            .copied()
+            .filter(|v| *v > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        if !reference.is_finite() {
             return out;
         }
-        for (slot, &adaptive) in out.iter_mut().zip(&self.adaptive_stddev) {
+        for (slot, &scale) in out.iter_mut().zip(&self.adaptive_stddev) {
+            if scale <= 0.0 {
+                continue;
+            }
             let base = if *slot > 0.0 {
                 *slot
             } else {
                 self.config.observation_stddev
             };
-            *slot = base.max(adaptive);
+            *slot = (base * scale / reference).min(max_px.max(base));
         }
         out
     }
@@ -3077,10 +3094,9 @@ impl BasaltVioEstimator {
     /// Update the running per-camera standard deviation from the solved
     /// window: the median 2D reprojection error divided by
     /// `sqrt(2 ln 2)` (the median of a 2D Gaussian error's norm), averaged
-    /// over frames with weight [`ADAPTIVE_STDDEV_ALPHA`], capped at
-    /// `max_px`.  A camera with fewer than
+    /// over frames with weight [`ADAPTIVE_STDDEV_ALPHA`].  A camera with fewer than
     /// [`ADAPTIVE_STDDEV_MIN_OBSERVATIONS`] observations keeps its value.
-    fn update_adaptive_stddev(&mut self, max_px: f64) {
+    fn update_adaptive_stddev(&mut self) {
         let errors = self.window_reprojection_errors_by_camera();
         for (slot, mut camera_errors) in self.adaptive_stddev.iter_mut().zip(errors) {
             if camera_errors.len() < ADAPTIVE_STDDEV_MIN_OBSERVATIONS {
@@ -3088,7 +3104,7 @@ impl BasaltVioEstimator {
             }
             let mid = camera_errors.len() / 2;
             let (_, median, _) = camera_errors.select_nth_unstable_by(mid, f64::total_cmp);
-            let sample = (*median / (2.0 * std::f64::consts::LN_2).sqrt()).min(max_px);
+            let sample = *median / (2.0 * std::f64::consts::LN_2).sqrt();
             *slot = if *slot > 0.0 {
                 *slot + ADAPTIVE_STDDEV_ALPHA * (sample - *slot)
             } else {
@@ -3096,7 +3112,11 @@ impl BasaltVioEstimator {
             };
         }
         if adaptive_stddev_log_enabled() {
-            eprintln!("[adaptive_stddev] {:?}", self.adaptive_stddev);
+            eprintln!(
+                "[adaptive_stddev] residual={:?} effective={:?}",
+                self.adaptive_stddev,
+                self.effective_camera_stddev()
+            );
         }
     }
 
