@@ -114,6 +114,10 @@ const OPTIONAL_KEYS: &[&str] = &[
     // RGB + thermal (absent: vio_obs_std_dev for every camera); see
     // `EstimatorConfig::camera_observation_stddev`.
     "config.vio_obs_std_dev_per_camera",
+    // Cap in pixels for the per-camera visual standard deviation learnt
+    // from reprojection errors (absent: off); see
+    // `EstimatorConfig::adaptive_stddev_max`.
+    "config.vio_obs_std_dev_adaptive_max",
 ];
 #[derive(Debug, Error, PartialEq)]
 pub enum ConfigError {
@@ -215,6 +219,7 @@ impl BasaltConfig {
             kf_connectivity_all_cameras: self
                 .optional_bool("config.vio_kf_connectivity_all_cameras")?,
             outlier_filter: self.outlier_filter()?,
+            adaptive_stddev_max: self.adaptive_stddev_max()?,
             earth_rotation_up_rad_s: self.earth_rotation_up_rad_s()?,
             imu_noise_per_step: self.optional_bool("config.vio_imu_noise_per_step")?,
             visual_only: self.optional_bool("config.vio_visual_only")?,
@@ -315,6 +320,21 @@ impl BasaltConfig {
         }
         out[..values.len()].copy_from_slice(&values);
         Ok(out)
+    }
+    /// `config.vio_obs_std_dev_adaptive_max`: absent is off; present must be
+    /// a finite positive cap in pixels.
+    fn adaptive_stddev_max(&self) -> Result<Option<f64>, ConfigError> {
+        let key = "config.vio_obs_std_dev_adaptive_max";
+        if !self.values.contains_key(key) {
+            return Ok(None);
+        }
+        let max_px: f64 = self.value(key)?;
+        if !(max_px.is_finite() && max_px > 0.0) {
+            return Err(ConfigError::Value(format!(
+                "{key}: {max_px} must be positive"
+            )));
+        }
+        Ok(Some(max_px))
     }
     /// An optional boolean key; absent means `false`.
     pub fn optional_bool(&self, key: &str) -> Result<bool, ConfigError> {
@@ -544,6 +564,18 @@ mod tests {
         let c = BasaltConfig::from_json(&v.to_string()).unwrap();
         let e = c.estimator_config().unwrap();
         assert_eq!(e.camera_observation_stddev, [0.5, 2.0, 0.0, 0.0]);
+        // Adaptive per-camera standard deviation: off when absent.
+        assert_eq!(e.adaptive_stddev_max, None);
+        v["value0"]["config.vio_obs_std_dev_adaptive_max"] = serde_json::json!(4.0);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        assert_eq!(c.estimator_config().unwrap().adaptive_stddev_max, Some(4.0));
+        v["value0"]["config.vio_obs_std_dev_adaptive_max"] = serde_json::json!(0.0);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        assert!(c.estimator_config().is_err());
+        v["value0"]
+            .as_object_mut()
+            .unwrap()
+            .remove("config.vio_obs_std_dev_adaptive_max");
         for bad in [
             serde_json::json!([0.5, 0.0]),
             serde_json::json!([1.0, 1.0, 1.0, 1.0, 1.0]),
