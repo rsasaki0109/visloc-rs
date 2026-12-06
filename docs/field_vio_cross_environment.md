@@ -262,6 +262,19 @@ mapper's backlog differed between them. With the flag the mapper falls
 further behind (archaeo_10: 85 min wall time on this container), so it
 is an evaluation mode.
 
+The 1 m gate, re-checked in deterministic mode on the four runs whose
+normal-mode results moved by more than 0.1 m:
+
+| Run | No gate | Gate 1 m |
+|---|---:|---:|
+| FoMo snow (winter_blue) | 0.991 | 0.991 |
+| archaeo_10 | 0.885 | 0.914 |
+| archaeo_02 | 1.523 | 1.505 |
+| parking_garage_2 | 2.168 | 2.168 (identical output) |
+
+All within 0.03 m: the earlier 0.4-1.4 m differences were run-to-run
+spread, not the gate.
+
 ```bash
 target/release/examples/basalt_euroc_online_slam_demo --euroc-dir SEQ --calibration CALIB \
   --config configs/basalt/variants/field/field_slam_config.json --static-hold \
