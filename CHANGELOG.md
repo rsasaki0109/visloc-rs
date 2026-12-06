@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `config.vio_obs_std_dev_adaptive_max` (`EstimatorConfig::adaptive_stddev_max`,
+  off by default): per-camera visual standard deviation scaled by the
+  cameras' residual ratio. On RGB + thermal SubT-MRS it is worse than the
+  fixed 0.5 / 2.0 px (0.83-2.1 m against 0.43-0.55 m); kept for
+  experiments, see `docs/smoke_subt_mrs.md`.
 - `basalt_euroc_online_slam_demo --mapper-cooldown-factor F`,
   `--mapper-propagate-correction` and `--mapper-seed N`
   (`OnlineMapperConfig::{optimize_cooldown_factor, propagate_merge_correction,

@@ -150,6 +150,38 @@ start-up differs):
   fixed patterns, so the blur and the 2 px are a starting point, not a
   tuned setting.
 
+### Can the 2 px be learnt?
+
+`config.vio_obs_std_dev_adaptive_max` (opt-in, `EstimatorConfig::adaptive_stddev_max`)
+sets each camera's standard deviation from the median reprojection error
+of its observations in the solved window, as a running average.
+
+- **Absolute residuals underestimate the noise.** After the solve, RGB
+  fits to about 0.15 px and thermal to about 0.5 px, both below the
+  configured values (the window fits its own observations). Used as a
+  floor, the result is identical to the fixed config; used directly, the
+  thermal counts too much (1.1-1.8 m on SmokeRoom).
+- **So the option uses ratios.** The best-fitting camera keeps its
+  configured value, the others are scaled by their residual ratio, up to
+  the cap. Thermal settles around 1.2-3.2 px (median near 2), and rises
+  towards RGB in the white-out, as intended.
+- **It is still worse than the fixed 2 px:**
+
+| Start | fixed 0.5 / 2.0 px | learnt, from 0.5 / 0.5 px |
+|---|---:|---:|
+| SmokeRoom 0 s | 0.45 m | 2.04 m |
+| SmokeRoom 10 s | 0.43 m | 1.01 m |
+| SmokeRoom 25 s | 0.55 m | 0.83 m |
+| SmokeRoom 40 s | 0.46 m | 2.12 m |
+| FlashLight | 0.47 m | 0.49 m |
+
+- **Why:** what makes thermal harmful here is corners that stay put on
+  the fixed pattern (see above). Those fit a slow-moving estimate well, so
+  their residuals stay small; the residual does not see the failure. And
+  the weight moving from frame to frame adds noise of its own.
+- The option stays off. A fixed ratio, set once per camera pair, is the
+  better choice on these recordings.
+
 ### Cost
 
 On two cores (`taskset -c 0-1`, serial replay, FlashLight), the second
