@@ -220,6 +220,9 @@ struct Args {
     mapper_cooldown_factor: f64,
     /// `--mapper-seed N`: fixed loop RANSAC seed (default: wall clock).
     mapper_seed: Option<u32>,
+    /// `--mapper-propagate-correction`
+    /// (`OnlineMapperConfig::propagate_merge_correction`).
+    mapper_propagate_correction: bool,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -490,6 +493,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             cam0_only: args.mapper_cam0_only,
             deterministic: args.mapper_deterministic,
             optimize_cooldown_factor: args.mapper_cooldown_factor,
+            propagate_merge_correction: args.mapper_propagate_correction,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1217,6 +1221,7 @@ impl Args {
         let mut mapper_deterministic = false;
         let mut mapper_cooldown_factor = OnlineMapperConfig::default().optimize_cooldown_factor;
         let mut mapper_seed = None;
+        let mut mapper_propagate_correction = false;
         let mut loop_pointwise_check = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
@@ -1418,6 +1423,7 @@ impl Args {
                 "--loop-metric-check-strict" => loop_metric_check_strict = true,
                 "--mapper-cam0-only" => mapper_cam0_only = true,
                 "--mapper-deterministic" => mapper_deterministic = true,
+                "--mapper-propagate-correction" => mapper_propagate_correction = true,
                 "--mapper-cooldown-factor" => {
                     mapper_cooldown_factor = next(&mut arguments, &option)?
                         .to_string_lossy()
@@ -1630,6 +1636,7 @@ impl Args {
             mapper_deterministic,
             mapper_cooldown_factor,
             mapper_seed,
+            mapper_propagate_correction,
             loop_pointwise_check,
             loop_closure_factors,
             loop_closure_min_correspondences,
@@ -1658,7 +1665,7 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] [--mapper-deterministic] [--mapper-cooldown-factor F] [--mapper-seed N] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] [--mapper-deterministic] [--mapper-cooldown-factor F] [--mapper-seed N] [--mapper-propagate-correction] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
          [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \

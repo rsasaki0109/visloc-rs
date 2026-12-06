@@ -322,6 +322,15 @@ pub struct OnlineMapperConfig {
     /// starts the next optimize as soon as the previous one is merged.
     /// Ignored under `deterministic`.
     pub optimize_cooldown_factor: f64,
+    /// Carry each merged optimize's correction to the keyframes it did not
+    /// see. A background optimize corrects only the keyframes in its
+    /// snapshot; keyframes ingested while it ran (and every later one) keep
+    /// the VIO's raw pose, so the map has a step at the snapshot boundary
+    /// that grows with the optimize's run time. With this set, the newest
+    /// snapshot keyframe's correction `T_map_vio = T_merged * T_raw^-1` is
+    /// applied to those keyframes at the merge and to every keyframe pose
+    /// ingested after it. `false` (the default) keeps the raw poses.
+    pub propagate_merge_correction: bool,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -450,6 +459,7 @@ impl Default for OnlineMapperConfig {
             cam0_only: false,
             deterministic: false,
             optimize_cooldown_factor: 2.0,
+            propagate_merge_correction: false,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -536,6 +546,10 @@ pub struct OnlineNfrMapper {
     /// any optimize pass moved it: the reference for
     /// [`OnlineMapperConfig::track_check_max_residual_deg`].
     reference_poses: std::collections::BTreeMap<u64, SE3>,
+    /// `T_map_vio` of the last merged optimize, applied to newly ingested
+    /// keyframe poses under
+    /// [`OnlineMapperConfig::propagate_merge_correction`].
+    map_from_vio: Option<SE3>,
     config: OnlineMapperConfig,
     last_imu_factor_keyframe: Option<u64>,
     // Cumulative history; poses are looked up afresh at each optimize pass.
@@ -659,6 +673,7 @@ impl OnlineNfrMapper {
             keyframe_rank: std::collections::BTreeMap::new(),
             next_keyframe_rank: 0,
             reference_poses: std::collections::BTreeMap::new(),
+            map_from_vio: None,
             hash_index: std::collections::BTreeMap::new(),
             pending_optimizer: None,
             last_optimize_started_at: None,
@@ -740,6 +755,29 @@ impl OnlineNfrMapper {
                 .map_or(0, |&last| last + 1);
             for (&id, pose) in self.mapper.frame_poses.range(first_new..) {
                 self.reference_poses.insert(id, pose.clone());
+            }
+        }
+        if let Some(correction) = self.map_from_vio.clone() {
+            // The packet just wrote raw VIO poses for its frames (new ones
+            // and keyframes still in the VIO window): move them into the
+            // map frame of the last merge.
+            let keyframes = data.kfs_all.iter().copied().collect::<BTreeSet<_>>();
+            let ids = data
+                .frame_poses
+                .iter()
+                .map(|pose| pose.frame_id)
+                .chain(
+                    data.frame_states
+                        .iter()
+                        .map(|state| state.frame_id)
+                        .filter(|id| keyframes.contains(id)),
+                )
+                .collect::<BTreeSet<_>>();
+            for id in ids {
+                if let Some(raw) = self.mapper.frame_poses.get(&id) {
+                    let corrected = correction.compose(raw);
+                    self.mapper.frame_poses.insert(id, corrected);
+                }
             }
         }
         if self.config.imu_preintegration_weight > 0.0 {
@@ -2454,8 +2492,14 @@ impl OnlineNfrMapper {
     /// it. `optimizer_state` (lambda/lambda_vee) is always taken from the
     /// background result so the next job's warm start continues from it.
     fn merge_background_result(&mut self, result: BackgroundOptimizeResult) {
+        let newest_in_snapshot = result.poses.keys().next_back().copied();
         for (frame_id, pose) in result.poses {
             self.mapper.frame_poses.insert(frame_id, pose);
+        }
+        if self.config.propagate_merge_correction {
+            if let Some(newest) = newest_in_snapshot {
+                self.propagate_merge_correction(newest);
+            }
         }
         // Joint-VI-BA-refined state (a no-op merge when the joint solver did
         // not run this pass: `optimizer_snapshot` seeds these three maps
@@ -2486,6 +2530,30 @@ impl OnlineNfrMapper {
         self.mapper.optimizer_state = result.optimizer_state;
         self.last_optimize_duration = Duration::from_secs_f64(result.breakdown.total_seconds);
         self.total_optimize_passes += 1;
+    }
+
+    /// Under [`OnlineMapperConfig::propagate_merge_correction`]: set
+    /// `T_map_vio` from the newest merged keyframe and move every keyframe
+    /// ingested after it from its raw VIO pose into the map frame.
+    fn propagate_merge_correction(&mut self, newest: u64) {
+        let (Some(merged), Some(raw)) = (
+            self.mapper.frame_poses.get(&newest),
+            self.reference_poses.get(&newest),
+        ) else {
+            return;
+        };
+        let correction = merged.compose(&raw.inverse());
+        let later = self
+            .reference_poses
+            .range(newest + 1..)
+            .map(|(&id, raw)| (id, correction.compose(raw)))
+            .collect::<Vec<_>>();
+        for (id, pose) in later {
+            if self.mapper.frame_poses.contains_key(&id) {
+                self.mapper.frame_poses.insert(id, pose);
+            }
+        }
+        self.map_from_vio = Some(correction);
     }
 
     /// Rule 3: clone the current mapper state and run one periodic
@@ -3973,6 +4041,40 @@ mod tests {
             "joint_vi_ba_weight-only ingest must retain navigation states, \
              the same way imu_preintegration_weight-only ingest does"
         );
+    }
+
+    #[test]
+    fn merge_correction_moves_keyframes_after_the_snapshot() {
+        let mut online = OnlineNfrMapper::new(
+            MapperConfig::default(),
+            feature_calibration(),
+            OfflineMapperConfig::default(),
+            GlobalBaConfig::default(),
+            OnlineMapperConfig {
+                propagate_merge_correction: true,
+                ..OnlineMapperConfig::default()
+            },
+        );
+        // Raw VIO poses: a straight line along x.
+        for id in 0..4_u64 {
+            let raw = se3([0.0, 0.0, 1.0], 0.0, [id as f64, 0.0, 0.0]);
+            online.reference_poses.insert(id, raw.clone());
+            online.mapper.frame_poses.insert(id, raw);
+        }
+        // The merge moved keyframe 1 (the newest in its snapshot) by +1 m in
+        // y and 10 degrees of yaw.
+        let correction = se3([0.0, 0.0, 1.0], 10.0, [0.0, 1.0, 0.0]);
+        let merged = correction.compose(&online.reference_poses[&1]);
+        online.mapper.frame_poses.insert(1, merged);
+        online.propagate_merge_correction(1);
+        for id in 2..4_u64 {
+            let expected = correction.compose(&online.reference_poses[&id]);
+            let got = &online.mapper.frame_poses[&id];
+            assert!((got.translation - expected.translation).norm() < 1e-12);
+        }
+        // Keyframe 0 (in the snapshot, not re-merged here) is left alone.
+        assert!(online.mapper.frame_poses[&0].translation.norm() < 1e-12);
+        assert!(online.map_from_vio.is_some());
     }
 
     /// Deterministic mode merges a background optimize at the next packet,
