@@ -316,6 +316,12 @@ pub struct OnlineMapperConfig {
     /// thread may wait on a full channel more often. `false` (the default)
     /// keeps the real-time behaviour.
     pub deterministic: bool,
+    /// Wall-clock wait between periodic optimizes, as a multiple of the
+    /// last optimize's duration (measured from its start). `2.0` (the
+    /// default) keeps the mapper idle for about half the time; `0.0`
+    /// starts the next optimize as soon as the previous one is merged.
+    /// Ignored under `deterministic`.
+    pub optimize_cooldown_factor: f64,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -443,6 +449,7 @@ impl Default for OnlineMapperConfig {
             loop_pointwise_min_matches: 15,
             cam0_only: false,
             deterministic: false,
+            optimize_cooldown_factor: 2.0,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -1009,7 +1016,9 @@ impl OnlineNfrMapper {
         // runs next instead of each forcing their own.
         let cooldown_elapsed = self.config.deterministic
             || self.last_optimize_started_at.is_none_or(|started| {
-                started.elapsed() >= self.last_optimize_duration.saturating_mul(2)
+                started.elapsed().as_secs_f64()
+                    >= self.last_optimize_duration.as_secs_f64()
+                        * self.config.optimize_cooldown_factor
             });
         let should_trigger = self.pending_optimizer.is_none()
             && !new_keys.is_empty()
