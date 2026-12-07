@@ -35,7 +35,11 @@ pub mod mesh;
 pub mod ply;
 pub mod semantic;
 pub mod sh;
+#[cfg(feature = "compressed-formats")]
+pub mod sog;
 pub mod splat;
+#[cfg(feature = "compressed-formats")]
+pub mod spz;
 
 #[cfg(feature = "colmap-io")]
 pub mod colmap_scene;

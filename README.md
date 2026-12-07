@@ -159,7 +159,8 @@ the splat in a browser as it trains.
 
 Details: [photos to splat and mesh](docs/photos_to_splat.md).
 `gsplat_edit` crops a trained splat, removes floaters, transforms it (the
-spherical-harmonics colour turns with it) and merges scenes, on the CPU:
+spherical-harmonics colour turns with it), merges scenes and converts
+between PLY, `.splat`, SPZ and SOG, on the CPU:
 [editing a splat](docs/splat_editing.md).
 
 ## Localize against a map

@@ -49,8 +49,56 @@ The operations run in the order they are given. `--crop-box` before
 | `--sh-degree d` | `set_sh_degree` | Drops or zero-pads SH bands |
 
 A gaussian with a non-finite mean, scale or opacity never passes the floater
-filter. Input and output are Inria `.ply` (lossless, with SH) or antimatter15
-`.splat` (degree 0, quantized), chosen by extension.
+filter. Input and output are chosen by extension; see the next section.
+
+## File formats
+
+| Extension | Format | Size of the courtyard crop (146k gaussians) | Keeps |
+| --- | --- | ---: | --- |
+| `.ply` | Inria 3DGS PLY | 9.9 MB | everything, lossless |
+| `.splat` | antimatter15 | 4.7 MB | no SH; 8-bit colour, opacity and rotation |
+| `.spz` | Niantic SPZ, version 3 | 2.4 MB | SH; positions at 1/4096 unit, 8-bit attributes, 5-bit (degree 1) and 4-bit SH |
+| `.sog` | PlayCanvas SOG, version 2 | 2.3 MB | SH as a palette; 16-bit log-space positions, 256-entry codebooks |
+
+`.spz` and `.sog` need `--features compressed-formats`
+(`visloc_gsplat_core::{spz, sog}`). That feature brings in `flate2`,
+`crc32fast`, `image` with its WebP codec, `serde_json` and `rayon`, all
+pure Rust and MIT / Apache-2.0. Both modules read what they write, and
+other tools' files too:
+
+```bash
+cargo run --release -p visloc-gsplat-core --features compressed-formats --example gsplat_edit -- \
+    --in runs/my-scene/scene.ply --min-opacity 0.02 --out runs/my-scene/scene.sog
+```
+
+- **SPZ** is a gzip stream with one byte array per attribute. It writes
+  version 3, the newest one with gzip. Niantic's library still reads it.
+  Version 4 swaps gzip for zstd and is not read here. SPZ's frame is RUB,
+  while visloc-rs and PLY use RDF, so the writer turns the scene 180° about
+  x and the reader turns it back. That is a rotation, so `ShRotation` turns
+  the SH with it. The resulting signs match the reference converter's SH
+  flip table. If the scene is wider than ±2048 units, the writer uses fewer
+  than 12 fractional bits for the 24-bit positions, so it never wraps.
+- **SOG** is a zip of lossless WebP images plus `meta.json`, one pixel per
+  gaussian, in Morton order. Positions are 16 bits per axis over
+  `sign(v) ln(1 + |v|)`. Rotations are a smallest-three quaternion. Scales
+  and DC colour index 256-entry codebooks (1-D k-means). Opacity is 8-bit
+  linear. The higher SH bands go to a palette of `--sog-sh-palette` vectors
+  (default 4096, k-means), which the gaussians index with 16-bit labels.
+  Writing 500,000 degree-3 gaussians of noise, the worst case for the
+  palette, took 31 s on 4 cores. Most of that is the palette fit.
+
+Both writers were checked against decoders written separately in Python
+from the published specs, on a random degree-3 scene:
+
+- For SPZ: the header, every attribute, and the SH signs after the frame
+  change.
+- For SOG: the zip CRCs (Python's `zipfile`), the WebP images (Pillow),
+  `meta.json`, every attribute and the SH palette.
+
+The codebooks are lossy by design. Each holds 256 entries, so rare extreme
+values are merged with their neighbours. On that scene the DC colour's
+median error is 0.003, its 99th percentile 0.064.
 
 ## Transforms rotate the colour too
 
@@ -74,6 +122,13 @@ The unit tests check:
 - the covariance is `s² R Σ Rᵀ`.
 
 ## Where the ideas come from, and the licenses
+
+The SPZ and SOG modules are written from the formats' public
+specifications. SPZ is Niantic's, MIT
+(<https://github.com/nianticlabs/spz>). SOG is PlayCanvas's
+(<https://developer.playcanvas.com/user-manual/gaussian-splatting/formats/sog-v2/>,
+with the MIT `splat-transform` as its reference tool). Both are permissive,
+and no code was copied from either.
 
 LichtFeld-Studio and spirula-studio, two open-source 3DGS studios, prompted
 this work. LichtFeld-Studio has the crop boxes and spheres, the selection by

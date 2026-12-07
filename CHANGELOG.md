@@ -6,6 +6,16 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- SPZ and SOG splat formats (`visloc_gsplat_core::{spz, sog}`, feature
+  `compressed-formats`, all pure-Rust MIT / Apache dependencies), read and
+  written by `gsplat_edit` by extension. SPZ: version 3 (gzip), converted
+  between RDF and SPZ's RUB frame with the SH rotated. SOG: version 2
+  (lossless WebP in a zip, Morton order, 1-D k-means codebooks, a k-means
+  SH palette of `--sog-sh-palette` entries). The courtyard crop goes from
+  9.9 MB of PLY to 2.4 MB of SPZ and 2.3 MB of SOG. Both are checked
+  against separate Python decoders written from the published specs.
+  See `docs/splat_editing.md#file-formats`.
+
 - `--viewer [HOST:]PORT` on `gsplat_photos` and `gsplat_train`: watch a
   splat train from a browser (`visloc_gsplat_train::live_view`, standard
   library HTTP). The page shows stage, step, loss and gaussian count. Between

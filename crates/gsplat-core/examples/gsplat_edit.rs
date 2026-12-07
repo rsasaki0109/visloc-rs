@@ -2,7 +2,7 @@
 //! transform, merge, and print statistics. No GPU.
 //!
 //! ```text
-//! cargo run --release -p visloc-gsplat-core --example gsplat_edit -- \
+//! cargo run --release -p visloc-gsplat-core [--features compressed-formats] --example gsplat_edit -- \
 //!     --in scene.ply --stats \
 //!     --crop-box -5,-2,-5,5,3,5 --min-opacity 0.05 --max-scale 0.5 \
 //!     --rotate-deg 90,0,0 --out cleaned.ply
@@ -11,7 +11,11 @@
 //! Operations run in the order they are given, so `--crop-box` before
 //! `--rotate-deg` crops in the input's frame and after it in the rotated
 //! frame. Input and output may be Inria `.ply` (lossless, with SH) or
-//! antimatter15 `.splat` (degree 0, quantized), by extension.
+//! antimatter15 `.splat` (degree 0, quantized), by extension. Built with
+//! `--features compressed-formats`, also Niantic's `.spz` (SH kept, about a
+//! tenth of the PLY; written as version 3 in SPZ's RUB frame) and
+//! PlayCanvas's `.sog` (version 2: lossless WebP images in a zip, SH as a
+//! palette of `--sog-sh-palette` entries, default 4096).
 //!
 //! - `--in FILE` (required, first) and `--out FILE` (optional: without it
 //!   nothing is written, e.g. to only look at `--stats`).
@@ -47,9 +51,17 @@ fn load(path: &Path) -> Result<Scene, Error> {
     Ok(match extension(path).as_str() {
         "splat" => load_splat(path)?,
         "ply" => load_ply(path)?,
+        #[cfg(feature = "compressed-formats")]
+        "spz" => visloc_gsplat_core::spz::load_spz(path)?,
+        #[cfg(feature = "compressed-formats")]
+        "sog" => visloc_gsplat_core::sog::load_sog(path)?,
+        #[cfg(not(feature = "compressed-formats"))]
+        "spz" | "sog" => {
+            return Err("build with --features compressed-formats for .spz and .sog".into())
+        }
         other => {
             return Err(format!(
-                "{}: unknown extension {other:?} (ply or splat)",
+                "{}: unknown extension {other:?} (ply, splat, spz or sog)",
                 path.display()
             )
             .into())
@@ -57,13 +69,29 @@ fn load(path: &Path) -> Result<Scene, Error> {
     })
 }
 
-fn save(scene: &Scene, path: &Path) -> Result<(), Error> {
+fn save(scene: &Scene, path: &Path, sog_palette: usize) -> Result<(), Error> {
     match extension(path).as_str() {
         "splat" => save_splat(scene, path)?,
         "ply" => save_ply(scene, path)?,
+        #[cfg(feature = "compressed-formats")]
+        "spz" => visloc_gsplat_core::spz::save_spz(scene, path)?,
+        #[cfg(feature = "compressed-formats")]
+        "sog" => {
+            use visloc_gsplat_core::sog::{encode_sog, SogOptions};
+            let opts = SogOptions {
+                sh_palette: sog_palette,
+                ..SogOptions::default()
+            };
+            std::fs::write(path, encode_sog(scene, &opts)?)?;
+        }
+        #[cfg(not(feature = "compressed-formats"))]
+        "spz" | "sog" => {
+            let _ = sog_palette;
+            return Err("build with --features compressed-formats for .spz and .sog".into());
+        }
         other => {
             return Err(format!(
-                "{}: unknown extension {other:?} (ply or splat)",
+                "{}: unknown extension {other:?} (ply, splat, spz or sog)",
                 path.display()
             )
             .into())
@@ -194,6 +222,7 @@ fn main() -> Result<(), Error> {
     let mut it = args.iter();
     let mut scene: Option<Scene> = None;
     let mut out = None;
+    let mut sog_palette = 4096usize;
     while let Some(flag) = it.next() {
         let flag = flag.as_str();
         let mut value = || {
@@ -211,6 +240,10 @@ fn main() -> Result<(), Error> {
                 s.sh_degree
             );
             scene = Some(s);
+            continue;
+        }
+        if flag == "--sog-sh-palette" {
+            sog_palette = value()?.parse()?;
             continue;
         }
         if flag == "--out" {
@@ -325,7 +358,7 @@ fn main() -> Result<(), Error> {
         if scene.is_empty() {
             return Err("nothing left to write: every gaussian was removed".into());
         }
-        save(&scene, path)?;
+        save(&scene, path, sog_palette)?;
         println!(
             "wrote {} gaussians to {} ({:.1} MB)",
             scene.len(),
