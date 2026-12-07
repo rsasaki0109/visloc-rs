@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `--viewer [HOST:]PORT` on `gsplat_photos` and `gsplat_train`: watch a
+  splat train from a browser (`visloc_gsplat_train::live_view`, standard
+  library HTTP). The page shows stage, step, loss and gaussian count. Between
+  training steps the trainer renders the view the page asks for, from an
+  orbit camera or a training camera, at most one frame per 100 ms. Over SSH,
+  forward the port. `--viewer-hold` keeps serving the trained splat. The
+  idea comes from spirula-studio (GPL-3.0); no code was taken. See
+  `docs/photos_to_splat.md#watching-training-live`.
+
 - Splat editing: `visloc_gsplat_core::edit` and the `gsplat_edit` example.
   It crops to or cuts an oriented box or sphere, and removes floaters by
   opacity, largest scale or aspect ratio. It applies similarity transforms,

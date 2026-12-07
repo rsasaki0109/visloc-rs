@@ -10,7 +10,14 @@
 //!     [--max-angle 100] [--stream-images] [--sift-threads N] [--masks <folder>] [--camera-mask MASK.png] [--flip-mask]
 //!     [--cpu] [--cpu-sift] [--no-complete-model] [--gpu-ba] [--equirect [--equirect-independent-faces | --equirect-native]]
 //!     [--frame-step 10] [--insv-calibrate | --insv-lenses lenses.txt] [--imu FILE [--imu-frame-period S]]
+//!     [--viewer [HOST:]PORT [--viewer-hold]]
 //! ```
+//!
+//! `--viewer 8090` serves a page at `http://127.0.0.1:8090` that shows the
+//! run's stage and, once training starts, renders the splat as it trains
+//! from a camera the page orbits (`visloc_gsplat_train::live_view`).
+//! `--viewer-hold` keeps serving the trained splat after `scene.ply` is
+//! written, until the process is stopped (the mesh is then not extracted).
 //!
 //! `--masks` keeps SIFT keypoints off the masked-out pixels of per-image PNG
 //! masks (COLMAP's `mask_path`; zero = masked out) and leaves them out of
@@ -59,6 +66,7 @@ use visloc_gsplat_train::dataset::load_view_rgb_mask;
 use visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames;
 use visloc_gsplat_train::dual_fisheye::LensCalibration;
 use visloc_gsplat_train::init::seed_scene;
+use visloc_gsplat_train::live_view::{viewer_addr, LiveStatus, LiveView, LiveViewConfig};
 use visloc_gsplat_train::mesh::{extract_from_splat, MeshOptions};
 use visloc_gsplat_train::metrics::psnr_masked;
 use visloc_gsplat_train::photos::{
@@ -78,6 +86,9 @@ training:
   --no-mesh                skip the mesh
   --normal-weight 0        normal regularisation weight (e.g. 0.005)
   --appearance             per-photo colour correction
+  --viewer [HOST:]PORT     watch training in a browser (HOST defaults to 127.0.0.1;
+                           over SSH, forward the port)
+  --viewer-hold            after training, keep serving the splat until stopped (no mesh)
   --mask-black N           leave near-black pixels (channels <= N) out of the loss
   --max-angle DEG          leave pixels past DEG off --camera's axis out of the loss
                            (e.g. 100: a 200° fisheye's image circle)
@@ -159,6 +170,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut appearance = false;
     let mut frame_step = 10u32;
     let mut insv_calibrate = false;
+    let mut viewer: Option<String> = None;
+    let mut viewer_hold = false;
     let (mut back_images, mut back_camera, mut back_mask) = (None, None, None);
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
@@ -246,6 +259,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--frame-step" => frame_step = next()?.parse()?,
             "--imu-frame-period" => sfm.imu_frame_period = Some(next()?.parse()?),
             "--no-mesh" => mesh = false,
+            "--viewer" => viewer = Some(next()?),
+            "--viewer-hold" => viewer_hold = true,
             "--normal-weight" => normal_weight = next()?.parse()?,
             // Per-photo colour correction (varying exposure / white balance).
             "--appearance" => appearance = true,
@@ -263,6 +278,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let out = out.ok_or("--out <work dir> is required (--help for usage)")?;
     std::fs::create_dir_all(&out)?;
+    if viewer_hold && viewer.is_none() {
+        return Err("--viewer-hold needs --viewer".into());
+    }
+    let mut live = match &viewer {
+        Some(a) => {
+            let lv = LiveView::start(&viewer_addr(a), LiveViewConfig::default())?;
+            println!("live view: http://{}", lv.addr());
+            lv.set_stage("sfm");
+            Some(lv)
+        }
+        None => None,
+    };
     let images = match (images, &sfm.insv) {
         (Some(images), _) => images,
         // The video's frames, cut once into <out>/frames.
@@ -343,15 +370,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let t_train = Instant::now();
     let mut trainer = Trainer::new(GpuContext::new()?, &dataset, &init, cfg)?;
+    if let Some(lv) = live.as_mut() {
+        lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
+    }
+    let mut last_loss = None;
     for step in 1..=steps {
         trainer.step()?;
         if step % 1000 == 0 {
+            let loss = trainer.take_mean_loss();
+            last_loss = Some(loss);
             println!(
-                "step {step:6}  l1 {:.4}  gaussians {}  ({:.0}s)",
-                trainer.take_mean_loss(),
+                "step {step:6}  l1 {loss:.4}  gaussians {}  ({:.0}s)",
                 trainer.num_gaussians(),
                 t_train.elapsed().as_secs_f64()
             );
+        }
+        if let Some(lv) = live.as_mut() {
+            if step % 50 == 0 || step == steps {
+                lv.set_status(LiveStatus {
+                    stage: "training".into(),
+                    step,
+                    total_steps: steps,
+                    loss: last_loss,
+                    gaussians: trainer.num_gaussians(),
+                    elapsed_s: t_train.elapsed().as_secs_f64(),
+                });
+            }
+            lv.poll(|v| trainer.render(v));
         }
     }
     let mut sum = 0.0;
@@ -366,10 +411,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dataset.eval.len()
     );
     let scene = trainer.scene();
-    drop(trainer);
     let ply = out.join("scene.ply");
     save_ply(&scene, &ply)?;
     println!("wrote {}", ply.display());
+    if let Some(lv) = live.as_mut() {
+        if viewer_hold {
+            lv.set_stage("trained (holding)");
+            println!("live view: serving the trained splat until stopped (Ctrl-C)");
+            loop {
+                if !lv.poll(|v| trainer.render(v)) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+        lv.stop_rendering();
+        lv.set_stage(if mesh { "meshing" } else { "done" });
+    }
+    drop(trainer);
 
     if mesh {
         let views: Vec<_> = dataset
@@ -393,6 +451,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let path = out.join("mesh.ply");
         m.write_ply(&path)?;
         println!("wrote {}", path.display());
+    }
+    if let Some(lv) = &live {
+        lv.set_stage("done");
     }
     println!("total {:.1}s", t0.elapsed().as_secs_f64());
     Ok(())

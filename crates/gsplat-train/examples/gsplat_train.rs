@@ -5,8 +5,12 @@
 //!     --data <colmap_root> --steps 7000 --out scene.ply [--eval-every 1000] \
 //!     [--max-face-size 1600] [--min-face-points 15] [--faces-dir <dir>] [--alpha-mask] \
 //!     [--depth-prior <dir> [--depth-weight 0.1] [--depth-every 1]] \
-//!     [--lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]]
+//!     [--lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]] [--viewer [HOST:]PORT]
 //! ```
+//!
+//! `--viewer 8090` serves a page at `http://127.0.0.1:8090` that renders
+//! the splat as it trains, from a camera the page orbits
+//! (`visloc_gsplat_train::live_view`).
 //!
 //! `--depth-prior` trains the rendered depth against a prior depth per
 //! training view, `<dir>/<image name>.bin` (width, height `u32`, camera-z
@@ -55,6 +59,7 @@ use visloc_gsplat_train::dataset::{
     find_model_dir, load_colmap_dataset_with, load_view_rgb, EquirectOptions,
 };
 use visloc_gsplat_train::init::{read_points3d, seed_scene};
+use visloc_gsplat_train::live_view::{viewer_addr, LiveStatus, LiveView, LiveViewConfig};
 use visloc_gsplat_train::metrics::psnr;
 use visloc_gsplat_train::trainer::{TrainConfig, Trainer};
 
@@ -66,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut eval_every = 1000usize;
     let mut export_steps: Vec<usize> = Vec::new();
     let mut init_ply: Option<PathBuf> = None;
+    let mut viewer: Option<String> = None;
     let mut depth_prior: Option<PathBuf> = None;
     let mut depth_weight = 0.1f32;
     let mut lidar_views: Option<PathBuf> = None;
@@ -129,6 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|s| s.trim().parse())
                     .collect::<Result<_, _>>()?
             }
+            "--viewer" => viewer = Some(next()?),
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -222,6 +229,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         trainer.extent()
     );
 
+    let mut live = match &viewer {
+        Some(a) => {
+            let mut lv = LiveView::start(&viewer_addr(a), LiveViewConfig::default())?;
+            lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
+            println!("live view: http://{}", lv.addr());
+            Some(lv)
+        }
+        None => None,
+    };
+    let mut last_loss = None;
     let train_start = Instant::now();
     let eval = |trainer: &mut Trainer| {
         let mut sum = 0.0;
@@ -256,6 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if step % 100 == 0 {
             let loss = trainer.take_mean_loss();
+            last_loss = Some(loss);
             if let Some(p) = trainer.take_profile() {
                 let line: Vec<String> = p
                     .stages
@@ -278,6 +296,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        if let Some(lv) = live.as_mut() {
+            if step % 50 == 0 || step == cfg.steps {
+                lv.set_status(LiveStatus {
+                    stage: "training".into(),
+                    step,
+                    total_steps: cfg.steps,
+                    loss: last_loss,
+                    gaussians: trainer.num_gaussians(),
+                    elapsed_s: train_start.elapsed().as_secs_f64(),
+                });
+            }
+            lv.poll(|v| trainer.render(v));
+        }
+    }
+    if let Some(lv) = live.as_mut() {
+        lv.stop_rendering();
+        lv.set_stage("done");
     }
     println!(
         "trained {} steps in {:.1}s",

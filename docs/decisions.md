@@ -45,8 +45,9 @@ them, so they are never copied into this repository, not even translated
 line by line into Rust. What visloc-rs takes from them is limited to:
 
 - **Ideas and workflows**: which edits a splat editor offers (crop boxes,
-  floater selection by opacity and scale, transforms, merges) and how a
-  single binary chains photos to splat to mesh.
+  floater selection by opacity and scale, transforms, merges), how a
+  single binary chains photos to splat to mesh, and watching training
+  from a browser over a forwarded port.
 - **Published maths**: what the papers and the file-format specifications
   describe. An implementation is written from the paper or the spec, not
   from the GPL source.
@@ -54,6 +55,7 @@ line by line into Rust. What visloc-rs takes from them is limited to:
   results can be compared.
 
 Each page that implements such an idea names the project it came from and
-its license; see [splat_editing.md](splat_editing.md). Dependencies are
+its license; see [splat_editing.md](splat_editing.md) and
+[photos_to_splat.md](photos_to_splat.md#watching-training-live). Dependencies are
 checked as before by `cargo deny` (`deny.toml`), which allows only
 permissive licenses.

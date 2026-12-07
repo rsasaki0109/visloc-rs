@@ -26,6 +26,43 @@ The server listens on 127.0.0.1 only. Pass `--host` to serve on another
 address, but anyone who can reach the server can start runs and download run
 outputs.
 
+## Watching training live
+
+`--viewer PORT` (on `gsplat_photos` and `gsplat_train`) serves a page while
+the run goes. The page shows:
+
+- the stage (`sfm`, `training`, `meshing`, `done`);
+- once training starts, the step with a progress bar, the loss, the number
+  of gaussians and the elapsed time;
+- the splat as it trains. Drag to orbit, right-drag or shift-drag to pan,
+  scroll to dolly, `+` / `-` to zoom. `[` and `]` step through the training
+  cameras.
+
+```bash
+cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos -- \
+  --images /path/to/my_photos --out runs/my-scene --viewer 8090   # open http://127.0.0.1:8090
+# on a remote GPU machine: ssh -L 8090:127.0.0.1:8090 gpu-host, then open the same URL locally
+```
+
+The page asks for a frame whenever the camera moves, and once a second
+while it stands still. Between two training steps, the trainer renders the
+latest request with its own wgpu renderer at the training resolution and
+sends it as a JPEG of at most 960 px. At most one frame is in flight, and
+at most one is rendered per 100 ms, so an open page costs a bounded share
+of training, and no page costs nothing. The orbit's up direction is the
+mean of the training cameras' up vectors. Its centre is the point nearest
+all their optical axes.
+
+`--viewer-hold` (`gsplat_photos`) keeps serving the trained splat after
+`scene.ply` is written, until the process is stopped; no mesh is extracted
+then. The server (`visloc_gsplat_train::live_view`, standard library only)
+only renders and reports progress. It reads no files and starts nothing.
+It binds 127.0.0.1 unless given `HOST:PORT`.
+
+The idea of watching training from a browser, over a forwarded port, comes
+from spirula-studio (GPL-3.0). No code was taken; see
+[decisions.md](decisions.md#gpl-licensed-reference-projects).
+
 ## The README's GIFs
 
 ![south-building: each raw input photo next to the trained Gaussian splat and the extracted mesh rendered from the same recovered pose](assets/photos_to_mesh.gif)
