@@ -4,6 +4,11 @@
 // Runs after `rasterize` on the same tile lists: `depths` holds the camera z
 // of each compact id once the depth sort has run. A pixel whose transmittance
 // never reaches 0.5 gets depth 0.
+//
+// With `u.pad0 > 0.5` (ray depth) the median splat's depth is the camera z of
+// its densest point on the pixel's ray (`ray_depth_coeffs`, from
+// project_visible), kept within [0.5, 2] times its centre depth. Otherwise
+// its centre depth.
 
 @group(0) @binding(0) var<uniform> u: RasterUniforms;
 @group(0) @binding(1) var<storage, read> projected_splats: array<f32>;
@@ -12,12 +17,14 @@
 @group(0) @binding(4) var<storage, read> depths: array<f32>;
 // Two floats per pixel: median depth, opacity.
 @group(0) @binding(5) var<storage, read_write> out_depth: array<f32>;
+@group(0) @binding(6) var<storage, read> depth_grads: array<f32>;
 
 const TILE_W: u32 = 16u;
 const TILE_H: u32 = 16u;
-const BATCH: u32 = 256u;
+// 16 floats per splat: 128 keeps the batch within 16 KiB of workgroup memory.
+const BATCH: u32 = 128u;
 
-var<workgroup> batch: array<f32, BATCH * 7u>;
+var<workgroup> batch: array<f32, BATCH * 16u>;
 var<workgroup> done_count: atomic<u32>;
 var<workgroup> all_done: u32;
 
@@ -60,9 +67,12 @@ fn rasterize_depth(
             let cg = compact_sorted[batch_start + tid];
             let src = cg * 9u;
             for (var k = 0u; k < 6u; k = k + 1u) {
-                batch[tid * 7u + k] = projected_splats[src + k];
+                batch[tid * 16u + k] = projected_splats[src + k];
             }
-            batch[tid * 7u + 6u] = depths[cg];
+            batch[tid * 16u + 6u] = depths[cg];
+            for (var k = 0u; k < 9u; k = k + 1u) {
+                batch[tid * 16u + 7u + k] = depth_grads[cg * 9u + k];
+            }
         }
         workgroupBarrier();
 
@@ -70,19 +80,29 @@ fn rasterize_depth(
             var s = 0u;
             loop {
                 if (s >= load_count || trans <= 1e-4) { break; }
-                let alpha_i = batch[s * 7u + 5u];
-                let dx = sample_x - batch[s * 7u + 0u];
-                let dy = sample_y - batch[s * 7u + 1u];
-                let c00 = batch[s * 7u + 2u];
-                let c01 = batch[s * 7u + 3u];
-                let c11 = batch[s * 7u + 4u];
+                let alpha_i = batch[s * 16u + 5u];
+                let dx = sample_x - batch[s * 16u + 0u];
+                let dy = sample_y - batch[s * 16u + 1u];
+                let c00 = batch[s * 16u + 2u];
+                let c01 = batch[s * 16u + 3u];
+                let c11 = batch[s * 16u + 4u];
                 let sigma = 0.5 * (c00 * dx * dx + c11 * dy * dy) + c01 * dx * dy;
                 if (sigma >= 0.0) {
                     let a = min(0.99, alpha_i * exp(-sigma));
                     if (a >= 1.0 / 255.0) {
                         trans = trans * (1.0 - a);
                         if (!found && trans <= 0.5) {
-                            median = batch[s * 7u + 6u];
+                            let zc = batch[s * 16u + 6u];
+                            median = zc;
+                            if (u.pad0 > 0.5) {
+                                let o = s * 16u + 7u;
+                                let num = batch[o] + batch[o + 1u] * dx + batch[o + 2u] * dy;
+                                let den = batch[o + 3u] + 2.0 * (batch[o + 4u] * dx + batch[o + 5u] * dy)
+                                    + batch[o + 6u] * dx * dx + 2.0 * batch[o + 7u] * dx * dy + batch[o + 8u] * dy * dy;
+                                if (den > 0.0) {
+                                    median = clamp(num / den, 0.5 * zc, 2.0 * zc);
+                                }
+                            }
                             found = true;
                         }
                     }

@@ -374,6 +374,11 @@ struct Projected {
     extent_k: f32,
     // Camera-space depth (positive in front).
     depth: f32,
+    // Camera-space mean and covariance (upper triangle xx xy xz yy yz zz),
+    // for the ray-intersection depth (`ray_depth_coeffs`).
+    p_cam: vec3<f32>,
+    cov_a: vec3<f32>,
+    cov_b: vec3<f32>,
     // Screen tile range [tx0, tx1] x [ty0, ty1], inclusive, clamped to image.
     tx0: u32,
     ty0: u32,
@@ -540,6 +545,9 @@ fn compute_projected(
     p.radius = radius;
     p.extent_k = k;
     p.depth = depth;
+    p.p_cam = p_cam;
+    p.cov_a = vec3<f32>(cov[0].x, cov[0].y, cov[0].z);
+    p.cov_b = vec3<f32>(cov[1].y, cov[1].z, cov[2].z);
     p.tx0 = u32(floor(x0f)) / 16u;
     p.ty0 = u32(floor(y0f)) / 16u;
     p.tx1 = u32(floor(x1f)) / 16u;
@@ -601,4 +609,55 @@ fn tile_hits(p: Projected, img_w: u32, img_h: u32) -> u32 {
         }
     }
     return n;
+}
+
+// Coefficients of the ray-intersection depth of a projected gaussian (pinhole):
+// the camera z of the densest point of the gaussian on the ray through image
+// offset d = (dx, dy) from its centre's projection is
+//   z(d) = (A0 + a.d) / (B0 + 2 b.d + d^T Q d)
+// with S = (Sigma + eps I)^-1, r0 = mu / mu_z, r(d) = r0 + (dx / fx, dy / fy, 0):
+// z = (r^T S mu) / (r^T S r). Returned as [A0, ax, ay, B0, bx, by, Qxx, Qxy, Qyy].
+fn ray_depth_coeffs(fx: f32, fy: f32, p: Projected) -> array<f32, 9> {
+    let mu = p.p_cam;
+    // Covariance, regularised so a flat gaussian stays invertible (a plane).
+    let eps = 1e-6 + 1e-6 * (p.cov_a.x + p.cov_b.x + p.cov_b.z);
+    let xx = p.cov_a.x + eps;
+    let xy = p.cov_a.y;
+    let xz = p.cov_a.z;
+    let yy = p.cov_b.x + eps;
+    let yz = p.cov_b.y;
+    let zz = p.cov_b.z + eps;
+    // Inverse of the symmetric 3x3 by cofactors.
+    let c00 = yy * zz - yz * yz;
+    let c01 = xz * yz - xy * zz;
+    let c02 = xy * yz - xz * yy;
+    let c11 = xx * zz - xz * xz;
+    let c12 = xy * xz - xx * yz;
+    let c22 = xx * yy - xy * xy;
+    let det = xx * c00 + xy * c01 + xz * c02;
+    var out: array<f32, 9>;
+    if (!(abs(det) > 1e-30)) {
+        return out;
+    }
+    let inv = 1.0 / det;
+    let s = mat3x3<f32>(
+        vec3<f32>(c00, c01, c02) * inv,
+        vec3<f32>(c01, c11, c12) * inv,
+        vec3<f32>(c02, c12, c22) * inv,
+    );
+    let r0 = mu / mu.z;
+    let smu = s * mu;
+    let sr0 = s * r0;
+    let ix = 1.0 / fx;
+    let iy = 1.0 / fy;
+    out[0] = dot(r0, smu);
+    out[1] = smu.x * ix;
+    out[2] = smu.y * iy;
+    out[3] = dot(r0, sr0);
+    out[4] = sr0.x * ix;
+    out[5] = sr0.y * iy;
+    out[6] = s[0].x * ix * ix;
+    out[7] = s[0].y * ix * iy;
+    out[8] = s[1].y * iy * iy;
+    return out;
 }
