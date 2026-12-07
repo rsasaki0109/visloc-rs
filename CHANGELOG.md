@@ -6,6 +6,16 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Splat editing: `visloc_gsplat_core::edit` and the `gsplat_edit` example.
+  It crops to or cuts an oriented box or sphere, and removes floaters by
+  opacity, largest scale or aspect ratio. It applies similarity transforms,
+  rotating the spherical-harmonics colour with the scene (`ShRotation`,
+  least squares on the renderer's own basis), and merges scenes,
+  zero-padding SH degrees. It also prints statistics (1–99 % bounds,
+  opacity and scale histograms) for choosing the thresholds. The ideas come
+  from LichtFeld-Studio and spirula-studio. Both are GPL-3.0, so no code was
+  taken; the rule is in `docs/decisions.md`. See `docs/splat_editing.md`.
+
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With
   `configs/basalt/variants/field/field_edge_config.json` (70 px feature
