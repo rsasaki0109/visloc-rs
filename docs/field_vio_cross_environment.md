@@ -314,6 +314,28 @@ are now derived per pair.)
   harbor_07 0.18 vs 0.22) and loses on two (harbor_05 0.61 vs 0.42,
   night_blue 2.12 vs 1.65); summed, 3.72 m vs 3.31 m, driven by
   night_blue alone. Loop count is not a usable switch.
+- **What pulls night_blue off: the mapper's VIO factors, not vision.**
+  Against the VIO, the map's heading drifts by about 2 degrees over the
+  run, gradually, not in steps. Deterministic runs (`--mapper-deterministic`
+  with the three flags), ATE in m:
+
+  | Change | night_blue | harbor_05 | winter_blue | harbor_02 | archaeo_06 |
+  |---|---:|---:|---:|---:|---:|
+  | VIO | 1.65 | 0.42 | 1.35 | 0.21 | 0.25 |
+  | none (the recipe) | 2.12 | 0.61 | 0.97 | 0.045 | 0.13 |
+  | `mapper_obs_std_dev` 2 / 4 (less vision) | 2.07 / 2.26 | | | | |
+  | `mapper_use_factors: false` (vision only) | **1.54** | **0.39** | 22.3 | 0.65 | 0.24 |
+  | `--relative-pose-weight 0.3` / `0.1` | 2.12 / 2.11 | 0.60 / 0.60 | 1.01 / 1.57 | 0.043 / 0.043 | 0.14 / 0.15 |
+  | `--relative-pose-max-neighbors 1` | **1.63** | 0.58 | 2.51 | 0.040 | 0.15 |
+  | `--relative-pose-max-neighbors 2` | 2.12 | 0.60 | 1.17 | 0.041 | 0.14 |
+
+  Vision alone beats the VIO on night_blue and harbor_05, and the VIO
+  factors from the marginalization pull it off. Upstream links each
+  marginalized keyframe to every keyframe in the window, so the same VIO
+  information enters several times; keeping only the nearest link
+  recovers night_blue. But winter_blue and parking_garage_1 need the
+  factors (vision alone: 22 m, diverged), and winter loses 1.5 m with one
+  link. No setting helps everywhere; the recipe keeps the defaults.
 - Garage is still dominated by false loops (next section).
 
 ```bash
