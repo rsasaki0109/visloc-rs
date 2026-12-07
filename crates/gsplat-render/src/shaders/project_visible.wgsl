@@ -15,6 +15,8 @@
 // that the prefix scan consumes.
 @group(0) @binding(7) var<storage, read> intersect_counts: array<u32>;
 @group(0) @binding(8) var<storage, read_write> counts_sorted: array<u32>;
+// Nine floats per compact id: `ray_depth_coeffs` (all 0 when not ok or not pinhole).
+@group(0) @binding(9) var<storage, read_write> depth_grads: array<f32>;
 
 // SH rest coefficient k (after DC) of channel ch, or 0 past the degree.
 fn sh_rest_coef(sh_base: u32, rest_pc: u32, ch: u32, k: u32) -> f32 {
@@ -135,4 +137,11 @@ fn project_visible(@builtin(global_invocation_id) gid3: vec3<u32>) {
     projected_splats[out + 6u] = color.r;
     projected_splats[out + 7u] = color.g;
     projected_splats[out + 8u] = color.b;
+    var rd: array<f32, 9>;
+    if (p.ok && u.lens_kind == LENS_PINHOLE) {
+        rd = ray_depth_coeffs(u.fx, u.fy, p);
+    }
+    for (var k = 0u; k < 9u; k = k + 1u) {
+        depth_grads[compact * 9u + k] = rd[k];
+    }
 }
