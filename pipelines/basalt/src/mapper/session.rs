@@ -784,6 +784,7 @@ impl NfrMapper {
             frame_accel_bias: BTreeMap::new(),
             factors: MapperFactors {
                 imu_relative_pose: Vec::new(),
+                joint_relative_pose: Vec::new(),
                 provenance_version: String::new(),
                 relative_pose: Vec::new(),
                 roll_pitch: Vec::new(),
@@ -954,6 +955,9 @@ impl NfrMapper {
             self.factors.provenance_version = factors.provenance_version.clone();
         }
         self.factors.relative_pose.extend(factors.relative_pose);
+        self.factors
+            .joint_relative_pose
+            .extend(factors.joint_relative_pose);
         self.factors.roll_pitch.extend(factors.roll_pitch);
         self.factors.ba_covisibility.extend(factors.ba_covisibility);
 
