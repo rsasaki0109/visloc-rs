@@ -706,3 +706,36 @@ the first two solves, next to the 65.34 it reaches from its own start, and it en
 from its own start. SLAM Dunk's trajectory is not a minimum of visloc-rs's cost: the gap is in the cost (the
 residuals, their weights, the calibration it fits or the tracks), not in the start. The next step reruns the pass
 locally on the same inputs with one term at a time changed, to find which one pulls the trajectory away.
+
+### One term at a time (R_12_10cp, local)
+
+The ba3 solve (`solve --loops` on the rematch's matches, the default pass options) rerun locally from a given start
+with one option changed. "SLAM Dunk" starts from its baseline aligned onto ba2 (81.09 as it is); "ours" from ba2.
+Cost: reprojection + IMU at the end.
+
+| Start | Change | CP | Reprojection | IMU |
+|---|---|---:|---:|---:|
+| ours | none (the default ba3) | 78.41 | 147,624 | 6,654 |
+| SLAM Dunk | none | 70.07 | 150,998 | 6,568 |
+| SLAM Dunk | IMU noise × 30 (`--imu-noise-scale 30`) | **82.38** | 141,545 | 154 |
+| SLAM Dunk | gyroscope noise × 30 only | 80.00 | 142,253 | 659 |
+| SLAM Dunk | accelerometer noise × 30 only | 71.30 | 149,726 | 4,939 |
+| SLAM Dunk | gyroscope bias walk × 30 | 69.93 | 150,705 | 5,534 |
+| SLAM Dunk | `--est-gyro-m` | 72.10 | 149,499 | 3,954 |
+| SLAM Dunk | `--est-time-offsets` | 72.90 | 147,408 | 5,119 |
+| ours | IMU noise × 30 | 66.94 | 138,193 | 170 |
+| ours | gyroscope noise × 10 / × 3 | 67.58 / 72.91 | | |
+| ours (78.41 result) | IMU noise × 30 / gyroscope noise × 30 / × 10 | 78.77 / 78.62 / 78.57 | | |
+| ours | `--band 128` / `--band 256` | 65.87 / 78.20 | 147,719 / 147,643 | 6,658 / 6,654 |
+
+What pulls SLAM Dunk's trajectory away is the gyroscope's white noise: at the calibration's density the gyroscope
+fixes each half-second rotation to about 0.01°, and SLAM Dunk's trajectory disagrees with the integrated gyroscope
+by about 0.05° per half second (about 0.03° once a response matrix and a clock offset are fitted), visloc-rs's by
+about 0.02°. Loosening it does not help visloc-rs's own start, though, and the reprojection cost cannot tell the
+two apart: both solutions' states saved and every common observation reprojected with each, the costs differ by
+0.15 % (SLAM Dunk's slightly lower). The two trajectories differ by a slow heading bend, about 2° over the
+recording's 1,000 s (up to 4.8 m at the ends), and R_12 has no revisit more than 64 s apart (none within 15 m;
+`loops --max-dist 40` finds 441 keyframe pairs instead of 384, none more than 148 keyframes apart). Only 35 of
+262,000 landmarks span more than 256 keyframes. Solutions whose costs differ by 0.1 % score 65.9, 78.2 and 78.4
+(`--band`), and averaging them scores below the best (73.9). On an open path the CP Score is decided along a
+direction the data barely constrain; no single term of the cost moves visloc-rs to SLAM Dunk's trajectory.
