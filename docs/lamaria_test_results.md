@@ -356,6 +356,13 @@ The Moving platform track goes from 46.4 to 48.0 (sequence_5_4 30.3 → 39.4, 5_
 +0.5, 5_7 −0.1, the five unchanged or without a step as they were); the four walking tracks score as in submission
 15, and the mean rises from 61.4 to 61.7, the best so far.
 
+**Submission 17.** Two more keyframe phases, 5 and 8, run on the test recordings with the same defaults: each
+sequence is the average of five runs whose keyframes start at frames 0, 3, 5, 6 and 8, the Moving platform runs
+bridged with the GPS before averaging as in submission 16. On the training recordings a five-phase average was
+not measured separately; the three-phase average gained 1.7 over one run, and phases are independent draws, so
+more phases are expected to lower the variance further. sequence_5_6's phase-8 run failed three times on the data
+server's rate limit (HTTP 429), so that one sequence averages four phases. Score pending.
+
 ## Against GroundedSLAM, sequence by sequence
 
 GroundedSLAM's scores here are those before its upload of 2026-10-29.
