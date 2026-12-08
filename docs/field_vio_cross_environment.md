@@ -358,6 +358,15 @@ are now derived per pair.)
   three long ones: archaeo_10 0.92 -> 3.90, archaeo_07 3.80 -> 4.55,
   archaeo_02 1.12 -> 1.74. Real-time night_blue stays at 2.26 (one run,
   noisy). Opt-in for now; the recipe does not use it.
+
+  Deterministic re-runs of the three losers: archaeo_02 1.33 -> **1.19**
+  (the real-time 1.74 was run-to-run noise), archaeo_07 3.80 -> 4.56 (a
+  real loss). On archaeo_10 the final global BA with joint factors did not
+  finish in 1.5 h (about 10 min without); the dense blocks between all of a
+  keyframe's neighbours slow the solve on 2000+ keyframes. Keeping only the
+  part of the joint information that bears on the marginalized keyframe's
+  own pose (rank 6, `Λ A (Aᵀ Λ A)⁻¹ Aᵀ Λ`) was tried and diverges
+  (night_blue 438 m, harbor_02 79 m).
 - Garage is still dominated by false loops (next section).
 
 ```bash
