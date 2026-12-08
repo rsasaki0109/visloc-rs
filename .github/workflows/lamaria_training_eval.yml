@@ -37,7 +37,7 @@ env:
   # (with --ba-experiment-pass-init sdinit; a diagnosis on the training recordings only)
   SD_INIT_RUN: ""
   # "1": also upload the chain's work directory without the images (the pass's inputs, to rerun solves locally)
-  KEEP_WORK: "1"
+  KEEP_WORK: ""
   SD_INIT_CONFIG: "baseline"
 
 jobs:

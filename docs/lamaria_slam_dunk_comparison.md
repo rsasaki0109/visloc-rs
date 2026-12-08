@@ -739,3 +739,26 @@ recording's 1,000 s (up to 4.8 m at the ends), and R_12 has no revisit more than
 262,000 landmarks span more than 256 keyframes. Solutions whose costs differ by 0.1 % score 65.9, 78.2 and 78.4
 (`--band`), and averaging them scores below the best (73.9). On an open path the CP Score is decided along a
 direction the data barely constrain; no single term of the cost moves visloc-rs to SLAM Dunk's trajectory.
+
+### sequence_1_20: the start, then the same flat direction
+
+The same local reruns on sequence_1_20 (thermal terms on, as the chain runs it by day; run 48089621879's work
+directory, the rematch's matches regenerated). SLAM Dunk's baseline scores 95.12 on its own and 95.12 aligned
+onto ba2 (0.39 m rms from it); the default chain's ba1 / ba2 / ba3 score 88.25 / 87.09 / 87.52.
+
+| Start | Change | CP | Reprojection | IMU | Total |
+|---|---|---:|---:|---:|---:|
+| ours (ba2) | none (ba3) | 87.52 | 143,863 | 8,916 | 152,907 |
+| SLAM Dunk | none | 95.65 | 146,842 | 3,456 | 150,434 |
+| SLAM Dunk | gyroscope noise × 30 | 95.87 | 144,624 | 465 | 145,092 |
+| SLAM Dunk | IMU noise × 30 | 95.56 | 144,397 | 53 | 144,454 |
+| ours (ba2) | `--prior-rot-sigma 0.1` / `1.0` | 85.13 / 85.13 | 142,762 | 3,525 | 146,416 |
+
+Here SLAM Dunk's trajectory stays where it is under visloc-rs's cost, at a lower cost than visloc-rs's own
+solution: the default solve sits in a worse minimum. Most of that is the first seconds: the default solution's
+tilt is 5° off SLAM Dunk's at the first keyframe, 0.8° after 5 s, 0.3° after 10 s, and the first keyframe's
+rotation is pinned at the start's (1e-4 rad). Loosening the pin frees the tilt (0.7° left at the first
+keyframe), halves the IMU cost and ends below SLAM Dunk's cost, but scores 85.13. Rigidly aligned over windows,
+the solutions differ from SLAM Dunk's by 0.03 m over 30 s, 0.10 m over 120 s, 0.18 m over 300 s and 0.35 m over
+the recording (0.21 m over 300 s with the pin loosened; SLAM Dunk's start under gyroscope noise × 30: 0.02 m over
+300 s): a slow drift, which the cost again prefers slightly on visloc-rs's side.
