@@ -250,7 +250,6 @@ struct Args {
     /// nearest in time; None keeps every keyframe in the window.
     relative_pose_max_neighbors: Option<usize>,
     joint_relative_pose: bool,
-    joint_relative_pose_conditional: bool,
     /// Replace the window poses in each mapper packet with the VIO's own
     /// per-frame output before the mapper recovers its factors.
     mapper_vio_output_poses: bool,
@@ -436,9 +435,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(weight) = args.roll_pitch_weight {
         mapper_config.roll_pitch_weight = weight;
     }
-    mapper_config.joint_relative_pose =
-        args.joint_relative_pose || args.joint_relative_pose_conditional;
-    mapper_config.joint_relative_pose_conditional = args.joint_relative_pose_conditional;
+    mapper_config.joint_relative_pose = args.joint_relative_pose;
     if let Some(neighbors) = args.relative_pose_max_neighbors {
         mapper_config.relative_pose_max_neighbors = neighbors;
     }
@@ -1242,7 +1239,6 @@ impl Args {
         let mut relative_pose_weight = None;
         let mut relative_pose_max_neighbors = None;
         let mut joint_relative_pose = false;
-        let mut joint_relative_pose_conditional = false;
         let mut mapper_vio_output_poses = false;
         let mut roll_pitch_weight = None;
         let mut arguments = arguments.into_iter();
@@ -1547,7 +1543,6 @@ impl Args {
                 }
                 "--mapper-vio-output-poses" => mapper_vio_output_poses = true,
                 "--joint-relative-pose" => joint_relative_pose = true,
-                "--joint-relative-pose-conditional" => joint_relative_pose_conditional = true,
                 "--relative-pose-max-neighbors" => {
                     relative_pose_max_neighbors = Some(
                         next(&mut arguments, &option)?
@@ -1659,7 +1654,6 @@ impl Args {
             relative_pose_weight,
             relative_pose_max_neighbors,
             joint_relative_pose,
-            joint_relative_pose_conditional,
             mapper_vio_output_poses,
             roll_pitch_weight,
         })
@@ -1680,7 +1674,7 @@ impl Args {
          [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] [--mapper-deterministic] [--mapper-cooldown-factor F] [--mapper-seed N] [--mapper-propagate-correction] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
-         [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--joint-relative-pose] [--joint-relative-pose-conditional] [--mapper-vio-output-poses] \
+         [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--joint-relative-pose] [--mapper-vio-output-poses] \
          [--roll-pitch-weight W] \
          [--imu-preintegration-weight W] [--joint-vi-ba-weight W]"
             .into()
