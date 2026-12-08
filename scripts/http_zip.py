@@ -28,7 +28,7 @@ def retry_delay(attempt, error=None):
     one, else exponential, at most MAX_DELAY."""
     headers = getattr(error, "headers", None)
     after = headers.get("Retry-After", "") if headers else ""
-    base = min(int(after) if after.isdigit() else 2 ** attempt, MAX_DELAY)
+    base = min(max(int(after) if after.isdigit() else 0, 2 ** attempt), MAX_DELAY)  # backs off past Retry-After
     return base * (1.0 + 0.5 * random.random()) if attempt > 2 else base  # jitter: jobs out of step
 
 
@@ -55,7 +55,7 @@ def probe(url, attempts=8):
 class HttpFile(io.RawIOBase):
     """A read-only, seekable file over HTTP range requests, read CHUNK bytes at a time."""
 
-    ATTEMPTS = 14  # per request: about 20 min of 429s (a server just back up rate-limits for a while)
+    ATTEMPTS = 30  # per request: over an hour of 429s (the server rate-limits for hours at a time)
 
     def __init__(self, url, size=None):
         self.url = url
