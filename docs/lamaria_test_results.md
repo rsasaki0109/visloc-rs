@@ -34,10 +34,11 @@ Scores are the leaderboard's means per challenge.
 | 10 (2026-11-12) | 69.7 | 56.8 | 54.1 | 61.1 | **47.3** | 57.8 |
 | 11 (2026-11-21) | 70.6 | 57.0 | 53.5 | 65.8 | 44.7 | 58.3 |
 | 12 (2026-11-22) | 70.6 | 57.0 | 53.5 | 65.8 | 46.8 | 58.7 |
-| 13 (2026-11-27) | 75.4 | 58.9 | 56.0 | **68.2** | 46.0 | 60.9 |
+| 13 (2026-11-27) | 75.4 | 58.9 | 56.0 | 68.2 | 46.0 | 60.9 |
 | 14 (2026-11-29) | 75.0 | 58.8 | 56.2 | 67.1 | 47.3 | 60.9 |
-| 15 (2026-11-30) | **75.7** | **59.3** | **58.0** | 67.5 | 46.4 | 61.4 |
-| 16 (2026-12-01) | **75.7** | **59.3** | **58.0** | 67.5 | **48.0** | **61.7** |
+| 15 (2026-11-30) | 75.7 | 59.3 | 58.0 | 67.5 | 46.4 | 61.4 |
+| 16 (2026-12-01) | 75.7 | 59.3 | 58.0 | 67.5 | 48.0 | 61.7 |
+| 17 (2026-12-08) | **75.9** | **60.3** | **58.3** | **68.7** | **48.0** | **62.2** |
 | Aria's SLAM (reference) | 90.7 | 78.5 | 70.9 | 84.2 | 55.0 | 75.9 |
 | SLAM Dunk | 89.6 | 78.9 | 71.1 | 85.4 | 52.3 | 75.5 |
 | FlexVIO (listed 2026-11-13) | 88.5 | 81.8 | 79.3 | 82.4 | 34.0 | 73.2 |
@@ -361,7 +362,12 @@ sequence is the average of five runs whose keyframes start at frames 0, 3, 5, 6 
 bridged with the GPS before averaging as in submission 16. On the training recordings a five-phase average was
 not measured separately; the three-phase average gained 1.7 over one run, and phases are independent draws, so
 more phases are expected to lower the variance further. sequence_5_6's phase-8 run failed three times on the data
-server's rate limit (HTTP 429), so that one sequence averages four phases. Score pending.
+server's rate limit (HTTP 429), so that one sequence averages four phases.
+
+Short 75.7 → 75.9, Medium 59.3 → 60.3, Long 58.0 → 58.3, Low light 67.5 → 68.7, Moving platform 48.0 → 48.0:
+the mean rises from 61.7 to 62.2, the best so far, every track up or level. 36 of the 63 sequences gain; the
+largest gains are sequence_5_3 (+5.0), 2_2 and 3_9 (+4.8 each) and 4_3 (+4.0), the largest losses 3_16 (−5.1),
+5_9 (−3.3), 1_6 (−2.0) and 3_7 (−1.7).
 
 ## Against GroundedSLAM, sequence by sequence
 
