@@ -684,3 +684,25 @@ sequence_1_19 +0.47, 1_20 −1.29, 2_11 −0.36, 2_12 −3.25, 3_17 +2.41, 3_18 
 +0.12, 5_12 +0.16: mean −0.57, 6 of 12 gain. Not kept: the four-recording gain (+0.45, 4 of 4) was the four's.
 Both online-window changes that gained on four recordings lose on the thirteen; the start's scale on
 sequence_1_20 stays unexplained by a single knob of the online windows.
+
+## Started from SLAM Dunk's trajectory: the cost or the start?
+
+Which of the two holds visloc-rs back, the cost its batch pass minimises or where the pass starts? The pass was
+started from SLAM Dunk's baseline trajectory (`--ba-experiment-pass-init`: `init-from` aligns it rigidly onto the
+online windows' result, on their timestamps; SLAM Dunk's output from the reference run, only executed), everything
+else as the default chain (run 48067999811; sequence_1_20 and 3_17 failed on the data server's 429s).
+
+| R_12_10cp | CP | Pass cost (first solve: initial → after 60 iterations) |
+|---|---:|---|
+| SLAM Dunk baseline, the start | 81.09 | |
+| online windows, the default start | 60.75 | |
+| pass from the online windows (ba2) | 65.34 | 587,612 → 140,862 |
+| pass from SLAM Dunk (ba2) | 66.64 | 470,236 → 143,310 |
+| default chain (ba3, after the rematch) | 77.59 | |
+| pass from SLAM Dunk (ba3) | 72.18 | |
+
+The two starts are 3.2 m rms apart. Started from SLAM Dunk's trajectory, the pass leaves it: 81.09 → 66.64 after
+the first two solves, next to the 65.34 it reaches from its own start, and it ends at a slightly higher cost than
+from its own start. SLAM Dunk's trajectory is not a minimum of visloc-rs's cost: the gap is in the cost (the
+residuals, their weights, the calibration it fits or the tracks), not in the start. The next step reruns the pass
+locally on the same inputs with one term at a time changed, to find which one pulls the trajectory away.
