@@ -9,8 +9,9 @@ Training leaves things to clean up before a splat is used:
 
 Desktop splat studios handle these interactively, with crop boxes, selection
 by opacity or scale, transforms and merges. `visloc-gsplat-core` does the same
-edits as plain functions (`visloc_gsplat_core::edit`), and the `gsplat_edit`
-example chains them on the command line. A pipeline can then apply the
+edits as plain functions (`visloc_gsplat_core::edit`), the `gsplat_edit`
+example chains them on the command line, and `gsplat_studio` offers them in
+a browser. A pipeline can then apply the
 same edit every time. Neither needs a GPU.
 
 ```bash
@@ -28,6 +29,49 @@ The far floaters show up as the gap between the two bounds and as the long
 tail of the scale histogram. The bundled web scene (600,000 gaussians,
 `bindings/splat-web/web/scenes/courtyard.splat`) has bounds of ±75 m but 1–99 %
 bounds of about 10 m, and 1.5% of its gaussians are wider than 1.7 m.
+
+## In a browser: `gsplat_studio`
+
+```bash
+cargo run --release -p visloc-gsplat-train --features studio --example gsplat_studio -- \
+    --in runs/my-scene/scene.ply          # then open http://127.0.0.1:8090
+```
+
+![gsplat_studio: the courtyard scene with a turned crop box drawn as a green wireframe, the gaussians the pending crop would remove drawn in red, and the editing panel with the box sliders and the applied floater filter on the right](assets/gsplat_studio.jpg)
+
+*The ETH3D courtyard splat, after a floater filter (opacity ≥ 0.2) was
+applied, with a turned crop box pending: what it would remove is drawn
+in red. The scene is derived from ETH3D, CC BY-NC-SA 4.0, and so is this
+image. Drawn here by the CPU fallback renderer.*
+
+`gsplat_studio` opens a splat in the live view that `gsplat_photos --viewer`
+uses. Its input can be PLY, `.splat`, SPZ or SOG. You orbit, pan, zoom and
+step through cameras as there, and a panel beside the view edits the scene:
+
+- **Crop box**: centre, size and turn sliders that start from the scene's
+  1–99 % bounds. The box is drawn over the image as a wireframe, green to
+  keep the inside and red to cut it.
+- **Floater filter**: minimum opacity, largest scale and largest aspect
+  ratio. The sliders sit over the scene's opacity and scale histograms,
+  with the threshold marked, so the tail of floaters is easy to place.
+- **Show removed in red**: the pending edit is previewed by drawing what it
+  would remove in flat red instead of hiding it. The panel counts what it
+  removes.
+- **Apply** commits the pending edit and **Undo** takes the last one back.
+  The panel lists the applied edits as `gsplat_edit` flags, so a pipeline
+  can repeat them.
+- **Save** writes the edited scene as `.ply`, `.splat`, `.spz` or `.sog`
+  into `--out-dir` (default: the input's folder). The page names only the
+  file; it cannot choose another folder.
+
+Frames are drawn with the wgpu renderer. Without a GPU, or with `--cpu`,
+the CPU reference renderer draws the scene's 200,000 most important
+gaussians instead, which is slower. The orbit starts from eight cameras
+around the scene, or from a COLMAP model's poses with
+`--cameras sparse/0/images.txt`. The edit commands are `POST /api/...`
+requests. The server takes them only with the header `X-Visloc-Studio: 1`
+and, on loopback, only with a loopback `Host`, so another website open in
+the same browser cannot send them.
 
 ## Operations
 

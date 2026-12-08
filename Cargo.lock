@@ -1655,6 +1655,7 @@ dependencies = [
  "image",
  "nalgebra",
  "rayon",
+ "serde_json",
  "thiserror",
  "visloc-ba-gpu",
  "visloc-core",

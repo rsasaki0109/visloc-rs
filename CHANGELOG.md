@@ -6,6 +6,18 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_studio` (`visloc-gsplat-train`, feature `studio`) opens a splat
+  (PLY, `.splat`, SPZ or SOG) in the browser live view with an editing
+  panel. It has a crop box drawn over the image, floater thresholds over the
+  scene's opacity and scale histograms, and a preview of what the pending
+  edit removes (in red). Apply and Undo commit and revert edits, and Save
+  writes PLY, `.splat`, SPZ or SOG into `--out-dir`. The page lists the
+  applied edits as `gsplat_edit` flags, which reproduce the same scene.
+  `live_view` gains `POST /api/<name>` commands (`LiveView::enable_commands`,
+  `take_command`, `reply`). They need an `X-Visloc-Studio: 1` header and a
+  loopback `Host`, so another site cannot drive them. Without a GPU it
+  draws with the CPU renderer. See `docs/splat_editing.md`.
+
 - SPZ and SOG splat formats (`visloc_gsplat_core::{spz, sog}`, feature
   `compressed-formats`, all pure-Rust MIT / Apache dependencies), read and
   written by `gsplat_edit` by extension. SPZ: version 3 (gzip), converted

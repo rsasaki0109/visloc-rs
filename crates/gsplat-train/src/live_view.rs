@@ -17,6 +17,15 @@
 //! through), and `/frame?r=r00,..,r22&t=tx,ty,tz&zoom=z` (a JPEG of the
 //! world-to-camera pose `x_cam = R x + t`, COLMAP's convention).
 //!
+//! A program can also take commands from the page
+//! ([`LiveView::enable_commands`]): `POST /api/<name>` with a JSON body
+//! becomes a [`Command`] that the program takes with
+//! [`LiveView::take_command`] and answers with [`LiveView::reply`]. The
+//! request must carry the header `X-Visloc-Studio: 1`, which a page from
+//! another origin cannot send without a CORS preflight this server never
+//! grants, and its `Host` must name the loopback address when the server
+//! is bound there, so another website cannot drive it through the browser.
+//!
 //! The server listens where it is told, 127.0.0.1 by default in the
 //! examples. Over SSH, forward the port (`ssh -L 8090:127.0.0.1:8090 host`).
 //! It only renders and reports progress: it reads no files and starts
@@ -37,6 +46,10 @@ const PAGE: &str = include_str!("live_view.html");
 const FRAME_TIMEOUT: Duration = Duration::from_secs(20);
 /// Largest request head accepted.
 const MAX_HEAD: usize = 16 * 1024;
+/// Largest command body accepted.
+const MAX_BODY: usize = 64 * 1024;
+/// How long a command waits for the program's reply.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Options for [`LiveView::start`].
 #[derive(Debug, Clone)]
@@ -71,6 +84,16 @@ pub struct LiveStatus {
     pub gaussians: usize,
     /// Seconds since training started.
     pub elapsed_s: f64,
+    /// Whether the page should offer its editing panel.
+    pub editable: bool,
+}
+
+/// A command from the page: `POST /api/<name>` with a JSON `body`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Command {
+    pub id: u64,
+    pub name: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +114,10 @@ struct State {
     request: Option<Request>,
     /// The latest frame: the request id it answers and the JPEG.
     frame: Option<(u64, Arc<Vec<u8>>)>,
+    commands_enabled: bool,
+    commands: std::collections::VecDeque<Command>,
+    /// Replies by command id: HTTP status code and JSON body.
+    replies: std::collections::HashMap<u64, (u16, String)>,
 }
 
 struct Shared {
@@ -216,6 +243,24 @@ impl LiveView {
     /// Change only the stage.
     pub fn set_stage(&self, stage: &str) {
         self.shared.lock().status.stage = stage.to_string();
+    }
+
+    /// Accept `POST /api/<name>` commands from the page (see the module
+    /// docs).
+    pub fn enable_commands(&self) {
+        self.shared.lock().commands_enabled = true;
+    }
+
+    /// The oldest command waiting, if any. Answer it with [`LiveView::reply`].
+    pub fn take_command(&self) -> Option<Command> {
+        self.shared.lock().commands.pop_front()
+    }
+
+    /// Answer a command with an HTTP status (200, 400, ...) and a JSON body.
+    pub fn reply(&self, id: u64, status: u16, json: String) {
+        let mut st = self.shared.lock();
+        st.replies.insert(id, (status, json));
+        self.shared.cond.notify_all();
     }
 
     /// Whether a page is waiting for a frame.
@@ -348,7 +393,7 @@ fn json_number(v: f64) -> String {
 fn status_json(st: &State) -> String {
     let s = &st.status;
     format!(
-        "{{\"stage\":{},\"step\":{},\"total_steps\":{},\"loss\":{},\"gaussians\":{},\"elapsed_s\":{},\"rendering\":{}}}",
+        "{{\"stage\":{},\"step\":{},\"total_steps\":{},\"loss\":{},\"gaussians\":{},\"elapsed_s\":{},\"rendering\":{},\"editable\":{}}}",
         json_string(&s.stage),
         s.step,
         s.total_steps,
@@ -357,7 +402,8 @@ fn status_json(st: &State) -> String {
             .map_or("null".into(), |l| l.to_string()),
         s.gaussians,
         json_number(s.elapsed_s),
-        st.rendering
+        st.rendering,
+        s.editable && st.commands_enabled
     )
 }
 
@@ -414,6 +460,10 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let line = String::from_utf8_lossy(&head);
     let mut parts = line.lines().next().unwrap_or("").split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if method == "POST" {
+        let (path, _) = target.split_once('?').unwrap_or((target, ""));
+        return handle_command(&mut stream, shared, &head, path);
+    }
     if method != "GET" {
         return respond(
             &mut stream,
@@ -459,6 +509,111 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
             }
         }
         _ => respond(&mut stream, "404 Not Found", "text/plain", b"not found"),
+    }
+}
+
+/// The value of a header (case-insensitive name) in a request head.
+fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.split("\r\n").skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+/// `POST /api/<name>`: queue a command and wait for the program's reply.
+fn handle_command(
+    stream: &mut TcpStream,
+    shared: &Shared,
+    raw: &[u8],
+    path: &str,
+) -> io::Result<()> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or(raw.len(), |p| p + 4);
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let Some(name) = path
+        .strip_prefix("/api/")
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    else {
+        return respond(stream, "404 Not Found", "text/plain", b"not found");
+    };
+    if !shared.lock().commands_enabled {
+        return respond(stream, "404 Not Found", "text/plain", b"no commands here");
+    }
+    if header(&head, "x-visloc-studio") != Some("1") {
+        return respond(
+            stream,
+            "403 Forbidden",
+            "text/plain",
+            b"X-Visloc-Studio: 1 required",
+        );
+    }
+    // Against DNS rebinding: a loopback server answers loopback names only.
+    if let Ok(local) = stream.local_addr() {
+        if local.ip().is_loopback() {
+            let host = header(&head, "host").unwrap_or("");
+            let hostname = host.rsplit_once(':').map_or(host, |(h, _)| h);
+            if !matches!(hostname, "127.0.0.1" | "localhost" | "[::1]") {
+                return respond(stream, "403 Forbidden", "text/plain", b"bad Host");
+            }
+        }
+    }
+    let len: usize = header(&head, "content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if len > MAX_BODY {
+        return respond(stream, "413 Payload Too Large", "text/plain", b"");
+    }
+    let mut body = raw[split..].to_vec();
+    let mut buf = [0u8; 4096];
+    while body.len() < len {
+        let n = stream.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&buf[..n]);
+    }
+    body.truncate(len);
+    let Ok(body) = String::from_utf8(body) else {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"body is not UTF-8",
+        );
+    };
+    let mut st = shared.lock();
+    st.next_id += 1;
+    let id = st.next_id;
+    st.commands.push_back(Command {
+        id,
+        name: name.to_string(),
+        body,
+    });
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    loop {
+        if let Some((code, json)) = st.replies.remove(&id) {
+            drop(st);
+            let status = match code {
+                200 => "200 OK",
+                400 => "400 Bad Request",
+                404 => "404 Not Found",
+                _ => "500 Internal Server Error",
+            };
+            return respond(stream, status, "application/json", json.as_bytes());
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            st.commands.retain(|c| c.id != id);
+            drop(st);
+            return respond(stream, "504 Gateway Timeout", "text/plain", b"no reply");
+        }
+        st = shared
+            .cond
+            .wait_timeout(st, deadline - now)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
 }
 
@@ -576,6 +731,7 @@ mod tests {
             loss: Some(0.25),
             gaussians: 5,
             elapsed_s: 1.5,
+            editable: false,
         });
         let (_, body) = get(addr, "/status");
         let text = String::from_utf8(body).unwrap();
@@ -621,6 +777,76 @@ mod tests {
         lv.stop_rendering();
         let (s, _) = get(addr, "/frame?r=1,0,0,0,1,0,0,0,1&t=0,0,1");
         assert!(s.contains("503"), "{s}");
+    }
+
+    fn post(addr: SocketAddr, path: &str, headers: &str, body: &str) -> (String, Vec<u8>) {
+        let mut s = TcpStream::connect(addr).unwrap();
+        write!(
+            s,
+            "POST {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        read_response(s)
+    }
+
+    fn read_response(s: TcpStream) -> (String, Vec<u8>) {
+        let mut r = io::BufReader::new(s);
+        let mut status = String::new();
+        r.read_line(&mut status).unwrap();
+        let mut len = 0usize;
+        loop {
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            if l == "\r\n" {
+                break;
+            }
+            if let Some(v) = l.to_ascii_lowercase().strip_prefix("content-length:") {
+                len = v.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0u8; len];
+        r.read_exact(&mut body).unwrap();
+        (status.trim().to_string(), body)
+    }
+
+    #[test]
+    fn commands_need_the_header_and_a_loopback_host() {
+        let lv = LiveView::start("127.0.0.1:0", LiveViewConfig::default()).unwrap();
+        let addr = lv.addr();
+        let ok = "Host: 127.0.0.1\r\nX-Visloc-Studio: 1\r\n";
+        // Off until enabled.
+        assert!(post(addr, "/api/edit", ok, "{}").0.contains("404"));
+        lv.enable_commands();
+        assert!(post(addr, "/api/edit", "Host: 127.0.0.1\r\n", "{}")
+            .0
+            .contains("403"));
+        assert!(post(
+            addr,
+            "/api/edit",
+            "Host: evil.example:80\r\nX-Visloc-Studio: 1\r\n",
+            "{}"
+        )
+        .0
+        .contains("403"));
+        assert!(post(addr, "/api/../x", ok, "{}").0.contains("404"));
+        let client = std::thread::spawn(move || post(addr, "/api/echo", ok, "{\"a\":1}"));
+        let t0 = Instant::now();
+        let cmd = loop {
+            if let Some(c) = lv.take_command() {
+                break c;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(
+            (cmd.name.as_str(), cmd.body.as_str()),
+            ("echo", "{\"a\":1}")
+        );
+        lv.reply(cmd.id, 200, "{\"ok\":true}".into());
+        let (s, body) = client.join().unwrap();
+        assert!(s.contains("200"), "{s}");
+        assert_eq!(body, b"{\"ok\":true}");
     }
 
     #[test]

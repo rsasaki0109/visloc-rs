@@ -394,6 +394,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     loss: last_loss,
                     gaussians: trainer.num_gaussians(),
                     elapsed_s: t_train.elapsed().as_secs_f64(),
+                    editable: false,
                 });
             }
             lv.poll(|v| trainer.render(v));
