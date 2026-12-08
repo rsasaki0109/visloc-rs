@@ -144,6 +144,25 @@ The codebooks are lossy by design. Each holds 256 entries, so rare extreme
 values are merged with their neighbours. On that scene the DC colour's
 median error is 0.003, its 99th percentile 0.064.
 
+## Checking it all on a GPU machine
+
+`scripts/gpu_smoke.sh` builds the tools and exercises every path above on
+one machine: it trains the bundled courtyard photos with the live view open
+and again without it, drives `gsplat_studio` through its HTTP API, and round
+trips SPZ and SOG. It ends with a PASS / FAIL summary.
+
+```sh
+bash scripts/gpu_smoke.sh --steps 3000           # add --interop to check with splat-transform
+```
+
+wgpu needs Vulkan. On RunPod or another container host, start the container
+with `NVIDIA_DRIVER_CAPABILITIES=all` and install `libvulkan1`, otherwise
+only the CPU fallback is found. The script prints the adapter it used;
+"llvmpipe" means the software rasterizer, not the GPU. On llvmpipe (Mesa's
+Vulkan on the CPU) with 200 steps, all 14 checks passed. With a page fetching
+frames, training took 25.2 s against 22.5 s without one, and the held-out
+PSNR was the same (16.84 dB).
+
 ## Transforms rotate the colour too
 
 A similarity `x -> s R x + t` moves each mean. It pre-multiplies each
