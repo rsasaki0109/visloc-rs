@@ -246,6 +246,13 @@ pub struct MapperConfig {
     /// so the marginalization prior is counted once.  `false` keeps
     /// upstream's pairwise factors.
     pub joint_relative_pose: bool,
+    /// With [`Self::joint_relative_pose`]: keep only the information the
+    /// joint factor holds on the marginalized keyframe's own pose given its
+    /// neighbours, `Λ A (Aᵀ Λ A)⁻¹ Aᵀ Λ` with `A` the stacked derivative of
+    /// the residuals by that pose.  The neighbours' poses relative to each
+    /// other are left to their own factors, which recover them again when
+    /// those keyframes are marginalized.
+    pub joint_relative_pose_conditional: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -3171,6 +3178,7 @@ impl Default for MapperConfig {
             ba_weight: 1.,
             relative_pose_max_neighbors: 0,
             joint_relative_pose: false,
+            joint_relative_pose_conditional: false,
         }
     }
 }
@@ -3939,6 +3947,7 @@ fn joint_relative_pose_factor(
 ) -> Result<JointRelativePoseFactor, NfrExtractionError> {
     let dim = POSE_DOF * pairs.len();
     let mut j = DMatrix::zeros(dim, asize);
+    let mut d_from = DMatrix::zeros(dim, POSE_DOF);
     let mut measurements = Vec::with_capacity(pairs.len());
     for (index, pair) in pairs.iter().enumerate() {
         let other_pose = pose_for_id(data, pair.to).ok_or(NfrExtractionError::MissingPose)?;
@@ -3962,6 +3971,7 @@ fn joint_relative_pose_factor(
         for row in 0..POSE_DOF {
             for col in 0..POSE_DOF {
                 j[(row0 + row, kf_start + col)] = d_i[row][col];
+                d_from[(row0 + row, col)] = d_i[row][col];
                 j[(row0 + row, other_start + col)] = d_j[row][col];
             }
         }
@@ -3974,7 +3984,17 @@ fn joint_relative_pose_factor(
     if information.iter().any(|x| !x.is_finite()) {
         return Err(NfrExtractionError::NonFinite);
     }
-    let information = nearest_psd_if_indefinite(information);
+    let mut information = nearest_psd_if_indefinite(information);
+    if config.joint_relative_pose_conditional {
+        let la = &information * &d_from;
+        let ata = d_from.transpose() * &la;
+        let ata_inv = ata.try_inverse().ok_or(NfrExtractionError::SingularCovariance)?;
+        information = &la * ata_inv * la.transpose();
+        information = (&information + information.transpose()) * 0.5;
+        if information.iter().any(|x| !x.is_finite()) {
+            return Err(NfrExtractionError::NonFinite);
+        }
+    }
     Ok(JointRelativePoseFactor {
         from: kf_id,
         to: pairs.iter().map(|pair| pair.to).collect(),
@@ -5300,6 +5320,34 @@ mod m8_fixture_tests {
         assert!(residual.amax() < 1e-9);
         assert_eq!(ids.len(), k + 1);
         assert_eq!(jacobian.shape(), (dim, 6 * (k + 1)));
+
+        // The conditional form keeps the information on the marginalized
+        // keyframe's pose: Aᵀ Λ' A = Aᵀ Λ A, at rank 6.
+        let conditional = extract_nonlinear_factors(
+            &data,
+            MapperConfig {
+                joint_relative_pose: true,
+                joint_relative_pose_conditional: true,
+                ..Default::default()
+            },
+        )
+        .expect("M8b conditional");
+        let conditional = DMatrix::from_row_slice(
+            dim,
+            dim,
+            &conditional.joint_relative_pose[0].information,
+        );
+        let a = jacobian.columns(0, 6).clone_owned();
+        let full = a.transpose() * &information * &a;
+        let kept = a.transpose() * &conditional * &a;
+        assert!((kept - &full).amax() / full.amax() < 1e-6);
+        let rank = conditional
+            .symmetric_eigen()
+            .eigenvalues
+            .iter()
+            .filter(|&&value| value > 1e-6 * full.amax())
+            .count();
+        assert_eq!(rank, 6);
 
         // With one neighbour the joint factor is the pairwise one.
         let one = |joint_relative_pose| {
