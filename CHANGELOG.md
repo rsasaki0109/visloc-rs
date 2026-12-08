@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_online_slam_demo --joint-relative-pose`
+  (`MapperConfig::joint_relative_pose`, `MapperFactors::joint_relative_pose`,
+  off by default): one joint factor per marginalized keyframe, the inverse
+  of the stacked covariance of all its relative-pose links, so the VIO prior
+  is counted once instead of once per link. Deterministic FoMo night_blue
+  2.12 -> 1.62 m with winter_blue 0.97 -> 1.00 m. On 27 real-time field runs
+  it helps the garage (2.41 -> 2.27 m) and the AQUALOC median (0.61 -> 0.45 m)
+  but breaks archaeo_10 (0.92 -> 3.90 m), so it is not in the recipe; see
+  `docs/field_vio_cross_environment.md`.
 - `config.vio_obs_std_dev_adaptive_max` (`EstimatorConfig::adaptive_stddev_max`,
   off by default): per-camera visual standard deviation scaled by the
   cameras' residual ratio. On RGB + thermal SubT-MRS it is worse than the

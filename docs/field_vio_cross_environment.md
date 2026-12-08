@@ -336,6 +336,28 @@ are now derived per pair.)
   recovers night_blue. But winter_blue and parking_garage_1 need the
   factors (vision alone: 22 m, diverged), and winter loses 1.5 m with one
   link. No setting helps everywhere; the recipe keeps the defaults.
+- **Counting the VIO prior once: `--joint-relative-pose`.** Instead of one
+  factor per pair, each with its own marginal covariance `J cov Jᵀ`, the
+  mapper builds one factor per marginalized keyframe whose information is
+  the inverse of the stacked covariance of all its links. With one link it
+  is the same factor as before. Deterministic runs (as the table above):
+  night_blue **1.62**, harbor_05 **0.52**, winter_blue 1.00,
+  harbor_02 **0.040**, archaeo_06 **0.12**: it recovers night_blue without
+  breaking winter. On the 27 real-time runs it is mixed:
+
+  | Dataset | recipe | + `--joint-relative-pose` |
+  |---|---:|---:|
+  | EuRoC (4) | 0.030 | 0.030 |
+  | FPV indoor_forward_9 | 0.038 | 0.034 |
+  | 4Seasons garage (3) | 2.41 | **2.27** |
+  | FoMo winter / night | 0.97 / 2.12 | 1.00 / 2.26 |
+  | AQUALOC (17), mean | **0.714** | 0.928 |
+  | AQUALOC (17), median | 0.605 | **0.446** |
+
+  It wins on 11 of 17 AQUALOC runs (archaeo_03 0.70 -> 0.39) but breaks
+  three long ones: archaeo_10 0.92 -> 3.90, archaeo_07 3.80 -> 4.55,
+  archaeo_02 1.12 -> 1.74. Real-time night_blue stays at 2.26 (one run,
+  noisy). Opt-in for now; the recipe does not use it.
 - Garage is still dominated by false loops (next section).
 
 ```bash
