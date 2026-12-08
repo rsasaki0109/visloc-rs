@@ -23,7 +23,10 @@
 # mounted when the container is started with graphics capability: on RunPod
 # set the environment variable NVIDIA_DRIVER_CAPABILITIES=all in the pod
 # template (or `docker run --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all`),
-# and install the loader: `apt-get install -y libvulkan1`. The script prints
+# and install the loader and the GL dispatch libraries the NVIDIA Vulkan driver
+# links against (missing from the nvidia/cuda base images):
+#   apt-get install -y libvulkan1 libglvnd0 libgl1 libegl1 libx11-6 libxext6
+# The script prints
 # the adapter wgpu picked; "llvmpipe" means the CPU fallback, not the GPU.
 #
 # The courtyard photos are ETH3D's, CC BY-NC-SA 4.0
@@ -40,7 +43,7 @@ while [ $# -gt 0 ]; do
         --out) OUT="$2"; shift 2 ;;
         --steps) STEPS="$2"; shift 2 ;;
         --interop) INTEROP=1; shift ;;
-        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
 done

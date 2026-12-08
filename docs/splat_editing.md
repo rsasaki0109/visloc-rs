@@ -156,8 +156,10 @@ bash scripts/gpu_smoke.sh --steps 3000           # add --interop to check with s
 ```
 
 wgpu needs Vulkan. On RunPod or another container host, start the container
-with `NVIDIA_DRIVER_CAPABILITIES=all` and install `libvulkan1`, otherwise
-only the CPU fallback is found. The script prints the adapter it used;
+with `NVIDIA_DRIVER_CAPABILITIES=all` and install `libvulkan1 libglvnd0
+libgl1 libegl1 libx11-6 libxext6`. The NVIDIA Vulkan driver links against
+the GL dispatch libraries, which the `nvidia/cuda` base images lack; without
+them the loader skips it and only the CPU fallback is found. The script prints the adapter it used;
 "llvmpipe" means the software rasterizer, not the GPU. On llvmpipe (Mesa's
 Vulkan on the CPU) with 200 steps, all 14 checks passed. With a page fetching
 frames, training took 25.2 s against 22.5 s without one, and the held-out
