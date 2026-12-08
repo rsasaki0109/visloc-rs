@@ -28,14 +28,16 @@ env:
   # options of the experimental pass's solves, e.g. "--est-gyro-m"; empty: no comparison
   PASS_ARGS: ""
   # driver options of the experimental pass only, e.g. "--ba-fisheye-model --ba-est-gyro-m"
-  EXPERIMENT_ARGS: "--ba-experiment-pass-init sdinit"
+  EXPERIMENT_ARGS: ""
   # options of the batch pass's solves in both chains, e.g. an IMU model to compare the experiment on top of
   COMMON_PASS_ARGS: ""
   # further driver options for both chains, e.g. "--no-ba-temperature"
   DRIVER_ARGS: ""
   # a run of slam_dunk_reference.yml and its config: the experimental pass starts from that trajectory
   # (with --ba-experiment-pass-init sdinit; a diagnosis on the training recordings only)
-  SD_INIT_RUN: "45550732914"
+  SD_INIT_RUN: ""
+  # "1": also upload the chain's work directory without the images (the pass's inputs, to rerun solves locally)
+  KEEP_WORK: "1"
   SD_INIT_CONFIG: "baseline"
 
 jobs:
@@ -129,7 +131,7 @@ jobs:
           python scripts/run_lamaria_test_submission.py --split "$SPLIT" \
             --sequences "$SEQUENCE" --vio-exe bin/basalt_euroc_vio_demo --ba-chain --stream \
             --threads 4 --ba-jobs 4 --ba-threads 2 \
-            --work-dir "$WORK/work" --slam-dir out/slam --log-dir out/logs "${compare[@]}" $DRIVER_ARGS \
+            --work-dir "$WORK/work" --slam-dir out/slam --log-dir out/logs "${compare[@]}" $DRIVER_ARGS $([ "$KEEP_WORK" = 1 ] && echo --keep-data) \
             2>&1 | tee driver.log
           test -s "out/slam/$SEQUENCE.txt"
           # a run on the raw IMU (the .vrs head not fetched) is not the chain being measured
@@ -176,6 +178,22 @@ jobs:
           print(json.dumps(out))
           PY
           cat "out/score/$SEQUENCE.json"
+
+      - name: Pack the work directory
+        if: always() && env.KEEP_WORK == '1'
+        shell: bash
+        run: |
+          tar -C "$WORK" -czf work.tgz --exclude='*.png' --exclude='*.jpg' --exclude='*.zip' --exclude='*.vrs' work || true
+          ls -l work.tgz
+
+      - name: Upload the work directory
+        if: always() && env.KEEP_WORK == '1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: work-${{ matrix.sequence }}
+          path: work.tgz
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload the estimate and the score
         if: always()

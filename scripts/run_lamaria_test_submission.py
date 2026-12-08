@@ -205,7 +205,7 @@ def run(cmd, **kwargs):
     return subprocess.run([str(c) for c in cmd], **kwargs)
 
 
-RETRY_DELAYS_S = (5, 15, 45, 120)  # the ETH server resets connections now and then
+RETRY_DELAYS_S = (5, 15, 45, 120, 120, 180, 180, 240, 300, 300, 300, 300, 300, 300)  # resets, and 429s for hours
 
 
 def retried(fetch, what: str):
