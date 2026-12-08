@@ -160,7 +160,12 @@ with `NVIDIA_DRIVER_CAPABILITIES=all` and install `libvulkan1 libglvnd0
 libgl1 libegl1 libx11-6 libxext6`. The NVIDIA Vulkan driver links against
 the GL dispatch libraries, which the `nvidia/cuda` base images lack; without
 them the loader skips it and only the CPU fallback is found. The script prints the adapter it used;
-"llvmpipe" means the software rasterizer, not the GPU. On llvmpipe (Mesa's
+"llvmpipe" means the software rasterizer, not the GPU. On a RunPod RTX 4090 (`nvidia/cuda:12.4.1-base-ubuntu22.04`, driver
+595) with 3000 steps, all 16 checks passed, `--interop` included:
+PlayCanvas's splat-transform read the SPZ and the SOG back with all 42,225
+gaussians. Training took 11.2 s with a page fetching frames and 9.6 s
+without, at the same held-out PSNR (22.52 and 22.57 dB). The whole run,
+build included, took about ten minutes. On llvmpipe (Mesa's
 Vulkan on the CPU) with 200 steps, all 14 checks passed. With a page fetching
 frames, training took 25.2 s against 22.5 s without one, and the held-out
 PSNR was the same (16.84 dB).
