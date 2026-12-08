@@ -1555,11 +1555,13 @@ def _imu_graph(kf_ns, kf_p, kf_r, vio, imu_path, noise, noise_scale=1.0, accel_r
 
 
 def expand_modes(spec):
-    """The --modes list; yawN stands for N pieces yaw:0:N .. yaw:N-1:N of the heading drift."""
+    """The --modes list; yawN stands for N pieces yaw:0:N .. yaw:N-1:N of the heading drift, scaleN
+    likewise for the scale."""
     out = []
     for m in (x for x in spec.split(",") if x):
-        if m.startswith("yaw") and m[3:].isdigit():
-            out += [f"yaw:{j}:{m[3:]}" for j in range(int(m[3:]))]
+        kind = next((k for k in ("yaw", "scale") if m.startswith(k) and m[len(k):].isdigit()), None)
+        if kind:
+            out += [f"{kind}:{j}:{m[len(kind):]}" for j in range(int(m[len(kind):]))]
         else:
             out.append(m)
     return out
@@ -1569,7 +1571,7 @@ def _mode_profile(mode, kf_s):
     """Each keyframe's share s of a mode's amplitude: from 0 at the first keyframe to 1 at the last, or
     for the piece yaw:j:N, from 0 to 1 over the j-th of N equal time pieces (0 before, 1 after)."""
     s = (kf_s - kf_s[0]) / max(kf_s[-1] - kf_s[0], 1e-9)
-    if mode.startswith("yaw:"):
+    if mode.startswith(("yaw:", "scale:")):
         j, npieces = (int(x) for x in mode.split(":")[1:])
         s = np.clip(s * npieces - j, 0.0, 1.0)
     return s
@@ -1602,7 +1604,7 @@ def mode_vectors(modes, kf_s, r_wi, t_wi, vel, pts, lm_first):
             v[:, 6:9] = s[:, None] * np.cross(up, vel)
             v[:, 12:15] = -up_body.mean(0) / dur
             v_l = shift[lm_first] + s[lm_first, None] * np.cross(up, pts - t_wi[lm_first])
-        elif mode == "scale":
+        elif mode == "scale" or mode.startswith("scale:"):
             shift = np.vstack([np.zeros(3), np.cumsum(dp * s_mid[:, None], axis=0)])
             v[:, 6:9] = s[:, None] * vel
             v_l = shift[lm_first] + s[lm_first, None] * (pts - t_wi[lm_first])
@@ -1637,7 +1639,7 @@ def deform(mode, beta, kf_s, r_wi, t_wi, vel, bias, pts, lm_first):
         vel_new = np.einsum("nij,nj->ni", turn, vel)
         bias[:, 3:6] -= beta * r_wi[:, 2, :].mean(0) / dur  # R^T z: the body-frame vertical
         pts_new = t_new[k] + np.einsum("nij,nj->ni", turn[k], pts - t_wi[k])
-    elif mode == "scale":
+    elif mode == "scale" or mode.startswith("scale:"):
         t_new = np.vstack([t_wi[:1], t_wi[:1] + np.cumsum(dp * (1 + beta * s_mid[:, None]), axis=0)])
         r_new = r_wi
         vel_new = vel * (1 + beta * s[:, None])
@@ -2873,7 +2875,7 @@ def main():
                             "--gyro-rw-warmup-s as the gyroscope's (the device warming up)")
         s.add_argument("--loops", action="store_true", help="add the revisit matches of the loops stage")
         s.add_argument("--flow", default="", help="flow.npz of the flow step: its links join the matches")
-        s.add_argument("--modes", default="", help="undamped deformation modes of the whole solution: yaw, scale "
+        s.add_argument("--modes", default="", help="undamped deformation modes of the whole solution: yaw, scale (scaleN: N time pieces) "
                        "(comma-separated); they let LM move along slow drifts the damped steps cannot follow. "
                        "yawN splits the heading drift into N time pieces")
         s.add_argument("--modes-start", type=int, default=3, help="first iteration that uses the modes")
