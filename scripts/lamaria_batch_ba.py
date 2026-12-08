@@ -2678,6 +2678,32 @@ def cmd_loop_correct(a):
     write_corrected(a.out, load_tum(a.tum), kf_ns, t_wi, r_wi, new_t, new_r)
 
 
+def cmd_init_from(a):
+    """Another trajectory on the timestamps of --tum, rigidly aligned onto it: the start of a solve from it."""
+    from scipy.spatial.transform import Rotation, Slerp
+    ns, p, r = load_tum(a.tum)
+    d = np.loadtxt(a.ref)
+    rns = d[:, 0].astype(np.int64) if d[0, 0] > 1e12 else np.round(d[:, 0] * 1e9).astype(np.int64)
+    order = np.argsort(rns)
+    rns, rp, rq = rns[order], d[order, 1:4], d[order, 4:8]
+    t = np.clip(ns, rns[0], rns[-1]).astype(np.float64)
+    pos = np.stack([np.interp(t, rns.astype(np.float64), rp[:, k]) for k in range(3)], 1)
+    rot = Slerp(rns.astype(np.float64), Rotation.from_quat(rq))(t)
+    inside = (ns >= rns[0]) & (ns <= rns[-1])
+    a_m, b_m = pos[inside].mean(0), p[inside].mean(0)  # rigid fit of the reference's positions onto --tum's
+    u, _, vt = np.linalg.svd((p[inside] - b_m).T @ (pos[inside] - a_m))
+    s = np.diag([1.0, 1.0, np.sign(np.linalg.det(u @ vt))])
+    R = u @ s @ vt
+    out_p = (R @ (pos - a_m).T).T + b_m
+    out_q = (Rotation.from_matrix(R) * rot).as_quat()
+    rms = np.sqrt(np.mean(np.sum((out_p[inside] - p[inside]) ** 2, 1)))
+    print(f"init-from: {inside.sum()} of {len(ns)} poses inside the reference, {rms:.3f} m rms from --tum")
+    with open(a.out, "w") as f:
+        for k in range(len(ns)):
+            f.write(f"{ns[k] / 1e9:.9f} {out_p[k, 0]:.6f} {out_p[k, 1]:.6f} {out_p[k, 2]:.6f} "
+                    f"{out_q[k, 0]:.9f} {out_q[k, 1]:.9f} {out_q[k, 2]:.9f} {out_q[k, 3]:.9f}\n")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -2945,8 +2971,12 @@ def main():
     c.add_argument("--odo-pos-sigma", type=float, default=0.02, help="m, per consecutive keyframe pair")
     c.add_argument("--loop-rot-sigma", type=float, default=0.005, help="rad")
     c.add_argument("--loop-pos-sigma", type=float, default=0.1, help="m")
+    ini = sub.add_parser("init-from", help="another trajectory (e.g. a reference) on the timestamps of --tum")
+    ini.add_argument("--tum", required=True)
+    ini.add_argument("--ref", required=True, help="TUM (s) or LaMAria estimate (ns)")
+    ini.add_argument("--out", required=True)
     a = p.parse_args()
-    {"features": cmd_features, "match": cmd_match, "loops": cmd_loops, "solve": cmd_solve, "online": cmd_online,
+    {"init-from": cmd_init_from, "features": cmd_features, "match": cmd_match, "loops": cmd_loops, "solve": cmd_solve, "online": cmd_online,
      "loop-correct": cmd_loop_correct, "flow": cmd_flow}[a.cmd](a)
 
 

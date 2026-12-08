@@ -21,17 +21,22 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   SPLIT: training
   # options of the experimental pass's solves, e.g. "--est-gyro-m"; empty: no comparison
   PASS_ARGS: ""
   # driver options of the experimental pass only, e.g. "--ba-fisheye-model --ba-est-gyro-m"
-  EXPERIMENT_ARGS: "--ba-experiment-online-args=--ext-segments,1"
+  EXPERIMENT_ARGS: "--ba-experiment-pass-init sdinit"
   # options of the batch pass's solves in both chains, e.g. an IMU model to compare the experiment on top of
   COMMON_PASS_ARGS: ""
   # further driver options for both chains, e.g. "--no-ba-temperature"
-  DRIVER_ARGS: "--ba-kf-phase 6"
+  DRIVER_ARGS: ""
+  # a run of slam_dunk_reference.yml and its config: the experimental pass starts from that trajectory
+  # (with --ba-experiment-pass-init sdinit; a diagnosis on the training recordings only)
+  SD_INIT_RUN: "45550732914"
+  SD_INIT_CONFIG: "baseline"
 
 jobs:
   build:
@@ -100,6 +105,18 @@ jobs:
         with:
           name: basalt-euroc-vio-demo
           path: bin
+
+      - name: Fetch the reference trajectory to start from
+        if: env.SD_INIT_RUN != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p sdinit sdart
+          if gh run download "$SD_INIT_RUN" -R "$GITHUB_REPOSITORY" -n "slam-dunk-$SEQUENCE" -D sdart; then
+            cp "sdart/${SEQUENCE}_${SD_INIT_CONFIG}.txt" "sdinit/$SEQUENCE.txt" || true
+          fi
+          ls -l sdinit
 
       - name: Run the chain
         shell: bash
