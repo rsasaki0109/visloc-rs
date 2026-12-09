@@ -330,6 +330,31 @@ convention.
 - **Data.** The datasets are their owners' and are not redistributed;
   `--download` fetches them from the 3DGS and Mip-NeRF 360 authors' hosts.
 
+#### Without the 2.5M cap
+
+Four Mip-NeRF 360 scenes and drjohnson stop at or near the cap, so they
+were trained again with `--max-gaussians 10000000`, on another RTX 4090
+pod (one run each):
+
+| Scene | Capped: PSNR / SSIM / LPIPS, gaussians | Cap 10M | Δ PSNR |
+|---|---|---|---|
+| bicycle | 25.49 / 0.789 / 0.204, 2.50M | 25.47 / 0.792 / 0.199, 3.01M | -0.02 |
+| flowers | 21.79 / 0.633 / 0.317, 2.50M | 21.75 / 0.637 / 0.308, 2.92M | -0.04 |
+| garden | 27.57 / 0.866 / 0.133, 2.50M | 27.55 / 0.866 / 0.132, 2.51M | -0.02 |
+| treehill | 22.89 / 0.654 / 0.338, 2.43M | 22.91 / 0.654 / 0.340, 2.42M | +0.02 |
+| drjohnson | 29.75 / 0.913 / 0.288, 2.50M | 29.84 / 0.914 / 0.285, 2.94M | +0.09 |
+
+(LPIPS in the usual convention.)
+
+- **The cap is not what limits these scenes.** brush's growth stops at
+  15k steps, and by then it has made 2.4-3.0M gaussians. The 3DGS paper's
+  runs grow to about twice that on bicycle. The changes are within the
+  0.03-0.09 dB the two laptop runs of a scene differ by, and LPIPS
+  improves by at most 0.009.
+- **So the 2.5M default stays.** It costs nothing measurable here and fits
+  an 8 GB GPU. Doing better outdoors would take a different growth rule,
+  and 3DGS-MCMC's was tried and not adopted (below).
+
 ### Tried and not adopted: 3DGS-MCMC's growth
 
 brush's strategy already has most of 3DGS-MCMC (Kheradmand et al. 2024):
