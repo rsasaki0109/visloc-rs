@@ -762,3 +762,29 @@ keyframe), halves the IMU cost and ends below SLAM Dunk's cost, but scores 85.13
 the solutions differ from SLAM Dunk's by 0.03 m over 30 s, 0.10 m over 120 s, 0.18 m over 300 s and 0.35 m over
 the recording (0.21 m over 300 s with the pin loosened; SLAM Dunk's start under gyroscope noise × 30: 0.02 m over
 300 s): a slow drift, which the cost again prefers slightly on visloc-rs's side.
+
+### sequence_1_20's local scale, and piecewise scale modes
+
+Per 120 s window (Sim(3) scale of visloc-rs's trajectory against SLAM Dunk's baseline), the default ba3 on
+sequence_1_20 runs +1.18, +0.84, +0.45, +0.38, −0.22 … −0.40 %: 1.5 % too large in the first two minutes, while
+the cameras warm from 8 to 20 °C. Stretching ba3's displacements by SLAM Dunk's window scales alone (nothing
+else changed; diagnosis only) scores 94.24 against 87.52; on R_12 the same correction moves 78.41 to 78.71 (its
+gap is the heading). The profile is already in the online windows' result (+1.61 % in the first window) and no
+solve option moves it: accelerometer bias walk ×10 or ×10 / ×30 at the start (`--accel-rw-warmup`), or
+`--est-accel-m`, all score 87.37–87.51 with the same profile. SLAM Dunk's own ablations that start 0.3–0.6 %
+larger than its baseline score 89.2–91.2, those within 0.25 % 94.3–95.5.
+
+`--modes scaleN` (new) adds N piecewise scale modes, each stretching the displacements over its own time piece,
+to the undamped border of the solve, as `yawN` does for the heading. They do not combine with the thermal gyro
+terms, so these runs drop them (sequence_1_20's default without them: 87.39):
+
+| Run (from ba2) | sequence_1_20 | R_12_10cp |
+|---|---:|---:|
+| Default | 87.39 | 78.41 |
+| `--modes scale4` | 91.10 | 72.01 |
+| `--modes scale8` | **91.71** | 71.79 |
+| `--modes scale16` | 90.07 | |
+
+The modes' steps alternate in sign between neighbouring pieces, the final costs move by less than 0.02 %, and
+sequence_1_20's first-window excess stays (+1.18 %); the gains come from its later windows. R_12 loses 6.4–6.6
+points. The scale modes stay off.
