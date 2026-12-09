@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_studio --images <folder> --out-dir <dir>` goes from photos to an
+  edited splat in one page: the SfM's progress, the splat as it trains
+  (with a Finish now button that ends training at the current step), then
+  the editing panel on the trained `scene.ply`. `/status` now also says
+  whether the program takes commands (`commands`).
 - `scripts/bench_3dgs_paper.sh` runs the 3DGS paper's benchmark with the
   CUDA trainer: Mip-NeRF 360, Tanks and Temples and Deep Blending, scored
   with PSNR, SSIM and LPIPS (`scripts/score_renders.py`, both LPIPS input

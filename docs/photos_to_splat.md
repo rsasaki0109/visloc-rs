@@ -44,6 +44,10 @@ cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat
 # on a remote GPU machine: ssh -L 8090:127.0.0.1:8090 gpu-host, then open the same URL locally
 ```
 
+To go on from the trained splat to cleaning it up in the same page, start
+from `gsplat_studio --images` instead
+([splat_editing.md](splat_editing.md#from-photos-in-one-page)).
+
 The page asks for a frame whenever the camera moves, and once a second
 while it stands still. Between two training steps, the trainer renders the
 latest request with its own wgpu renderer at the training resolution and
