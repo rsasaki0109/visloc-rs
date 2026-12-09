@@ -6,6 +6,11 @@ SSIM with an 11x11 gaussian window (sigma 1.5) and LPIPS with VGG (the
 `gsplat_train_cuda --save-eval` or `gsplat_eval --save-dir` write, each
 matched by file stem to an image in `--gt`.
 
+LPIPS's network expects inputs in [-1, 1] (`lpips`) and so is scored here.
+The 3DGS authors' `metrics.py` passes its [0, 1] images to the same
+network unscaled, which gives lower values; `lpips_01` reproduces that
+for comparing with their tables.
+
 usage: python3 scripts/score_renders.py --renders <dir> --gt <scene>/images [--json out.json]
 needs: torch, lpips, pillow, numpy
 """
@@ -68,11 +73,12 @@ with torch.no_grad():
             raise SystemExit(f'{name}: render {tuple(r.shape)} vs ground truth {tuple(g.shape)}')
         psnr = (-10 * torch.log10(F.mse_loss(r, g))).item()
         lp = vgg(r * 2 - 1, g * 2 - 1).item()
-        rows.append({'view': stem, 'psnr': psnr, 'ssim': ssim(r, g), 'lpips': lp})
+        lp01 = vgg(r, g).item()
+        rows.append({'view': stem, 'psnr': psnr, 'ssim': ssim(r, g), 'lpips': lp, 'lpips_01': lp01})
 if not rows:
     raise SystemExit('no render matched a ground-truth image')
-mean = {k: sum(r[k] for r in rows) / len(rows) for k in ('psnr', 'ssim', 'lpips')}
-print(f"{len(rows)} views  psnr {mean['psnr']:.3f}  ssim {mean['ssim']:.4f}  lpips {mean['lpips']:.4f}")
+mean = {k: sum(r[k] for r in rows) / len(rows) for k in ('psnr', 'ssim', 'lpips', 'lpips_01')}
+print(f"{len(rows)} views  psnr {mean['psnr']:.3f}  ssim {mean['ssim']:.4f}  lpips {mean['lpips']:.4f}  lpips_01 {mean['lpips_01']:.4f}")
 if args.json:
     with open(args.json, 'w') as f:
         json.dump({'mean': mean, 'views': rows}, f, indent=1)
