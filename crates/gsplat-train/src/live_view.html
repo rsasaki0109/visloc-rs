@@ -86,6 +86,7 @@
   <span><b id="stage">connecting</b></span>
   <span id="steps"></span>
   <div id="progress"><div></div></div>
+  <button id="finish" style="display:none" title="end training at the current step and open the splat for editing">Finish now</button>
   <span id="loss"></span>
   <span id="gauss"></span>
   <span id="time"></span>
@@ -286,10 +287,12 @@ async function poll() {
     training = s.rendering;
     if (s.editable && !editing) startEditing();
     document.getElementById("progress").style.display = s.total_steps ? "" : "none";
-    if (s.total_steps) {
-      document.getElementById("steps").textContent = `step ${s.step} / ${s.total_steps}`;
+    document.getElementById("steps").textContent = s.total_steps ? `step ${s.step} / ${s.total_steps}` : "";
+    if (s.total_steps)
       document.querySelector("#progress > div").style.width = `${100 * s.step / s.total_steps}%`;
-    }
+    // gsplat_studio --images: training takes commands, so it can be ended early.
+    document.getElementById("finish").style.display =
+      s.commands && s.total_steps && s.step < s.total_steps && !s.editable ? "" : "none";
     document.getElementById("loss").textContent = s.loss == null ? "" : `loss ${s.loss.toFixed(4)}`;
     document.getElementById("gauss").textContent = s.gaussians ? `${s.gaussians.toLocaleString()} gaussians` : "";
     document.getElementById("time").textContent = s.elapsed_s ? fmtTime(s.elapsed_s) : "";
@@ -304,6 +307,12 @@ async function poll() {
   }
   setTimeout(poll, 1000);
 }
+document.getElementById("finish").onclick = async () => {
+  const b = document.getElementById("finish");
+  b.disabled = true;
+  try { await api("finish"); b.textContent = "finishing..."; }
+  catch (e) { document.getElementById("msg").textContent = e.message; b.disabled = false; }
+};
 // ---------- Editing (gsplat_studio) ----------
 let editing = false, stats = null, editTimer = null, editSeq = 0;
 const $ = id => document.getElementById(id);

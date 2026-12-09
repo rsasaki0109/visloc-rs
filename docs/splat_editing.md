@@ -73,6 +73,32 @@ requests. The server takes them only with the header `X-Visloc-Studio: 1`
 and, on loopback, only with a loopback `Host`, so another website open in
 the same browser cannot send them.
 
+### From photos, in one page
+
+```bash
+cargo run --release -p visloc-gsplat-train --features studio --example gsplat_studio -- \
+    --images /path/to/my_photos --out-dir runs/my-scene   # then open http://127.0.0.1:8090
+```
+
+With `--images` instead of `--in`, the studio starts from a folder of
+photos and the same page follows the whole run:
+
+1. **SfM**: `gsplat_photos`'s reconstruction (`--max-size` and `--focal`
+   as there), its progress in the status bar. The model is written to
+   `<out-dir>/sparse/0`.
+2. **Training**: the splat as it trains, as with `gsplat_photos --viewer`.
+   `--steps` sets the length (default 30,000). **Finish now** ends training
+   at the current step, when the splat already looks good enough.
+3. **Editing**: the trained splat is written to `<out-dir>/scene.ply` and
+   the editing panel opens on it. The orbit keeps the photos' poses, and
+   frames are rendered at the first photo's size.
+
+On the bundled courtyard photos (38, `--focal 440`) on the software Vulkan
+device, a Playwright run followed the page through the SfM and training,
+pressed Finish now at step 427, applied a floater filter and saved an SPZ.
+For the other `gsplat_photos` options (masks, rigs, panoramas, the mesh),
+run `gsplat_photos` and open its `scene.ply` with `--in`.
+
 ## Operations
 
 The operations run in the order they are given. `--crop-box` before

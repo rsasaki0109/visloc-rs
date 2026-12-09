@@ -3,9 +3,16 @@
 //! ```text
 //! cargo run --release -p visloc-gsplat-train --features studio --example gsplat_studio -- \
 //!     --in scene.ply [--out-dir edits] [--port 8090] [--cameras sparse/0/images.txt] [--cpu]
+//! cargo run --release -p visloc-gsplat-train --features studio --example gsplat_studio -- \
+//!     --images <photo folder> --out-dir <work dir> [--steps 30000] [--max-size 1600] [--focal PX] [--port 8090]
 //! ```
 //!
-//! then open `http://127.0.0.1:8090`. The page is the live view of
+//! then open `http://127.0.0.1:8090`. With `--images` the studio starts from
+//! photos: the page shows the SfM's progress (`gsplat_photos`'s
+//! reconstruction, written to `--out-dir` as `sparse/0`), then the splat as it
+//! trains, with a "Finish now" button that ends training at the current step.
+//! The trained splat is written to `<out-dir>/scene.ply` and opened for
+//! editing on the same page, its orbit starting from the photos' poses. The page is the live view of
 //! `gsplat_photos --viewer` (orbit, pan, zoom, step through cameras) with
 //! an editing panel:
 //!
@@ -24,8 +31,9 @@
 //! `visloc_gsplat_core::edit`, so a pipeline can repeat them with
 //! `gsplat_edit`; the page lists each applied edit as `gsplat_edit` flags.
 //!
-//! Frames are rendered with the wgpu renderer. Without a GPU (or with
-//! `--cpu`) the CPU reference renderer draws the 200,000 most important
+//! Frames are rendered with the wgpu renderer (at the first photo's
+//! intrinsics with `--images`). Without a GPU (or with `--cpu`, only with
+//! `--in`) the CPU reference renderer draws the 200,000 most important
 //! gaussians instead, slowly. The orbit starts from eight cameras around
 //! the scene (the y axis down, as COLMAP), or from a COLMAP `images.txt`'s
 //! poses with `--cameras`.
@@ -43,7 +51,12 @@ use visloc_gsplat_core::splat::importance_order;
 use visloc_gsplat_core::Image;
 use visloc_gsplat_render::packing::PackedScene;
 use visloc_gsplat_render::{GpuContext, Renderer};
+use visloc_gsplat_train::dataset::{load_view_rgb_mask, Dataset};
+use visloc_gsplat_train::init::seed_scene;
 use visloc_gsplat_train::live_view::{viewer_addr, LiveStatus, LiveView, LiveViewConfig};
+use visloc_gsplat_train::metrics::psnr_masked;
+use visloc_gsplat_train::photos::{build_photo_dataset, PhotoSfmConfig};
+use visloc_gsplat_train::trainer::{TrainConfig, Trainer};
 
 type Error = Box<dyn std::error::Error>;
 
@@ -369,11 +382,12 @@ enum Draw {
 }
 
 impl Draw {
-    fn new(gpu: Option<GpuContext>, scene: &Scene) -> Result<Draw, Error> {
+    /// `size`: the live view's camera (the renderer's fixed size).
+    fn new(gpu: Option<GpuContext>, scene: &Scene, size: (u32, u32)) -> Result<Draw, Error> {
         match gpu {
             Some(ctx) => {
                 let mut r =
-                    Renderer::from_packed(ctx, PackedScene::from_scene(scene), WIDTH, HEIGHT)?;
+                    Renderer::from_packed(ctx, PackedScene::from_scene(scene), size.0, size.1)?;
                 r.set_near_plane(0.01);
                 Ok(Draw::Gpu(Box::new(r)))
             }
@@ -389,13 +403,13 @@ impl Draw {
     }
 
     /// Show another scene, reusing the GPU context.
-    fn replace(self, scene: &Scene) -> Result<Draw, Error> {
+    fn replace(self, scene: &Scene, size: (u32, u32)) -> Result<Draw, Error> {
         match self {
             Draw::Gpu(r) => {
                 let ctx = r.ctx;
-                Draw::new(Some(ctx), scene)
+                Draw::new(Some(ctx), scene, size)
             }
-            Draw::Cpu(_) => Draw::new(None, scene),
+            Draw::Cpu(_) => Draw::new(None, scene, size),
         }
     }
 
@@ -440,13 +454,139 @@ fn safe_name(name: &str) -> Option<&str> {
     (ok && ["ply", "splat", "spz", "sog"].contains(&ext.as_str())).then_some(name)
 }
 
+/// A one-line progress message for the page's status bar.
+fn short(m: &str) -> String {
+    let line = m.lines().next().unwrap_or("").trim();
+    match line.char_indices().nth(90) {
+        Some((i, _)) => format!("{}...", &line[..i]),
+        None => line.to_string(),
+    }
+}
+
+/// Mean held-out PSNR of the trainer's renders.
+fn held_out_psnr(trainer: &mut Trainer, dataset: &Dataset) -> Result<f64, Error> {
+    let mut sum = 0.0;
+    for v in &dataset.eval {
+        let (gt, valid) = load_view_rgb_mask(v)?;
+        sum += psnr_masked(&trainer.render(&v.camera).rgb, &gt, valid.as_deref());
+    }
+    Ok(sum / dataset.eval.len().max(1) as f64)
+}
+
+/// Photos -> SfM -> training, shown on the live view as it goes. Ends early
+/// when the page sends `finish`. Writes `<out_dir>/scene.ply`; returns the
+/// trained scene and the dataset (for its cameras).
+fn train_from_photos(
+    lv: &mut LiveView,
+    images: &Path,
+    out_dir: &Path,
+    sfm: &PhotoSfmConfig,
+    steps: usize,
+) -> Result<(Scene, Dataset), Error> {
+    lv.set_stage("sfm");
+    let t0 = std::time::Instant::now();
+    let (dataset, points, report) = build_photo_dataset(images, out_dir, sfm, &mut |m: &str| {
+        println!("{m}");
+        lv.set_stage(&format!("sfm: {}", short(m)));
+    })?;
+    println!(
+        "sfm done in {:.1}s: {}/{} registered, {} points",
+        t0.elapsed().as_secs_f64(),
+        report.registered,
+        report.images,
+        report.points
+    );
+    if dataset.train.is_empty() {
+        return Err("SfM registered no photos".into());
+    }
+    // Commands sent while the SfM ran (nothing to act on yet).
+    while let Some(cmd) = lv.take_command() {
+        lv.reply(
+            cmd.id,
+            409,
+            json!({ "error": "not trained yet" }).to_string(),
+        );
+    }
+
+    let cfg = TrainConfig {
+        steps,
+        alpha_mask: sfm.mask_black.is_some()
+            || sfm.max_angle.is_some()
+            || sfm.mask_dir.is_some()
+            || sfm.camera_mask.is_some(),
+        ..TrainConfig::brush_preset()
+    };
+    let t_train = std::time::Instant::now();
+    let mut trainer = Trainer::new(GpuContext::new()?, &dataset, &seed_scene(&points, 3), cfg)?;
+    lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
+    let mut last_loss = None;
+    let mut done = 0;
+    for step in 1..=steps {
+        trainer.step()?;
+        done = step;
+        if step % 1000 == 0 {
+            let loss = trainer.take_mean_loss();
+            last_loss = Some(loss);
+            println!(
+                "step {step:6}  l1 {loss:.4}  gaussians {}  ({:.0}s)",
+                trainer.num_gaussians(),
+                t_train.elapsed().as_secs_f64()
+            );
+        }
+        let mut finish = false;
+        while let Some(cmd) = lv.take_command() {
+            if cmd.name == "finish" {
+                finish = true;
+                lv.reply(cmd.id, 200, json!({ "step": step }).to_string());
+            } else {
+                lv.reply(
+                    cmd.id,
+                    409,
+                    json!({ "error": "still training" }).to_string(),
+                );
+            }
+        }
+        if step % 50 == 0 || step == steps || finish {
+            lv.set_status(LiveStatus {
+                stage: "training".into(),
+                step,
+                total_steps: steps,
+                loss: last_loss,
+                gaussians: trainer.num_gaussians(),
+                elapsed_s: t_train.elapsed().as_secs_f64(),
+                editable: false,
+            });
+        }
+        lv.poll(|v| trainer.render(v));
+        if finish {
+            println!("finished at step {step} from the page");
+            break;
+        }
+    }
+    lv.set_stage("saving the trained splat");
+    let psnr = held_out_psnr(&mut trainer, &dataset)?;
+    println!(
+        "trained {done} steps in {:.1}s; held-out psnr {psnr:.2} over {} views",
+        t_train.elapsed().as_secs_f64(),
+        dataset.eval.len()
+    );
+    let scene = trainer.scene();
+    let ply = out_dir.join("scene.ply");
+    visloc_gsplat_core::save_ply(&scene, &ply)?;
+    println!("wrote {}", ply.display());
+    Ok((scene, dataset))
+}
+
 fn main() -> Result<(), Error> {
     let mut args = std::env::args().skip(1);
     let mut input: Option<PathBuf> = None;
+    let mut images: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut port = "8090".to_string();
     let mut cameras: Option<PathBuf> = None;
     let mut cpu = false;
+    let mut steps = 30_000usize;
+    let mut sfm = PhotoSfmConfig::default();
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -460,6 +600,10 @@ fn main() -> Result<(), Error> {
                 return Ok(());
             }
             "--in" => input = Some(PathBuf::from(next()?)),
+            "--images" => images = Some(PathBuf::from(next()?)),
+            "--steps" => steps = next()?.parse()?,
+            "--max-size" => sfm.max_size = next()?.parse()?,
+            "--focal" => sfm.focal_px = Some(next()?.parse()?),
             "--out-dir" => out_dir = Some(PathBuf::from(next()?)),
             "--port" | "--viewer" => port = next()?,
             "--cameras" => cameras = Some(PathBuf::from(next()?)),
@@ -467,70 +611,104 @@ fn main() -> Result<(), Error> {
             other => return Err(format!("unknown argument {other} (--help)").into()),
         }
     }
-    let input = input.ok_or("--in <scene> is required")?;
-    let out_dir =
-        out_dir.unwrap_or_else(|| input.parent().map(Path::to_path_buf).unwrap_or_default());
+    let photos = match (&input, &images) {
+        (Some(_), None) => false,
+        (None, Some(_)) => true,
+        _ => return Err("give --in <scene> or --images <photo folder> (--help)".into()),
+    };
+    if photos && (cpu || cameras.is_some()) {
+        return Err("--cpu and --cameras go with --in, not --images".into());
+    }
+    if photos && steps == 0 {
+        return Err("--steps must be at least 1".into());
+    }
+    let out_dir = match (&out_dir, &input) {
+        (Some(d), _) => d.clone(),
+        (None, Some(i)) => i.parent().map(Path::to_path_buf).unwrap_or_default(),
+        (None, None) => return Err("--images needs --out-dir <work dir>".into()),
+    };
     std::fs::create_dir_all(&out_dir)?;
-    let base = load(&input)?;
-    println!(
-        "{}: {} gaussians, SH degree {}",
-        input.display(),
-        base.len(),
-        base.sh_degree
-    );
-    let views = match &cameras {
-        Some(p) => colmap_cameras(p)?,
-        None => ring_cameras(&base),
-    };
-
-    let gpu = if cpu {
-        None
-    } else {
-        match GpuContext::new() {
-            Ok(ctx) => {
-                println!("GPU: {}", ctx.adapter_info.name);
-                Some(ctx)
-            }
-            Err(e) => {
-                println!("no GPU ({e}); drawing the {CPU_MAX} most important gaussians on the CPU");
-                None
-            }
-        }
-    };
-    let mut session = Session {
-        current: base.clone(),
-        base,
-        ops: Vec::new(),
-    };
-    let mut draw = Some(Draw::new(gpu, &session.current)?);
 
     let mut lv = LiveView::start(
         &viewer_addr(&port),
         LiveViewConfig {
-            min_interval: Duration::ZERO,
+            // Editing renders a frame per request; training keeps the
+            // default interval so the page costs it a bounded share.
+            min_interval: if photos {
+                LiveViewConfig::default().min_interval
+            } else {
+                Duration::ZERO
+            },
             ..LiveViewConfig::default()
         },
     )?;
-    lv.set_cameras(views.iter().map(|(n, v)| (n.as_str(), v)));
     lv.enable_commands();
-    let status = |s: &Session| LiveStatus {
-        stage: format!(
-            "editing {}",
-            input
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        ),
-        gaussians: s.current.len(),
-        editable: true,
-        ..LiveStatus::default()
-    };
-    lv.set_status(status(&session));
     println!(
         "studio: http://{}  (saving into {})",
         lv.addr(),
         out_dir.display()
     );
+
+    let (base, name, size, gpu) = if let Some(images) = &images {
+        let (scene, dataset) = train_from_photos(&mut lv, images, &out_dir, &sfm, steps)?;
+        // The live view keeps the photos' cameras; render at the first one's size.
+        let cam = dataset.train[0].camera.camera;
+        lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
+        (
+            scene,
+            "scene.ply".to_string(),
+            (cam.width, cam.height),
+            Some(GpuContext::new()?),
+        )
+    } else {
+        let input = input.as_ref().expect("checked above");
+        let base = load(input)?;
+        println!(
+            "{}: {} gaussians, SH degree {}",
+            input.display(),
+            base.len(),
+            base.sh_degree
+        );
+        let views = match &cameras {
+            Some(p) => colmap_cameras(p)?,
+            None => ring_cameras(&base),
+        };
+        lv.set_cameras(views.iter().map(|(n, v)| (n.as_str(), v)));
+        let gpu = if cpu {
+            None
+        } else {
+            match GpuContext::new() {
+                Ok(ctx) => Some(ctx),
+                Err(e) => {
+                    println!(
+                        "no GPU ({e}); drawing the {CPU_MAX} most important gaussians on the CPU"
+                    );
+                    None
+                }
+            }
+        };
+        let name = input
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (base, name, (WIDTH, HEIGHT), gpu)
+    };
+    if let Some(ctx) = &gpu {
+        println!("GPU: {}", ctx.adapter_info.name);
+    }
+    let mut session = Session {
+        current: base.clone(),
+        base,
+        ops: Vec::new(),
+    };
+    let mut draw = Some(Draw::new(gpu, &session.current, size)?);
+    let status = |s: &Session| LiveStatus {
+        stage: format!("editing {name}"),
+        gaussians: s.current.len(),
+        editable: true,
+        ..LiveStatus::default()
+    };
+    lv.set_status(status(&session));
 
     let state_json = |s: &Session, removed: usize| {
         json!({
@@ -567,7 +745,10 @@ fn main() -> Result<(), Error> {
                             changed = true;
                         }
                         let d = draw.take().expect("renderer");
-                        draw = Some(d.replace(&session.current).map_err(|e| e.to_string())?);
+                        draw = Some(
+                            d.replace(&session.current, size)
+                                .map_err(|e| e.to_string())?,
+                        );
                     } else {
                         let (scene, n) = session.preview(
                             pending.as_ref(),
@@ -575,7 +756,7 @@ fn main() -> Result<(), Error> {
                         );
                         removed = n;
                         let d = draw.take().expect("renderer");
-                        draw = Some(d.replace(&scene).map_err(|e| e.to_string())?);
+                        draw = Some(d.replace(&scene, size).map_err(|e| e.to_string())?);
                     }
                     lv.set_status(status(&session));
                     let mut out = json!({ "state": state_json(&session, removed) });

@@ -55,6 +55,7 @@ Measured on public real data. ATE / error: lower is better.
 | Field VI-SLAM | 5 datasets, 42 runs | **0 diverged** | Basalt's EuRoC config: 3 diverged |
 | Egocentric VI-SLAM | LaMAria test set (Score, higher is better) | 57.8 (sixth) | Aria's SLAM 75.9 |
 | Photos → 3DGS | 5 benchmark scenes | faster on **5/5**, PSNR within 0.05 dB on 4/5 | brush 0.3 |
+| 3DGS training (CUDA) | Mip-NeRF 360, Tanks and Temples, Deep Blending (13 scenes) | **27.84 / 24.55 / 30.01 dB**, LPIPS lower on 3/3 | 3DGS paper 27.21 / 23.14 / 29.41 dB |
 | Map localization | EuRoC MH_02 in an MH_01 map | **3,039 / 3,040** frames, 1.9 cm | — |
 | Stereo VO | KITTI 00 / 09 | **1.23 m / 2.07 m** | ORB-SLAM2 1.3 m / 3.2 m |
 

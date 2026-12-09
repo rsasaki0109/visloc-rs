@@ -393,7 +393,7 @@ fn json_number(v: f64) -> String {
 fn status_json(st: &State) -> String {
     let s = &st.status;
     format!(
-        "{{\"stage\":{},\"step\":{},\"total_steps\":{},\"loss\":{},\"gaussians\":{},\"elapsed_s\":{},\"rendering\":{},\"editable\":{}}}",
+        "{{\"stage\":{},\"step\":{},\"total_steps\":{},\"loss\":{},\"gaussians\":{},\"elapsed_s\":{},\"rendering\":{},\"editable\":{},\"commands\":{}}}",
         json_string(&s.stage),
         s.step,
         s.total_steps,
@@ -403,7 +403,8 @@ fn status_json(st: &State) -> String {
         s.gaussians,
         json_number(s.elapsed_s),
         st.rendering,
-        s.editable && st.commands_enabled
+        s.editable && st.commands_enabled,
+        st.commands_enabled
     )
 }
 
