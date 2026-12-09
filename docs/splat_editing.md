@@ -1,0 +1,211 @@
+# Editing a trained splat
+
+Training leaves things to clean up before a splat is used:
+
+- a scene that reaches far past the region of interest,
+- floaters, the faint or oversized gaussians in front of the cameras,
+- a frame that is the SfM's, not the one the user wants,
+- several captures of one place that belong in one file.
+
+Desktop splat studios handle these interactively, with crop boxes, selection
+by opacity or scale, transforms and merges. `visloc-gsplat-core` does the same
+edits as plain functions (`visloc_gsplat_core::edit`), the `gsplat_edit`
+example chains them on the command line, and `gsplat_studio` offers them in
+a browser. A pipeline can then apply the
+same edit every time. Neither needs a GPU.
+
+```bash
+cargo run --release -p visloc-gsplat-core --example gsplat_edit -- \
+    --in runs/my-scene/scene.ply --stats
+```
+
+`--stats` prints what is needed to choose the edit:
+
+- the bounds of the means,
+- the 1–99 % bounds, a starting crop box printed as a ready `--crop-box`,
+- percentiles and histograms of the opacity and the largest one-sigma scale.
+
+The far floaters show up as the gap between the two bounds and as the long
+tail of the scale histogram. The bundled web scene (600,000 gaussians,
+`bindings/splat-web/web/scenes/courtyard.splat`) has bounds of ±75 m but 1–99 %
+bounds of about 10 m, and 1.5% of its gaussians are wider than 1.7 m.
+
+## In a browser: `gsplat_studio`
+
+```bash
+cargo run --release -p visloc-gsplat-train --features studio --example gsplat_studio -- \
+    --in runs/my-scene/scene.ply          # then open http://127.0.0.1:8090
+```
+
+![gsplat_studio: the courtyard scene with a turned crop box drawn as a green wireframe, the gaussians the pending crop would remove drawn in red, and the editing panel with the box sliders and the applied floater filter on the right](assets/gsplat_studio.jpg)
+
+*The ETH3D courtyard splat, after a floater filter (opacity ≥ 0.2) was
+applied, with a turned crop box pending: what it would remove is drawn
+in red. The scene is derived from ETH3D, CC BY-NC-SA 4.0, and so is this
+image. Drawn here by the CPU fallback renderer.*
+
+`gsplat_studio` opens a splat in the live view that `gsplat_photos --viewer`
+uses. Its input can be PLY, `.splat`, SPZ or SOG. You orbit, pan, zoom and
+step through cameras as there, and a panel beside the view edits the scene:
+
+- **Crop box**: centre, size and turn sliders that start from the scene's
+  1–99 % bounds. The box is drawn over the image as a wireframe, green to
+  keep the inside and red to cut it.
+- **Floater filter**: minimum opacity, largest scale and largest aspect
+  ratio. The sliders sit over the scene's opacity and scale histograms,
+  with the threshold marked, so the tail of floaters is easy to place.
+- **Show removed in red**: the pending edit is previewed by drawing what it
+  would remove in flat red instead of hiding it. The panel counts what it
+  removes.
+- **Apply** commits the pending edit and **Undo** takes the last one back.
+  The panel lists the applied edits as `gsplat_edit` flags, so a pipeline
+  can repeat them.
+- **Save** writes the edited scene as `.ply`, `.splat`, `.spz` or `.sog`
+  into `--out-dir` (default: the input's folder). The page names only the
+  file; it cannot choose another folder.
+
+Frames are drawn with the wgpu renderer. Without a GPU, or with `--cpu`,
+the CPU reference renderer draws the scene's 200,000 most important
+gaussians instead, which is slower. The orbit starts from eight cameras
+around the scene, or from a COLMAP model's poses with
+`--cameras sparse/0/images.txt`. The edit commands are `POST /api/...`
+requests. The server takes them only with the header `X-Visloc-Studio: 1`
+and, on loopback, only with a loopback `Host`, so another website open in
+the same browser cannot send them.
+
+## Operations
+
+The operations run in the order they are given. `--crop-box` before
+`--rotate-deg` crops in the input frame; after it, in the rotated frame.
+
+| Flag | Function | What it does |
+| --- | --- | --- |
+| `--crop-box x0,y0,z0,x1,y1,z1[,rx,ry,rz]` | `retain_region(Region::Box)` | Keeps the means inside the box. The angles (degrees, extrinsic x, y, z) turn it about its centre |
+| `--cut-box ...` | same, `keep_inside = false` | Removes what is inside |
+| `--crop-sphere x,y,z,r`, `--cut-sphere ...` | `retain_region(Region::Sphere)` | The same for a ball |
+| `--min-opacity a` | `remove_floaters(FloaterFilter::min_opacity)` | Removes gaussians fainter than `a` |
+| `--max-scale s` | `FloaterFilter::max_scale` | Removes gaussians whose largest axis exceeds `s` scene units |
+| `--max-aspect r` | `FloaterFilter::max_aspect` | Removes needles (largest over smallest axis above `r`) |
+| `--keep-top N` | `splat::importance_order` | Keeps the `N` with the largest opacity × volume, in their original order |
+| `--scale s`, `--rotate-deg rx,ry,rz`, `--translate x,y,z` | `transform(Similarity)` | Similarity transforms about the origin |
+| `--recenter` | `transform` | Moves the centre of the 1–99 % bounds to the origin |
+| `--merge FILE` | `merge` | Appends another splat. A lower SH degree is zero-padded, so no colour changes |
+| `--sh-degree d` | `set_sh_degree` | Drops or zero-pads SH bands |
+
+A gaussian with a non-finite mean, scale or opacity never passes the floater
+filter. Input and output are chosen by extension; see the next section.
+
+## File formats
+
+| Extension | Format | Size of the courtyard crop (146k gaussians) | Keeps |
+| --- | --- | ---: | --- |
+| `.ply` | Inria 3DGS PLY | 9.9 MB | everything, lossless |
+| `.splat` | antimatter15 | 4.7 MB | no SH; 8-bit colour, opacity and rotation |
+| `.spz` | Niantic SPZ, version 3 | 2.4 MB | SH; positions at 1/4096 unit, 8-bit attributes, 5-bit (degree 1) and 4-bit SH |
+| `.sog` | PlayCanvas SOG, version 2 | 2.3 MB | SH as a palette; 16-bit log-space positions, 256-entry codebooks |
+
+`.spz` and `.sog` need `--features compressed-formats`
+(`visloc_gsplat_core::{spz, sog}`). That feature brings in `flate2`,
+`crc32fast`, `image` with its WebP codec, `serde_json` and `rayon`, all
+pure Rust and MIT / Apache-2.0. Both modules read what they write, and
+other tools' files too:
+
+```bash
+cargo run --release -p visloc-gsplat-core --features compressed-formats --example gsplat_edit -- \
+    --in runs/my-scene/scene.ply --min-opacity 0.02 --out runs/my-scene/scene.sog
+```
+
+- **SPZ** is a gzip stream with one byte array per attribute. It writes
+  version 3, the newest one with gzip. Niantic's library still reads it.
+  Version 4 swaps gzip for zstd and is not read here. SPZ's frame is RUB,
+  while visloc-rs and PLY use RDF, so the writer turns the scene 180° about
+  x and the reader turns it back. That is a rotation, so `ShRotation` turns
+  the SH with it. The resulting signs match the reference converter's SH
+  flip table. If the scene is wider than ±2048 units, the writer uses fewer
+  than 12 fractional bits for the 24-bit positions, so it never wraps.
+- **SOG** is a zip of lossless WebP images plus `meta.json`, one pixel per
+  gaussian, in Morton order. Positions are 16 bits per axis over
+  `sign(v) ln(1 + |v|)`. Rotations are a smallest-three quaternion. Scales
+  and DC colour index 256-entry codebooks (1-D k-means). Opacity is 8-bit
+  linear. The higher SH bands go to a palette of `--sog-sh-palette` vectors
+  (default 4096, k-means), which the gaussians index with 16-bit labels.
+  Writing 500,000 degree-3 gaussians of noise, the worst case for the
+  palette, took 31 s on 4 cores. Most of that is the palette fit.
+
+Both writers were checked against decoders written separately in Python
+from the published specs, on a random degree-3 scene:
+
+- For SPZ: the header, every attribute, and the SH signs after the frame
+  change.
+- For SOG: the zip CRCs (Python's `zipfile`), the WebP images (Pillow),
+  `meta.json`, every attribute and the SH palette.
+
+The codebooks are lossy by design. Each holds 256 entries, so rare extreme
+values are merged with their neighbours. On that scene the DC colour's
+median error is 0.003, its 99th percentile 0.064.
+
+## Checking it all on a GPU machine
+
+`scripts/gpu_smoke.sh` builds the tools and exercises every path above on
+one machine: it trains the bundled courtyard photos with the live view open
+and again without it, drives `gsplat_studio` through its HTTP API, and round
+trips SPZ and SOG. It ends with a PASS / FAIL summary.
+
+```sh
+bash scripts/gpu_smoke.sh --steps 3000           # add --interop to check with splat-transform
+```
+
+wgpu needs Vulkan. On RunPod or another container host, start the container
+with `NVIDIA_DRIVER_CAPABILITIES=all` and install `libvulkan1 libglvnd0
+libgl1 libegl1 libx11-6 libxext6`. The NVIDIA Vulkan driver links against
+the GL dispatch libraries, which the `nvidia/cuda` base images lack; without
+them the loader skips it and only the CPU fallback is found. The script prints the adapter it used;
+"llvmpipe" means the software rasterizer, not the GPU. On a RunPod RTX 4090 (`nvidia/cuda:12.4.1-base-ubuntu22.04`, driver
+595) with 3000 steps, all 16 checks passed, `--interop` included:
+PlayCanvas's splat-transform read the SPZ and the SOG back with all 42,225
+gaussians. Training took 11.2 s with a page fetching frames and 9.6 s
+without, at the same held-out PSNR (22.52 and 22.57 dB). The whole run,
+build included, took about ten minutes. On llvmpipe (Mesa's
+Vulkan on the CPU) with 200 steps, all 14 checks passed. With a page fetching
+frames, training took 25.2 s against 22.5 s without one, and the held-out
+PSNR was the same (16.84 dB).
+
+## Transforms rotate the colour too
+
+A similarity `x -> s R x + t` moves each mean. It pre-multiplies each
+gaussian's rotation by `R` and adds `ln s` to its log-scales, so the
+covariance becomes `s² R Σ Rᵀ`. The view-dependent colour must turn with
+the scene as well. If `f_l` holds a band's SH coefficients, the colour seen
+along `R d` after the edit must equal the colour seen along `d` before it.
+Each band is closed under rotation, so the new coefficients are
+`f'_l = D_l f_l`.
+
+`ShRotation` computes `D_l` by least squares from this crate's own basis
+(`sh::eval_sh_basis`). With 32 Fibonacci-sphere directions, `A = [Y_l(d_i)]`,
+`B = [Y_l(Rᵀ d_i)]` and `D_l = A⁺ B`. This needs no Wigner-D recurrences,
+and the sign and ordering conventions match the renderer's by construction.
+The unit tests check:
+
+- the colour after the rotation matches the colour before it to 1e-4, for
+  every degree up to 3;
+- two transforms in a row give the same scene as their composition;
+- the covariance is `s² R Σ Rᵀ`.
+
+## Where the ideas come from, and the licenses
+
+The SPZ and SOG modules are written from the formats' public
+specifications. SPZ is Niantic's, MIT
+(<https://github.com/nianticlabs/spz>). SOG is PlayCanvas's
+(<https://developer.playcanvas.com/user-manual/gaussian-splatting/formats/sog-v2/>,
+with the MIT `splat-transform` as its reference tool). Both are permissive,
+and no code was copied from either.
+
+LichtFeld-Studio and spirula-studio, two open-source 3DGS studios, prompted
+this work. LichtFeld-Studio has the crop boxes and spheres, the selection by
+opacity and scale histograms, the transforms and the merges. spirula-studio
+is a single self-contained binary that goes from photos to splat to mesh.
+Both are **GPL-3.0**, and visloc-rs is **MIT OR Apache-2.0**. So visloc-rs
+takes **ideas and workflows only**, never their source, shaders or
+documentation text. Everything here is written from the 3DGS maths and
+visloc-rs's own types. The rule is recorded in
+[decisions.md](decisions.md#gpl-licensed-reference-projects).

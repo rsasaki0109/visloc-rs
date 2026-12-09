@@ -6,6 +6,47 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_studio` (`visloc-gsplat-train`, feature `studio`) opens a splat
+  (PLY, `.splat`, SPZ or SOG) in the browser live view with an editing
+  panel. It has a crop box drawn over the image, floater thresholds over the
+  scene's opacity and scale histograms, and a preview of what the pending
+  edit removes (in red). Apply and Undo commit and revert edits, and Save
+  writes PLY, `.splat`, SPZ or SOG into `--out-dir`. The page lists the
+  applied edits as `gsplat_edit` flags, which reproduce the same scene.
+  `live_view` gains `POST /api/<name>` commands (`LiveView::enable_commands`,
+  `take_command`, `reply`). They need an `X-Visloc-Studio: 1` header and a
+  loopback `Host`, so another site cannot drive them. Without a GPU it
+  draws with the CPU renderer. See `docs/splat_editing.md`.
+
+- SPZ and SOG splat formats (`visloc_gsplat_core::{spz, sog}`, feature
+  `compressed-formats`, all pure-Rust MIT / Apache dependencies), read and
+  written by `gsplat_edit` by extension. SPZ: version 3 (gzip), converted
+  between RDF and SPZ's RUB frame with the SH rotated. SOG: version 2
+  (lossless WebP in a zip, Morton order, 1-D k-means codebooks, a k-means
+  SH palette of `--sog-sh-palette` entries). The courtyard crop goes from
+  9.9 MB of PLY to 2.4 MB of SPZ and 2.3 MB of SOG. Both are checked
+  against separate Python decoders written from the published specs.
+  See `docs/splat_editing.md#file-formats`.
+
+- `--viewer [HOST:]PORT` on `gsplat_photos` and `gsplat_train`: watch a
+  splat train from a browser (`visloc_gsplat_train::live_view`, standard
+  library HTTP). The page shows stage, step, loss and gaussian count. Between
+  training steps the trainer renders the view the page asks for, from an
+  orbit camera or a training camera, at most one frame per 100 ms. Over SSH,
+  forward the port. `--viewer-hold` keeps serving the trained splat. The
+  idea comes from spirula-studio (GPL-3.0); no code was taken. See
+  `docs/photos_to_splat.md#watching-training-live`.
+
+- Splat editing: `visloc_gsplat_core::edit` and the `gsplat_edit` example.
+  It crops to or cuts an oriented box or sphere, and removes floaters by
+  opacity, largest scale or aspect ratio. It applies similarity transforms,
+  rotating the spherical-harmonics colour with the scene (`ShRotation`,
+  least squares on the renderer's own basis), and merges scenes,
+  zero-padding SH degrees. It also prints statistics (1–99 % bounds,
+  opacity and scale histograms) for choosing the thresholds. The ideas come
+  from LichtFeld-Studio and spirula-studio. Both are GPL-3.0, so no code was
+  taken; the rule is in `docs/decisions.md`. See `docs/splat_editing.md`.
+
 - `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
   parallel work in its own below-normal-priority pool. With
   `configs/basalt/variants/field/field_edge_config.json` (70 px feature

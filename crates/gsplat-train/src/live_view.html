@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>visloc-rs live training view</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd;
+    font: 13px/1.4 system-ui, sans-serif; }
+  #view { position: absolute; inset: 0; display: flex; align-items: center;
+    justify-content: center; overflow: hidden; cursor: grab; touch-action: none; }
+  #view.dragging { cursor: grabbing; }
+  #frame { width: 100%; height: 100%; object-fit: contain;
+    user-select: none; -webkit-user-drag: none; pointer-events: none; }
+  #bar { position: absolute; left: 0; right: 0; top: 0; display: flex; gap: 14px;
+    align-items: center; padding: 8px 12px; background: rgba(0,0,0,.55); flex-wrap: wrap; }
+  #bar b { color: #fff; }
+  #progress { flex: 1 1 160px; height: 6px; background: #333; border-radius: 3px; min-width: 120px; }
+  #progress > div { height: 100%; width: 0; background: #35d0ba; border-radius: 3px; }
+  #help { position: absolute; left: 12px; bottom: 10px; color: #999; background: rgba(0,0,0,.45);
+    padding: 6px 10px; border-radius: 4px; }
+  button { background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 4px;
+    padding: 3px 9px; cursor: pointer; font: inherit; }
+  button:hover { background: #383838; }
+  #msg { color: #e8a33c; }
+  #overlay { position: absolute; inset: 0; pointer-events: none; }
+  body.editing #view, body.editing #overlay { right: 300px; }
+  body.editing #bar { right: 300px; }
+  #panel { display: none; position: absolute; top: 0; right: 0; bottom: 0; width: 300px;
+    box-sizing: border-box; overflow-y: auto; padding: 10px 12px; background: #1a1a1a;
+    border-left: 1px solid #333; }
+  body.editing #panel { display: block; }
+  #panel h3 { margin: 12px 0 6px; font-size: 13px; color: #fff; }
+  #panel label { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+  #panel label span.k { width: 58px; color: #aaa; }
+  #panel input[type=range] { flex: 1; min-width: 0; }
+  #panel output { width: 62px; text-align: right; font-variant-numeric: tabular-nums; color: #ccc; }
+  #panel input[type=text] { flex: 1; background: #111; color: #ddd; border: 1px solid #444;
+    border-radius: 4px; padding: 3px 6px; font: inherit; min-width: 0; }
+  #panel select { background: #111; color: #ddd; border: 1px solid #444; border-radius: 4px; font: inherit; }
+  #panel canvas { width: 100%; height: 46px; display: block; background: #111; border-radius: 3px; }
+  #panel .row { display: flex; gap: 6px; margin: 8px 0; flex-wrap: wrap; }
+  #panel pre { white-space: pre-wrap; word-break: break-all; font-size: 11px; color: #9ad;
+    background: #111; padding: 6px; border-radius: 3px; margin: 4px 0; }
+  #counts { color: #ccc; }
+  #counts b { color: #ff7a6b; }
+  #editmsg { color: #e8a33c; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<div id="view"><img id="frame" alt=""></div>
+<canvas id="overlay"></canvas>
+<div id="panel">
+  <div id="counts"></div>
+  <h3>Tool</h3>
+  <div class="row"><select id="tool">
+    <option value="none">view only</option>
+    <option value="box">crop box</option>
+    <option value="floaters">floater filter</option>
+  </select>
+  <label style="margin:0"><input type="checkbox" id="showRemoved" checked> show removed in red</label></div>
+  <div id="boxui">
+    <label><span class="k">keep</span><select id="keep"><option value="inside">inside</option><option value="outside">outside (cut)</option></select></label>
+    <div id="boxsliders"></div>
+  </div>
+  <div id="floatui">
+    <label><span class="k">opacity &ge;</span><input type="range" id="minOp" min="0" max="0.5" step="0.005" value="0"><output id="minOpV"></output></label>
+    <canvas id="histOp" width="270" height="46"></canvas>
+    <label><span class="k">scale &le;</span><input type="range" id="maxSc" min="0" max="1" step="0.001" value="1"><output id="maxScV"></output></label>
+    <canvas id="histSc" width="270" height="46"></canvas>
+    <label><span class="k">aspect &le;</span><input type="range" id="maxAs" min="0" max="4" step="0.01" value="4"><output id="maxAsV"></output></label>
+  </div>
+  <div class="row">
+    <button id="apply" title="commit the pending edit">Apply</button>
+    <button id="undo" title="take the last applied edit back">Undo</button>
+  </div>
+  <h3>Applied edits</h3>
+  <pre id="ops">none</pre>
+  <h3>Save</h3>
+  <label><input type="text" id="saveName" value="edited.spz"><button id="save">Save</button></label>
+  <div style="color:#888">.ply, .splat, .spz or .sog, into the studio's output folder</div>
+  <div id="editmsg"></div>
+</div>
+<div id="bar">
+  <span><b id="stage">connecting</b></span>
+  <span id="steps"></span>
+  <div id="progress"><div></div></div>
+  <span id="loss"></span>
+  <span id="gauss"></span>
+  <span id="time"></span>
+  <span>
+    <button id="prev" title="previous training camera ([)">&#9664;</button>
+    <span id="camname">-</span>
+    <button id="next" title="next training camera (])">&#9654;</button>
+  </span>
+  <span id="msg"></span>
+</div>
+<div id="help">drag: orbit &middot; right-drag / shift-drag: pan &middot; wheel: dolly &middot;
+  + / &minus;: zoom &middot; [ ]: training cameras &middot; r: reset</div>
+<script>
+"use strict";
+// Vector helpers.
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = a => Math.hypot(a[0], a[1], a[2]);
+const unit = a => { const n = norm(a) || 1; return mul(a, 1 / n); };
+// Rodrigues rotation of v about unit axis k by angle a.
+const rot = (v, k, a) => add(add(mul(v, Math.cos(a)), mul(cross(k, v), Math.sin(a))),
+                              mul(k, dot(k, v) * (1 - Math.cos(a))));
+
+let cams = [], camIndex = 0, camInfo = null;
+let up = [0, -1, 0], target = [0, 0, 0], sceneScale = 1;
+// The view: eye, target, and an exact rotation while it sits on a training camera.
+let eye = [0, 0, -3], look = [0, 0, 0], exactR = null, zoom = 1;
+let poseVersion = 0, shownVersion = -1, inFlight = false, lastFetch = 0, training = false;
+
+function centre(c) {
+  // C = -R^T t, R row-major.
+  const r = c.r, t = c.t;
+  return [-(r[0] * t[0] + r[3] * t[1] + r[6] * t[2]),
+          -(r[1] * t[0] + r[4] * t[1] + r[7] * t[2]),
+          -(r[2] * t[0] + r[5] * t[1] + r[8] * t[2])];
+}
+const forwardOf = c => [c.r[6], c.r[7], c.r[8]];
+const downOf = c => [c.r[3], c.r[4], c.r[5]];
+
+function solve3(A, b) {
+  const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+                 - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                 + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const d = det(A);
+  if (!isFinite(d) || Math.abs(d) < 1e-9) return null;
+  return [0, 1, 2].map(i => det(A.map((row, r) => row.map((v, c) => (c === i ? b[r] : v)))) / d);
+}
+
+function setupScene() {
+  if (!cams.length) return;
+  const centres = cams.map(centre);
+  // Up: the mean of the cameras' up vectors (-y in camera coordinates).
+  up = unit(cams.reduce((u, c) => sub(u, downOf(c)), [0, 0, 0]));
+  // Target: the point nearest every optical axis, in least squares; for an
+  // orbit capture it is what the cameras look at.
+  const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], b = [0, 0, 0];
+  cams.forEach((c, i) => {
+    const f = forwardOf(c), p = centres[i];
+    for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) {
+      const m = (r === k ? 1 : 0) - f[r] * f[k];
+      A[r][k] += m; b[r] += m * p[k];
+    }
+  });
+  const mean = mul(centres.reduce(add, [0, 0, 0]), 1 / centres.length);
+  const spread = Math.sqrt(centres.reduce((s, p) => s + dot(sub(p, mean), sub(p, mean)), 0) / centres.length);
+  sceneScale = Math.max(spread, 1e-3);
+  const t = solve3(A, b);
+  target = t && norm(sub(t, mean)) < 20 * sceneScale ? t : add(mean, mul(forwardOf(cams[0]), sceneScale));
+  goToCamera(0);
+}
+
+function goToCamera(i) {
+  if (!cams.length) return;
+  camIndex = (i + cams.length) % cams.length;
+  const c = cams[camIndex], f = forwardOf(c);
+  eye = centre(c);
+  const d = Math.max(dot(sub(target, eye), f), 0.2 * sceneScale);
+  look = add(eye, mul(f, d));
+  exactR = c.r.slice();
+  zoom = 1;
+  document.getElementById("camname").textContent = `${camIndex + 1}/${cams.length} ${c.name}`;
+  changed();
+}
+
+function rotation() {
+  if (exactR) return exactR;
+  const f = unit(sub(look, eye));
+  let right = cross(f, up);
+  if (norm(right) < 1e-6) right = cross(f, [1, 0, 0]);
+  right = unit(right);
+  const down = cross(f, right);
+  return [...right, ...down, ...f];
+}
+
+function changed() { poseVersion++; pump(); drawOverlay(); }
+
+function frameUrl() {
+  const r = rotation();
+  const t = [0, 1, 2].map(i => -(r[3 * i] * eye[0] + r[3 * i + 1] * eye[1] + r[3 * i + 2] * eye[2]));
+  const fmt = a => a.map(v => v.toPrecision(7)).join(",");
+  return `/frame?r=${fmt(r)}&t=${fmt(t)}&zoom=${zoom.toPrecision(5)}`;
+}
+
+// One request in flight; ask again when the view moves, and once a second
+// while training so the picture follows the optimization.
+async function pump() {
+  if (inFlight || !cams.length) return;
+  const stale = shownVersion !== poseVersion;
+  if (!stale && !(training && performance.now() - lastFetch > 1000)) return;
+  inFlight = true;
+  const version = poseVersion;
+  lastFetch = performance.now();
+  try {
+    const res = await fetch(frameUrl(), { cache: "no-store" });
+    if (res.ok) {
+      const blob = await res.blob();
+      const img = document.getElementById("frame");
+      const old = img.src;
+      img.src = URL.createObjectURL(blob);
+      if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+      shownVersion = version;
+      document.getElementById("msg").textContent = "";
+    } else {
+      shownVersion = version;
+      document.getElementById("msg").textContent = training ? "" : "not rendering (training not running)";
+    }
+  } catch (e) {
+    document.getElementById("msg").textContent = "connection lost";
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  inFlight = false;
+  if (shownVersion !== poseVersion) pump();
+}
+setInterval(pump, 250);
+
+// Mouse and touch.
+const view = document.getElementById("view");
+let drag = null;
+view.addEventListener("contextmenu", e => e.preventDefault());
+view.addEventListener("pointerdown", e => {
+  drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey };
+  view.setPointerCapture(e.pointerId);
+  view.classList.add("dragging");
+});
+view.addEventListener("pointerup", () => { drag = null; view.classList.remove("dragging"); });
+view.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  const r = rotation();
+  const right = r.slice(0, 3), down = r.slice(3, 6);
+  exactR = null;
+  if (drag.pan) {
+    const s = norm(sub(look, eye)) * 0.0015 / zoom;
+    const m = add(mul(right, -dx * s), mul(down, -dy * s));
+    eye = add(eye, m); look = add(look, m);
+  } else {
+    let off = sub(eye, look);
+    off = rot(off, up, -dx * 0.006);
+    const f = unit(mul(off, -1));
+    const newOff = rot(off, unit(cross(f, up)), dy * 0.006);
+    // Keep away from the poles so "up" stays defined.
+    if (Math.abs(dot(unit(newOff), up)) < 0.98) off = newOff;
+    eye = add(look, off);
+  }
+  changed();
+});
+view.addEventListener("wheel", e => {
+  e.preventDefault();
+  exactR = null;
+  const k = Math.exp(e.deltaY * 0.0015);
+  eye = add(look, mul(sub(eye, look), k));
+  changed();
+}, { passive: false });
+addEventListener("keydown", e => {
+  if (e.key === "]") goToCamera(camIndex + 1);
+  else if (e.key === "[") goToCamera(camIndex - 1);
+  else if (e.key === "+" || e.key === "=") { zoom *= 1.15; changed(); }
+  else if (e.key === "-") { zoom /= 1.15; changed(); }
+  else if (e.key === "r") goToCamera(camIndex);
+});
+document.getElementById("next").onclick = () => goToCamera(camIndex + 1);
+document.getElementById("prev").onclick = () => goToCamera(camIndex - 1);
+
+// Status.
+function fmtTime(s) {
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = s % 60;
+  return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(ss).padStart(2, "0")}`;
+}
+async function poll() {
+  try {
+    const s = await (await fetch("/status", { cache: "no-store" })).json();
+    document.getElementById("stage").textContent = s.stage || "-";
+    training = s.rendering;
+    if (s.editable && !editing) startEditing();
+    document.getElementById("progress").style.display = s.total_steps ? "" : "none";
+    if (s.total_steps) {
+      document.getElementById("steps").textContent = `step ${s.step} / ${s.total_steps}`;
+      document.querySelector("#progress > div").style.width = `${100 * s.step / s.total_steps}%`;
+    }
+    document.getElementById("loss").textContent = s.loss == null ? "" : `loss ${s.loss.toFixed(4)}`;
+    document.getElementById("gauss").textContent = s.gaussians ? `${s.gaussians.toLocaleString()} gaussians` : "";
+    document.getElementById("time").textContent = s.elapsed_s ? fmtTime(s.elapsed_s) : "";
+    if (s.rendering && !cams.length) {
+      const c = await (await fetch("/cameras", { cache: "no-store" })).json();
+      if (c.cameras && c.cameras.length) { cams = c.cameras; camInfo = c; setupScene(); }
+    }
+    if (!s.rendering && document.getElementById("msg").textContent === "connection lost")
+      document.getElementById("msg").textContent = "";
+  } catch (e) {
+    document.getElementById("stage").textContent = "disconnected";
+  }
+  setTimeout(poll, 1000);
+}
+// ---------- Editing (gsplat_studio) ----------
+let editing = false, stats = null, editTimer = null, editSeq = 0;
+const $ = id => document.getElementById(id);
+async function api(name, body) {
+  const res = await fetch("/api/" + name, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Visloc-Studio": "1" },
+    body: JSON.stringify(body || {}),
+  });
+  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json;
+}
+const fmt = v => Math.abs(v) >= 100 ? v.toFixed(1) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toPrecision(2);
+const boxKeys = [["cx", "centre x"], ["cy", "centre y"], ["cz", "centre z"],
+  ["sx", "size x"], ["sy", "size y"], ["sz", "size z"], ["rx", "turn x°"], ["ry", "turn y°"], ["rz", "turn z°"]];
+
+function setupBoxSliders() {
+  const [lo, hi] = stats.robust_bounds || [[-1, -1, -1], [1, 1, 1]];
+  const html = boxKeys.map(([k, name], i) => {
+    let min, max, value, step;
+    if (i < 3) { const e = hi[i] - lo[i] || 1; min = lo[i] - e; max = hi[i] + e; value = (lo[i] + hi[i]) / 2; }
+    else if (i < 6) { const e = hi[i - 3] - lo[i - 3] || 1; min = 0; max = 3 * e; value = e; }
+    else { min = -180; max = 180; value = 0; }
+    step = i < 6 ? (max - min) / 1000 : 0.5;
+    return `<label><span class="k">${name}</span><input type="range" id="b_${k}" min="${min}" max="${max}" step="${step}" value="${value}"><output id="b_${k}V"></output></label>`;
+  }).join("");
+  $("boxsliders").innerHTML = html;
+  boxKeys.forEach(([k]) => $("b_" + k).addEventListener("input", onEditInput));
+}
+
+function maxScaleValue() {
+  const h = stats.log10_max_scale, t = +$("maxSc").value;
+  return t >= 1 ? null : Math.pow(10, h.lo + (h.hi - h.lo) * t);
+}
+function maxAspectValue() { const t = +$("maxAs").value; return t >= 4 ? null : Math.pow(10, t); }
+
+function pendingOp() {
+  const tool = $("tool").value;
+  if (tool === "box") {
+    const g = k => +$("b_" + k).value;
+    return { op: "crop_box", center: [g("cx"), g("cy"), g("cz")], half: [g("sx") / 2, g("sy") / 2, g("sz") / 2],
+      rot_deg: [g("rx"), g("ry"), g("rz")], keep: $("keep").value };
+  }
+  if (tool === "floaters") {
+    const mo = +$("minOp").value;
+    const op = { op: "floaters", min_opacity: mo > 0 ? mo : null, max_scale: maxScaleValue(), max_aspect: maxAspectValue() };
+    if (op.min_opacity == null && op.max_scale == null && op.max_aspect == null) return null;
+    return op;
+  }
+  return null;
+}
+
+function refreshLabels() {
+  boxKeys.forEach(([k]) => { const el = $("b_" + k); if (el) $("b_" + k + "V").textContent = fmt(+el.value); });
+  $("minOpV").textContent = +$("minOp").value > 0 ? (+$("minOp").value).toFixed(3) : "off";
+  const ms = maxScaleValue(); $("maxScV").textContent = ms == null ? "off" : fmt(ms);
+  const ma = maxAspectValue(); $("maxAsV").textContent = ma == null ? "off" : fmt(ma);
+  $("boxui").style.display = $("tool").value === "box" ? "" : "none";
+  $("floatui").style.display = $("tool").value === "floaters" ? "" : "none";
+  drawHistograms();
+}
+
+function drawHist(canvas, h, marker, log) {
+  const c = canvas.getContext("2d"), W = canvas.width, H = canvas.height;
+  c.clearRect(0, 0, W, H);
+  const counts = h.counts, max = Math.max(1, ...counts.map(v => Math.log1p(v)));
+  const bw = W / counts.length;
+  c.fillStyle = "#35d0ba";
+  counts.forEach((v, i) => { const bh = (Math.log1p(v) / max) * (H - 12); c.fillRect(i * bw + 1, H - 10 - bh, bw - 2, bh); });
+  c.fillStyle = "#888"; c.font = "9px system-ui";
+  const lab = v => log ? fmt(Math.pow(10, v)) : fmt(v);
+  c.fillText(lab(h.lo), 2, H - 1); const t = lab(h.hi); c.fillText(t, W - c.measureText(t).width - 2, H - 1);
+  if (marker != null) {
+    const x = ((marker - h.lo) / (h.hi - h.lo)) * W;
+    c.fillStyle = "#ff7a6b"; c.fillRect(Math.max(0, Math.min(W - 2, x - 1)), 0, 2, H - 10);
+  }
+}
+function drawHistograms() {
+  if (!stats) return;
+  const mo = +$("minOp").value;
+  drawHist($("histOp"), stats.opacity, mo > 0 ? mo : null, false);
+  const ms = maxScaleValue();
+  drawHist($("histSc"), stats.log10_max_scale, ms == null ? null : Math.log10(ms), true);
+}
+
+function showState(st) {
+  const removed = st.removed_by_pending ? ` &middot; pending removes <b>${st.removed_by_pending.toLocaleString()}</b>` : "";
+  $("counts").innerHTML = `${st.count.toLocaleString()} of ${st.input.toLocaleString()} gaussians${removed}`;
+  $("ops").textContent = st.ops.length ? st.ops.map(o => o.flags).join("\n") : "none";
+}
+
+function onEditInput() {
+  refreshLabels();
+  drawOverlay();
+  clearTimeout(editTimer);
+  editTimer = setTimeout(() => sendEdit({}), 120);
+}
+
+async function sendEdit(extra) {
+  const seq = ++editSeq;
+  try {
+    const r = await api("edit", Object.assign({ pending: pendingOp(), show_removed: $("showRemoved").checked }, extra));
+    if (seq !== editSeq && !extra.commit && !extra.undo) return;
+    if (r.stats) { stats = r.stats; }
+    showState(r.state);
+    $("editmsg").textContent = "";
+    changed();
+  } catch (e) { $("editmsg").textContent = e.message; }
+}
+
+async function startEditing() {
+  editing = true;
+  document.body.classList.add("editing");
+  try {
+    const r = await api("stats");
+    stats = r.stats;
+    setupBoxSliders();
+    showState(r.state);
+    refreshLabels();
+  } catch (e) { $("editmsg").textContent = e.message; }
+  ["tool", "keep", "showRemoved", "minOp", "maxSc", "maxAs"].forEach(id => $(id).addEventListener("input", onEditInput));
+  $("apply").onclick = async () => {
+    await sendEdit({ commit: true });
+    $("tool").value = "none"; refreshLabels(); drawOverlay();
+    $("minOp").value = 0; $("maxSc").value = 1; $("maxAs").value = 4; refreshLabels();
+  };
+  $("undo").onclick = () => sendEdit({ undo: true, pending: null });
+  $("save").onclick = async () => {
+    $("editmsg").textContent = "saving...";
+    try {
+      const r = await api("save", { name: $("saveName").value.trim() });
+      $("editmsg").textContent = `saved ${r.count.toLocaleString()} gaussians (${(r.bytes / 1e6).toFixed(1)} MB) to ${r.path}`;
+    } catch (e) { $("editmsg").textContent = e.message; }
+  };
+  addEventListener("resize", drawOverlay);
+}
+
+// The crop box drawn over the image, projected with the frame's camera.
+function eulerMatrix(rx, ry, rz) {
+  // R = Rz * Ry * Rx (radians), as the server builds it.
+  const [a, b, c] = [rx, ry, rz].map(d => d * Math.PI / 180);
+  const Rx = [[1, 0, 0], [0, Math.cos(a), -Math.sin(a)], [0, Math.sin(a), Math.cos(a)]];
+  const Ry = [[Math.cos(b), 0, Math.sin(b)], [0, 1, 0], [-Math.sin(b), 0, Math.cos(b)]];
+  const Rz = [[Math.cos(c), -Math.sin(c), 0], [Math.sin(c), Math.cos(c), 0], [0, 0, 1]];
+  const mm = (A, B) => A.map(r => [0, 1, 2].map(j => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+  return mm(Rz, mm(Ry, Rx));
+}
+function drawOverlay() {
+  const cv = $("overlay"), v = $("view");
+  const W = v.clientWidth, H = v.clientHeight;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const c = cv.getContext("2d");
+  c.clearRect(0, 0, W, H);
+  if (!editing || !stats || $("tool").value !== "box" || !camInfo) return;
+  const op = pendingOp();
+  const M = eulerMatrix(...op.rot_deg), r = rotation();
+  const s = Math.min(W / camInfo.width, H / camInfo.height);
+  const ox = (W - camInfo.width * s) / 2, oy = (H - camInfo.height * s) / 2;
+  const corners = [];
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+    const l = [sx * op.half[0], sy * op.half[1], sz * op.half[2]];
+    const w = [0, 1, 2].map(i => op.center[i] + M[i][0] * l[0] + M[i][1] * l[1] + M[i][2] * l[2]);
+    const d = sub(w, eye);
+    corners.push([0, 1, 2].map(i => r[3 * i] * d[0] + r[3 * i + 1] * d[1] + r[3 * i + 2] * d[2]));
+  }
+  const proj = p => [ox + s * (camInfo.fx * zoom * p[0] / p[2] + camInfo.cx), oy + s * (camInfo.fy * zoom * p[1] / p[2] + camInfo.cy)];
+  c.strokeStyle = op.keep === "inside" ? "#35d0ba" : "#ff7a6b";
+  c.lineWidth = 1.5;
+  for (let i = 0; i < 8; i++) for (const bit of [1, 2, 4]) {
+    const j = i ^ bit;
+    if (j < i) continue;
+    let a = corners[i], b = corners[j];
+    const near = 1e-3;
+    if (a[2] < near && b[2] < near) continue;
+    // Clip the edge at the near plane.
+    if (a[2] < near || b[2] < near) {
+      const t = (near - a[2]) / (b[2] - a[2]);
+      const m = [0, 1, 2].map(k => a[k] + t * (b[k] - a[k]));
+      if (a[2] < near) a = m; else b = m;
+    }
+    const [pa, pb] = [proj(a), proj(b)];
+    c.beginPath(); c.moveTo(pa[0], pa[1]); c.lineTo(pb[0], pb[1]); c.stroke();
+  }
+}
+
+poll();
+</script>
+</body>
+</html>

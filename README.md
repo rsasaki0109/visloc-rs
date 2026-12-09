@@ -149,7 +149,8 @@ Details: [VI-SLAM results](docs/results.md#visual-inertial-slam-basalt-rust-port
 
 One `gsplat_photos` command runs SfM, trains a 3D Gaussian Splatting scene on
 hand-written wgpu passes (faster than brush 0.3 on 5/5 benchmark scenes) and
-fuses a mesh. `--equirect` takes 360° panoramas.
+fuses a mesh. `--equirect` takes 360° panoramas, and `--viewer 8090` shows
+the splat in a browser as it trains.
 
 <p align="center">
   <img src="docs/assets/photos_to_mesh.gif" alt="south-building: each raw input photo next to the trained Gaussian splat and the extracted mesh rendered from the same recovered pose" width="720"><br>
@@ -157,6 +158,11 @@ fuses a mesh. `--equirect` takes 360° panoramas.
 </p>
 
 Details: [photos to splat and mesh](docs/photos_to_splat.md).
+`gsplat_edit` crops a trained splat, removes floaters, transforms it (the
+spherical-harmonics colour turns with it), merges scenes and converts
+between PLY, `.splat`, SPZ and SOG, on the CPU; `gsplat_studio` does the
+same edits in a browser with a live preview:
+[editing a splat](docs/splat_editing.md).
 
 ## Localize against a map
 
