@@ -42,9 +42,10 @@ if [ "$DOWNLOAD" = 1 ]; then
         [ -s "$zip" ] || curl -fL --retry 3 -o "$zip" "$url" || return 1
         mkdir -p "$dir" && unzip -q -o "$zip" "$@" -d "$dir" && rm -f "$zip"
     }
-    [ -d "$DATA/360_v2/bicycle" ] || fetch https://storage.googleapis.com/gresearch/refraw360/360_v2.zip "$DATA/360_v2" '*/images_2/*' '*/images_4/*' '*/sparse/*' || exit 1
-    [ -d "$DATA/360_v2/flowers" ] || fetch https://storage.googleapis.com/gresearch/refraw360/360_extra_scenes.zip "$DATA/360_v2" '*/images_2/*' '*/images_4/*' '*/sparse/*' || exit 1
-    [ -d "$DATA/tandt_db/tandt" ] || fetch https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/datasets/input/tandt_db.zip "$DATA/tandt_db" || exit 1
+    needs() { for x in "$@"; do case " $SCENES " in *" $x "*) return 0 ;; esac; done; return 1; }
+    if needs bicycle garden stump room counter kitchen bonsai && [ ! -d "$DATA/360_v2/bicycle" ]; then fetch https://storage.googleapis.com/gresearch/refraw360/360_v2.zip "$DATA/360_v2" '*/images_2/*' '*/images_4/*' '*/sparse/*' || exit 1; fi
+    if needs flowers treehill && [ ! -d "$DATA/360_v2/flowers" ]; then fetch https://storage.googleapis.com/gresearch/refraw360/360_extra_scenes.zip "$DATA/360_v2" '*/images_2/*' '*/images_4/*' '*/sparse/*' || exit 1; fi
+    if needs truck train drjohnson playroom && [ ! -d "$DATA/tandt_db/tandt" ]; then fetch https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/datasets/input/tandt_db.zip "$DATA/tandt_db" || exit 1; fi
 fi
 
 LIBDIR="$OUT/lib"
@@ -62,10 +63,10 @@ for s in $SCENES; do
         *) echo "unknown scene $s" >&2; continue ;;
     esac
     dir="$OUT/$s"; mkdir -p "$dir"
-    if [ "$res" = images ]; then scene="$src"; else
-        scene="$dir/data"
-        python3 scripts/colmap_scale_cameras.py --model "$src/sparse/0" --images "$src/$res" --out "$scene" > "$dir/prepare.log" || { echo "$s: prepare failed"; continue; }
-    fi
+    # The cameras are at the full resolution in Mip-NeRF 360 and in this copy
+    # of Tanks and Temples (whose images are half that); scale them to the images.
+    scene="$dir/data"
+    python3 scripts/colmap_scale_cameras.py --model "$src/sparse/0" --images "$src/$res" --out "$scene" > "$dir/prepare.log" || { echo "$s: prepare failed"; continue; }
     echo "== $s ($set, $res)"
     "$TRAIN" --data "$scene" --steps "$STEPS" --eval-every "$STEPS" --max-gaussians 2500000 --holdout 8 \
         --out "$dir/scene.ply" --save-eval "$dir/renders" > "$dir/train.log" 2>&1 || { echo "$s: training failed"; tail -5 "$dir/train.log"; continue; }
