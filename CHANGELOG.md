@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/bench_3dgs_paper.sh` runs the 3DGS paper's benchmark with the
+  CUDA trainer: Mip-NeRF 360, Tanks and Temples and Deep Blending, scored
+  with PSNR, SSIM and LPIPS (`scripts/score_renders.py`, both LPIPS input
+  conventions). On an RTX 4090: 27.84 / 24.55 / 30.01 dB against the
+  paper's 27.21 / 23.14 / 29.41, LPIPS lower on all three
+  (docs/gsplat_cuda.md). `scripts/colmap_scale_cameras.py` scales a binary
+  COLMAP model's cameras to downsampled images.
 - `gsplat_studio` (`visloc-gsplat-train`, feature `studio`) opens a splat
   (PLY, `.splat`, SPZ or SOG) in the browser live view with an editing
   panel. It has a crop box drawn over the image, floater thresholds over the

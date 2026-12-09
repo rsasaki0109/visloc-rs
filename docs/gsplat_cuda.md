@@ -30,7 +30,7 @@ The packaging follows the DPVO CUDA kernels:
 | Backward to every gaussian parameter (mean, quaternion, log-scale, opacity logit, SH) | Done |
 | Training step: L1 + D-SSIM, Adam with brush's aux losses, refine statistics, mean noise; opt-in sparse SH Adam and bf16 moments | Done |
 | Trainer loop (`trainer::CudaTrainer`, example `gsplat_train_cuda`): brush's refine strategy and learning rates, or a fixed population | Done |
-| Mip-NeRF 360 bonsai, room, garden at `images_4`, 30k steps, 2.5M cap | Done; 32.97 / 33.00 / 27.62 dB over two runs, within 0.05 dB of brush's 33.02 / 32.95 / 27.62 ([Mip-NeRF 360](#mip-nerf-360)); all nine scenes at the 3DGS paper's resolutions 27.86 dB on average, the paper's 27.21 ([against the paper](#against-the-3dgs-paper)); 3DGS-MCMC's growth tried and not adopted ([tried](#tried-and-not-adopted-3dgs-mcmcs-growth)); Mip-Splatting's 3D filter (`--filter3d 0.2`, opt-in) level at the training resolution (27.89 dB) and +0.8 to +1.4 dB rendering at 2x ([3D filter](#mip-splattings-3d-filter-opt-in)) |
+| Mip-NeRF 360 bonsai, room, garden at `images_4`, 30k steps, 2.5M cap | Done; 32.97 / 33.00 / 27.62 dB over two runs, within 0.05 dB of brush's 33.02 / 32.95 / 27.62 ([Mip-NeRF 360](#mip-nerf-360)); all nine scenes at the 3DGS paper's resolutions 27.86 dB on average, the paper's 27.21 ([against the paper](#against-the-3dgs-paper)); Tanks and Temples and Deep Blending too, PSNR / SSIM / LPIPS ahead of the paper on all three datasets, +0.60 to +1.41 dB ([with LPIPS](#all-three-of-the-papers-datasets-with-lpips)); 3DGS-MCMC's growth tried and not adopted ([tried](#tried-and-not-adopted-3dgs-mcmcs-growth)); Mip-Splatting's 3D filter (`--filter3d 0.2`, opt-in) level at the training resolution (27.89 dB) and +0.8 to +1.4 dB rendering at 2x ([3D filter](#mip-splattings-3d-filter-opt-in)) |
 | Inria densification rule, per-image appearance | Not supported (the trainer refuses these configurations) |
 | Median depth (splat centre, or where the ray meets the splat plane) and mesh extraction (`gsplat_mesh_cuda`, `gsplat_train_cuda --mesh`) | Done |
 | Depth prior: an expected-depth channel and a relative L1 against visloc-mvs's fused depth (`--depth-prior`, opt-in) | Done; ETH3D mesh F1 33.1% → 35.0% at w = 0.1 |
@@ -274,6 +274,61 @@ numbers are its per-scene "Ours-30K" table (Kerbl et al. 2023, appendix).
   wgpu benchmark's); the paper's runs have no cap.
 - **Time.** 8-13 minutes a scene on the 8 GB laptop GPU, the refines
   included.
+
+### All three of the paper's datasets, with LPIPS
+
+The paper's table 1 also scores Tanks and Temples (truck, train) and Deep
+Blending (drjohnson, playroom), and reports LPIPS next to PSNR and SSIM.
+`scripts/bench_3dgs_paper.sh` runs all thirteen scenes with the protocol
+above (30k steps, 2.5M cap, every 8th view held out, `images_4` outdoors and
+`images_2` indoors for Mip-NeRF 360, the 3DGS authors' `tandt_db.zip` for
+the other two) and scores the 8-bit renders with `scripts/score_renders.py`:
+PSNR, SSIM with the paper's 11x11 gaussian window, LPIPS with VGG. One run
+per scene on a RunPod RTX 4090 (driver 595, CUDA 12.6), 2026-12-09.
+
+LPIPS is given twice. The `lpips` network expects images in [-1, 1]. The
+3DGS authors' `metrics.py` passes its [0, 1] images to the same VGG network
+and weights unscaled (its `lpipsPyTorch` only applies the z-score that
+expects [-1, 1]), which gives lower values. "LPIPS (paper's)" reproduces
+that and is the column to compare with the paper; "LPIPS" is the usual
+convention.
+
+| Scene | PSNR / SSIM | LPIPS | LPIPS (paper's) | Gaussians | Training time |
+|---|---|---|---|---|---|
+| bicycle | 25.49 / 0.789 | 0.204 | 0.179 | 2.50M (the cap) | 325 s |
+| flowers | 21.79 / 0.633 | 0.317 | 0.285 | 2.50M (the cap) | 336 s |
+| garden | 27.57 / 0.866 | 0.133 | 0.115 | 2.50M (the cap) | 333 s |
+| stump | 27.16 / 0.801 | 0.219 | 0.187 | 2.18M | 274 s |
+| treehill | 22.89 / 0.654 | 0.338 | 0.288 | 2.43M | 304 s |
+| room | 32.24 / 0.928 | 0.266 | 0.201 | 1.00M | 205 s |
+| counter | 29.15 / 0.911 | 0.250 | 0.193 | 0.77M | 184 s |
+| kitchen | 31.77 / 0.928 | 0.155 | 0.126 | 0.62M | 161 s |
+| bonsai | 32.45 / 0.946 | 0.234 | 0.190 | 1.09M | 212 s |
+| truck | 26.20 / 0.896 | 0.137 | 0.113 | 1.54M | 197 s |
+| train | 22.90 / 0.839 | 0.198 | 0.164 | 2.21M | 320 s |
+| drjohnson | 29.75 / 0.913 | 0.288 | 0.221 | 2.50M (the cap) | 340 s |
+| playroom | 30.26 / 0.908 | 0.282 | 0.224 | 1.43M | 218 s |
+
+| Dataset | PSNR / SSIM / LPIPS (paper's) | 3DGS paper, 30k | Δ PSNR |
+|---|---|---|---|
+| Mip-NeRF 360, 9 scenes | **27.84 / 0.828 / 0.196** | 27.21 / 0.815 / 0.214 | +0.63 |
+| Tanks and Temples, 2 | **24.55 / 0.868 / 0.139** | 23.14 / 0.841 / 0.183 | +1.41 |
+| Deep Blending, 2 | **30.01 / 0.911 / 0.223** | 29.41 / 0.903 / 0.243 | +0.60 |
+
+- **Quality.** Ahead of the paper on all three datasets in all three
+  metrics. As above, this is brush's strategy and learning rates against
+  the 2023 reference code as much as this implementation against it.
+- **Reproducible.** The Mip-NeRF 360 mean, 27.84 dB, is within 0.02 dB of
+  the two laptop runs above (27.86), on another GPU and CUDA version.
+- **Time.** 2.7-5.7 minutes a scene on the RTX 4090, 2-2.5x faster than the
+  8 GB laptop GPU. The whole benchmark, downloads and build included, took
+  about 75 minutes and cost about $1.6 at RunPod's on-demand price.
+- **LPIPS conventions.** On these renders the usual convention is 0.03-0.07
+  higher than the paper's: Mip-NeRF 360 0.235, Tanks and Temples 0.168,
+  Deep Blending 0.285. Compare a number with a paper's only when both use
+  the same one.
+- **Data.** The datasets are their owners' and are not redistributed;
+  `--download` fetches them from the 3DGS and Mip-NeRF 360 authors' hosts.
 
 ### Tried and not adopted: 3DGS-MCMC's growth
 
