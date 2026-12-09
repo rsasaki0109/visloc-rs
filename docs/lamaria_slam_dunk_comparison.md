@@ -807,3 +807,28 @@ result and 8.1 % in ba3, where the VIO is within 0.5 %; from 20 s on the 20 s wi
 start does not reach the CPs, though: ba3 with its first 5, 10, 20 or 30 s replaced by the VIO's (rigidly attached
 at the seam) scores 87.50–87.52. No option of the online windows moves the profile; the gap to SLAM Dunk on
 sequence_1_20 is the slow drift of the later windows, as on R_12.
+
+### The online windows' start on the thirteen
+
+Online windows with the accelerometer's bias walk ten times looser at the start (`--accel-rw-warmup 10`) and a
+240-keyframe first window (`--first-window 240`), against the default chain from the same VIO and first matching
+(run 48217744594; sequence_5_12's scoring failed on the data server's 429s):
+
+| Recording | Default | Changed | Change |
+|---|---:|---:|---:|
+| R_11_5cp | 84.92 | 86.09 | +1.17 |
+| R_12_10cp | 78.78 | 79.57 | +0.79 |
+| R_13_15cp | 76.90 | 76.94 | +0.04 |
+| sequence_1_19 | 92.58 | 92.55 | −0.03 |
+| sequence_1_20 | 88.37 | 88.25 | −0.12 |
+| sequence_2_11 | 86.96 | 87.17 | +0.21 |
+| sequence_2_12 | 47.23 | 51.34 | +4.11 |
+| sequence_3_17 | 82.50 | 81.78 | −0.72 |
+| sequence_3_18 | 60.81 | 61.32 | +0.51 |
+| sequence_4_10 | 68.18 | 70.11 | +1.93 |
+| sequence_4_11 | 76.05 | 73.39 | −2.66 |
+| sequence_5_11 | 72.79 | 72.74 | −0.05 |
+| **Mean of the twelve** | | | **+0.43** (7 gain) |
+
+Without sequence_2_12, whose start moves it by several points either way, the mean is +0.10, and the two
+low-light recordings split by +1.93 and −2.66. Not kept.
