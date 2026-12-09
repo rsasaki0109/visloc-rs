@@ -832,3 +832,12 @@ Online windows with the accelerometer's bias walk ten times looser at the start 
 
 Without sequence_2_12, whose start moves it by several points either way, the mean is +0.10, and the two
 low-light recordings split by +1.93 and −2.66. Not kept.
+
+### 250 iterations instead of 60 (the paper's iteration cap)
+
+The ba3 solve rerun locally from ba2 with `--iterations 250`: sequence_1_20 (thermal terms on) runs all 250 and
+ends at 152,845 against 152,907 after 60 (SLAM Dunk's start reaches 150,434 under the same cost), scoring 87.86
+against 87.52; its scale per 120 s window against SLAM Dunk stays +1.32, +0.82, +0.38 … −0.37 %. R_12_10cp stops
+on the relative tolerance after 178 iterations at 154,201 against 154,288, scoring 76.52 against 78.41. More
+iterations do not reach the lower minimum SLAM Dunk's start shows: it lies beyond the start's basin, not at the
+end of a slow descent. Not kept.
