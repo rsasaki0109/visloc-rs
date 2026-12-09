@@ -788,3 +788,22 @@ terms, so these runs drop them (sequence_1_20's default without them: 87.39):
 The modes' steps alternate in sign between neighbouring pieces, the final costs move by less than 0.02 %, and
 sequence_1_20's first-window excess stays (+1.18 %); the gains come from its later windows. R_12 loses 6.4–6.6
 points. The scale modes stay off.
+
+### sequence_1_20's online windows
+
+The online windows rerun locally on sequence_1_20 (the first match regenerated with the chain's options, 6,646,683
+matches as in CI; the rerun reproduces CI's online result, 81.77, to the digit). Scale per 120 s window against
+SLAM Dunk's baseline, first three windows:
+
+| Online windows | CP | Scale per 120 s window (%) |
+|---|---:|---|
+| Default | 81.77 | +1.61 +0.63 +0.28 |
+| Thermal gyroscope terms (`--imu-temp`, as the pass by day) | 74.59 | +1.56 +0.66 +0.17 |
+| First window 240 keyframes (`--first-window 240`) | 82.03 | +1.27 +0.45 +0.24 |
+| Accelerometer bias walk ×10 at the start (`--accel-rw-warmup 10`) | 82.36 | +1.59 +0.70 +0.26 |
+
+Over 20 s windows the excess sits in the first 20 s: the path is 9.4 % longer than SLAM Dunk's there in the online
+result and 8.1 % in ba3, where the VIO is within 0.5 %; from 20 s on the 20 s windows are within ±2.3 %. That
+start does not reach the CPs, though: ba3 with its first 5, 10, 20 or 30 s replaced by the VIO's (rigidly attached
+at the seam) scores 87.50–87.52. No option of the online windows moves the profile; the gap to SLAM Dunk on
+sequence_1_20 is the slow drift of the later windows, as on R_12.
