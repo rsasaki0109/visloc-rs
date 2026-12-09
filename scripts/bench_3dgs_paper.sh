@@ -4,7 +4,8 @@
 # Deep Blending (drjohnson, playroom), 30k steps, every 8th view held out,
 # PSNR / SSIM / LPIPS(VGG) on the 8-bit renders as the paper scores them.
 #
-#   bash scripts/bench_3dgs_paper.sh --data DIR --out DIR [--download] [--scenes "garden truck"]
+#   bash scripts/bench_3dgs_paper.sh --data DIR --out DIR [--download] [--scenes "garden truck"] \
+#       [--steps 30000] [--max-gaussians 2500000]
 #
 # DIR holds the datasets as their archives unpack:
 #   DIR/360_v2/<scene>/{images_2,images_4,sparse/0}   360_v2.zip, 360_extra_scenes.zip
@@ -18,7 +19,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-DATA= OUT= DOWNLOAD=0 STEPS=30000
+DATA= OUT= DOWNLOAD=0 STEPS=30000 CAP=2500000
 SCENES="bicycle flowers garden stump treehill room counter kitchen bonsai truck train drjohnson playroom"
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -27,11 +28,12 @@ while [ $# -gt 0 ]; do
         --download) DOWNLOAD=1; shift ;;
         --scenes) SCENES="$2"; shift 2 ;;
         --steps) STEPS="$2"; shift 2 ;;
-        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        --max-gaussians) CAP="$2"; shift 2 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
 done
-[ -n "$DATA" ] && [ -n "$OUT" ] || { sed -n '2,19p' "$0"; exit 2; }
+[ -n "$DATA" ] && [ -n "$OUT" ] || { sed -n '2,20p' "$0"; exit 2; }
 mkdir -p "$DATA" "$OUT"
 DATA=$(cd "$DATA" && pwd) OUT=$(cd "$OUT" && pwd)
 
@@ -68,7 +70,7 @@ for s in $SCENES; do
     scene="$dir/data"
     python3 scripts/colmap_scale_cameras.py --model "$src/sparse/0" --images "$src/$res" --out "$scene" > "$dir/prepare.log" || { echo "$s: prepare failed"; continue; }
     echo "== $s ($set, $res)"
-    "$TRAIN" --data "$scene" --steps "$STEPS" --eval-every "$STEPS" --max-gaussians 2500000 --holdout 8 \
+    "$TRAIN" --data "$scene" --steps "$STEPS" --eval-every "$STEPS" --max-gaussians "$CAP" --holdout 8 \
         --out "$dir/scene.ply" --save-eval "$dir/renders" > "$dir/train.log" 2>&1 || { echo "$s: training failed"; tail -5 "$dir/train.log"; continue; }
     grep -E "eval psnr|trained" "$dir/train.log" | tail -2
     python3 scripts/score_renders.py --renders "$dir/renders" --gt "$scene/images" --json "$dir/scores.json" || continue
