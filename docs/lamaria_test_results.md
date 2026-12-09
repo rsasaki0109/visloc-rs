@@ -369,6 +369,15 @@ the mean rises from 61.7 to 62.2, the best so far, every track up or level. 36 o
 largest gains are sequence_5_3 (+5.0), 2_2 and 3_9 (+4.8 each) and 4_3 (+4.0), the largest losses 3_16 (−5.1),
 5_9 (−3.3), 1_6 (−2.0) and 3_7 (−1.7).
 
+The entry's method description, which still read "Single VIO run per sequence" from submission 1, was replaced
+on 2026-12-09 without a new upload: "Stereo-inertial VIO (Basalt-style, Rust) followed by causal online windowed
+BA and an offline batch BA per recording: RootSIFT keypoints, guided and revisit matching, pose-graph loop
+correction, rematching, IMU preintegration with a thermal gyroscope model and per-segment camera calibration.
+Each estimate uses only its own recording (Moving platform: its own GPS bridges VIO gaps). Final trajectory:
+average of five runs started at different keyframe phases." All 63 sequence scores are unchanged; the page
+shows no overall score, and the five track means from the per-sequence scores, weighted equally, give 62.2
+(62.3 when averaging the rounded track figures).
+
 ## Against GroundedSLAM, sequence by sequence
 
 GroundedSLAM's scores here are those before its upload of 2026-10-29.
