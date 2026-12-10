@@ -385,11 +385,30 @@ The 10M-cap defaults average 24.42 / 0.737 / 0.245 outdoors.
   +0.34 dB on room): it adds gaussians where the gradient says detail is
   missing. Growing for longer (B) or faster (C) adds more of them for no
   PSNR, and costs treehill and flowers 0.1-0.15 dB.
-- **The default stays.** A doubles training time and the gaussian count
-  (4-5M outdoors: past an 8 GB GPU), for a gain that is one run per scene
-  and within the noise on half of them. For the best outdoor quality on a
-  large GPU, use `--max-gaussians 10000000 --growth-threshold 2e-5`.
+- **The default stays.** A doubles the gaussian count (4-5M outdoors:
+  past an 8 GB GPU) and takes 1.5-2x as long. For the best outdoor quality
+  on a large GPU, use `--max-gaussians 10000000 --growth-threshold 2e-5`.
 - **Cost.** Three pods for about 45 minutes, about $3.2.
+
+Setting A was run twice more, and the defaults once more, to see whether
+its gain is more than noise (PSNR of each run; LPIPS averaged):
+
+| Scene | A, three runs | Defaults, two runs | Δ PSNR (means) | LPIPS, A / defaults |
+|---|---|---|---|---|
+| bicycle | 25.57, 25.58, 25.58 | 25.47, 25.38 | +0.16 | 0.184 / 0.200 |
+| flowers | 21.81, 21.80, 21.74 | 21.75, 21.81 | +0.00 | 0.294 / 0.309 |
+| garden | 27.86, 27.79, 27.74 | 27.55, 27.60 | +0.22 | 0.111 / 0.132 |
+| treehill | 22.88, 22.81, 22.83 | 22.91, 22.95 | -0.09 | 0.309 / 0.340 |
+| room | 32.58, 32.59, 32.60 | 32.24, 32.22 | +0.36 | 0.250 / 0.267 |
+| Outdoor mean | 24.53, 24.50, 24.47 | 24.42, 24.43 | +0.07 | 0.225 / 0.245 |
+
+- **The LPIPS gain is real; the PSNR gain is per scene.** Every A run is
+  ahead on LPIPS (by 0.015-0.031) and SSIM (outdoor mean 0.742 against
+  0.737). PSNR is ahead beyond the runs' spread on bicycle, garden and
+  room, level on flowers, and 0.09 dB behind on treehill.
+- **Time.** A took 452-620 s on garden and the defaults 295 s, on
+  different pods of the same GPU: 1.5-2x, as the gaussian count suggests.
+- **Cost.** Another three pods for about 45 minutes, about $2.3.
 
 ### Tried and not adopted: 3DGS-MCMC's growth
 

@@ -8,9 +8,9 @@ All notable changes to `visloc-rs` will be documented here.
 
 - `gsplat_train_cuda --growth-threshold / --growth-fraction / --growth-stop`
   set brush's growth rule, and `bench_3dgs_paper.sh --train-args` passes
-  flags to the trainer. A threshold of 2e-5 with a 10M cap gives +0.11 dB
-  and 0.020 lower LPIPS on the outdoor Mip-NeRF 360 scenes, at twice the
-  training time; the defaults are unchanged (docs/gsplat_cuda.md).
+  flags to the trainer. A threshold of 2e-5 with a 10M cap gives 0.020
+  lower LPIPS and +0.07 dB on the outdoor Mip-NeRF 360 scenes (+0.36 dB on
+  room) over three runs, at 1.5-2x the training time; the defaults are unchanged (docs/gsplat_cuda.md).
 - `gsplat_studio --images <folder> --out-dir <dir>` goes from photos to an
   edited splat in one page: the SfM's progress, the splat as it trains
   (with a Finish now button that ends training at the current step), then
