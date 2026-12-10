@@ -16,7 +16,7 @@ permissions:
 env:
   SPLIT: training
   # SLAM Dunk configs to run on each recording, most telling first (configs/<name>.json in its repository)
-  CONFIGS: baseline full camera_only gyro_only no_clock no_accelerometer no_thermal no_final_refinement ladder_0 ladder_1 ladder_2 no_auxiliary
+  CONFIGS: baseline full
 
 jobs:
   recording:
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sequence: [sequence_3_17, sequence_1_20, R_12_10cp]
+        sequence: [sequence_2_12, sequence_4_11]
     env:
       SEQUENCE: ${{ matrix.sequence }}
     steps:
@@ -54,8 +54,8 @@ jobs:
         run: |
           data=https://cvg-data.inf.ethz.ch/lamaria
           mkdir -p "$WORK/in"
-          curl -fsSL --retry 5 --retry-all-errors "$data/raw_data/$SPLIT/$SEQUENCE.vrs" -o "$WORK/in/recording.vrs"
-          curl -fsSL --retry 5 --retry-all-errors "$data/aria_calibrations/$SPLIT/$SEQUENCE.json" \
+          curl -fsSL --retry 30 --retry-delay 60 --retry-all-errors "$data/raw_data/$SPLIT/$SEQUENCE.vrs" -o "$WORK/in/recording.vrs"
+          curl -fsSL --retry 30 --retry-delay 60 --retry-all-errors "$data/aria_calibrations/$SPLIT/$SEQUENCE.json" \
             -o "$WORK/in/calibration.json"
           ls -la "$WORK/in"; df -h /mnt
 
