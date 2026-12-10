@@ -35,6 +35,11 @@
 //!
 //! `--near M` skips gaussians nearer than `M` m to the camera (default 0.1):
 //! a chase camera passing a street sign does not see it fill the frame.
+//!
+//! `--planar-depth` (pinhole cameras, with `--depth`) takes the median
+//! splat's depth where the pixel's ray passes densest through it (for a flat
+//! splat, where the ray meets its plane) instead of its centre depth, which
+//! is the same for every pixel the splat covers.
 
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
@@ -128,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut camera: Option<String> = None;
     let mut sh_degree: Option<u32> = None;
     let mut with_depth = false;
+    let mut planar_depth = false;
     let mut dynamic = 0usize;
     let mut near = 0.0f32;
     while let Some(a) = args.next() {
@@ -136,6 +142,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--camera" => camera = args.next(),
             "--sh-degree" => sh_degree = args.next().and_then(|v| v.parse().ok()),
             "--depth" => with_depth = true,
+            "--planar-depth" => planar_depth = true,
             "--near" => {
                 near = args
                     .next()
@@ -163,6 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .extend((0..dynamic).map(|_| dynamic_gaussian(None, sh_degree_scene)));
     let mut renderer = Renderer::new(GpuContext::new()?, &scene, camera.width, camera.height)?;
     renderer.set_near_plane(near);
+    renderer.set_planar_depth(planar_depth);
     if let Some(d) = sh_degree {
         renderer.set_active_sh_degree(Some(d));
     }

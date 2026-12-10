@@ -198,6 +198,54 @@ mod gpu_tests {
     }
 
     #[test]
+    fn gpu_planar_depth_follows_a_tilted_disc() {
+        let Some(ctx) = try_context() else {
+            eprintln!("skipping gpu_planar_depth_follows_a_tilted_disc: no GPU adapter");
+            return;
+        };
+        // A flat disc 5 m ahead, tilted 30 degrees about the camera's x axis.
+        let half = 15f32.to_radians();
+        let mut disc = solid_gaussian(Vector3::new(0.0, 0.0, 5.0), 1.0, [0.5, 0.5, 0.5]);
+        disc.scale_log = Vector3::new(1.0f32.ln(), 1.0f32.ln(), 0.001f32.ln());
+        disc.rotation = Quaternion::new(half.cos(), half.sin(), 0.0, 0.0);
+        let scene = Scene::new(vec![disc], 0);
+        let view = front_camera();
+        let normal = Vector3::new(0.0, -(2.0 * half).sin(), (2.0 * half).cos());
+        let mut renderer = Renderer::new(ctx, &scene, 64, 64).expect("renderer");
+        let (_, centre, opacity) = renderer.render_depth(&view, [0.0; 3]);
+        renderer.set_planar_depth(true);
+        let (_, planar, _) = renderer.render_depth(&view, [0.0; 3]);
+        let (mut checked, mut spread) = (0, 0.0f32);
+        for v in 0..64 {
+            for u in 0..64 {
+                let i = v * 64 + u;
+                if opacity[i] < 0.6 {
+                    continue;
+                }
+                // Centre depth: the disc's centre for every pixel.
+                assert!((centre[i] - 5.0).abs() < 1e-3, "centre depth {}", centre[i]);
+                let ray = Vector3::new(
+                    (u as f32 + 0.5 - 32.0) / 50.0,
+                    (v as f32 + 0.5 - 32.0) / 50.0,
+                    1.0,
+                );
+                let want = normal.dot(&Vector3::new(0.0, 0.0, 5.0)) / normal.dot(&ray);
+                assert!(
+                    (planar[i] - want).abs() < 0.01 * want,
+                    "pixel ({u}, {v}): {} vs {want}",
+                    planar[i]
+                );
+                spread = spread.max((want - 5.0).abs());
+                checked += 1;
+            }
+        }
+        assert!(
+            checked > 100 && spread > 0.3,
+            "checked {checked} pixels, depth spread {spread}"
+        );
+    }
+
+    #[test]
     fn gpu_radix_sort_is_correct_and_stable() {
         let Some(ctx) = try_context() else {
             eprintln!("skipping gpu_radix_sort_is_correct_and_stable: no GPU adapter");
