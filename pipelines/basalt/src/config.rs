@@ -110,6 +110,14 @@ const OPTIONAL_KEYS: &[&str] = &[
     // Which camera a monocular EuRoC replay uses (absent: 0, cam0); see
     // `BasaltConfig::mono_camera`.
     "config.vio_mono_camera",
+    // Visual standard deviation per camera in pixels, e.g. [0.5, 2.0] for
+    // RGB + thermal (absent: vio_obs_std_dev for every camera); see
+    // `EstimatorConfig::camera_observation_stddev`.
+    "config.vio_obs_std_dev_per_camera",
+    // Cap in pixels for the per-camera visual standard deviation learnt
+    // from reprojection errors (absent: off); see
+    // `EstimatorConfig::adaptive_stddev_max`.
+    "config.vio_obs_std_dev_adaptive_max",
 ];
 #[derive(Debug, Error, PartialEq)]
 pub enum ConfigError {
@@ -193,6 +201,7 @@ impl BasaltConfig {
             min_triangulation_distance: self.value("config.vio_min_triangulation_dist")?,
             observation_stddev: self.value("config.vio_obs_std_dev")?,
             observation_huber: self.value("config.vio_obs_huber_thresh")?,
+            camera_observation_stddev: self.camera_observation_stddev()?,
             urgent_kf: self.urgent_kf_policy()?,
             solver: LmConfig {
                 lambda_initial: self.value("config.vio_lm_lambda_initial")?,
@@ -210,6 +219,7 @@ impl BasaltConfig {
             kf_connectivity_all_cameras: self
                 .optional_bool("config.vio_kf_connectivity_all_cameras")?,
             outlier_filter: self.outlier_filter()?,
+            adaptive_stddev_max: self.adaptive_stddev_max()?,
             earth_rotation_up_rad_s: self.earth_rotation_up_rad_s()?,
             imu_noise_per_step: self.optional_bool("config.vio_imu_noise_per_step")?,
             visual_only: self.optional_bool("config.vio_visual_only")?,
@@ -290,6 +300,42 @@ impl BasaltConfig {
             upstream_schedule: self.optional_bool("config.vio_filter_upstream_schedule")?,
         }))
     }
+    /// `config.vio_obs_std_dev_per_camera`: one positive standard deviation
+    /// (pixels) per camera, at most `MAX_STDDEV_CAMERAS`.  Absent: all zero,
+    /// which keeps `vio_obs_std_dev` for every camera.
+    pub fn camera_observation_stddev(
+        &self,
+    ) -> Result<[f64; crate::vio::aom::MAX_STDDEV_CAMERAS], ConfigError> {
+        let key = "config.vio_obs_std_dev_per_camera";
+        let mut out = [0.0; crate::vio::aom::MAX_STDDEV_CAMERAS];
+        if !self.values.contains_key(key) {
+            return Ok(out);
+        }
+        let values: Vec<f64> = self.value(key)?;
+        if values.len() > out.len() || values.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+            return Err(ConfigError::Value(format!(
+                "{key} must hold at most {} finite positive values",
+                out.len()
+            )));
+        }
+        out[..values.len()].copy_from_slice(&values);
+        Ok(out)
+    }
+    /// `config.vio_obs_std_dev_adaptive_max`: absent is off; present must be
+    /// a finite positive cap in pixels.
+    fn adaptive_stddev_max(&self) -> Result<Option<f64>, ConfigError> {
+        let key = "config.vio_obs_std_dev_adaptive_max";
+        if !self.values.contains_key(key) {
+            return Ok(None);
+        }
+        let max_px: f64 = self.value(key)?;
+        if !(max_px.is_finite() && max_px > 0.0) {
+            return Err(ConfigError::Value(format!(
+                "{key}: {max_px} must be positive"
+            )));
+        }
+        Ok(Some(max_px))
+    }
     /// An optional boolean key; absent means `false`.
     pub fn optional_bool(&self, key: &str) -> Result<bool, ConfigError> {
         if self.values.contains_key(key) {
@@ -304,7 +350,9 @@ impl BasaltConfig {
     ///
     /// * `config.optical_flow_matching_guess_type`: `"SAME_PIXEL"` (default)
     ///   or `"REPROJ_FIX_DEPTH"`, as in newer upstream Basalt.
-    ///   `"REPROJ_AVG_DEPTH"` is not implemented and is rejected.
+    ///   `"REPROJ_AVG_DEPTH"` is not implemented and is rejected.  `"NONE"`
+    ///   (not upstream) turns cam0 to cam1 matching off, for cameras of
+    ///   different kinds (RGB + thermal).
     /// * `config.optical_flow_matching_default_depth`: metres along the cam0
     ///   ray for `REPROJ_FIX_DEPTH` (default 2.0, upstream's default).
     /// * `config.optical_flow_detect_all_cameras`: also replenish cam1.
@@ -327,9 +375,10 @@ impl BasaltConfig {
             match guess.as_str() {
                 "SAME_PIXEL" => StereoMatchingGuess::SamePixel,
                 "REPROJ_FIX_DEPTH" => StereoMatchingGuess::ReprojectFixedDepth { depth_m },
+                "NONE" => StereoMatchingGuess::Disabled,
                 other => {
                     return Err(ConfigError::Value(format!(
-                        "{guess_key}: unsupported value {other:?} (expected \"SAME_PIXEL\" or \"REPROJ_FIX_DEPTH\")"
+                        "{guess_key}: unsupported value {other:?} (expected \"SAME_PIXEL\", \"REPROJ_FIX_DEPTH\" or \"NONE\")"
                     )))
                 }
             }
@@ -505,6 +554,46 @@ mod tests {
         assert_eq!(
             c.multi_camera_flow_options().unwrap().stereo_guess,
             StereoMatchingGuess::ReprojectFixedDepth { depth_m: 2.0 }
+        );
+        // Per-camera visual standard deviation (RGB + thermal rigs).
+        assert_eq!(
+            c.estimator_config().unwrap().camera_observation_stddev,
+            [0.0; 4]
+        );
+        v["value0"]["config.vio_obs_std_dev_per_camera"] = serde_json::json!([0.5, 2.0]);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        let e = c.estimator_config().unwrap();
+        assert_eq!(e.camera_observation_stddev, [0.5, 2.0, 0.0, 0.0]);
+        // Adaptive per-camera standard deviation: off when absent.
+        assert_eq!(e.adaptive_stddev_max, None);
+        v["value0"]["config.vio_obs_std_dev_adaptive_max"] = serde_json::json!(4.0);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        assert_eq!(c.estimator_config().unwrap().adaptive_stddev_max, Some(4.0));
+        v["value0"]["config.vio_obs_std_dev_adaptive_max"] = serde_json::json!(0.0);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        assert!(c.estimator_config().is_err());
+        v["value0"]
+            .as_object_mut()
+            .unwrap()
+            .remove("config.vio_obs_std_dev_adaptive_max");
+        for bad in [
+            serde_json::json!([0.5, 0.0]),
+            serde_json::json!([1.0, 1.0, 1.0, 1.0, 1.0]),
+        ] {
+            v["value0"]["config.vio_obs_std_dev_per_camera"] = bad;
+            let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+            assert!(c.estimator_config().is_err());
+        }
+        v["value0"]
+            .as_object_mut()
+            .unwrap()
+            .remove("config.vio_obs_std_dev_per_camera");
+        // "NONE" turns cross-camera matching off (RGB + thermal rigs).
+        v["value0"]["config.optical_flow_matching_guess_type"] = serde_json::json!("NONE");
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        assert_eq!(
+            c.multi_camera_flow_options().unwrap().stereo_guess,
+            StereoMatchingGuess::Disabled
         );
         for bad in [
             (

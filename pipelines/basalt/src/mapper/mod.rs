@@ -180,6 +180,21 @@ pub struct RelativePoseFactor {
     pub information: Vec<f64>,
     pub weight: f64,
 }
+/// Opt-in (not upstream; [`MapperConfig::joint_relative_pose`]): all of one
+/// marginalized keyframe's relative poses as one factor.  `information` is
+/// the inverse of the stacked relative poses' joint covariance, row-major,
+/// `6k x 6k` for `k = to.len()`.  Upstream's pairwise factors each take a
+/// marginal covariance and are then summed as if independent, which counts
+/// the shared marginalization prior once per pair.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JointRelativePoseFactor {
+    pub from: u64,
+    pub to: Vec<u64>,
+    /// Per `to`: translation then quaternion `w, x, y, z`.
+    pub measurements: Vec<[f64; 7]>,
+    pub information: Vec<f64>,
+    pub weight: f64,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RollPitchFactor {
     pub frame_id: u64,
@@ -210,6 +225,9 @@ pub struct MapperFactors {
     // builds without the opt-in IMU factors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imu_relative_pose: Vec<RelativePoseFactor>,
+    // Omitted when empty, as above; see `MapperConfig::joint_relative_pose`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joint_relative_pose: Vec<JointRelativePoseFactor>,
     pub roll_pitch: Vec<RollPitchFactor>,
     pub ba_covisibility: Vec<BaCovisibilityFactor>,
 }
@@ -223,6 +241,11 @@ pub struct MapperConfig {
     /// nearest in time; 0 keeps upstream's star to every keyframe in the
     /// window.
     pub relative_pose_max_neighbors: usize,
+    /// Opt-in (not upstream): recover one [`JointRelativePoseFactor`] per
+    /// marginalized keyframe instead of one pairwise factor per neighbour,
+    /// so the marginalization prior is counted once.  `false` keeps
+    /// upstream's pairwise factors.
+    pub joint_relative_pose: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1468,6 +1491,33 @@ fn linearize_factors(
         add_factor_pose_gradient(b, from, ji.transpose() * wi * residual, pose_count);
         add_factor_pose_gradient(b, to, jj.transpose() * wi * residual, pose_count);
     }
+    for factor in &factors.joint_relative_pose {
+        let Some((residual, information, ids, jacobian)) = joint_relative_pose_terms(factor, poses)
+        else {
+            continue;
+        };
+        let Some(indices) = ids
+            .iter()
+            .map(|id| pose_indices.get(id).copied())
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let weighted = information * factor.weight;
+        let jt_w = jacobian.transpose() * &weighted;
+        let hessian = &jt_w * &jacobian;
+        let gradient = &jt_w * &residual;
+        for (a, &index_a) in indices.iter().enumerate() {
+            for (c, &index_c) in indices.iter().enumerate() {
+                let block: Matrix6<f64> = hessian
+                    .fixed_view::<6, 6>(a * POSE_DOF, c * POSE_DOF)
+                    .into_owned();
+                add_factor_pose_block(h, index_a, index_c, block, pose_count);
+            }
+            let g: Vector6<f64> = gradient.fixed_rows::<6>(a * POSE_DOF).into_owned();
+            add_factor_pose_gradient(b, index_a, g, pose_count);
+        }
+    }
     for factor in &factors.imu_relative_pose {
         let (Some(&from), Some(&to), Some(pose_i), Some(pose_j)) = (
             pose_indices.get(&factor.from),
@@ -1723,6 +1773,11 @@ fn evaluate_costs(
         );
         let residual = vector6_from_array(residual);
         relative += factor.weight * (residual.transpose() * info * residual)[(0, 0)];
+    }
+    for factor in &factors.joint_relative_pose {
+        if let Some((residual, information, _, _)) = joint_relative_pose_terms(factor, poses) {
+            relative += factor.weight * (residual.transpose() * information * &residual)[(0, 0)];
+        }
     }
     for factor in &factors.imu_relative_pose {
         let (Some(pose_i), Some(pose_j)) = (poses.get(&factor.from), poses.get(&factor.to)) else {
@@ -3115,6 +3170,7 @@ impl Default for MapperConfig {
             roll_pitch_weight: 1.,
             ba_weight: 1.,
             relative_pose_max_neighbors: 0,
+            joint_relative_pose: false,
         }
     }
 }
@@ -3687,6 +3743,7 @@ pub fn extract_nonlinear_factors(
     if !config.enabled {
         return Ok(MapperFactors {
             imu_relative_pose: Vec::new(),
+            joint_relative_pose: Vec::new(),
             provenance_version: data.provenance_version.clone(),
             relative_pose: Vec::new(),
             roll_pitch: Vec::new(),
@@ -3808,8 +3865,23 @@ pub fn extract_nonlinear_factors(
             relative_pose.push(factor);
         }
     }
+    let mut joint_relative_pose = Vec::new();
+    if config.joint_relative_pose && !relative_pose.is_empty() {
+        joint_relative_pose.push(joint_relative_pose_factor(
+            data,
+            kf_id,
+            kf_pose,
+            kf_start,
+            &relative_pose,
+            &cov_old,
+            asize,
+            &config,
+        )?);
+        relative_pose.clear();
+    }
     Ok(MapperFactors {
         imu_relative_pose: Vec::new(),
+        joint_relative_pose,
         provenance_version: data.provenance_version.clone(),
         relative_pose,
         roll_pitch,
@@ -3849,6 +3921,104 @@ fn nearest_psd_if_indefinite(information: DMatrix<f64>) -> DMatrix<f64> {
     PSD_PROJECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let clamped = eigen.eigenvalues.map(|value| value.max(0.0));
     &eigen.eigenvectors * DMatrix::from_diagonal(&clamped) * eigen.eigenvectors.transpose()
+}
+
+/// The joint factor over the pairwise factors already recovered for
+/// `kf_id`: the same measurements, with the information of their stacked
+/// covariance `J cov Jᵀ`.
+#[allow(clippy::too_many_arguments)]
+fn joint_relative_pose_factor(
+    data: &MargData,
+    kf_id: u64,
+    kf_pose: [f64; 7],
+    kf_start: usize,
+    pairs: &[RelativePoseFactor],
+    cov_old: &DMatrix<f64>,
+    asize: usize,
+    config: &MapperConfig,
+) -> Result<JointRelativePoseFactor, NfrExtractionError> {
+    let dim = POSE_DOF * pairs.len();
+    let mut j = DMatrix::zeros(dim, asize);
+    let mut measurements = Vec::with_capacity(pairs.len());
+    for (index, pair) in pairs.iter().enumerate() {
+        let other_pose = pose_for_id(data, pair.to).ok_or(NfrExtractionError::MissingPose)?;
+        let other_start = data
+            .aom_order
+            .iter()
+            .find(|block| block.frame_id == pair.to)
+            .map(|block| block.offset)
+            .ok_or(NfrExtractionError::MissingAomBlock)?;
+        let measurement = [
+            pair.translation[0],
+            pair.translation[1],
+            pair.translation[2],
+            pair.rotation[0],
+            pair.rotation[1],
+            pair.rotation[2],
+            pair.rotation[3],
+        ];
+        let (_residual, d_i, d_j) = rel_pose_error(measurement, kf_pose, other_pose);
+        let row0 = index * POSE_DOF;
+        for row in 0..POSE_DOF {
+            for col in 0..POSE_DOF {
+                j[(row0 + row, kf_start + col)] = d_i[row][col];
+                j[(row0 + row, other_start + col)] = d_j[row][col];
+            }
+        }
+        measurements.push(measurement);
+    }
+    let covariance = &j * cov_old * j.transpose();
+    let information = covariance
+        .try_inverse()
+        .ok_or(NfrExtractionError::SingularCovariance)?;
+    if information.iter().any(|x| !x.is_finite()) {
+        return Err(NfrExtractionError::NonFinite);
+    }
+    let information = nearest_psd_if_indefinite(information);
+    Ok(JointRelativePoseFactor {
+        from: kf_id,
+        to: pairs.iter().map(|pair| pair.to).collect(),
+        measurements,
+        information: row_major_values(&information),
+        weight: config.relative_pose_weight,
+    })
+}
+
+/// Stacked residual, information and Jacobian of a
+/// [`JointRelativePoseFactor`] at `poses`.  The Jacobian's column blocks
+/// follow the returned ids: `from`, then each `to`.  `None` when a pose is
+/// missing or the information has the wrong size.
+fn joint_relative_pose_terms(
+    factor: &JointRelativePoseFactor,
+    poses: &BTreeMap<u64, SE3>,
+) -> Option<(DVector<f64>, DMatrix<f64>, Vec<u64>, DMatrix<f64>)> {
+    let k = factor.to.len();
+    let dim = POSE_DOF * k;
+    if k == 0 || factor.measurements.len() != k || factor.information.len() != dim * dim {
+        return None;
+    }
+    let pose_i = se3_to_pose_array(poses.get(&factor.from)?);
+    let mut residual = DVector::zeros(dim);
+    let mut jacobian = DMatrix::zeros(dim, POSE_DOF * (k + 1));
+    let mut ids = Vec::with_capacity(k + 1);
+    ids.push(factor.from);
+    for (index, (&to, measurement)) in factor.to.iter().zip(&factor.measurements).enumerate() {
+        let pose_j = se3_to_pose_array(poses.get(&to)?);
+        let measured = se3_to_pose_array(&pose_from_array(*measurement));
+        let (r, ji, jj) = rel_pose_error(measured, pose_i, pose_j);
+        let row0 = index * POSE_DOF;
+        let col_j = (index + 1) * POSE_DOF;
+        for row in 0..POSE_DOF {
+            residual[row0 + row] = r[row];
+            for col in 0..POSE_DOF {
+                jacobian[(row0 + row, col)] = ji[row][col];
+                jacobian[(row0 + row, col_j + col)] = jj[row][col];
+            }
+        }
+        ids.push(to);
+    }
+    let information = DMatrix::from_row_slice(dim, dim, &factor.information);
+    Some((residual, information, ids, jacobian))
 }
 
 /// Build the relative-pose factor between the marginalization keyframe
@@ -3926,6 +4096,7 @@ pub fn try_recover_factors(
     if !config.enabled {
         return Ok(MapperFactors {
             imu_relative_pose: Vec::new(),
+            joint_relative_pose: Vec::new(),
             provenance_version: data.provenance_version.clone(),
             relative_pose: Vec::new(),
             roll_pitch: Vec::new(),
@@ -3949,6 +4120,7 @@ pub fn recover_factors(data: &MargData, config: MapperConfig) -> MapperFactors {
     if !config.enabled {
         return MapperFactors {
             imu_relative_pose: Vec::new(),
+            joint_relative_pose: Vec::new(),
             provenance_version: data.provenance_version.clone(),
             relative_pose: Vec::new(),
             roll_pitch: Vec::new(),
@@ -3969,6 +4141,7 @@ pub fn recover_factors(data: &MargData, config: MapperConfig) -> MapperFactors {
     {
         return MapperFactors {
             imu_relative_pose: Vec::new(),
+            joint_relative_pose: Vec::new(),
             provenance_version: data.provenance_version.clone(),
             relative_pose: Vec::new(),
             roll_pitch: Vec::new(),
@@ -3982,6 +4155,7 @@ fn legacy_recover_factors(data: &MargData, config: MapperConfig) -> MapperFactor
     if !config.enabled {
         return MapperFactors {
             imu_relative_pose: Vec::new(),
+            joint_relative_pose: Vec::new(),
             provenance_version: data.provenance_version.clone(),
             relative_pose: Vec::new(),
             roll_pitch: Vec::new(),
@@ -4039,6 +4213,7 @@ fn legacy_recover_factors(data: &MargData, config: MapperConfig) -> MapperFactor
     }
     MapperFactors {
         imu_relative_pose: Vec::new(),
+        joint_relative_pose: Vec::new(),
         provenance_version: data.provenance_version.clone(),
         relative_pose: rp,
         roll_pitch,
@@ -4425,6 +4600,7 @@ mod ba_tests {
         );
         let factors = MapperFactors {
             imu_relative_pose: Vec::new(),
+            joint_relative_pose: Vec::new(),
             provenance_version: "synthetic".into(),
             relative_pose: Vec::new(),
             roll_pitch: Vec::new(),
@@ -4564,6 +4740,7 @@ mod joint_ba_tests {
     fn empty_factors() -> MapperFactors {
         MapperFactors {
             imu_relative_pose: Vec::new(),
+            joint_relative_pose: Vec::new(),
             provenance_version: "synthetic".into(),
             relative_pose: Vec::new(),
             roll_pitch: Vec::new(),
@@ -5074,6 +5251,72 @@ mod m8_fixture_tests {
             limited.relative_pose.iter().collect::<Vec<_>>(),
             nearest[..2].to_vec()
         );
+    }
+
+    #[test]
+    fn joint_relative_pose_factor_counts_the_prior_once() {
+        let (mut data, _root) = fixture();
+        process_marg_data(&mut data).expect("M8a process");
+        let pairwise = extract_nonlinear_factors(&data, MapperConfig::default()).expect("M8b");
+        let joint = extract_nonlinear_factors(
+            &data,
+            MapperConfig {
+                joint_relative_pose: true,
+                ..Default::default()
+            },
+        )
+        .expect("M8b joint");
+        assert!(joint.relative_pose.is_empty());
+        assert_eq!(joint.roll_pitch, pairwise.roll_pitch);
+        assert_eq!(joint.joint_relative_pose.len(), 1);
+        let factor = &joint.joint_relative_pose[0];
+        let k = pairwise.relative_pose.len();
+        assert_eq!(factor.to.len(), k);
+        let dim = 6 * k;
+        let information = DMatrix::from_row_slice(dim, dim, &factor.information);
+        for (index, pair) in pairwise.relative_pose.iter().enumerate() {
+            assert_eq!(factor.to[index], pair.to);
+            assert_eq!(factor.measurements[index][..3], pair.translation);
+            assert_eq!(factor.measurements[index][3..], pair.rotation);
+            // Each pair's marginal information is the Schur complement of
+            // the joint information on that pair's block.
+            let marginal = DMatrix::from_row_slice(6, 6, &pair.information);
+            let covariance = information.clone().try_inverse().expect("joint invertible");
+            let block = covariance
+                .view((6 * index, 6 * index), (6, 6))
+                .clone_owned()
+                .try_inverse()
+                .expect("block invertible");
+            let scale = marginal.amax().max(1.0);
+            assert!((block - &marginal).amax() / scale < 1e-6);
+        }
+        // At the measured poses both forms cost nothing.
+        let poses: BTreeMap<u64, SE3> = std::iter::once(factor.from)
+            .chain(factor.to.iter().copied())
+            .map(|id| (id, pose_from_array(pose_for_id(&data, id).expect("pose"))))
+            .collect();
+        let (residual, _, ids, jacobian) =
+            joint_relative_pose_terms(factor, &poses).expect("terms");
+        assert!(residual.amax() < 1e-9);
+        assert_eq!(ids.len(), k + 1);
+        assert_eq!(jacobian.shape(), (dim, 6 * (k + 1)));
+
+        // With one neighbour the joint factor is the pairwise one.
+        let one = |joint_relative_pose| {
+            extract_nonlinear_factors(
+                &data,
+                MapperConfig {
+                    relative_pose_max_neighbors: 1,
+                    joint_relative_pose,
+                    ..Default::default()
+                },
+            )
+            .expect("M8b one")
+        };
+        let (single, pair) = (one(true), one(false));
+        let a = DMatrix::from_row_slice(6, 6, &single.joint_relative_pose[0].information);
+        let b = DMatrix::from_row_slice(6, 6, &pair.relative_pose[0].information);
+        assert!((a - &b).amax() / b.amax().max(1.0) < 1e-9);
     }
 
     #[test]

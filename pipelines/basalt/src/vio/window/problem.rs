@@ -85,7 +85,7 @@ impl WindowProblem {
                         point.inverse_distance as f32,
                     ),
                     nalgebra::Vector2::new(observation.pixel.x as f32, observation.pixel.y as f32),
-                    self.factor_config,
+                    self.factor_config.for_camera(target.1),
                 );
                 Ok(result.map(|(_, cost)| cost))
             })

@@ -115,6 +115,29 @@ and 1.77 m on the night run.
     leave the VIO just under real time (rtf 0.95-0.98). Use 5 there; it
     costs nothing in accuracy.
 
+### The real-time mapper flags on two cores
+
+Re-measured 2026-12-07 with the three mapper flags from
+`docs/field_vio_cross_environment.md` (`--mapper-cooldown-factor 0
+--num-opt-iter 50 --mapper-propagate-correction`), same setup as above
+(two cores, `--mapper-threads 1 --realtime`, plus
+`--loop-min-travelled-m 1`). Each pair ran side by side, on cores 0-1 and
+2-3:
+
+| Sequence | `--match-top-k` | ATE without / with | rtf | Mapper lag mean / max, without / with | Peak RSS without / with |
+|---|---:|---:|---:|---:|---:|
+| EuRoC MH_03 | 5 | 0.025 / 0.025 m | 1.00 / 1.00 | 0.15 / 1.0 s, 0.14 / 1.0 s | 400 / 384 MB |
+| AQUALOC harbor_02, `field_slam_config.json` | 15 | 0.045 / 0.045 m | 1.00 / 1.00 | 0.04 / 0.5 s, 0.03 / 0.4 s | 382 / 378 MB |
+| FoMo night | 15 | 1.47 / 1.48 m | 1.00 / 1.00 | 0.20 / 0.7 s, 0.20 / 0.7 s | 639 / 624 MB |
+| FoMo winter | 15 | 1.52 / **1.15 m** | 1.00 / 1.00 | 0.27 / 5.6 s, 0.25 / 2.7 s | 1.9 / 1.3 GB |
+
+- **They cost nothing on two cores.** The VIO keeps pace everywhere, and
+  the mapper lag does not grow: the optimization runs in the mapper's own
+  low-priority thread.
+- **The snow run gains 0.37 m.** The night run, which loses 0.5 m with the
+  full config (`field_slam_config.json`, 4 cores), is unchanged with
+  `field_edge_config.json` here.
+
 ### One core
 
 Since the BoW fix, the whole VI-SLAM also keeps pace on one core.

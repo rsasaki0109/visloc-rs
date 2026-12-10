@@ -75,6 +75,10 @@ pub struct EstimatorConfig {
     /// visual residuals' standard deviation and Huber threshold.
     pub observation_stddev: f64,
     pub observation_huber: f64,
+    /// Opt-in (not upstream; `config.vio_obs_std_dev_per_camera`): the
+    /// visual standard deviation per observing camera, overriding
+    /// `observation_stddev`; `0.0` entries keep it.
+    pub camera_observation_stddev: [f64; crate::vio::aom::MAX_STDDEV_CAMERAS],
     /// Opt-in adaptive keyframe spacing (not upstream).  When the connected
     /// ratio falls below `threshold`, a keyframe may be taken once
     /// `frames_after_kf > min_frames_after_kf` instead of the regular
@@ -106,6 +110,14 @@ pub struct EstimatorConfig {
     /// reprojection error exceeds the threshold, then re-solves.  `None`
     /// keeps the pinned behaviour.
     pub outlier_filter: Option<OutlierFilter>,
+    /// Opt-in (not upstream; `config.vio_obs_std_dev_adaptive_max`).  When
+    /// set, each camera's visual standard deviation is its configured value
+    /// times the ratio of its running residual scale (median reprojection
+    /// error in the solved window, see [`ADAPTIVE_STDDEV_ALPHA`]) to the
+    /// best-fitting camera's, capped at this value (pixels).  A camera that
+    /// degrades, e.g. RGB in smoke or thermal in a room at uniform
+    /// temperature, then counts for less without a hand-set weight.
+    pub adaptive_stddev_max: Option<f64>,
     /// Opt-in (not upstream; `config.vio_earth_rotation_latitude_deg`).
     /// Vertical component of Earth's rotation in rad/s, `w_e sin(latitude)`.
     /// A gyroscope also measures Earth's rotation, which a world fixed to the
@@ -183,6 +195,7 @@ impl Default for EstimatorConfig {
             min_triangulation_distance: 0.05,
             observation_stddev: 0.5,
             observation_huber: 1.0,
+            camera_observation_stddev: [0.0; crate::vio::aom::MAX_STDDEV_CAMERAS],
             urgent_kf: None,
             solver: LmConfig::default(),
             initial_pose_weight: 1.0e8,
@@ -191,6 +204,7 @@ impl Default for EstimatorConfig {
             landmarks_all_cameras: false,
             kf_connectivity_all_cameras: false,
             outlier_filter: None,
+            adaptive_stddev_max: None,
             earth_rotation_up_rad_s: 0.0,
             imu_noise_per_step: false,
             visual_only: false,
@@ -555,6 +569,18 @@ fn append_triangulation_trace(
     }
 }
 
+/// Weight of the newest window in the running per-camera standard
+/// deviation of [`EstimatorConfig::adaptive_stddev_max`].
+pub const ADAPTIVE_STDDEV_ALPHA: f64 = 0.1;
+/// Fewest observations of a camera in the window for its running standard
+/// deviation to be updated.
+pub const ADAPTIVE_STDDEV_MIN_OBSERVATIONS: usize = 30;
+
+fn adaptive_stddev_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BASALT_ADAPTIVE_STDDEV_LOG").is_some())
+}
+
 /// Basalt's active-window estimator boundary.
 ///
 /// The public `states`/`nav` fields retain the existing API. Internally the
@@ -640,6 +666,9 @@ pub struct BasaltVioEstimator {
     last_kf_to_marg: Vec<(u64, u64)>,
     last_marg_targets: MarginalizationTargets,
     last_lost_landmarks: Vec<u64>,
+    /// Per-camera running residual scale (pixels) for
+    /// [`EstimatorConfig::adaptive_stddev_max`]; `0.0` until measured.
+    adaptive_stddev: [f64; crate::vio::aom::MAX_STDDEV_CAMERAS],
     /// Captured before the active window is shifted.  Upstream emits
     /// MargData before erasing selected keyframes, so a post-shift snapshot is
     /// semantically wrong even when its dimensions happen to validate.
@@ -748,6 +777,7 @@ impl BasaltVioEstimator {
             last_kf_to_marg: Vec::new(),
             last_marg_targets: MarginalizationTargets::default(),
             last_lost_landmarks: Vec::new(),
+            adaptive_stddev: [0.0; crate::vio::aom::MAX_STDDEV_CAMERAS],
             pending_marg_data: None,
             pending_marg_prior_pre: None,
             pending_marg_effective_pose_fej: BTreeMap::new(),
@@ -1609,6 +1639,9 @@ impl BasaltVioEstimator {
             self.window_poses = problem.poses.clone();
             self.window_states = problem.states.clone();
             self.apply_landmark_writeback(&problem.landmarks);
+            if self.config.adaptive_stddev_max.is_some() {
+                self.update_adaptive_stddev();
+            }
             let plan = self.marginalization_plan(frame_id);
             let needs_marginalization = !plan.drop_states.is_empty()
                 || !plan.convert_states.is_empty()
@@ -2898,6 +2931,7 @@ impl BasaltVioEstimator {
             factor_config: FactorConfig {
                 observation_stddev: self.config.observation_stddev,
                 huber_delta: self.config.observation_huber,
+                camera_observation_stddev: self.effective_camera_stddev(),
                 ..FactorConfig::default()
             },
             visual_only: if self.config.visual_only {
@@ -2961,6 +2995,131 @@ impl BasaltVioEstimator {
     /// `computeError` does.  The host observation is never tested.  Returns
     /// the number of removed observations, including those of removed
     /// landmarks.
+    /// The configured per-camera visual standard deviation.  With
+    /// [`EstimatorConfig::adaptive_stddev_max`] on, each camera's value is
+    /// scaled by how much larger its running residual scale is than the
+    /// best-fitting camera's: the camera that fits best keeps its configured
+    /// value, the others count for less in proportion, up to the cap.
+    /// Ratios, not absolute residuals: the solved window fits its own
+    /// observations, so absolute residuals underestimate the noise.
+    fn effective_camera_stddev(&self) -> [f64; crate::vio::aom::MAX_STDDEV_CAMERAS] {
+        let mut out = self.config.camera_observation_stddev;
+        let Some(max_px) = self.config.adaptive_stddev_max else {
+            return out;
+        };
+        let reference = self
+            .adaptive_stddev
+            .iter()
+            .copied()
+            .filter(|v| *v > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        if !reference.is_finite() {
+            return out;
+        }
+        for (slot, &scale) in out.iter_mut().zip(&self.adaptive_stddev) {
+            if scale <= 0.0 {
+                continue;
+            }
+            let base = if *slot > 0.0 {
+                *slot
+            } else {
+                self.config.observation_stddev
+            };
+            *slot = (base * scale / reference).min(max_px.max(base));
+        }
+        out
+    }
+
+    /// Reprojection error (pixels) of every non-host observation in the
+    /// window, by observing camera.
+    fn window_reprojection_errors_by_camera(
+        &self,
+    ) -> [Vec<f64>; crate::vio::aom::MAX_STDDEV_CAMERAS] {
+        let mut out: [Vec<f64>; crate::vio::aom::MAX_STDDEV_CAMERAS] = Default::default();
+        let pose_of = |frame_id: u64| {
+            self.window_poses
+                .iter()
+                .find(|pose| pose.frame_id == frame_id)
+                .map(|pose| &pose.pose)
+                .or_else(|| {
+                    self.window_states
+                        .iter()
+                        .find(|state| state.frame_id == frame_id)
+                        .map(|state| &state.nav.imu_to_world)
+                })
+        };
+        let camera_pose = |frame_id: u64, camera_id: u16| {
+            Some(pose_of(frame_id)?.compose(self.t_imu_cam.get(camera_id as usize)?))
+        };
+        for (track_id, records) in &self.window_observations {
+            let Some(record) = self.landmarks.landmarks.get(track_id) else {
+                continue;
+            };
+            if record.status == LandmarkStatus::Removed {
+                continue;
+            }
+            let landmark = record.landmark;
+            let Some(anchor) = camera_pose(landmark.anchor_pose, landmark.anchor_camera_id) else {
+                continue;
+            };
+            let bearing = landmark.direction.bearing();
+            for observation in records {
+                if observation.frame_id == landmark.anchor_pose
+                    && observation.camera_id == landmark.anchor_camera_id
+                {
+                    continue;
+                }
+                let Some(bucket) = out.get_mut(observation.camera_id as usize) else {
+                    continue;
+                };
+                let error = (|| {
+                    let target = camera_pose(observation.frame_id, observation.camera_id)?;
+                    let relative = target.inverse().compose(&anchor);
+                    let point = relative.rotation.transform_vector(&bearing)
+                        + relative.translation * landmark.inverse_distance;
+                    let projected = self
+                        .camera_models
+                        .get(observation.camera_id as usize)?
+                        .project(&Point3::from(point))?;
+                    Some((projected - observation.pixel).norm())
+                })();
+                if let Some(error) = error.filter(|e| e.is_finite()) {
+                    bucket.push(error);
+                }
+            }
+        }
+        out
+    }
+
+    /// Update the running per-camera standard deviation from the solved
+    /// window: the median 2D reprojection error divided by
+    /// `sqrt(2 ln 2)` (the median of a 2D Gaussian error's norm), averaged
+    /// over frames with weight [`ADAPTIVE_STDDEV_ALPHA`].  A camera with fewer than
+    /// [`ADAPTIVE_STDDEV_MIN_OBSERVATIONS`] observations keeps its value.
+    fn update_adaptive_stddev(&mut self) {
+        let errors = self.window_reprojection_errors_by_camera();
+        for (slot, mut camera_errors) in self.adaptive_stddev.iter_mut().zip(errors) {
+            if camera_errors.len() < ADAPTIVE_STDDEV_MIN_OBSERVATIONS {
+                continue;
+            }
+            let mid = camera_errors.len() / 2;
+            let (_, median, _) = camera_errors.select_nth_unstable_by(mid, f64::total_cmp);
+            let sample = *median / (2.0 * std::f64::consts::LN_2).sqrt();
+            *slot = if *slot > 0.0 {
+                *slot + ADAPTIVE_STDDEV_ALPHA * (sample - *slot)
+            } else {
+                sample
+            };
+        }
+        if adaptive_stddev_log_enabled() {
+            eprintln!(
+                "[adaptive_stddev] residual={:?} effective={:?}",
+                self.adaptive_stddev,
+                self.effective_camera_stddev()
+            );
+        }
+    }
+
     fn filter_outliers(&mut self, filter: OutlierFilter) -> usize {
         let mut removed = 0;
         let mut removed_landmarks = Vec::new();

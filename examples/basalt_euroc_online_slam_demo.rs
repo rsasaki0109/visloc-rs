@@ -189,6 +189,41 @@ struct Args {
     /// Minimum path length in metres between the keyframes of a loop match
     /// (None keeps the default, 0 = off).
     loop_min_travelled_m: Option<f64>,
+    /// `--loop-max-map-distance M[:PER_M]`: reject loop matches whose
+    /// keyframes are farther apart in the map than M metres plus PER_M per
+    /// metre travelled between them (`OnlineMapperConfig::loop_max_map_distance_m`).
+    loop_max_map_distance: Option<(f64, f64)>,
+    /// `--rotation-prior-ransac`: verify match candidates with the map's
+    /// relative rotation (`OnlineMapperConfig::rotation_prior_ransac`).
+    rotation_prior_ransac: bool,
+    /// `--track-check-max-residual-deg D`: drop feature tracks that do not
+    /// meet at one point under the keyframes' first VIO poses
+    /// (`OnlineMapperConfig::track_check_max_residual_deg`).
+    track_check_max_residual_deg: f64,
+    /// `--loop-metric-check M[:PER_M]`: reject loop matches whose stereo
+    /// 3D-3D pose is off from the map's by more than M metres plus PER_M
+    /// per metre travelled (`OnlineMapperConfig::loop_metric_check_max_m`).
+    loop_metric_check: Option<(f64, f64)>,
+    /// `--loop-metric-check-strict`: also reject loops the metric check
+    /// cannot check (`OnlineMapperConfig::loop_metric_check_strict`).
+    loop_metric_check_strict: bool,
+    /// `--loop-pointwise-check DEG[:MIN]`
+    /// (`OnlineMapperConfig::loop_pointwise_check_deg`, `_min_matches`).
+    loop_pointwise_check: Option<(f64, usize)>,
+    /// `--mapper-cam0-only`: map with cam0 only
+    /// (`OnlineMapperConfig::cam0_only`), e.g. for an RGB + thermal rig.
+    mapper_cam0_only: bool,
+    /// `--mapper-deterministic`: reproducible mapper scheduling for
+    /// evaluation (`OnlineMapperConfig::deterministic`).
+    mapper_deterministic: bool,
+    /// `--mapper-cooldown-factor F` (`OnlineMapperConfig::optimize_cooldown_factor`).
+    mapper_cooldown_factor: f64,
+    /// `--mapper-seed N` (`OnlineMapperConfig::ransac_seed`): base seed for
+    /// loop RANSAC, one derived seed per image pair (default: wall clock).
+    mapper_seed: Option<u32>,
+    /// `--mapper-propagate-correction`
+    /// (`OnlineMapperConfig::propagate_merge_correction`).
+    mapper_propagate_correction: bool,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -214,6 +249,7 @@ struct Args {
     /// Relative-pose factors per marginalized keyframe, to the keyframes
     /// nearest in time; None keeps every keyframe in the window.
     relative_pose_max_neighbors: Option<usize>,
+    joint_relative_pose: bool,
     /// Replace the window poses in each mapper packet with the VIO's own
     /// per-frame output before the mapper recovers its factors.
     mapper_vio_output_poses: bool,
@@ -399,6 +435,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(weight) = args.roll_pitch_weight {
         mapper_config.roll_pitch_weight = weight;
     }
+    mapper_config.joint_relative_pose = args.joint_relative_pose;
     if let Some(neighbors) = args.relative_pose_max_neighbors {
         mapper_config.relative_pose_max_neighbors = neighbors;
     }
@@ -444,6 +481,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loop_min_travelled_m: args
                 .loop_min_travelled_m
                 .unwrap_or(OnlineMapperConfig::default().loop_min_travelled_m),
+            loop_max_map_distance_m: args.loop_max_map_distance.map_or(0.0, |(m, _)| m),
+            loop_max_map_distance_per_m: args.loop_max_map_distance.map_or(0.0, |(_, per)| per),
+            rotation_prior_ransac: args.rotation_prior_ransac,
+            track_check_max_residual_deg: args.track_check_max_residual_deg,
+            loop_metric_check_max_m: args.loop_metric_check.map_or(0.0, |(m, _)| m),
+            loop_metric_check_per_m: args.loop_metric_check.map_or(0.0, |(_, per)| per),
+            loop_metric_check_strict: args.loop_metric_check_strict,
+            loop_pointwise_check_deg: args.loop_pointwise_check.map_or(0.0, |(deg, _)| deg),
+            loop_pointwise_min_matches: args.loop_pointwise_check.map_or(
+                OnlineMapperConfig::default().loop_pointwise_min_matches,
+                |(_, min)| min,
+            ),
+            cam0_only: args.mapper_cam0_only,
+            deterministic: args.mapper_deterministic,
+            optimize_cooldown_factor: args.mapper_cooldown_factor,
+            propagate_merge_correction: args.mapper_propagate_correction,
+            ransac_seed: args.mapper_seed,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -1161,6 +1215,17 @@ impl Args {
         let mut no_loop_matching = false;
         let mut loop_match_max_rotation_error_deg = None;
         let mut loop_min_travelled_m = None;
+        let mut loop_max_map_distance = None;
+        let mut rotation_prior_ransac = false;
+        let mut track_check_max_residual_deg = 0.0;
+        let mut loop_metric_check = None;
+        let mut loop_metric_check_strict = false;
+        let mut mapper_cam0_only = false;
+        let mut mapper_deterministic = false;
+        let mut mapper_cooldown_factor = OnlineMapperConfig::default().optimize_cooldown_factor;
+        let mut mapper_seed = None;
+        let mut mapper_propagate_correction = false;
+        let mut loop_pointwise_check = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
             OnlineMapperConfig::default().loop_closure_min_correspondences;
@@ -1173,6 +1238,7 @@ impl Args {
         let mut joint_vi_ba_weight = None;
         let mut relative_pose_weight = None;
         let mut relative_pose_max_neighbors = None;
+        let mut joint_relative_pose = false;
         let mut mapper_vio_output_poses = false;
         let mut roll_pitch_weight = None;
         let mut arguments = arguments.into_iter();
@@ -1349,6 +1415,77 @@ impl Args {
                             .map_err(|e| format!("invalid --loop-match-max-rot-error: {e}"))?,
                     )
                 }
+                "--rotation-prior-ransac" => rotation_prior_ransac = true,
+                "--track-check-max-residual-deg" => {
+                    track_check_max_residual_deg = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite() && *value >= 0.0)
+                        .ok_or("invalid --track-check-max-residual-deg")?;
+                }
+                "--loop-metric-check-strict" => loop_metric_check_strict = true,
+                "--mapper-cam0-only" => mapper_cam0_only = true,
+                "--mapper-deterministic" => mapper_deterministic = true,
+                "--mapper-propagate-correction" => mapper_propagate_correction = true,
+                "--mapper-cooldown-factor" => {
+                    mapper_cooldown_factor = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<f64>()
+                        .map_err(|error| format!("invalid --mapper-cooldown-factor: {error}"))?;
+                    if !(mapper_cooldown_factor >= 0.0 && f64::is_finite(mapper_cooldown_factor)) {
+                        return Err("--mapper-cooldown-factor must be finite and >= 0".into());
+                    }
+                }
+                "--mapper-seed" => {
+                    mapper_seed = Some(
+                        next(&mut arguments, &option)?
+                            .to_string_lossy()
+                            .parse::<u32>()
+                            .map_err(|error| format!("invalid --mapper-seed: {error}"))?,
+                    );
+                }
+                "--loop-pointwise-check" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (deg, min) = value.split_once(':').unwrap_or((value.as_str(), "15"));
+                    let deg = deg
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                        .ok_or("invalid --loop-pointwise-check")?;
+                    let min = min
+                        .parse::<usize>()
+                        .map_err(|_| "invalid --loop-pointwise-check")?;
+                    loop_pointwise_check = Some((deg, min));
+                }
+                "--loop-metric-check" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (base, per) = value.split_once(':').unwrap_or((value.as_str(), "0"));
+                    let parse = |text: &str| {
+                        text.parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v >= 0.0)
+                            .ok_or_else(|| format!("invalid --loop-metric-check: {value}"))
+                    };
+                    loop_metric_check = Some((parse(base)?, parse(per)?));
+                }
+                "--loop-max-map-distance" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (base, per) = value.split_once(':').unwrap_or((value.as_str(), "0"));
+                    let parse = |text: &str| {
+                        text.parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v >= 0.0)
+                            .ok_or_else(|| format!("invalid --loop-max-map-distance: {value}"))
+                    };
+                    loop_max_map_distance = Some((parse(base)?, parse(per)?));
+                }
                 "--loop-min-travelled-m" => {
                     loop_min_travelled_m = Some(
                         next(&mut arguments, &option)?
@@ -1405,6 +1542,7 @@ impl Args {
                     );
                 }
                 "--mapper-vio-output-poses" => mapper_vio_output_poses = true,
+                "--joint-relative-pose" => joint_relative_pose = true,
                 "--relative-pose-max-neighbors" => {
                     relative_pose_max_neighbors = Some(
                         next(&mut arguments, &option)?
@@ -1494,6 +1632,17 @@ impl Args {
             no_loop_matching,
             loop_match_max_rotation_error_deg,
             loop_min_travelled_m,
+            loop_max_map_distance,
+            rotation_prior_ransac,
+            track_check_max_residual_deg,
+            loop_metric_check,
+            loop_metric_check_strict,
+            mapper_cam0_only,
+            mapper_deterministic,
+            mapper_cooldown_factor,
+            mapper_seed,
+            mapper_propagate_correction,
+            loop_pointwise_check,
             loop_closure_factors,
             loop_closure_min_correspondences,
             loop_closure_weight,
@@ -1504,6 +1653,7 @@ impl Args {
             joint_vi_ba_weight,
             relative_pose_weight,
             relative_pose_max_neighbors,
+            joint_relative_pose,
             mapper_vio_output_poses,
             roll_pitch_weight,
         })
@@ -1521,10 +1671,10 @@ impl Args {
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] [--mapper-deterministic] [--mapper-cooldown-factor F] [--mapper-seed N] [--mapper-propagate-correction] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
-         [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \
+         [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--joint-relative-pose] [--mapper-vio-output-poses] \
          [--roll-pitch-weight W] \
          [--imu-preintegration-weight W] [--joint-vi-ba-weight W]"
             .into()

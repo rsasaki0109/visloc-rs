@@ -82,6 +82,11 @@ pub enum StereoMatchingGuess {
     /// into cam1 with the calibrated `T_cam1_cam0`, and project it.  A
     /// keypoint whose seed does not project into cam1 is not stereo-tracked.
     ReprojectFixedDepth { depth_m: f64 },
+    /// `"NONE"` (not in upstream): no cam0 to cam1 matching at all.  For a
+    /// rig whose cameras see different things, e.g. RGB + thermal, where a
+    /// KLT match across the two images is meaningless.  Use it with
+    /// `detect_all_cameras`, so cam1 gets its own tracks.
+    Disabled,
 }
 
 /// Opt-in multi-camera frontend extensions (not in the pinned upstream).
@@ -598,6 +603,7 @@ impl DirectKltStream {
                 // guess `seed` is `None` and both searches below are the
                 // unchanged `track_direction` calls.
                 let seed = match self.multi_camera.stereo_guess {
+                    StereoMatchingGuess::Disabled => break,
                     StereoMatchingGuess::SamePixel => None,
                     StereoMatchingGuess::ReprojectFixedDepth { depth_m } => {
                         match reprojected_stereo_seed_with_warp(
