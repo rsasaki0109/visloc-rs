@@ -6,7 +6,7 @@
 //! VISLOC_GSPLAT_CUDA_LIB=/tmp/gsplat_cuda/libvisloc_gsplat_cuda.so \
 //!   cargo run --release -p visloc-gsplat-cuda --example gsplat_train_cuda -- \
 //!   --data <colmap_root> --steps 30000 --out scene.ply [--init trained.ply] [--eval-every 5000] \
-//!   [--max-gaussians 2500000] [--sh-interval 1000] [--no-densify] [--profile] \
+//!   [--max-gaussians 2500000] [--growth-threshold 4e-5] [--growth-fraction 0.1] [--growth-stop 15000] [--sh-interval 1000] [--no-densify] [--profile] \
 //!   [--sparse-sh-adam] [--bf16-moments] [--filter3d 0.2] [--holdout 8] [--mesh mesh.ply [--planar-depth]] \
 //!   [--depth-prior <dir> [--depth-weight 0.1 [--depth-weight-final W]]] \
 //!   [--normal-weight 0.005 [--normal-start 7000]] [--alpha-mask] [--save-eval <dir>] [--eval-zoom <dir>] \
@@ -98,6 +98,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let cap = next()?.parse()?;
                 if let Some(b) = cfg.brush_refine.as_mut() {
                     b.max_gaussians = cap;
+                }
+            }
+            // brush's growth rule: the refine-weight threshold, the fraction
+            // of the gaussians past it split per refine, and the step
+            // growth stops at.
+            "--growth-threshold" | "--growth-fraction" | "--growth-stop" => {
+                let v = next()?;
+                let b = cfg
+                    .brush_refine
+                    .as_mut()
+                    .ok_or(format!("{a} goes with refining, not --no-densify"))?;
+                match a.as_str() {
+                    "--growth-threshold" => b.growth_grad_threshold = v.parse()?,
+                    "--growth-fraction" => b.growth_select_fraction = v.parse()?,
+                    _ => b.growth_stop = v.parse()?,
                 }
             }
             // A fixed population: no refine.
