@@ -336,6 +336,25 @@ replay). On harbor_02 (69 m), with the field loose-KLT config, mono:
 The mapper's loop closures help a lot in the harbor. As in VIO, the prior
 costs a little on an easy run.
 
+### Why 250 loops do not fix archaeo_07
+
+With the field SLAM recipe archaeo_07 stays at 3.8 m online (VIO 3.7 m)
+and 4.3 m in the final keyframe map, despite about 250 accepted loops.
+The error is one excursion: from 90 to 200 s the vehicle moves at
+0.2-0.5 m/s (ground truth) while the VIO with `--velocity-prior-sigma 0.5`
+moves at 0.03-0.15 m/s, and the position is 10 m off at 165 s.
+
+- **It is the velocity prior, not vision.** The frames keep 130-460
+  tracked points in that interval. The same VIO without the prior gets
+  0.31 m (with it: 2.57 m, serial replay).
+- **The map cannot undo it.** The VIO factors carry "hardly moving" as
+  metric information, and mono vision has no scale to oppose it. Weaker
+  VIO factors in the mapper (deterministic, `--relative-pose-weight` 0.3 /
+  0.1) give 3.80 / 4.05 m, against 3.80 m.
+- So the fix belongs in the VIO motion model, not in the mapper.
+  The prior is still what keeps archaeo_10 and archaeo_02 from diverging
+  (see above).
+
 ## Notes on the data
 
 - **Cameras:** the harbor camera is a fisheye (equidistant, resampled to
