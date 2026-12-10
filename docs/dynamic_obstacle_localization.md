@@ -1289,6 +1289,36 @@ not measured on real data: that needs a pair that shares a crowded stretch.
 The real-data problem it shows is the map: a SLAM map built through the
 crowd is bent by metres (F3).
 
+### Why the crowded SLAM map is bent
+
+Two causes, neither of them the people. Each figure is one run; map
+errors are keyframe positions after one rigid fit to the ground truth.
+
+- **Look-alike counters close false loops.** With
+  `BASALT_ONLINE_MAPPER_LOOP_LOG=1` the online mapper logs each loop pair:
+  of 648 it accepted, 527 (between 60 and 150 s) join check-in counters
+  15-31 m apart. Only the 115 at the loop's end (306-322 s) are real
+  (0.3 m). `--loop-min-travelled-m 50` drops the false ones, but the map
+  barely changes (3.12 -> 2.97 m): the pose graph already outvoted them.
+- **The scale, from the calibration.** The SLAM closes the loop right
+  (end gap 0.40 m, ground truth 0.37 m), and after a Sim3 fit it is 0.96
+  m off: most of the error is a scale about 5% too large. The two cameras
+  look 76 deg apart and share little, so the scale comes from the IMU:
+  stretching the stereo baseline by 5% either way does not change it.
+  MPS's online calibration (IMU and cameras re-estimated over the
+  recording) does: `scripts/aria_vrs_to_euroc.py --online-calibration
+  slam/online_calibration.jsonl` takes its middle record instead of the
+  factory one.
+
+| Loop, `--loop-min-travelled-m 50` | factory calibration | MPS online calibration |
+| --- | --- | --- |
+| VIO, Sim3 RMSE (scale) | 2.33 m (1.034) | 1.27 m (1.027) |
+| SLAM map keyframes, rigid fit | 2.97 m (max 4.11) | 1.42 m (max 2.47) |
+| SLAM scale | about 1.05 | 1.020 |
+
+The online calibration halves the map error, mostly by bending it less;
+2-3% of scale remain. On Aria data, convert with it when MPS has one.
+
 ### An earlier first map pose: a full fix confirms the weak start
 
 With `map_pose_needs_full`, the people run's first map pose came at 33.1 s,

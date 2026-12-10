@@ -16,7 +16,9 @@ it, so the Basalt pipeline sees exact Double Sphere cameras.
 
 Needs `projectaria_tools` (pip). Writes mav0/{cam0,cam1,imu0}, the ground
 truth in mav0/state_groundtruth_estimate0/data.csv, calibration.json (Basalt,
-Double Sphere) and extrinsics.json (the fits).
+Double Sphere) and extrinsics.json (the fits). With `--online-calibration`, the
+IMU's and cameras' calibration is MPS's online one (its middle record), not the
+factory one.
 """
 
 from __future__ import annotations
@@ -119,6 +121,9 @@ def main() -> int:
     parser.add_argument("--gyro-noise-std", type=float, default=DEFAULT_GYRO_NOISE_STD)
     parser.add_argument("--accel-bias-std", type=float, default=DEFAULT_ACCEL_BIAS_STD)
     parser.add_argument("--gyro-bias-std", type=float, default=DEFAULT_GYRO_BIAS_STD)
+    parser.add_argument("--online-calibration", type=Path,
+                        help="MPS slam/online_calibration.jsonl: take the IMU and SLAM cameras' "
+                        "calibration from its middle record instead of the device's factory one")
     args = parser.parse_args()
 
     from projectaria_tools.core import data_provider  # noqa: PLC0415
@@ -126,12 +131,23 @@ def main() -> int:
     provider = data_provider.create_vrs_data_provider(str(args.vrs))
     device = provider.get_device_calibration()
     imu_calib = device.get_imu_calib(args.imu)
+    camera_calib = device.get_camera_calib
+    online_note = None
+    if args.online_calibration:
+        from projectaria_tools.core import mps  # noqa: PLC0415
+
+        records = mps.read_online_calibration(str(args.online_calibration))
+        record = records[len(records) // 2]
+        imu_calib = next(c for c in record.imu_calibs if c.get_label() == args.imu)
+        camera_calib = record.get_camera_calib
+        online_note = {"file": str(args.online_calibration), "record": len(records) // 2,
+                       "of": len(records), "tracking_timestamp_us": int(record.tracking_timestamp.total_seconds() * 1e6)}
     device_imu = imu_calib.get_transform_device_imu().to_matrix()
     mav0 = args.out / "mav0"
 
     intrinsics, fits, t_imu_cam, maps = [], [], [], []
     for label in ("camera-slam-left", "camera-slam-right"):
-        calib = device.get_camera_calib(label)
+        calib = camera_calib(label)
         width, height = (int(v) for v in calib.get_image_size())
         ds, source, inside, fit = camera_model(calib, width, height, args.max_theta_deg)
         intrinsics.append({"camera_type": "ds", "intrinsics": dict(zip(
@@ -230,6 +246,7 @@ def main() -> int:
         "ground_truth_samples": len(gt) - 1, "stereo_worst_skew_ns": worst_skew,
         "double_sphere_fit": fits,
         "T_device_imu": device_imu.tolist(),
+        "online_calibration": online_note,
     }, indent=2) + "\n")
     print(f"{count} stereo frames, {len(lines) - 1} IMU samples, {len(gt) - 1} ground-truth "
           f"poses, stereo skew <= {worst_skew} ns -> {args.out}", file=sys.stderr)

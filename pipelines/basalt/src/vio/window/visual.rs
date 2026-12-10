@@ -136,7 +136,7 @@ impl WindowProblem {
                         same_time_cam_id,
                         self.visual_block_is_linearized(landmark.anchor_state_index)?
                             || self.visual_block_is_linearized(observation.state_index)?,
-                        self.factor_config,
+                        self.factor_config.for_camera(observation.camera_id),
                     )
                 } else {
                     anchored_visual_reprojection_factor_with_time_cam(
@@ -149,7 +149,7 @@ impl WindowProblem {
                         observation.pixel,
                         same_timestamp,
                         same_time_cam_id,
-                        self.factor_config,
+                        self.factor_config.for_camera(observation.camera_id),
                     )
                 };
                 factor.map(|factor| (*observation, Some(factor)))
@@ -289,7 +289,7 @@ impl WindowProblem {
                         same_time_cam_id,
                         base.visual_block_is_linearized(landmark.anchor_state_index)?
                             || base.visual_block_is_linearized(observation.state_index)?,
-                        base.factor_config,
+                        base.factor_config.for_camera(observation.camera_id),
                     )
                 } else {
                     anchored_visual_reprojection_factor_with_time_cam(
@@ -302,7 +302,7 @@ impl WindowProblem {
                         observation.pixel,
                         same_timestamp,
                         same_time_cam_id,
-                        base.factor_config,
+                        base.factor_config.for_camera(observation.camera_id),
                     )
                 };
                 factor.map(|factor| (*observation, factor))
@@ -416,7 +416,7 @@ impl WindowProblem {
                         same_time_cam_id,
                         self.visual_block_is_linearized(landmark.anchor_state_index)?
                             || self.visual_block_is_linearized(observation.state_index)?,
-                        self.factor_config,
+                        self.factor_config.for_camera(observation.camera_id),
                     )
                 } else {
                     anchored_visual_reprojection_factor_with_time_cam(
@@ -429,7 +429,7 @@ impl WindowProblem {
                         observation.pixel,
                         same_timestamp,
                         same_time_cam_id,
-                        self.factor_config,
+                        self.factor_config.for_camera(observation.camera_id),
                     )
                 };
                 factor.map(|factor| (*observation, factor))

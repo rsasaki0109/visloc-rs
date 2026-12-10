@@ -10,7 +10,104 @@ All notable changes to `visloc-rs` will be documented here.
   set brush's growth rule, and `bench_3dgs_paper.sh --train-args` passes
   flags to the trainer. A threshold of 2e-5 with a 10M cap gives 0.020
   lower LPIPS and +0.07 dB on the outdoor Mip-NeRF 360 scenes (+0.36 dB on
-  room) over three runs, at 1.5-2x the training time; the defaults are unchanged (docs/gsplat_cuda.md).
+  room) over three runs, at 1.5-2x the training time; the defaults are
+  unchanged (docs/gsplat_cuda.md).
+- `basalt_euroc_online_slam_demo --joint-relative-pose`
+  (`MapperConfig::joint_relative_pose`, `MapperFactors::joint_relative_pose`,
+  off by default): one joint factor per marginalized keyframe, the inverse
+  of the stacked covariance of all its relative-pose links, so the VIO prior
+  is counted once instead of once per link. Deterministic FoMo night_blue
+  2.12 -> 1.62 m with winter_blue 0.97 -> 1.00 m. On 27 real-time field runs
+  it helps the garage (2.41 -> 2.27 m) and the AQUALOC median (0.61 -> 0.45 m)
+  but breaks archaeo_10 (0.92 -> 3.90 m), so it is not in the recipe; see
+  `docs/field_vio_cross_environment.md`.
+- `config.vio_obs_std_dev_adaptive_max` (`EstimatorConfig::adaptive_stddev_max`,
+  off by default): per-camera visual standard deviation scaled by the
+  cameras' residual ratio. On RGB + thermal SubT-MRS it is worse than the
+  fixed 0.5 / 2.0 px (0.83-2.1 m against 0.43-0.55 m); kept for
+  experiments, see `docs/smoke_subt_mrs.md`.
+- `basalt_euroc_online_slam_demo --mapper-cooldown-factor F`,
+  `--mapper-propagate-correction` and `--mapper-seed N`
+  (`OnlineMapperConfig::{optimize_cooldown_factor, propagate_merge_correction,
+  ransac_seed}`). With cooldown 0, propagation and `--num-opt-iter 50`, real-time
+  online SLAM on AQUALOC improves from 0.809 to 0.714 m mean ATE (archaeo_10
+  2.65 -> 0.92 m) and FoMo winter_blue from 1.42 to 0.97 m. night_blue, which
+  has no accepted loop, gets worse (1.62 -> 2.12 m); a VIO fallback on
+  `loops=0` was checked and rejected (the mapper wins on 4 of 6 such runs).
+  Config/deterministic RANSAC seeds are derived per keyframe pair.
+- `basalt_euroc_online_slam_demo --mapper-deterministic`
+  (`OnlineMapperConfig::deterministic`): reproducible online SLAM for
+  evaluation. The background optimize is merged at the next packet, the
+  wall-clock cooldown is skipped, and loop RANSAC uses a fixed seed. Two
+  runs give byte-identical trajectories (EuRoC V1_02, FoMo winter_blue,
+  AQUALOC archaeo_10), where normal runs differed by up to 1.8 m.
+- Docs: the field SLAM recipe now includes `--loop-min-travelled-m 1`.
+  Re-measured on 27 field runs, it is neutral within the online run-to-run
+  spread (~0.4 m); see `docs/field_vio_cross_environment.md`.
+- `basalt_euroc_online_slam_demo --mapper-cam0-only`
+  (`OnlineMapperConfig::cam0_only`): the online mapper uses cam0 only, for
+  rigs whose cameras are not a stereo pair. RGB + thermal VI-SLAM gets
+  0.38 m on SmokeRoom (RGB only: 1.26 m) and 0.16 m on FlashLight. With
+  `--loop-min-travelled-m 1`, which drops the thousands of loops between
+  standing-still keyframes, SmokeRoom gets 0.22 m and its slowest global
+  optimization drops from 115 s to 28 s (EuRoC MH_03 / V1_02 unchanged).
+- RGB + thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#rgb--thermal`):
+  `config.optical_flow_matching_guess_type: "NONE"` turns off cam0-to-cam1
+  matching for cameras of different kinds,
+  `configs/basalt/variants/field/field_config_rgb_thermal.json`,
+  `scripts/pair_cameras_euroc.py`, and `thermal_flat_field.py --blur`.
+  With `config.vio_obs_std_dev_per_camera` (new, opt-in: a visual
+  standard deviation per camera; thermal at 2 px) the pair gets 0.43-0.55 m
+  ATE over four start times, against 0.9-3.1 m for RGB alone. On a second
+  recording without smoke (FlashLight) it matches RGB alone (0.47 m against
+  0.44 m).
+- Thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#thermal`,
+  `scripts/thermal_flat_field.py`). The thermal camera's fixed pattern
+  makes the tracker think the robot is still in the low-contrast room;
+  flat-field + CLAHE cuts the ATE from 24 m to 9 m, but RGB with a speed
+  limit (2.1 m) is still better on this recording.
+- Smoke test on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md`,
+  `scripts/subt_mrs_to_euroc.py`). Mono VIO tracks to about 6 cm in clear
+  air and holds in thin smoke. A 10 s white-out makes it diverge, and
+  `--speed-limit 0.7 --speed-limit-sigma 0.05` prevents that: 2.1 m ATE
+  over 107 m.
+- `basalt_euroc_online_slam_demo --loop-max-map-distance M[:PER_M]`
+  (`OnlineMapperConfig::loop_max_map_distance_m`, `_per_m`): reject loop
+  matches whose keyframes are far apart in the current map. It removes
+  most false loops between look-alike bays in the 4Seasons parking garage.
+  `--rotation-prior-ransac` (`match_temporal_ransac_rotation_prior`):
+  verify match candidates with a 2-point, translation-only RANSAC whose
+  rotation is the map's. This fixes the 5-point solver's yaw/sideways
+  ambiguity in forward motion (garage rotation error 5.3 -> 0 degrees,
+  other environments unchanged). The garage ATE does not improve yet
+  (`docs/field_vio_cross_environment.md`). `examples/mapper_ransac_probe.rs`
+  compares the mapper's two-view RANSAC with a trajectory on image pairs.
+  `--track-check-max-residual-deg D` (`drop_tracks_inconsistent_with_poses`)
+  drops feature tracks that do not meet at one point under the keyframes'
+  first VIO poses, and `scripts/check_map_track_consistency.py` measures
+  that on a saved map. In the garage, 40% of the loop-closed map's tracks
+  merged different points. The check removes the gross ones (parking_garage_1
+  2.80 -> 1.36 m) but hurts the AQUALOC harbor, so it stays off by default.
+  `--loop-metric-check M[:PER_M]` (+ `--loop-metric-check-strict`) checks
+  loops against the map with a stereo 3D-3D fit. On this rig the fit is
+  less accurate than the map itself, so it does not separate the garage's
+  aliases. It stays off by default.
+  Three repeated runs per setting on the three garages show that none of
+  these options makes garage loop closure safe. The online map's mean ATE is
+  0.88 m without loop matching (VIO 0.83 m), 2.13 m with loops, 1.72 m with
+  `--loop-max-map-distance 5`, and 2.11 m with `--track-check-max-residual-deg 10`.
+  Requiring consecutive keyframes to agree on a loop would not change the
+  share of false loops (replayed on loop logs: 42/44/36% -> 42/42/35%).
+  A 2 m map-distance gate removes them, but the ATE stays about 1.8 m:
+  true loops still merge points of the facade's repeating pattern into one
+  track.
+  `--loop-pointwise-check DEG[:MIN]` checks each loop match against the
+  stereo depth of both keyframes. Its fitted loop poses show that the
+  garages' ground truth drifts 1-5 degrees in yaw between passes, as much
+  as or more than the VIO, so the garage ATE cannot judge loop closure.
+  `scripts/fourseasons_to_euroc.py` now applies `transform_S_AS`, which
+  rotates the 4Seasons reference frame by up to 5.5 degrees.
+
 - `gsplat_studio --images <folder> --out-dir <dir>` goes from photos to an
   edited splat in one page: the SfM's progress, the splat as it trains
   (with a Finish now button that ends training at the current step), then
@@ -151,6 +248,12 @@ All notable changes to `visloc-rs` will be documented here.
   1.30 cm with `map_prior` and `wheel_velocity`. See the ROS 2 README.
 
 ### Added
+
+- `scripts/aria_vrs_to_euroc.py --online-calibration`: take the IMU and SLAM cameras'
+  calibration from MPS's `online_calibration.jsonl` (middle record) instead of the factory one.
+  On InCrowd-VI's Zurich loop the SLAM map's error halves (2.97 -> 1.42 m; scale 1.05 -> 1.02).
+  The docs also show the loop's 527 false loop pairs between look-alike counters
+  (`--loop-min-travelled-m 50` drops them; the map barely changes).
 
 - `scripts/rebase_map_to_reference.py`: put a saved map's keyframes at reference poses (a dataset's
   ground truth), landmarks carried with them. InCrowd-VI Zurich airport, across two days: the
