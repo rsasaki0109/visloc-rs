@@ -57,6 +57,13 @@ pub struct TrainConfig {
     /// a step in place of a photo step (0 = never).
     pub lidar_weight: f32,
     pub lidar_every: usize,
+    /// Weight of a depth-variance loss on the LiDAR views: per pixel with a
+    /// prior P, the spread of the blended depth along the ray,
+    /// (E[z^2] - E[z]^2) / P^2 with E over the pixel's blending weights
+    /// (normalised by its opacity), so each ray's depth comes from one
+    /// surface and the median depth a LiDAR simulator reads agrees with the
+    /// expected depth the prior fits. 0 = off.
+    pub lidar_var_weight: f32,
     /// brush's auxiliary losses (see `shaders/aux_loss.wgsl`): opacity-logit
     /// and scale weights, applied with weight `aux_loss_time - t` (t = step /
     /// steps, clamped to [0, 1]). 0 = off.
@@ -101,6 +108,7 @@ impl Default for TrainConfig {
             depth_every: 1,
             lidar_weight: 0.0,
             lidar_every: 0,
+            lidar_var_weight: 0.0,
             opac_loss_weight: 0.0,
             scale_loss_weight: 0.0,
             aux_loss_time: 0.9,

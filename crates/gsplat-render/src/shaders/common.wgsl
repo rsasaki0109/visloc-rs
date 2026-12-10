@@ -35,6 +35,11 @@ struct ProjectUniforms {
     near_plane: f32,
     lens_k: vec4<f32>,
     lens_p: vec4<f32>,
+    // Geometry channels: 0 normal xyz + depth, 1 (depth^2, 0, 0, depth).
+    geo_mode: u32,
+    _pad_geo0: u32,
+    _pad_geo1: u32,
+    _pad_geo2: u32,
 };
 
 // ProjectUniforms::lens_kind: the undistorted pinhole (the original path),

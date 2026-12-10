@@ -5,7 +5,8 @@
 //!     --data <colmap_root> --steps 7000 --out scene.ply [--eval-every 1000] \
 //!     [--max-face-size 1600] [--min-face-points 15] [--faces-dir <dir>] [--alpha-mask] \
 //!     [--depth-prior <dir> [--depth-weight 0.1] [--depth-every 1]] \
-//!     [--lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]] [--viewer [HOST:]PORT]
+//!     [--lidar-views <dir> [--lidar-weight 10] [--lidar-every 4] [--lidar-var-weight 0]] \
+//!     [--viewer [HOST:]PORT]
 //! ```
 //!
 //! `--viewer 8090` serves a page at `http://127.0.0.1:8090` that renders
@@ -32,6 +33,8 @@
 //! weight 10, every 4th step, took a simulated Velodyne's range error behind
 //! and beside the car from 7.7 % to 5.7 % and cost 0.85 dB of held-out PSNR;
 //! so a splat for a LiDAR simulator, not for the camera.
+//! `--lidar-var-weight` adds a depth-variance loss on those views
+//! (`TrainConfig::lidar_var_weight`).
 //!
 //! `--alpha-mask` leaves out of the loss the pixels whose image alpha is
 //! below 128 (RGBA images: masked-out content such as blurred faces or the
@@ -77,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lidar_views: Option<PathBuf> = None;
     let mut lidar_weight = 10.0f32;
     let mut lidar_every = 4usize;
+    let mut lidar_var_weight = 0.0f32;
     let mut brush_strategy = false;
     let mut mean_noise: Option<f32> = None;
     let mut aux_weights: Option<(f32, f32)> = None;
@@ -124,6 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--lidar-views" => lidar_views = Some(PathBuf::from(next()?)),
             "--lidar-weight" => lidar_weight = next()?.parse()?,
             "--lidar-every" => lidar_every = next()?.parse()?,
+            "--lidar-var-weight" => lidar_var_weight = next()?.parse()?,
             "--depth-every" => cfg.depth_every = next()?.parse()?,
             "--max-face-size" => equirect.max_face_size = next()?.parse()?,
             "--min-face-points" => equirect.min_face_points = next()?.parse()?,
@@ -143,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if lidar_views.is_some() {
         cfg.lidar_weight = lidar_weight;
         cfg.lidar_every = lidar_every;
+        cfg.lidar_var_weight = lidar_var_weight;
     }
     if depth_prior.is_some() {
         cfg.depth_weight = depth_weight;

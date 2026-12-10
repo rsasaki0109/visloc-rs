@@ -48,6 +48,10 @@ pub struct ProjectUniforms {
     pub near_plane: f32,
     /// Distortion `[k1, k2, k3, k4, p1, p2, sx1, sy1]`.
     pub lens: [f32; 8],
+    /// Geometry channels' content: 0 the normal and depth, 1 the squared depth
+    /// in place of the normal's x (`Renderer::set_geo_depth_squared`).
+    pub geo_mode: u32,
+    pub _pad_geo: [u32; 3],
 }
 
 /// The uniform block consumed by the `rasterize` kernel.
@@ -122,6 +126,8 @@ impl ProjectUniforms {
             max_theta: view.camera.lens.max_theta,
             near_plane: 0.0,
             lens: view.camera.lens.coeffs,
+            geo_mode: 0,
+            _pad_geo: [0; 3],
         }
     }
 
@@ -174,7 +180,8 @@ mod tests {
     fn uniforms_match_the_wgsl_layout() {
         assert_eq!(std::mem::offset_of!(ProjectUniforms, sh_active_degree), 128);
         assert_eq!(std::mem::offset_of!(ProjectUniforms, lens), 144);
-        assert_eq!(std::mem::size_of::<ProjectUniforms>(), 176);
+        assert_eq!(std::mem::offset_of!(ProjectUniforms, geo_mode), 176);
+        assert_eq!(std::mem::size_of::<ProjectUniforms>(), 192);
     }
 
     #[test]

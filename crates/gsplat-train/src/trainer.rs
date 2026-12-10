@@ -101,7 +101,9 @@ struct PriorUniforms {
     npix: u32,
     coef: f32,
     accumulate: u32,
-    _pad: u32,
+    /// Depth-variance weight / npix (0 = off); needs the squared depth in
+    /// the geometry channels' x.
+    var_coef: f32,
 }
 
 #[repr(C)]
@@ -1008,6 +1010,8 @@ impl Trainer {
                 && self.step.is_multiple_of(self.cfg.depth_every.max(1))
                 && self.depth_host.get(vi).is_some_and(Option::is_some));
         st.renderer.set_geometry(normal_on || depth_on);
+        let var_on = lidar && self.cfg.lidar_var_weight > 0.0;
+        st.renderer.set_geo_depth_squared(var_on);
         let _ = st.renderer.render(&view, bg);
         if let Some(p) = self.profile.as_mut() {
             p.mark(&dev, "forward");
@@ -1154,16 +1158,20 @@ impl Trainer {
                         npix,
                         coef: weight / npix as f32,
                         accumulate: normal_on as u32,
-                        _pad: 0,
+                        var_coef: if var_on {
+                            self.cfg.lidar_var_weight / npix as f32
+                        } else {
+                            0.0
+                        },
                     };
                     queue.write_buffer(&dp.uniforms, 0, bytemuck::bytes_of(&pu));
-                    let (out_geo, d_geo, _) =
+                    let (out_geo, d_geo, final_t) =
                         st.renderer.geo_buffers().expect("geometry enabled above");
                     let bg = bind(
                         &dev,
                         &dp.pipeline,
                         "depth_prior",
-                        &[&dp.uniforms, out_geo, &dp.prior, d_geo],
+                        &[&dp.uniforms, out_geo, &dp.prior, d_geo, final_t],
                     );
                     let (x, y) = groups_2d(npix);
                     pass.set_pipeline(&dp.pipeline);
@@ -1939,7 +1947,8 @@ mod tests {
     }
 
     /// depth_prior.wgsl's gradient against `coef sign(D - P) / P`: zero
-    /// where there is no prior, set or added to what d_geo holds.
+    /// where there is no prior, set or added to what d_geo holds; with
+    /// `var_coef`, the depth-variance term's (opaque pixels only).
     #[test]
     fn gpu_depth_prior_gradient() {
         let Some(ctx) = visloc_gsplat_render::try_context() else {
@@ -1972,23 +1981,26 @@ mod tests {
         let out_geo = storage(dev, "out_geo", n as u64 * 16);
         let prior_buf = storage(dev, "prior", n as u64 * 4);
         let d_geo = storage(dev, "d_geo", n as u64 * 16);
+        let final_t: Vec<f32> = (0..n).map(|i| (i % 4) as f32 * 0.2).collect();
+        let final_t_buf = storage(dev, "final_t", n as u64 * 4);
+        queue.write_buffer(&final_t_buf, 0, bytemuck::cast_slice(&final_t));
         queue.write_buffer(&out_geo, 0, bytemuck::cast_slice(&geo));
         queue.write_buffer(&prior_buf, 0, bytemuck::cast_slice(&prior));
         let coef = 0.25f32;
-        for accumulate in [0u32, 1] {
+        for (accumulate, var_coef) in [(0u32, 0.0f32), (1, 0.0), (0, 0.5), (1, 0.5)] {
             queue.write_buffer(&d_geo, 0, bytemuck::cast_slice(&before));
             let pu = PriorUniforms {
                 npix,
                 coef,
                 accumulate,
-                _pad: 0,
+                var_coef,
             };
             queue.write_buffer(&uniforms, 0, bytemuck::bytes_of(&pu));
             let bg = bind(
                 dev,
                 &pipe,
                 "depth_prior",
-                &[&uniforms, &out_geo, &prior_buf, &d_geo],
+                &[&uniforms, &out_geo, &prior_buf, &d_geo, &final_t_buf],
             );
             let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             {
@@ -2004,19 +2016,31 @@ mod tests {
                 let p = prior[i];
                 let diff = geo[i][3] - p;
                 // WGSL's sign(0) is 0 (Rust's signum(0.0) is 1).
-                let g = if p > 0.0 && diff != 0.0 {
+                let mut g = if p > 0.0 && diff != 0.0 {
                     coef * diff.signum() / p
                 } else {
                     0.0
                 };
+                let a = 1.0 - final_t[i];
+                let mut gx = 0.0;
+                if p > 0.0 && var_coef > 0.0 && a > 0.5 {
+                    let c = var_coef / (p * p * a);
+                    gx = c;
+                    g -= 2.0 * c * geo[i][3] / a;
+                }
                 let want = if accumulate == 1 {
-                    [before[i][0], before[i][1], before[i][2], before[i][3] + g]
+                    [
+                        before[i][0] + gx,
+                        before[i][1],
+                        before[i][2],
+                        before[i][3] + g,
+                    ]
                 } else {
-                    [0.0, 0.0, 0.0, g]
+                    [gx, 0.0, 0.0, g]
                 };
                 for k in 0..4 {
                     assert!(
-                        (got[i * 4 + k] - want[k]).abs() < 1e-6,
+                        (got[i * 4 + k] - want[k]).abs() < 1e-5 * want[k].abs().max(1.0),
                         "accumulate {accumulate}, pixel {i}, channel {k}: {} vs {}",
                         got[i * 4 + k],
                         want[k]

@@ -229,11 +229,20 @@ fn project_backward_one(compact: u32, gid: u32, row: u32, rest_pc: u32) {
     }
 // #if GEO
     let g_geo = geo_grads[compact];
-    // depth = p.z, or the distance for a fisheye
+    // depth = p.z, or the distance for a fisheye; geo_mode 1 also carries
+    // depth^2 in x, d(depth^2) = 2 depth d(depth).
+    var g_depth = g_geo.w;
+    if (u.geo_mode == 1u) {
+        var dd = p.z;
+        if (u.lens_kind == LENS_EQUIDISTANT) {
+            dd = length(p);
+        }
+        g_depth = g_depth + 2.0 * dd * g_geo.x;
+    }
     if (u.lens_kind == LENS_EQUIDISTANT) {
-        gp = gp + g_geo.w * p / length(p);
+        gp = gp + g_depth * p / length(p);
     } else {
-        gp.z = gp.z + g_geo.w;
+        gp.z = gp.z + g_depth;
     }
 // #endif
 
@@ -262,6 +271,9 @@ fn project_backward_one(compact: u32, gid: u32, row: u32, rest_pc: u32) {
         axis = rg[2];
     }
     var gaxis = transpose(w) * g_geo.xyz;
+    if (u.geo_mode == 1u) {
+        gaxis = vec3<f32>(0.0);
+    }
     if (dot(w * axis, p) > 0.0) {
         gaxis = -gaxis;
     }

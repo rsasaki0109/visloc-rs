@@ -848,6 +848,17 @@ mod gpu_tests {
     /// agrees are held to a tolerance.
     #[test]
     fn gpu_geo_grads_match_finite_differences() {
+        geo_grads_match_finite_differences(false);
+    }
+
+    /// The same check with the squared depth in the first geometry channel
+    /// (`Renderer::set_geo_depth_squared`).
+    #[test]
+    fn gpu_squared_depth_geo_grads_match_finite_differences() {
+        geo_grads_match_finite_differences(true);
+    }
+
+    fn geo_grads_match_finite_differences(squared: bool) {
         let Some(ctx) = try_context() else {
             eprintln!("skipping geo grad check: no GPU adapter");
             return;
@@ -877,6 +888,7 @@ mod gpu_tests {
 
         let mut r = Renderer::new(ctx, &scene, w, h).expect("renderer");
         r.set_geometry(true);
+        r.set_geo_depth_squared(squared);
         let (t0, o0, _) = r.read_params();
         let zero_col = vec![[0.0f32; 3]; npix];
         let zero_geo = vec![[0.0f32; 4]; npix];

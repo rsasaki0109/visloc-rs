@@ -1,7 +1,8 @@
 // Geometry channels, per visible gaussian (compact order): the camera-space
 // normal -- the rotation axis of the smallest scale, flipped to face the
 // camera -- and the camera-space depth (the distance for a fisheye), as 4
-// floats in `geo_splats`.
+// floats in `geo_splats`; with `geo_mode` 1 the squared depth replaces the
+// normal (x), for a depth-variance loss.
 
 @group(0) @binding(0) var<uniform> u: ProjectUniforms;
 @group(0) @binding(1) var<storage, read> transforms: array<f32>;
@@ -38,5 +39,9 @@ fn project_geo(@builtin(global_invocation_id) gid3: vec3<u32>) {
     if (u.lens_kind == LENS_EQUIDISTANT) {
         depth = length(p);
     }
-    geo_splats[compact] = vec4<f32>(n, depth);
+    if (u.geo_mode == 1u) {
+        geo_splats[compact] = vec4<f32>(depth * depth, 0.0, 0.0, depth);
+    } else {
+        geo_splats[compact] = vec4<f32>(n, depth);
+    }
 }

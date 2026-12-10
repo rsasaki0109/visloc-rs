@@ -608,6 +608,9 @@ pub struct Renderer {
     /// `render_depth` takes the median splat's depth on its plane at the
     /// pixel instead of its centre depth, see `set_planar_depth`.
     planar_depth: bool,
+    /// Geometry channels carry the squared depth in place of the normal, see
+    /// `set_geo_depth_squared`.
+    geo_depth_squared: bool,
     /// Geometry channels (normal, depth), see `set_geometry`.
     geo: Option<geo::GeoState>,
     geo_enabled: bool,
@@ -906,6 +909,7 @@ impl Renderer {
             backward: None,
             depth_stage: None,
             planar_depth: false,
+            geo_depth_squared: false,
             geo: None,
             geo_enabled: false,
             cpu_raster,
@@ -1099,6 +1103,7 @@ impl Renderer {
         let mut prof = StageTimer::from_env();
         let mut u = ProjectUniforms::from_view(view, self.sh_degree, self.num_gaussians() as u32);
         u.near_plane = self.near_plane;
+        u.geo_mode = u32::from(self.geo_depth_squared);
         u.sh_active_degree = self
             .active_sh_degree
             .map_or(self.sh_degree, |d| d.min(self.sh_degree));
@@ -1417,6 +1422,16 @@ impl Renderer {
     /// Off by default.
     pub fn set_planar_depth(&mut self, on: bool) {
         self.planar_depth = on;
+    }
+
+    /// With the geometry channels on ([`Self::set_geometry`]): blend the
+    /// squared depth into the first channel in place of the normal's x, so
+    /// `out_geo = sum_i T_i a_i (z_i^2, 0, 0, z_i)` and a loss can penalise
+    /// the depth's spread along each ray; the backward pass chains the first
+    /// channel's gradient to the depth (2 z) instead of the rotation. Off by
+    /// default.
+    pub fn set_geo_depth_squared(&mut self, on: bool) {
+        self.geo_depth_squared = on;
     }
 
     /// Render `view` and also return, per pixel, the median depth (camera z
