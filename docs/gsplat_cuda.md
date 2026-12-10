@@ -353,7 +353,43 @@ pod (one run each):
   improves by at most 0.009.
 - **So the 2.5M default stays.** It costs nothing measurable here and fits
   an 8 GB GPU. Doing better outdoors would take a different growth rule,
-  and 3DGS-MCMC's was tried and not adopted (below).
+  and 3DGS-MCMC's was tried and not adopted (below); brush's own rule
+  with a lower threshold is a small gain at twice the cost (next).
+
+#### Growing more: brush's growth rule, three ways
+
+`gsplat_train_cuda` has `--growth-threshold`, `--growth-fraction` and
+`--growth-stop` for brush's growth rule (defaults 4e-5, 0.1 and 15000).
+Each was changed on its own and the four outdoor scenes and room were
+trained again with the 10M cap, on three RTX 4090 pods (one run each,
+`bench_3dgs_paper.sh --train-args`). PSNR / SSIM / LPIPS (usual
+convention), gaussians, and Δ PSNR against the 10M-cap runs above (room
+against its capped run, which stays under the cap):
+
+| Scene | A: threshold 2e-5 | B: stop at 22500 | C: fraction 0.2 |
+|---|---|---|---|
+| bicycle | 25.57 / 0.796 / 0.185, 5.14M, +0.10 | 25.54 / 0.798 / 0.185, 6.28M, +0.07 | 25.50 / 0.797 / 0.182, 6.21M, +0.03 |
+| flowers | 21.81 / 0.642 / 0.294, 5.04M, +0.06 | 21.60 / 0.641 / 0.288, 6.78M, -0.15 | 21.72 / 0.644 / 0.286, 6.26M, -0.03 |
+| garden | 27.86 / 0.876 / 0.111, 4.58M, +0.31 | 27.70 / 0.871 / 0.123, 3.78M, +0.15 | 27.74 / 0.873 / 0.117, 4.15M, +0.19 |
+| treehill | 22.88 / 0.657 / 0.309, 4.33M, -0.03 | 22.80 / 0.654 / 0.309, 6.62M, -0.11 | 22.80 / 0.655 / 0.303, 6.02M, -0.11 |
+| room | 32.58 / 0.932 / 0.251, 1.83M, +0.34 | 32.39 / 0.929 / 0.260, 1.37M, +0.15 | 32.37 / 0.930 / 0.258, 1.45M, +0.13 |
+| Outdoor mean | 24.53 / 0.743 / 0.225, +0.11 | 24.41 / 0.741 / 0.226, -0.01 | 24.44 / 0.742 / 0.222, +0.02 |
+| Training time, 5 scenes | 45 min | 37 min | 43 min |
+
+The 10M-cap defaults average 24.42 / 0.737 / 0.245 outdoors.
+
+- **More gaussians buy LPIPS, not PSNR.** All three settings grow 1.5-2.7x
+  as many gaussians and lower LPIPS by 0.014-0.031 on every outdoor scene.
+  PSNR moves by more than run-to-run noise only on garden and room.
+- **A lower threshold is the best of the three** (+0.11 dB outdoors,
+  +0.34 dB on room): it adds gaussians where the gradient says detail is
+  missing. Growing for longer (B) or faster (C) adds more of them for no
+  PSNR, and costs treehill and flowers 0.1-0.15 dB.
+- **The default stays.** A doubles training time and the gaussian count
+  (4-5M outdoors: past an 8 GB GPU), for a gain that is one run per scene
+  and within the noise on half of them. For the best outdoor quality on a
+  large GPU, use `--max-gaussians 10000000 --growth-threshold 2e-5`.
+- **Cost.** Three pods for about 45 minutes, about $3.2.
 
 ### Tried and not adopted: 3DGS-MCMC's growth
 
