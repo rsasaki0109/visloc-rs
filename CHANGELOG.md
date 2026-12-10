@@ -243,6 +243,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/aria_vrs_to_euroc.py --online-calibration`: take the IMU and SLAM cameras'
+  calibration from MPS's `online_calibration.jsonl` (middle record) instead of the factory one.
+  On InCrowd-VI's Zurich loop the SLAM map's error halves (2.97 -> 1.42 m; scale 1.05 -> 1.02).
+  The docs also show the loop's 527 false loop pairs between look-alike counters
+  (`--loop-min-travelled-m 50` drops them; the map barely changes).
+
 - `scripts/rebase_map_to_reference.py`: put a saved map's keyframes at reference poses (a dataset's
   ground truth), landmarks carried with them. InCrowd-VI Zurich airport, across two days: the
   loop's SLAM map is bent by 3.3 m, so the ramp localizes to 1.2 m in it; in the map on the ground
