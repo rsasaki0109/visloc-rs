@@ -520,18 +520,26 @@ fn train_from_photos(
     let mut trainer = Trainer::new(GpuContext::new()?, &dataset, &seed_scene(&points, 3), cfg)?;
     lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
     let mut last_loss = None;
+    let mut log_loss = 0.0f32;
     let mut done = 0;
     for step in 1..=steps {
         trainer.step()?;
         done = step;
-        if step % 1000 == 0 {
+        // The page's loss chart gets a point per 100 steps; the log a line
+        // per 1000, the mean of its ten windows.
+        if step % 100 == 0 {
             let loss = trainer.take_mean_loss();
             last_loss = Some(loss);
+            log_loss += loss;
+        }
+        if step % 1000 == 0 {
             println!(
-                "step {step:6}  l1 {loss:.4}  gaussians {}  ({:.0}s)",
+                "step {step:6}  l1 {:.4}  gaussians {}  ({:.0}s)",
+                log_loss / 10.0,
                 trainer.num_gaussians(),
                 t_train.elapsed().as_secs_f64()
             );
+            log_loss = 0.0;
         }
         let mut finish = false;
         while let Some(cmd) = lv.take_command() {

@@ -46,6 +46,13 @@
   #counts { color: #ccc; }
   #counts b { color: #ff7a6b; }
   #editmsg { color: #e8a33c; min-height: 1.2em; }
+  #chart { display: none; position: absolute; right: 12px; bottom: 10px; width: 260px;
+    background: rgba(0,0,0,.55); border-radius: 4px; padding: 6px 8px; font-size: 11px; color: #aaa; }
+  #chart.on { display: block; }
+  body.editing #chart { display: none; }
+  #chart canvas { width: 100%; height: 54px; display: block; margin: 2px 0 6px; }
+  #chart .t { display: flex; justify-content: space-between; }
+  #chart .t b { color: #ddd; font-weight: normal; }
 </style>
 </head>
 <body>
@@ -96,6 +103,13 @@
     <button id="next" title="next training camera (])">&#9654;</button>
   </span>
   <span id="msg"></span>
+</div>
+<div id="chart" title="training loss (log scale) and gaussian count by step">
+  <div class="t"><span>loss</span><b id="lossRange"></b></div>
+  <canvas id="lossChart" width="244" height="54"></canvas>
+  <div class="t"><span>gaussians</span><b id="gaussRange"></b></div>
+  <canvas id="gaussChart" width="244" height="54"></canvas>
+  <div class="t"><span id="stepFrom"></span><span id="stepTo"></span></div>
 </div>
 <div id="help">drag: orbit &middot; right-drag / shift-drag: pan &middot; wheel: dolly &middot;
   + / &minus;: zoom &middot; [ ]: training cameras &middot; r: reset</div>
@@ -280,6 +294,39 @@ function fmtTime(s) {
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = s % 60;
   return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(ss).padStart(2, "0")}`;
 }
+// The loss and gaussian charts, from /history.
+let historyAt = 0;
+function sparkline(id, steps, ys, log, color) {
+  const c = document.getElementById(id), g = c.getContext("2d");
+  const w = c.width, h = c.height, pad = 3;
+  g.clearRect(0, 0, w, h);
+  const vs = ys.map(v => log ? Math.log10(Math.max(v, 1e-12)) : v);
+  let lo = Math.min(...vs), hi = Math.max(...vs);
+  if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
+  const s0 = steps[0], s1 = Math.max(steps[steps.length - 1], s0 + 1);
+  const x = s => pad + (w - 2 * pad) * (s - s0) / (s1 - s0);
+  const y = v => h - pad - (h - 2 * pad) * (v - lo) / (hi - lo);
+  g.strokeStyle = "#333"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(pad, h - pad + .5); g.lineTo(w - pad, h - pad + .5); g.stroke();
+  g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
+  vs.forEach((v, i) => i ? g.lineTo(x(steps[i]), y(v)) : g.moveTo(x(steps[i]), y(v)));
+  g.stroke();
+}
+async function pollHistory() {
+  const hs = await (await fetch("/history", { cache: "no-store" })).json();
+  const chart = document.getElementById("chart");
+  chart.classList.toggle("on", hs.step.length >= 2);
+  if (hs.step.length < 2) return;
+  const n = hs.step.length;
+  sparkline("lossChart", hs.step, hs.loss, true, "#35d0ba");
+  sparkline("gaussChart", hs.step, hs.gaussians, false, "#e8a33c");
+  const fmtN = v => v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(0)}k` : `${v}`;
+  document.getElementById("lossRange").textContent =
+    `${Math.min(...hs.loss).toFixed(4)} .. ${Math.max(...hs.loss).toFixed(4)}`;
+  document.getElementById("gaussRange").textContent = `${fmtN(hs.gaussians[n - 1])} now`;
+  document.getElementById("stepFrom").textContent = `step ${hs.step[0]}`;
+  document.getElementById("stepTo").textContent = `${hs.step[n - 1]}`;
+}
 async function poll() {
   try {
     const s = await (await fetch("/status", { cache: "no-store" })).json();
@@ -299,6 +346,11 @@ async function poll() {
     if (s.rendering && !cams.length) {
       const c = await (await fetch("/cameras", { cache: "no-store" })).json();
       if (c.cameras && c.cameras.length) { cams = c.cameras; camInfo = c; setupScene(); }
+    }
+    // The charts every few seconds while training moves.
+    if (s.step && Date.now() - historyAt > 3000) {
+      historyAt = Date.now();
+      await pollHistory().catch(() => {});
     }
     if (!s.rendering && document.getElementById("msg").textContent === "connection lost")
       document.getElementById("msg").textContent = "";
