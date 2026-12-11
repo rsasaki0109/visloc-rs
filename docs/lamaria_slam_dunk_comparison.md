@@ -853,7 +853,7 @@ SLAM Dunk run as published on two more recordings (run 48494911750), against vis
 
 As on sequence_3_17, SLAM Dunk's baseline is below visloc-rs's and its full model 30 points above it. Against
 SLAM Dunk's full trajectory per 200 s window, visloc-rs's heading turns by 1.9° over sequence_2_12's 28 minutes
-and 0.8° over sequence_4_11's 19, with local scale off by up to 1.8 %; neither recording revisits a place more
+and 0.8° over sequence_4_11's 19; neither recording revisits a place more
 than 300 s later.
 
 Whether visloc-rs's implementation of the paper's terms would do the same from a whole-recording start: the pass
