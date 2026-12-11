@@ -16,6 +16,10 @@ All notable changes to `visloc-rs` will be documented here.
   charts the training loss (log scale) and gaussian count by step, from a
   new `/history` route that keeps at most 512 points, thinned evenly.
   `gsplat_studio` now reads the loss every 100 steps for it.
+- The live view also charts the held-out PSNR given to
+  `LiveView::add_eval`: `gsplat_studio` measures it every 1000 steps (one
+  render per held-out view, the images read once), `gsplat_train --viewer`
+  at its `--eval-every` evaluations.
 - `gsplat_train_cuda --quality high` and
   `TrainConfig::brush_high_quality_preset()`: brush's preset with growth
   threshold 2e-5 and a 10M cap, the setting measured in

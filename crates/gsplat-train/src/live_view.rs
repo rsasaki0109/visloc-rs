@@ -14,7 +14,8 @@
 //!
 //! Routes: `/` (the page), `/status` (JSON: stage, step, loss, gaussians),
 //! `/history` (JSON: the loss and gaussian count by step, for the page's
-//! charts; [`HISTORY_LEN`] points at most, thinned evenly as a run grows),
+//! charts; [`HISTORY_LEN`] points at most, thinned evenly as a run grows;
+//! and the held-out PSNRs given to [`LiveView::add_eval`]),
 //! `/cameras` (JSON: the training cameras, to start from and step
 //! through), and `/frame?r=r00,..,r22&t=tx,ty,tz&zoom=z` (a JPEG of the
 //! world-to-camera pose `x_cam = R x + t`, COLMAP's convention).
@@ -63,6 +64,9 @@ struct History {
     /// New points at least this many steps apart (grows as the history
     /// is thinned).
     stride: usize,
+    /// (step, held-out PSNR), steps increasing; the oldest dropped past
+    /// [`HISTORY_LEN`].
+    evals: Vec<(usize, f32)>,
 }
 
 impl History {
@@ -72,7 +76,11 @@ impl History {
         };
         match self.points.last() {
             // A new run: start over.
-            Some(&(last, ..)) if s.step < last => *self = Self::default(),
+            Some(&(last, ..)) if s.step < last => {
+                self.points.clear();
+                self.stride = 0;
+                self.evals.retain(|e| e.0 <= s.step);
+            }
             // The same step, or a loss the program has not updated since
             // (it reports one per window, the step more often).
             Some(&(last, l, _)) if s.step == last || l.to_bits() == loss.to_bits() => return,
@@ -102,15 +110,32 @@ impl History {
         }
     }
 
+    fn record_eval(&mut self, step: usize, psnr: f32) {
+        if !psnr.is_finite() {
+            return;
+        }
+        // A new run, or the same step again: drop what it replaces.
+        self.evals.retain(|e| e.0 < step);
+        self.evals.push((step, psnr));
+        if self.evals.len() > HISTORY_LEN {
+            self.evals.remove(0);
+        }
+    }
+
     fn json(&self) -> String {
         let col = |f: &dyn Fn(&(usize, f32, usize)) -> String| {
             self.points.iter().map(f).collect::<Vec<_>>().join(",")
         };
+        let evals = |f: &dyn Fn(&(usize, f32)) -> String| {
+            self.evals.iter().map(f).collect::<Vec<_>>().join(",")
+        };
         format!(
-            "{{\"step\":[{}],\"loss\":[{}],\"gaussians\":[{}]}}",
+            "{{\"step\":[{}],\"loss\":[{}],\"gaussians\":[{}],\"eval_step\":[{}],\"eval_psnr\":[{}]}}",
             col(&|p| p.0.to_string()),
             col(&|p| p.1.to_string()),
-            col(&|p| p.2.to_string())
+            col(&|p| p.2.to_string()),
+            evals(&|e| e.0.to_string()),
+            evals(&|e| e.1.to_string())
         )
     }
 }
@@ -305,6 +330,12 @@ impl LiveView {
         let mut st = self.shared.lock();
         st.history.record(&status);
         st.status = status;
+    }
+
+    /// Add a held-out PSNR (dB) at `step` to the page's charts. A step at or
+    /// before an earlier one replaces the PSNRs from there on (a new run).
+    pub fn add_eval(&self, step: usize, psnr: f64) {
+        self.shared.lock().history.record_eval(step, psnr as f32);
     }
 
     /// Change only the stage.
@@ -814,7 +845,19 @@ mod tests {
         h.record(&at(40_000, Some(f32::NAN)));
         h.record(&at(5, Some(0.5)));
         assert_eq!(h.points, vec![(5, 0.5, 50)]);
-        assert_eq!(h.json(), "{\"step\":[5],\"loss\":[0.5],\"gaussians\":[50]}");
+        h.record_eval(1000, 21.5);
+        h.record_eval(2000, f64::NAN as f32); // skipped
+        h.record_eval(2000, 23.25);
+        h.record_eval(2000, 23.5); // the same step: replaced
+        assert_eq!(h.evals, vec![(1000, 21.5), (2000, 23.5)]);
+        assert_eq!(
+            h.json(),
+            "{\"step\":[5],\"loss\":[0.5],\"gaussians\":[50],\"eval_step\":[1000,2000],\"eval_psnr\":[21.5,23.5]}"
+        );
+        // A run restarting before them drops them.
+        h.record(&at(100, Some(0.4)));
+        h.record(&at(3, Some(0.6)));
+        assert!(h.evals.is_empty());
     }
 
     #[test]
@@ -822,13 +865,22 @@ mod tests {
         let lv = LiveView::start("127.0.0.1:0", LiveViewConfig::default()).unwrap();
         let (status, body) = get(lv.addr(), "/history");
         assert!(status.contains("200"), "{status}");
-        assert_eq!(body, b"{\"step\":[],\"loss\":[],\"gaussians\":[]}");
+        assert_eq!(
+            body,
+            b"{\"step\":[],\"loss\":[],\"gaussians\":[],\"eval_step\":[],\"eval_psnr\":[]}"
+        );
         lv.set_status(at(100, Some(0.25)));
         lv.set_status(at(200, Some(0.125)));
+        lv.add_eval(200, 20.5);
+        let (_, body) = get(lv.addr(), "/history");
+        assert!(String::from_utf8(body)
+            .unwrap()
+            .ends_with("\"eval_step\":[200],\"eval_psnr\":[20.5]}"));
+        lv.add_eval(200, f64::INFINITY); // not a number to chart: ignored
         let (_, body) = get(lv.addr(), "/history");
         assert_eq!(
             String::from_utf8(body).unwrap(),
-            "{\"step\":[100,200],\"loss\":[0.25,0.125],\"gaussians\":[1000,2000]}"
+            "{\"step\":[100,200],\"loss\":[0.25,0.125],\"gaussians\":[1000,2000],\"eval_step\":[200],\"eval_psnr\":[20.5]}"
         );
     }
 

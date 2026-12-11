@@ -104,9 +104,13 @@
   </span>
   <span id="msg"></span>
 </div>
-<div id="chart" title="training loss (log scale) and gaussian count by step">
+<div id="chart" title="training loss (log scale), held-out PSNR and gaussian count by step">
   <div class="t"><span>loss</span><b id="lossRange"></b></div>
   <canvas id="lossChart" width="244" height="54"></canvas>
+  <div id="evalRow">
+    <div class="t"><span>held-out PSNR</span><b id="evalRange"></b></div>
+    <canvas id="evalChart" width="244" height="54"></canvas>
+  </div>
   <div class="t"><span>gaussians</span><b id="gaussRange"></b></div>
   <canvas id="gaussChart" width="244" height="54"></canvas>
   <div class="t"><span id="stepFrom"></span><span id="stepTo"></span></div>
@@ -296,14 +300,16 @@ function fmtTime(s) {
 }
 // The loss and gaussian charts, from /history.
 let historyAt = 0;
-function sparkline(id, steps, ys, log, color) {
+function sparkline(id, steps, ys, log, color, span) {
   const c = document.getElementById(id), g = c.getContext("2d");
   const w = c.width, h = c.height, pad = 3;
   g.clearRect(0, 0, w, h);
   const vs = ys.map(v => log ? Math.log10(Math.max(v, 1e-12)) : v);
   let lo = Math.min(...vs), hi = Math.max(...vs);
   if (hi - lo < 1e-9) { lo -= 0.5; hi += 0.5; }
-  const s0 = steps[0], s1 = Math.max(steps[steps.length - 1], s0 + 1);
+  // The x range: the series' own, or `span` to line up with the others.
+  const [s0, s1r] = span || [steps[0], steps[steps.length - 1]];
+  const s1 = Math.max(s1r, s0 + 1);
   const x = s => pad + (w - 2 * pad) * (s - s0) / (s1 - s0);
   const y = v => h - pad - (h - 2 * pad) * (v - lo) / (hi - lo);
   g.strokeStyle = "#333"; g.lineWidth = 1;
@@ -311,6 +317,11 @@ function sparkline(id, steps, ys, log, color) {
   g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
   vs.forEach((v, i) => i ? g.lineTo(x(steps[i]), y(v)) : g.moveTo(x(steps[i]), y(v)));
   g.stroke();
+  // Dots where the points are few (one eval per 1000 steps).
+  if (steps.length < 40) {
+    g.fillStyle = color;
+    vs.forEach((v, i) => { g.beginPath(); g.arc(x(steps[i]), y(v), 2, 0, 2 * Math.PI); g.fill(); });
+  }
 }
 async function pollHistory() {
   const hs = await (await fetch("/history", { cache: "no-store" })).json();
@@ -320,6 +331,14 @@ async function pollHistory() {
   const n = hs.step.length;
   sparkline("lossChart", hs.step, hs.loss, true, "#35d0ba");
   sparkline("gaussChart", hs.step, hs.gaussians, false, "#e8a33c");
+  // Held-out PSNR on the same steps axis, when the program measures it.
+  const ne = hs.eval_step ? hs.eval_step.length : 0;
+  document.getElementById("evalRow").style.display = ne ? "" : "none";
+  if (ne) {
+    const span = [Math.min(hs.step[0], hs.eval_step[0]), Math.max(hs.step[n - 1], hs.eval_step[ne - 1])];
+    sparkline("evalChart", hs.eval_step, hs.eval_psnr, false, "#8fb4ff", span);
+    document.getElementById("evalRange").textContent = `${hs.eval_psnr[ne - 1].toFixed(2)} dB at ${hs.eval_step[ne - 1]}`;
+  }
   const fmtN = v => v >= 1e6 ? `${(v / 1e6).toFixed(2)}M` : v >= 1e3 ? `${(v / 1e3).toFixed(0)}k` : `${v}`;
   document.getElementById("lossRange").textContent =
     `${Math.min(...hs.loss).toFixed(4)} .. ${Math.max(...hs.loss).toFixed(4)}`;
