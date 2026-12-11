@@ -285,6 +285,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if step % eval_every == 0 || step == cfg.steps {
                 let train_s = train_start.elapsed().as_secs_f64();
                 let p = eval(&mut trainer);
+                if let Some(lv) = live.as_ref().filter(|_| !dataset.eval.is_empty()) {
+                    lv.add_eval(step, p);
+                }
                 println!(
                     "step {step:6}  l1 {loss:.4}  eval psnr {p:.3}  gaussians {}  ({train_s:.0}s)",
                     trainer.num_gaussians()

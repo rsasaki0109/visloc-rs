@@ -464,13 +464,21 @@ fn short(m: &str) -> String {
 }
 
 /// Mean held-out PSNR of the trainer's renders.
-fn held_out_psnr(trainer: &mut Trainer, dataset: &Dataset) -> Result<f64, Error> {
-    let mut sum = 0.0;
-    for v in &dataset.eval {
-        let (gt, valid) = load_view_rgb_mask(v)?;
-        sum += psnr_masked(&trainer.render(&v.camera).rgb, &gt, valid.as_deref());
+/// The held-out views' images (and masks), read once.
+type HeldOut = Vec<(Vec<[f32; 3]>, Option<Vec<bool>>)>;
+
+/// Mean PSNR over the held-out views; `None` without any.
+fn held_out_psnr(trainer: &mut Trainer, dataset: &Dataset, gt: &HeldOut) -> Option<f64> {
+    if gt.is_empty() {
+        return None;
     }
-    Ok(sum / dataset.eval.len().max(1) as f64)
+    let sum: f64 = dataset
+        .eval
+        .iter()
+        .zip(gt)
+        .map(|(v, (rgb, valid))| psnr_masked(&trainer.render(&v.camera).rgb, rgb, valid.as_deref()))
+        .sum();
+    Some(sum / gt.len() as f64)
 }
 
 /// Photos -> SfM -> training, shown on the live view as it goes. Ends early
@@ -519,6 +527,11 @@ fn train_from_photos(
     let t_train = std::time::Instant::now();
     let mut trainer = Trainer::new(GpuContext::new()?, &dataset, &seed_scene(&points, 3), cfg)?;
     lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
+    let held_out: HeldOut = dataset
+        .eval
+        .iter()
+        .map(load_view_rgb_mask)
+        .collect::<Result<_, _>>()?;
     let mut last_loss = None;
     let mut log_loss = 0.0f32;
     let mut done = 0;
@@ -533,9 +546,16 @@ fn train_from_photos(
             log_loss += loss;
         }
         if step % 1000 == 0 {
+            // The held-out PSNR for the page's chart: a render per held-out
+            // view, every 1000 steps.
+            let psnr = held_out_psnr(&mut trainer, &dataset, &held_out);
+            if let Some(p) = psnr {
+                lv.add_eval(step, p);
+            }
             println!(
-                "step {step:6}  l1 {:.4}  gaussians {}  ({:.0}s)",
+                "step {step:6}  l1 {:.4}  {}gaussians {}  ({:.0}s)",
                 log_loss / 10.0,
+                psnr.map_or(String::new(), |p| format!("held-out psnr {p:.2}  ")),
                 trainer.num_gaussians(),
                 t_train.elapsed().as_secs_f64()
             );
@@ -572,10 +592,14 @@ fn train_from_photos(
         }
     }
     lv.set_stage("saving the trained splat");
-    let psnr = held_out_psnr(&mut trainer, &dataset)?;
+    let psnr = held_out_psnr(&mut trainer, &dataset, &held_out);
+    if let Some(p) = psnr {
+        lv.add_eval(done, p);
+    }
     println!(
-        "trained {done} steps in {:.1}s; held-out psnr {psnr:.2} over {} views",
+        "trained {done} steps in {:.1}s; held-out psnr {} over {} views",
         t_train.elapsed().as_secs_f64(),
+        psnr.map_or("-".into(), |p| format!("{p:.2}")),
         dataset.eval.len()
     );
     let scene = trainer.scene();
