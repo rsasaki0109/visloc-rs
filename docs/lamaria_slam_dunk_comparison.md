@@ -868,7 +868,6 @@ with the default terms (run 48624303485) and with all of the paper's terms vislo
 
 From SLAM Dunk's own start the paper's terms in visloc-rs's pass still do not reach SLAM Dunk's full result
 (+2.4 and −5.9 against the same start without them). The start is not what keeps the terms from paying: their
-gain in SLAM Dunk comes from something in its objective or its data that visloc-rs's pass does not have. One
-structural difference left untested end to end is the images: SLAM Dunk works on the raw fisheye images (the whole
-field of view), visloc-rs on the ASL release's rectified pinhole crops (115° × 100°), which drop 23–31 % of the
-keypoints and most of the two cameras' overlap.
+gain in SLAM Dunk comes from something in its objective or its data that visloc-rs's pass does not have. Candidates are the parts of SLAM Dunk's objective the paper
+describes and visloc-rs reproduces only in part (whitening floors, per-chunk biases, the robust passes) and its
+fisheye front end.
