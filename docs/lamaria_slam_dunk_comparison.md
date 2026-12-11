@@ -841,3 +841,34 @@ against 87.52; its scale per 120 s window against SLAM Dunk stays +1.32, +0.82, 
 on the relative tolerance after 178 iterations at 154,201 against 154,288, scoring 76.52 against 78.41. More
 iterations do not reach the lower minimum SLAM Dunk's start shows: it lies beyond the start's basin, not at the
 end of a slow descent. Not kept.
+
+### sequence_2_12 and sequence_4_11: SLAM Dunk's terms pay there, visloc-rs's do not, from either start
+
+SLAM Dunk run as published on two more recordings (run 48494911750), against visloc-rs's default chain:
+
+| Recording | visloc-rs default | SLAM Dunk baseline | SLAM Dunk full |
+|---|---:|---:|---:|
+| sequence_2_12 | 47.23–54.38 | 43.22 | **73.39** |
+| sequence_4_11 | 76.05 | 60.92 | **93.27** |
+
+As on sequence_3_17, SLAM Dunk's baseline is below visloc-rs's and its full model 30 points above it. Against
+SLAM Dunk's full trajectory per 200 s window, visloc-rs's heading turns by 1.9° over sequence_2_12's 28 minutes
+and 0.8° over sequence_4_11's 19, with local scale off by up to 1.8 %; neither recording revisits a place more
+than 300 s later.
+
+Whether visloc-rs's implementation of the paper's terms would do the same from a whole-recording start: the pass
+started from SLAM Dunk's baseline (`--ba-experiment-pass-init`, 2.2 m and 1.8 m rms from the online windows),
+with the default terms (run 48624303485) and with all of the paper's terms visloc-rs has (fisheye model, cam1 per
+5 s against cam0 with the paper's priors, gyroscope and accelerometer matrices, clock offsets; run 48624432389):
+
+| Recording | Default chain | From SLAM Dunk's baseline | The same with the paper's terms | SLAM Dunk full |
+|---|---:|---:|---:|---:|
+| sequence_2_12 | 54.38 | 43.66 | 46.03 | 73.39 |
+| sequence_4_11 | 76.05 | 76.13 | 70.19 | 93.27 |
+
+From SLAM Dunk's own start the paper's terms in visloc-rs's pass still do not reach SLAM Dunk's full result
+(+2.4 and −5.9 against the same start without them). The start is not what keeps the terms from paying: their
+gain in SLAM Dunk comes from something in its objective or its data that visloc-rs's pass does not have. One
+structural difference left untested end to end is the images: SLAM Dunk works on the raw fisheye images (the whole
+field of view), visloc-rs on the ASL release's rectified pinhole crops (115° × 100°), which drop 23–31 % of the
+keypoints and most of the two cameras' overlap.
