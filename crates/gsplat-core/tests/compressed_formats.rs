@@ -171,7 +171,7 @@ fn renders_match_after_a_round_trip() {
         "worst-view PSNR: spz {p_spz:.1} dB, sog {p_sog:.1} dB, sog with 64 SH entries \
          {p_small:.1} dB, splat (no higher-order SH) {p_splat:.1} dB"
     );
-    // Measured: spz 35.8, sog 57.6, sog with 64 entries 28.3, splat 27.4 dB.
+    // Measured: spz 35.5, sog 62.2, sog with 64 entries 28.1, splat 26.9 dB.
     // spz's error is almost all its 4-bit higher-order SH (the spec's
     // buckets; this scene's SH is noise, harder than a trained one's), and
     // sog's palette here has an entry per gaussian. The thresholds sit a

@@ -65,6 +65,11 @@ path = "examples/gsplat_studio.rs"
 required-features = ["studio"]
 
 [[example]]
+name = "splat_format_fidelity"
+path = "examples/splat_format_fidelity.rs"
+required-features = ["studio"]
+
+[[example]]
 name = "gsplat_mesh"
 path = "examples/gsplat_mesh.rs"
 required-features = ["gpu"]

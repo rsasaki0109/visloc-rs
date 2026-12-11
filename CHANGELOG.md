@@ -7,7 +7,7 @@ All notable changes to `visloc-rs` will be documented here.
 ### Added
 
 - `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
-  `.splat` round trips rendered and compared (worst view 35.5 / 60.9 /
+  `.splat` round trips rendered and compared (worst view 35.5 / 62.2 /
   26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,
   extreme opacities, non-unit quaternions) and damaged files (cut short:
   an error; flipped bytes: never a panic). CI now runs the
@@ -19,7 +19,9 @@ All notable changes to `visloc-rs` will be documented here.
 - The live view also charts the held-out PSNR given to
   `LiveView::add_eval`: `gsplat_studio` measures it every 1000 steps (one
   render per held-out view, the images read once), `gsplat_train --viewer`
-  at its `--eval-every` evaluations.
+  at its `--eval-every` evaluations. `gsplat_photos --viewer` measures it
+  every 1000 steps too, with the loss every 100; without a viewer it runs
+  as before.
 - `gsplat_train_cuda --quality high` and
   `TrainConfig::brush_high_quality_preset()`: brush's preset with growth
   threshold 2e-5 and a 10M cap, the setting measured in
@@ -216,6 +218,15 @@ All notable changes to `visloc-rs` will be documented here.
   on the AQUALOC mean.
 
 ### Fixed
+
+- SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
+  largest gaussians' scales: the 256-entry codebooks were started at the
+  quantiles, so a sparse tail shared one entry and came back up to about 3x
+  too big or small. Half the starting entries are now spread evenly over
+  the range. On a trained courtyard splat (210k gaussians) the worst view
+  against the original render goes from 25.1 to 41.5 dB, and the cost
+  against the photos from -1.85 to -0.23 dB, at the same size. The new
+  `splat_format_fidelity` example measures this on any trained splat.
 
 - `gsplat_render_server --depth`, `gsplat_train` and every other user of the
   host rasterizer (`Renderer::set_cpu_raster`, the default on a software

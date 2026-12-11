@@ -168,7 +168,9 @@ from the published specs, on a random degree-3 scene:
 
 The codebooks are lossy by design. Each holds 256 entries, so rare extreme
 values are merged with their neighbours. On that scene the DC colour's
-median error is 0.003, its 99th percentile 0.064.
+median error is 0.003, its 99th percentile 0.064. Half of each codebook's
+starting entries are spread evenly over the value range, so a sparse tail
+keeps entries of its own (see the trained scene below).
 
 `crates/gsplat-core/tests/compressed_formats.rs` judges them by what they
 are for: it renders a synthetic scene (a textured wall and floor and a
@@ -178,7 +180,7 @@ Worst view:
 
 | Format | PSNR against the original render |
 | --- | ---: |
-| `.sog`, default palette (4096) | 60.9 dB |
+| `.sog`, default palette (4096) | 62.2 dB |
 | `.spz` | 35.5 dB |
 | `.sog`, 64-entry palette | 28.1 dB |
 | `.splat` (drops the higher SH) | 26.9 dB |
@@ -198,6 +200,40 @@ the order (33 dB) instead of the codec. The test's wall is a few
 centimetres thick.
 
 CI runs these tests, which need the feature, in their own step.
+
+### On a trained scene
+
+`splat_format_fidelity` does the same on a real splat and its own cameras,
+and also scores each round trip against the photos:
+
+```bash
+cargo run --release -p visloc-gsplat-train --features studio --example splat_format_fidelity -- \
+    --data <colmap root> --ply scene.ply
+```
+
+On the bundled courtyard photos, trained for 7,000 steps with
+`gsplat_train --strategy brush` (209,567 gaussians, SH degree 3; held-out
+PSNR 23.35 dB), over all 38 views:
+
+| Format | Size | Against the original render: mean / worst view | Against the photos (change) |
+| --- | ---: | ---: | ---: |
+| `.ply` | 52.0 MB | (reference) | 28.56 dB |
+| `.sog` | 3.7 MB | 42.9 / 41.5 dB | 28.33 dB (-0.23) |
+| `.spz` | 4.0 MB | 37.1 / 33.7 dB | 27.85 dB (-0.72) |
+| `.splat` | 6.7 MB | 29.0 / 24.5 dB | 25.41 dB (-3.15) |
+| `.sog`, before the codebook fix | 3.8 MB | 32.2 / 25.1 dB | 26.71 dB (-1.85) |
+
+- **SOG is now the closest, at the smallest size.** It loses 0.23 dB
+  against the photos.
+- **Before the fix it was second to SPZ by 1.6 dB.** Its scale codebook was
+  started at the quantiles, so the few large gaussians (log scales up to
+  2.5, against a bulk near -4) shared an entry with smaller ones and came
+  back up to about 3x too big or small. Swapping each attribute in on its
+  own showed it: the decoded scales alone gave the worst view of 24.6 dB,
+  every other attribute 45 dB or more (on a 2,000-step training of the
+  same photos).
+- **`.splat` keeps no higher SH,** and on a trained scene that costs
+  3 dB.
 
 ## Checking it all on a GPU machine
 

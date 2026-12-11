@@ -105,7 +105,13 @@ fn morton_order(gs: &[Gaussian]) -> Vec<usize> {
 }
 
 /// A sorted codebook of `k` values fitting `values` (1-D k-means, Lloyd's
-/// algorithm on sorted values, started at the quantiles).
+/// algorithm on sorted values). It starts with half its entries at the
+/// quantiles and half spread evenly from the smallest value to the largest.
+/// Started at the quantiles alone, the few gaussians far out in a tail (the
+/// largest scales of a trained scene) share one entry with their many
+/// neighbours and come back up to a few times too big or small, and being
+/// large, they show: on a trained courtyard the worst view fell to 24.6 dB
+/// against the original's render, and to 44.7 dB with the even half.
 fn codebook_1d(values: &[f32], k: usize, iterations: usize) -> Vec<f32> {
     let step = (values.len() / (1 << 20)).max(1);
     let mut v: Vec<f32> = values
@@ -124,9 +130,13 @@ fn codebook_1d(values: &[f32], k: usize, iterations: usize) -> Vec<f32> {
     for x in &v {
         prefix.push(prefix.last().unwrap() + *x as f64);
     }
-    let mut c: Vec<f32> = (0..k)
-        .map(|i| v[((i as f64 + 0.5) / k as f64 * n as f64) as usize])
+    let (lo, hi) = (v[0], v[n - 1]);
+    let even = k - k / 2;
+    let mut c: Vec<f32> = (0..k / 2)
+        .map(|i| v[((i as f64 + 0.5) / (k / 2) as f64 * n as f64) as usize])
+        .chain((0..even).map(|i| lo + (hi - lo) * i as f32 / (even - 1).max(1) as f32))
         .collect();
+    c.sort_by(f32::total_cmp);
     c.dedup();
     for _ in 0..iterations {
         let mut next = Vec::with_capacity(c.len());
@@ -847,5 +857,28 @@ mod tests {
             assert!((book[nearest(&book, x) as usize] - x).abs() < 2e-3);
         }
         assert!(book.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test]
+    fn codebook_keeps_a_sparse_tail() {
+        // A trained scene's log scales: most near -4, a few large ones from
+        // 0 to 2.5 (the gaussians that cover the most screen).
+        let mut v: Vec<f32> = (0..30_000)
+            .map(|i| -4.0 + ((i as f32) * 0.37).sin() * 1.5)
+            .collect();
+        let tail: Vec<f32> = (0..20).map(|i| i as f32 * 0.125).collect();
+        v.extend(&tail);
+        let book = codebook_1d(&v, 256, 10);
+        // Quantile-started k-means put the whole tail on one or two entries
+        // (errors up to ~1, a 2.7x scale); spread entries keep each within
+        // about 2.5% of its scale.
+        for x in tail {
+            let err = (book[nearest(&book, x) as usize] - x).abs();
+            assert!(err < 0.025, "{x}: {err}");
+        }
+        // The dense part stays fine.
+        for x in [-5.4f32, -4.0, -2.6] {
+            assert!((book[nearest(&book, x) as usize] - x).abs() < 0.01);
+        }
     }
 }
