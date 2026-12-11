@@ -373,17 +373,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(lv) = live.as_mut() {
         lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
     }
+    // The held-out views' images, read once.
+    let held_out: Vec<_> = dataset
+        .eval
+        .iter()
+        .map(load_view_rgb_mask)
+        .collect::<Result<_, _>>()?;
+    let held_out_psnr = |trainer: &mut Trainer| -> Option<f64> {
+        (!held_out.is_empty()).then(|| {
+            let sum: f64 = dataset
+                .eval
+                .iter()
+                .zip(&held_out)
+                .map(|(v, (gt, valid))| {
+                    psnr_masked(&trainer.render(&v.camera).rgb, gt, valid.as_deref())
+                })
+                .sum();
+            sum / held_out.len() as f64
+        })
+    };
     let mut last_loss = None;
+    let mut log_loss = 0.0f32;
+    // With the viewer on, the page's charts get the loss every 100 steps
+    // and the held-out PSNR every 1000; without it, the loss is read once
+    // per 1000 steps as before.
+    let window = if live.is_some() { 100 } else { 1000 };
     for step in 1..=steps {
         trainer.step()?;
-        if step % 1000 == 0 {
+        if step % window == 0 {
             let loss = trainer.take_mean_loss();
             last_loss = Some(loss);
+            log_loss += loss;
+        }
+        if step % 1000 == 0 {
+            let psnr = match live.as_ref() {
+                Some(lv) => held_out_psnr(&mut trainer).inspect(|&p| lv.add_eval(step, p)),
+                None => None,
+            };
             println!(
-                "step {step:6}  l1 {loss:.4}  gaussians {}  ({:.0}s)",
+                "step {step:6}  l1 {:.4}  {}gaussians {}  ({:.0}s)",
+                log_loss / (1000 / window) as f32,
+                psnr.map_or(String::new(), |p| format!("held-out psnr {p:.2}  ")),
                 trainer.num_gaussians(),
                 t_train.elapsed().as_secs_f64()
             );
+            log_loss = 0.0;
         }
         if let Some(lv) = live.as_mut() {
             if step % 50 == 0 || step == steps {
@@ -400,15 +434,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             lv.poll(|v| trainer.render(v));
         }
     }
-    let mut sum = 0.0;
-    for v in &dataset.eval {
-        let (gt, valid) = load_view_rgb_mask(v)?;
-        sum += psnr_masked(&trainer.render(&v.camera).rgb, &gt, valid.as_deref());
+    let psnr = held_out_psnr(&mut trainer);
+    if let (Some(lv), Some(p)) = (live.as_ref(), psnr) {
+        lv.add_eval(steps, p);
     }
     println!(
         "trained {steps} steps in {:.1}s; held-out psnr {:.2} over {} views",
         t_train.elapsed().as_secs_f64(),
-        sum / dataset.eval.len().max(1) as f64,
+        psnr.unwrap_or(0.0),
         dataset.eval.len()
     );
     let scene = trainer.scene();
