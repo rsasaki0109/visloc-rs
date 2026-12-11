@@ -170,6 +170,35 @@ The codebooks are lossy by design. Each holds 256 entries, so rare extreme
 values are merged with their neighbours. On that scene the DC colour's
 median error is 0.003, its 99th percentile 0.064.
 
+`crates/gsplat-core/tests/compressed_formats.rs` judges them by what they
+are for: it renders a synthetic scene (a textured wall and floor and a
+cluster of small gaussians, 1,400 in all, degree-3 SH of noise) from three
+views before and after a round trip, on the CPU, and compares the images.
+Worst view:
+
+| Format | PSNR against the original render |
+| --- | ---: |
+| `.sog`, default palette (4096) | 60.9 dB |
+| `.spz` | 35.5 dB |
+| `.sog`, 64-entry palette | 28.1 dB |
+| `.splat` (drops the higher SH) | 26.9 dB |
+
+- **SPZ's error is almost all its 4-bit higher SH.** At degree 0 it renders
+  at 55 dB. The buckets are the spec's, and noise SH is harder on them than
+  a trained scene's.
+- **SOG is near lossless while the palette has room.** Here it has an entry
+  per gaussian. A small palette loses only view-dependent colour, and still
+  keeps more of it than `.splat`.
+- **Damaged files fail cleanly.** Files cut short are refused with an
+  error, and files with flipped bytes never panic the reader.
+
+One trap for such a test: gaussians at exactly the same depth blend in
+file order, and SOG reorders the file, so a perfectly flat wall measured
+the order (33 dB) instead of the codec. The test's wall is a few
+centimetres thick.
+
+CI runs these tests, which need the feature, in their own step.
+
 ## Checking it all on a GPU machine
 
 `scripts/gpu_smoke.sh` builds the tools and exercises every path above on
