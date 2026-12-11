@@ -7,6 +7,10 @@
 #   bash scripts/bench_3dgs_paper.sh --data DIR --out DIR [--download] [--scenes "garden truck"] \
 #       [--steps 30000] [--max-gaussians 2500000] [--train-args "--growth-stop 20000"]
 #
+# --max-gaussians is passed to the trainer explicitly, so it sets the cap
+# under --train-args "--quality high" too: run that preset as
+# --max-gaussians 10000000 --train-args "--quality high".
+#
 # DIR holds the datasets as their archives unpack:
 #   DIR/360_v2/<scene>/{images_2,images_4,sparse/0}   360_v2.zip, 360_extra_scenes.zip
 #   DIR/tandt_db/{tandt,db}/<scene>/{images,sparse/0}  tandt_db.zip (the 3DGS authors' copy)
@@ -30,11 +34,11 @@ while [ $# -gt 0 ]; do
         --steps) STEPS="$2"; shift 2 ;;
         --max-gaussians) CAP="$2"; shift 2 ;;
         --train-args) EXTRA="$2"; shift 2 ;;
-        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
 done
-[ -n "$DATA" ] && [ -n "$OUT" ] || { sed -n '2,20p' "$0"; exit 2; }
+[ -n "$DATA" ] && [ -n "$OUT" ] || { sed -n '2,22p' "$0"; exit 2; }
 mkdir -p "$DATA" "$OUT"
 DATA=$(cd "$DATA" && pwd) OUT=$(cd "$OUT" && pwd)
 

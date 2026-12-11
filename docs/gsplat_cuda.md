@@ -387,7 +387,8 @@ The 10M-cap defaults average 24.42 / 0.737 / 0.245 outdoors.
   PSNR, and costs treehill and flowers 0.1-0.15 dB.
 - **The default stays.** A doubles the gaussian count (4-5M outdoors:
   past an 8 GB GPU) and takes 1.5-2x as long. For the best outdoor quality
-  on a large GPU, use `--max-gaussians 10000000 --growth-threshold 2e-5`.
+  on a large GPU, use `--quality high` (`TrainConfig::brush_high_quality_preset`):
+  the same as `--max-gaussians 10000000 --growth-threshold 2e-5`.
 - **Cost.** Three pods for about 45 minutes, about $3.2.
 
 Setting A was run twice more, and the defaults once more, to see whether
