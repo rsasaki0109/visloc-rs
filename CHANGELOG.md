@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_train_cuda --quality high` and
+  `TrainConfig::brush_high_quality_preset()`: brush's preset with growth
+  threshold 2e-5 and a 10M cap, the setting measured in
+  docs/gsplat_cuda.md (outdoor LPIPS 0.020 lower, 1.5-2x the time and twice
+  the gaussians). Flags such as `--max-gaussians` still apply on top.
 - `gsplat_train_cuda --growth-threshold / --growth-fraction / --growth-stop`
   set brush's growth rule, and `bench_3dgs_paper.sh --train-args` passes
   flags to the trainer. A threshold of 2e-5 with a 10M cap gives 0.020

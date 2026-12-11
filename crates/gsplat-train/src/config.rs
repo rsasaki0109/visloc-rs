@@ -133,6 +133,21 @@ impl TrainConfig {
             ..Self::default()
         }
     }
+
+    /// [`brush_preset`](Self::brush_preset) growing more, for the best
+    /// quality on a large GPU: half the growth threshold (2e-5) and a 10M
+    /// cap. On the outdoor Mip-NeRF 360 scenes (RTX 4090, three runs
+    /// against two) LPIPS 0.020 lower, SSIM 0.005 higher and PSNR +0.07 dB
+    /// (+0.36 dB on room), with about twice the gaussians (4-5M outdoors)
+    /// and 1.5-2x the training time; see `docs/gsplat_cuda.md`.
+    pub fn brush_high_quality_preset() -> Self {
+        let mut cfg = Self::brush_preset();
+        if let Some(b) = cfg.brush_refine.as_mut() {
+            b.growth_grad_threshold = 2e-5;
+            b.max_gaussians = 10_000_000;
+        }
+        cfg
+    }
 }
 
 /// Pack RGB as RGBA8 (R in the low byte); alpha 0 marks a pixel the loss
@@ -199,4 +214,25 @@ pub fn population_to_scene(pop: &Population, degree: u32) -> Scene {
         })
         .collect();
     Scene::new(gaussians, degree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_quality_preset_only_grows_more() {
+        let base = TrainConfig::brush_preset();
+        let hq = TrainConfig::brush_high_quality_preset();
+        let (b, h) = (
+            base.brush_refine.as_ref().unwrap(),
+            hq.brush_refine.as_ref().unwrap(),
+        );
+        assert_eq!(h.growth_grad_threshold, 2e-5);
+        assert_eq!(h.max_gaussians, 10_000_000);
+        assert_eq!(h.growth_select_fraction, b.growth_select_fraction);
+        assert_eq!(h.growth_stop, b.growth_stop);
+        assert_eq!(hq.lr_mean, base.lr_mean);
+        assert_eq!(hq.steps, base.steps);
+    }
 }

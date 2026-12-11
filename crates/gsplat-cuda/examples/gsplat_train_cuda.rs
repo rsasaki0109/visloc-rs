@@ -6,7 +6,7 @@
 //! VISLOC_GSPLAT_CUDA_LIB=/tmp/gsplat_cuda/libvisloc_gsplat_cuda.so \
 //!   cargo run --release -p visloc-gsplat-cuda --example gsplat_train_cuda -- \
 //!   --data <colmap_root> --steps 30000 --out scene.ply [--init trained.ply] [--eval-every 5000] \
-//!   [--max-gaussians 2500000] [--growth-threshold 4e-5] [--growth-fraction 0.1] [--growth-stop 15000] [--sh-interval 1000] [--no-densify] [--profile] \
+//!   [--quality high] [--max-gaussians 10000000] [--growth-threshold 4e-5] [--growth-fraction 0.1] [--growth-stop 15000] [--sh-interval 1000] [--no-densify] [--profile] \
 //!   [--sparse-sh-adam] [--bf16-moments] [--filter3d 0.2] [--holdout 8] [--mesh mesh.ply [--planar-depth]] \
 //!   [--depth-prior <dir> [--depth-weight 0.1 [--depth-weight-final W]]] \
 //!   [--normal-weight 0.005 [--normal-start 7000]] [--alpha-mask] [--save-eval <dir>] [--eval-zoom <dir>] \
@@ -39,6 +39,10 @@
 //! the held-out views' images in `<dir>` (e.g. `images_2` after training on
 //! `images_4`), the intrinsics scaled to their size: rendering finer or
 //! coarser than the training images.
+//! `--quality high` starts from `TrainConfig::brush_high_quality_preset`
+//! (growth threshold 2e-5, 10M cap: lower LPIPS outdoors for twice the
+//! gaussians and 1.5-2x the time) instead of `brush_preset`; the other
+//! flags apply on top of it, wherever they are on the command line.
 //! `--labels` trains a logit per class and gaussian against the training
 //! views' labels (`scripts/sam3_labels.py`'s `<dir>/<image name>.png` and
 //! `classes.txt`): `--semantic-weight` x the mean cross-entropy over the
@@ -65,11 +69,26 @@ use visloc_gsplat_train::mesh::MeshOptions;
 use visloc_gsplat_train::metrics::{psnr_masked, ssim};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // The preset first, so that the flags tuning it win wherever they are.
+    let mut cfg = match argv.iter().position(|a| a == "--quality") {
+        None => TrainConfig::brush_preset(),
+        Some(i) => match argv.get(i + 1).map(String::as_str) {
+            Some("default") => TrainConfig::brush_preset(),
+            Some("high") => TrainConfig::brush_high_quality_preset(),
+            v => {
+                return Err(format!(
+                    "--quality takes default or high, not {}",
+                    v.unwrap_or("nothing")
+                )
+                .into())
+            }
+        },
+    };
+    let mut args = argv.into_iter();
     let mut data: Option<PathBuf> = None;
     let mut init_ply: Option<PathBuf> = None;
     let mut out = PathBuf::from("gsplat_train_cuda.ply");
-    let mut cfg = TrainConfig::brush_preset();
     let mut eval_every = 5000usize;
     let mut profile = false;
     let mut sparse_sh_adam = false;
@@ -92,6 +111,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--init" => init_ply = Some(PathBuf::from(next()?)),
             "--out" => out = PathBuf::from(next()?),
             "--steps" => cfg.steps = next()?.parse()?,
+            // Read above, before the other flags.
+            "--quality" => {
+                next()?;
+            }
             "--eval-every" => eval_every = next()?.parse()?,
             "--sh-interval" => cfg.sh_degree_interval = next()?.parse()?,
             "--max-gaussians" => {
