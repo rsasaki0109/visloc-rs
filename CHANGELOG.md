@@ -6,6 +6,16 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
+  `.splat` round trips rendered and compared (worst view 35.5 / 60.9 /
+  26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,
+  extreme opacities, non-unit quaternions) and damaged files (cut short:
+  an error; flipped bytes: never a panic). CI now runs the
+  `compressed-formats` tests, which the workspace test leaves off.
+- The live view (`gsplat_train --viewer`, `gsplat_photos`, `gsplat_studio`)
+  charts the training loss (log scale) and gaussian count by step, from a
+  new `/history` route that keeps at most 512 points, thinned evenly.
+  `gsplat_studio` now reads the loss every 100 steps for it.
 - `gsplat_train_cuda --quality high` and
   `TrainConfig::brush_high_quality_preset()`: brush's preset with growth
   threshold 2e-5 and a 10M cap, the setting measured in

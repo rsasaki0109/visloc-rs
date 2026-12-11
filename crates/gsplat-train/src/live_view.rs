@@ -13,6 +13,8 @@
 //! resolution and downscaled to `preview_width` on the CPU.
 //!
 //! Routes: `/` (the page), `/status` (JSON: stage, step, loss, gaussians),
+//! `/history` (JSON: the loss and gaussian count by step, for the page's
+//! charts; [`HISTORY_LEN`] points at most, thinned evenly as a run grows),
 //! `/cameras` (JSON: the training cameras, to start from and step
 //! through), and `/frame?r=r00,..,r22&t=tx,ty,tz&zoom=z` (a JPEG of the
 //! world-to-camera pose `x_cam = R x + t`, COLMAP's convention).
@@ -50,6 +52,68 @@ const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
 /// How long a command waits for the program's reply.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
+/// Most points `/history` keeps.
+pub const HISTORY_LEN: usize = 512;
+
+/// The loss and gaussian count by step, thinned to [`HISTORY_LEN`] points.
+#[derive(Debug, Default)]
+struct History {
+    /// (step, loss, gaussians), steps increasing.
+    points: Vec<(usize, f32, usize)>,
+    /// New points at least this many steps apart (grows as the history
+    /// is thinned).
+    stride: usize,
+}
+
+impl History {
+    fn record(&mut self, s: &LiveStatus) {
+        let Some(loss) = s.loss.filter(|l| l.is_finite()) else {
+            return;
+        };
+        match self.points.last() {
+            // A new run: start over.
+            Some(&(last, ..)) if s.step < last => *self = Self::default(),
+            // The same step, or a loss the program has not updated since
+            // (it reports one per window, the step more often).
+            Some(&(last, l, _)) if s.step == last || l.to_bits() == loss.to_bits() => return,
+            _ => {}
+        }
+        let stride = self.stride.max(1);
+        if let Some(&(last, ..)) = self.points.last() {
+            if s.step - last < stride {
+                return;
+            }
+        }
+        self.points.push((s.step, loss, s.gaussians));
+        if self.points.len() >= HISTORY_LEN {
+            // Every other point.
+            let mut i = 0;
+            self.points.retain(|_| {
+                i += 1;
+                i % 2 == 1
+            });
+            // New points no closer than the kept ones.
+            self.stride = self
+                .points
+                .windows(2)
+                .map(|w| w[1].0 - w[0].0)
+                .min()
+                .unwrap_or(1);
+        }
+    }
+
+    fn json(&self) -> String {
+        let col = |f: &dyn Fn(&(usize, f32, usize)) -> String| {
+            self.points.iter().map(f).collect::<Vec<_>>().join(",")
+        };
+        format!(
+            "{{\"step\":[{}],\"loss\":[{}],\"gaussians\":[{}]}}",
+            col(&|p| p.0.to_string()),
+            col(&|p| p.1.to_string()),
+            col(&|p| p.2.to_string())
+        )
+    }
+}
 
 /// Options for [`LiveView::start`].
 #[derive(Debug, Clone)]
@@ -107,6 +171,7 @@ struct Request {
 #[derive(Default)]
 struct State {
     status: LiveStatus,
+    history: History,
     /// Whether the trainer can render (frames wait otherwise).
     rendering: bool,
     cameras_json: String,
@@ -237,7 +302,9 @@ impl LiveView {
 
     /// Update what the page shows.
     pub fn set_status(&self, status: LiveStatus) {
-        self.shared.lock().status = status;
+        let mut st = self.shared.lock();
+        st.history.record(&status);
+        st.status = status;
     }
 
     /// Change only the stage.
@@ -485,6 +552,10 @@ fn handle(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
             let body = status_json(&shared.lock());
             respond(&mut stream, "200 OK", "application/json", body.as_bytes())
         }
+        "/history" => {
+            let body = shared.lock().history.json();
+            respond(&mut stream, "200 OK", "application/json", body.as_bytes())
+        }
         "/cameras" => {
             let body = shared.lock().cameras_json.clone();
             respond(&mut stream, "200 OK", "application/json", body.as_bytes())
@@ -709,6 +780,56 @@ mod tests {
             Vector3::new(0.0, 0.0, 2.0),
             PinholeCamera::new(64, 48, 50.0, 50.0, 32.0, 24.0),
         )
+    }
+
+    fn at(step: usize, loss: Option<f32>) -> LiveStatus {
+        LiveStatus {
+            stage: "training".into(),
+            step,
+            total_steps: 30_000,
+            loss,
+            gaussians: step * 10,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn history_thins_evenly_and_restarts() {
+        let mut h = History::default();
+        h.record(&at(0, None)); // no loss yet: nothing
+        for step in (1..=30_000).step_by(10) {
+            h.record(&at(step, Some(1.0 / step as f32)));
+            h.record(&at(step, Some(0.0))); // the same step twice: kept once
+            h.record(&at(step + 5, Some(1.0 / step as f32))); // loss not updated: skipped
+        }
+        let n = h.points.len();
+        assert!(n < HISTORY_LEN && n > HISTORY_LEN / 4, "{n}");
+        assert_eq!(h.points[0], (1, 1.0, 10));
+        assert!(h.points.windows(2).all(|w| w[0].0 < w[1].0));
+        // Spacing stays even: no gap more than twice the smallest.
+        let gaps: Vec<usize> = h.points.windows(2).map(|w| w[1].0 - w[0].0).collect();
+        let (lo, hi) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+        assert!(hi <= &(2 * lo), "{lo} {hi}");
+        // Infinite losses are skipped; going back in steps starts over.
+        h.record(&at(40_000, Some(f32::NAN)));
+        h.record(&at(5, Some(0.5)));
+        assert_eq!(h.points, vec![(5, 0.5, 50)]);
+        assert_eq!(h.json(), "{\"step\":[5],\"loss\":[0.5],\"gaussians\":[50]}");
+    }
+
+    #[test]
+    fn serves_history() {
+        let lv = LiveView::start("127.0.0.1:0", LiveViewConfig::default()).unwrap();
+        let (status, body) = get(lv.addr(), "/history");
+        assert!(status.contains("200"), "{status}");
+        assert_eq!(body, b"{\"step\":[],\"loss\":[],\"gaussians\":[]}");
+        lv.set_status(at(100, Some(0.25)));
+        lv.set_status(at(200, Some(0.125)));
+        let (_, body) = get(lv.addr(), "/history");
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            "{\"step\":[100,200],\"loss\":[0.25,0.125],\"gaussians\":[1000,2000]}"
+        );
     }
 
     #[test]
