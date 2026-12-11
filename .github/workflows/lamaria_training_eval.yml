@@ -28,16 +28,16 @@ env:
   # options of the experimental pass's solves, e.g. "--est-gyro-m"; empty: no comparison
   PASS_ARGS: ""
   # driver options of the experimental pass only, e.g. "--ba-fisheye-model --ba-est-gyro-m"
-  EXPERIMENT_ARGS: ""
+  EXPERIMENT_ARGS: "--ba-experiment-pass-init sdinit --ba-fisheye-model --ba-stereo-reference 0 --ba-stereo-paper-priors --ba-est-gyro-m --ba-est-accel-m --ba-est-time-offsets"
   # options of the batch pass's solves in both chains, e.g. an IMU model to compare the experiment on top of
   COMMON_PASS_ARGS: ""
   # further driver options for both chains, e.g. "--no-ba-temperature"
   DRIVER_ARGS: ""
   # a run of slam_dunk_reference.yml and its config: the experimental pass starts from that trajectory
   # (with --ba-experiment-pass-init sdinit; a diagnosis on the training recordings only)
-  SD_INIT_RUN: ""
+  SD_INIT_RUN: "48494911750"
   # "1": also upload the chain's work directory without the images (the pass's inputs, to rerun solves locally)
-  KEEP_WORK: ""
+  KEEP_WORK: "1"
   SD_INIT_CONFIG: "baseline"
 
 jobs:
