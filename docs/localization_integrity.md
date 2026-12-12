@@ -117,6 +117,39 @@ travel per fix, 10 cm errors on 10% of sharp fixes were not turned down
 weighted offset. How tight `chi2_offset_stddev_m` can be is a property of the
 odometry and must be measured on real data.
 
+## Sequential consistency check (CUSUM)
+
+The per-fix gate and `recover_after` (that many fixes rejected in a row)
+react to fixes that are *far* off. A run of fixes that are each only
+*somewhat* off — a map pose sliding slowly, an odometry whose scale drifts,
+covariances that are systematically too optimistic — passes both: each NIS
+stays under the gate. `ChiSquareCusum` accumulates that evidence with Page's
+CUSUM (Page 1954; Basseville & Nikiforov 1993) on the log-likelihood ratio of
+a variance change: under H0 each NIS is χ²(4), under H1 it is `s · χ²(4)`;
+each adds `ℓ = −2 ln s + (x/2)(1 − 1/s)` to `S = max(0, S + ℓ)`, and `S > h`
+raises an alarm. Each NIS is clipped at the χ²(4) 0.999 quantile first, so one
+gross outlier (the gate's job) cannot raise an alarm alone; three in a row do,
+like `recover_after` 3.
+
+With `s = 4`, `h = 10` (the defaults; `sequential` tests, Monte Carlo):
+
+| NIS stream | CUSUM | 3 rejected in a row at the 0.999 gate |
+| --- | --- | --- |
+| consistent, χ²(4) | no alarm in 200 runs of 2,000 fixes | — |
+| innovations 2× their covariance (variance ×4) | alarm after 5.8 fixes on average | — |
+| innovations 1.4× (variance ×2) | alarm after 32 fixes on average | fired 3 times in 20,000 fixes |
+
+In `OdomCorrector` (`MapLocalizeOptions::consistency`) it watches every full
+fix that comes with a covariance; a new or replaced offset restarts it. An
+alarm is counted and reported and, with `recover`, also asks the VIO to reset
+like `recover_after` does. Tested on 150 fixes claiming 1 cm: no alarm when
+they scatter by 1 cm, alarms when they scatter by 4 cm while the metre gate
+still accepts more than 140 of them. `OdomCorrection::last_nis` is reported
+for any fix with a covariance, whether or not the χ² gate is on; its spread
+for the prediction comes from the `chi2_*` fields either way, so the
+alarm's sensitivity depends on `chi2_offset_stddev_m` as the gate's does, and
+must be measured on real data.
+
 ## Using it
 
 Rust:
@@ -142,7 +175,13 @@ visloc_map_localize_node --map runs/map --ros-args \
 # and gate / weight the map -> odom correction by those covariances
 visloc_map_localize_node --map runs/map --ros-args \
   -p integrity:=true -p fix_chi2_gate:=0.999 -p fix_chi2_offset_stddev_m:=0.05
+# and watch the fixes' consistency with the odometry over time
+visloc_map_localize_node --map runs/map --ros-args \
+  -p integrity:=true -p consistency:=true -p consistency_recover:=true
 ```
+
+With `consistency:=true`, diagnostics carry `consistency_cusum` (the
+statistic `S`) and `consistency_alarms`; each alarm is logged.
 
 With `integrity:=true` alone every localization's integrity is reported on
 `diagnostics` (`position_stddev_m`, `rotation_stddev_deg`,
@@ -165,5 +204,8 @@ map axes) on `map_fix` instead of the fixed `position_stddev` /
   Radius Using Chi-Square Methods — A Geometric Approach*, RTCA / ION, 1998.
 - W. Baarda, *A Testing Procedure for Use in Geodetic Networks*, Netherlands
   Geodetic Commission, 1968.
+- E. S. Page, *Continuous Inspection Schemes*, Biometrika 41, 1954.
+- M. Basseville, I. V. Nikiforov, *Detection of Abrupt Changes: Theory and
+  Application*, Prentice Hall, 1993.
 - Y. Bar-Shalom, X. R. Li, T. Kirubarajan, *Estimation with Applications to
   Tracking and Navigation*, Wiley, 2001 (normalized innovation squared).

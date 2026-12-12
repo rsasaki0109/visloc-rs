@@ -24,9 +24,9 @@ use visloc_ros2::dds::{
 use visloc_ros2::image::decode_luma;
 use visloc_ros2::map_localize::{
     fix_outcome_name, load_basalt_map, map_diagnostics_msg, map_fix_msg_for, map_pose_msg,
-    map_to_odom_tf, odom_fix_msg, odometry_noise_by_name, se3_from_csv, se3_from_ros, Fix,
-    FixEvent, FixIntegrityOptions, FusionOptions, ImageCadence, MapLocalizeOptions, MapLocalizer,
-    Matching, OdomCorrector, OdomLookup,
+    map_to_odom_tf, odom_fix_msg, odometry_noise_by_name, se3_from_csv, se3_from_ros,
+    ConsistencyOptions, Fix, FixEvent, FixIntegrityOptions, FusionOptions, ImageCadence,
+    MapLocalizeOptions, MapLocalizer, Matching, OdomCorrector, OdomLookup,
 };
 use visloc_ros2::msgs::{
     DiagnosticArray, Header, Image, Int32, KeyValue, Odometry, PointCloud2,
@@ -118,6 +118,12 @@ PARAMETERS (--name value  or  -p name:=value):
   fix_chi2_offset_stddev_m, fix_chi2_drift_per_m  the correction's own 1-sigma (m) and its
                          growth per metre of travel                       [0.05, 0.0167]
   fix_chi2_offset_yaw_stddev_deg, fix_chi2_yaw_drift_per_m_deg  ... for yaw   [1, 0.333]
+  consistency            with integrity: a CUSUM on each fix's NIS against the odometry
+                         raises an alarm after a run of fixes that are each only
+                         somewhat inconsistent (on diagnostics and in the log)   [false]
+  consistency_variance_ratio  the inflation of the innovations it is tuned to       [4]
+  consistency_threshold  its alarm threshold (higher: fewer false alarms, later) [10]
+  consistency_recover    an alarm also bumps vio_recover, as recover_after does [false]
   fusion                 also subscribe odom2 (a second odometry, e.g. wheels next to a
                          VIO on odom) and fuse both with the fixes in a sliding-window
                          pose graph; the map pose follows the fusion             [false]
@@ -386,6 +392,27 @@ fn run() -> Result<(), String> {
         }
     }
     let chi2_gate = options.correction.chi2_gate_probability > 0.0;
+    if args.flag("consistency", false)? {
+        if options.integrity.is_none() {
+            return Err("consistency needs integrity:=true (the fixes' covariance)".into());
+        }
+        let mut consistency = ConsistencyOptions::default();
+        let cusum = &mut consistency.cusum;
+        cusum.variance_ratio =
+            args.parsed_or("consistency_variance_ratio", cusum.variance_ratio)?;
+        cusum.threshold = args.parsed_or("consistency_threshold", cusum.threshold)?;
+        if !cusum.is_valid() {
+            return Err(
+                "consistency_variance_ratio must be above 1 and consistency_threshold positive"
+                    .into(),
+            );
+        }
+        consistency.recover = args.flag("consistency_recover", false)?;
+        options.consistency = Some(consistency);
+    }
+    // With integrity on, every full fix carries its covariance to the
+    // correction: its NIS is then reported (and gated by with fix_chi2_gate).
+    let pass_covariance = options.integrity.is_some();
     if args.flag("fusion", false)? {
         let mut fusion = FusionOptions::default();
         if dynamic_indoor {
@@ -560,13 +587,17 @@ fn run() -> Result<(), String> {
     let tf_pub = ros.publisher::<TfMessage>(&tf_topic, output_qos(10))?;
     let pose_pub = ros.publisher::<PoseWithCovarianceStamped>(&pose_topic, output_qos(10))?;
     let fix_pub = ros.publisher::<PoseWithCovarianceStamped>(&fix_topic, output_qos(10))?;
-    let recover_pub = (options.recover_after > 0)
-        .then(|| ros.publisher::<Int32>(&vio_recover_topic, latched_qos(1)))
-        .transpose()?;
+    let recover_pub = (options.recover_after > 0
+        || options
+            .consistency
+            .is_some_and(|consistency| consistency.recover))
+    .then(|| ros.publisher::<Int32>(&vio_recover_topic, latched_qos(1)))
+    .transpose()?;
     if let Some(publisher) = &recover_pub {
         publish_logged(publisher, Int32 { data: 0 }, "vio_recover");
     }
     let mut recoveries_published = 0u32;
+    let mut consistency_alarms_logged = 0u32;
     let odom_fix_pub =
         ros.publisher::<PoseWithCovarianceStamped>(&odom_fix_topic, output_qos(10))?;
     let diagnostics_pub = ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10))?;
@@ -756,7 +787,7 @@ fn run() -> Result<(), String> {
         if fix.matching == Some(Matching::Projection) {
             projected += 1;
         }
-        let (map_pose, pending, excluded) = {
+        let (map_pose, pending, excluded, consistency) = {
             let mut core = core.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(map_from_body) = &fix.map_from_body {
                 localized += 1;
@@ -777,7 +808,7 @@ fn run() -> Result<(), String> {
                     map_fix_msg_for(stamp.to_nanos(), &fix, map_from_body, &map_frame, &options),
                     "map_fix",
                 );
-                let events = match (&fix.integrity, chi2_gate) {
+                let events = match (&fix.integrity, pass_covariance) {
                     (Some(integrity), true) => core.add_scored_fix_with_covariance(
                         stamp.to_nanos(),
                         map_from_body.clone(),
@@ -803,8 +834,9 @@ fn run() -> Result<(), String> {
                     if requests > recoveries_published {
                         recoveries_published = requests;
                         eprintln!(
-                            "visloc_map_localize_node: {} full fixes rejected in a row; the \
-                             odometry left the map, asking the VIO to reset ({requests})",
+                            "visloc_map_localize_node: the odometry left the map ({} full \
+                             fixes rejected in a row, or the consistency check), asking the \
+                             VIO to reset ({requests})",
                             options.recover_after
                         );
                         publish_logged(
@@ -821,10 +853,20 @@ fn run() -> Result<(), String> {
                     core.add_scored_weak_fix(stamp.to_nanos(), map_from_body.clone(), fix.inliers);
                 log_events(&events);
             }
+            if consistency_alarms_logged < core.consistency_alarms() {
+                consistency_alarms_logged = core.consistency_alarms();
+                eprintln!(
+                    "visloc_map_localize_node: consistency alarm {consistency_alarms_logged}: \
+                     the fixes have disagreed with the odometry more than their covariances \
+                     allow for a while"
+                );
+            }
             (
                 core.latest_map_pose(),
                 core.pending_fixes(),
                 core.fusion_excluded_edges(),
+                core.consistency_statistic()
+                    .map(|statistic| (statistic, core.consistency_alarms())),
             )
         };
         let mut diagnostics =
@@ -834,6 +876,18 @@ fn run() -> Result<(), String> {
             status.values.push(KeyValue {
                 key: "fusion_excluded_edges".into(),
                 value: format!("{excluded:?}"),
+            });
+        }
+        if let (Some((statistic, alarms)), Some(status)) =
+            (consistency, diagnostics.status.first_mut())
+        {
+            status.values.push(KeyValue {
+                key: "consistency_cusum".into(),
+                value: format!("{statistic:.2}"),
+            });
+            status.values.push(KeyValue {
+                key: "consistency_alarms".into(),
+                value: alarms.to_string(),
             });
         }
         publish_logged(&diagnostics_pub, diagnostics, "diagnostics");

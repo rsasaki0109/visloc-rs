@@ -41,10 +41,10 @@ use visloc_io::colmap::read_colmap_text_model;
 use visloc_io::descriptors::{read_landmark_descriptor_rows, read_landmark_descriptors_txt};
 use visloc_localization::{
     apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source, pose_integrity,
-    AllLandmarksSelector, BinaryLandmarkIndex, BinaryMatchGates, FixOutcome, ImageGrid,
-    IntegrityGate, LocalizationConfig, LocalizationPipeline, MapFusion, MapFusionConfig,
-    OdomCorrection, OdomCorrectionConfig, OdometryNoise, PackedDescriptors, PoseIntegrity,
-    PoseIntegrityConfig,
+    AllLandmarksSelector, BinaryLandmarkIndex, BinaryMatchGates, ChiSquareCusum,
+    ChiSquareCusumConfig, FixOutcome, ImageGrid, IntegrityGate, LocalizationConfig,
+    LocalizationPipeline, MapFusion, MapFusionConfig, OdomCorrection, OdomCorrectionConfig,
+    OdometryNoise, PackedDescriptors, PoseIntegrity, PoseIntegrityConfig,
 };
 use visloc_vision::matching::HammingMatcher;
 use visloc_vision::pnp::{GaussNewtonPoseRefiner, P3PSolver, P3P};
@@ -143,6 +143,14 @@ pub struct MapLocalizeOptions {
     /// on them, and optionally that covariance on `map_fix`. `None`, the
     /// default: off, every output as before.
     pub integrity: Option<FixIntegrityOptions>,
+    /// Sequential consistency check of the fixes against the odometry: a
+    /// CUSUM (`ChiSquareCusum`) on each full fix's NIS
+    /// (`OdomCorrection::last_nis`, from its integrity covariance). It
+    /// catches a run of fixes that are each only somewhat inconsistent (a
+    /// slowly sliding map pose, an odometry whose scale drifts), which the
+    /// per-fix gate and `recover_after` let through. Needs `integrity`.
+    /// `None`, the default: off.
+    pub consistency: Option<ConsistencyOptions>,
     pub correction: OdomCorrectionConfig,
     /// With a second odometry (e.g. wheels beside a VIO): fuse both with
     /// the fixes in `MapFusion` and publish its map pose. `None`, the
@@ -185,6 +193,7 @@ impl Default for MapLocalizeOptions {
             extra_descriptors: 0,
             min_inlier_cells: 0,
             integrity: None,
+            consistency: None,
             correction: OdomCorrectionConfig::default(),
             fusion: None,
             odom_history_s: 10.0,
@@ -206,6 +215,25 @@ pub struct FixIntegrityOptions {
     /// Publish the integrity covariance on `map_fix` instead of the fixed
     /// `position_stddev_m` / `orientation_stddev_rad`.
     pub publish_covariance: bool,
+}
+
+/// [`MapLocalizeOptions::consistency`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConsistencyOptions {
+    pub cusum: ChiSquareCusumConfig,
+    /// An alarm also asks the VIO to reset, as `recover_after` does
+    /// ([`OdomCorrector::recovery_requests`]); otherwise it is only
+    /// counted and reported.
+    pub recover: bool,
+}
+
+impl Default for ConsistencyOptions {
+    fn default() -> Self {
+        Self {
+            cusum: ChiSquareCusumConfig::nis4(),
+            recover: false,
+        }
+    }
 }
 
 /// A map saved by `--save-map`, loaded for localization.
@@ -1021,6 +1049,9 @@ pub struct OdomCorrector {
     /// ([`MapLocalizeOptions::recover_after`]); the count survives resets.
     rejected_in_a_row: usize,
     recovery_requests: u32,
+    /// [`MapLocalizeOptions::consistency`]; the alarm count survives resets.
+    consistency: Option<ChiSquareCusum>,
+    consistency_alarms: u32,
     /// Whether a full fix has been used (`map_pose_needs_full`).
     full_fix_used: bool,
 }
@@ -1053,6 +1084,10 @@ impl OdomCorrector {
             recent_fixes: VecDeque::new(),
             rejected_in_a_row: 0,
             recovery_requests: 0,
+            consistency: options
+                .consistency
+                .map(|consistency| ChiSquareCusum::new(consistency.cusum)),
+            consistency_alarms: 0,
             full_fix_used: false,
         }
     }
@@ -1125,6 +1160,7 @@ impl OdomCorrector {
     pub fn reset(&mut self) {
         let latest_fix_ns = self.latest_fix_ns;
         let recovery_requests = self.recovery_requests;
+        let consistency_alarms = self.consistency_alarms;
         let carried = self
             .map_pose_now()
             .map(|pose| (pose.stamp_ns, pose.map_from_body))
@@ -1132,6 +1168,7 @@ impl OdomCorrector {
         *self = Self::new(&self.options);
         self.latest_fix_ns = latest_fix_ns;
         self.recovery_requests = recovery_requests;
+        self.consistency_alarms = consistency_alarms;
         if self.options.reset_prior_s > 0.0 {
             self.carried = carried;
         }
@@ -1185,6 +1222,17 @@ impl OdomCorrector {
             inliers as f64,
             Some(covariance),
         )
+    }
+
+    /// Alarms of the consistency check so far
+    /// ([`MapLocalizeOptions::consistency`]); survives resets.
+    pub const fn consistency_alarms(&self) -> u32 {
+        self.consistency_alarms
+    }
+
+    /// The consistency check's CUSUM statistic, when it is on.
+    pub fn consistency_statistic(&self) -> Option<f64> {
+        self.consistency.as_ref().map(ChiSquareCusum::statistic)
     }
 
     /// The correction's χ² test of the newest full fix with a covariance.
@@ -1334,6 +1382,31 @@ impl OdomCorrector {
             seconds_since_fix: (*stamp_ns - fix_ns) as f64 * 1e-9,
             metres_since_fix: (odom_from_body.translation - fix_position).norm(),
         })
+    }
+
+    /// Feeds the NIS of the full fix at `stamp_ns` to the consistency
+    /// CUSUM; a new or replaced offset starts it afresh.
+    fn check_consistency(&mut self, stamp_ns: i64, outcome: FixOutcome) {
+        let Some(cusum) = self.consistency.as_mut() else {
+            return;
+        };
+        if matches!(outcome, FixOutcome::Initialized | FixOutcome::Reset) {
+            cusum.reset();
+            return;
+        }
+        let Some(nis) = self
+            .correction
+            .last_nis()
+            .filter(|nis| nis.timestamp_ns == stamp_ns)
+        else {
+            return;
+        };
+        if cusum.update(nis.nis) {
+            self.consistency_alarms += 1;
+            if self.options.consistency.is_some_and(|c| c.recover) {
+                self.recovery_requests += 1;
+            }
+        }
     }
 
     fn flush(&mut self) -> Vec<FixEvent> {
@@ -1520,6 +1593,9 @@ impl OdomCorrector {
                             self.rejected_in_a_row = 0;
                             self.recovery_requests += 1;
                         }
+                    }
+                    if !weak {
+                        self.check_consistency(stamp_ns, outcome);
                     }
                     events.push(FixEvent::Applied { stamp_ns, outcome });
                 }
@@ -2218,6 +2294,73 @@ mod tests {
                 assert_eq!(result, FixOutcome::Accepted);
             }
         }
+    }
+
+    #[test]
+    fn the_consistency_cusum_catches_fixes_noisier_than_they_claim() {
+        // Each fix claims 1 cm; the fixes really scatter by `noise_m` per
+        // axis. Every one stays inside the metre gate either way.
+        let run = |noise_m: f64, recover: bool| {
+            let mut options = MapLocalizeOptions {
+                consistency: Some(ConsistencyOptions {
+                    recover,
+                    ..ConsistencyOptions::default()
+                }),
+                ..MapLocalizeOptions::default()
+            };
+            options.correction.chi2_offset_stddev_m = 0.01;
+            let claimed = nalgebra::Matrix6::identity() * 1e-4;
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut gaussian = move || {
+                let mut uniform = || {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+                };
+                let (u, v) = (uniform(), uniform());
+                (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+            };
+            let mut core = OdomCorrector::new(&options);
+            let mut accepted = 0;
+            for i in 0..150 {
+                let stamp = i as i64 * 50 * MS;
+                let odom = pose(i as f64 * 0.002, 0.0);
+                core.add_odom(stamp, odom.clone());
+                let mut fix = offset().compose(&odom);
+                fix.translation += Vector3::new(gaussian(), gaussian(), gaussian()) * noise_m;
+                let events = core.add_scored_fix_with_covariance(stamp, fix, 100, claimed);
+                accepted += events
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            FixEvent::Applied {
+                                outcome: FixOutcome::Accepted,
+                                ..
+                            }
+                        )
+                    })
+                    .count();
+            }
+            (
+                core.consistency_alarms(),
+                core.recovery_requests(),
+                accepted,
+            )
+        };
+        let (alarms, requests, _) = run(0.01, true);
+        assert_eq!((alarms, requests), (0, 0));
+        let (alarms, requests, accepted) = run(0.04, false);
+        assert!(alarms >= 1, "{alarms}");
+        assert_eq!(requests, 0);
+        // The metre gate let nearly all of them through.
+        assert!(accepted > 140, "{accepted}");
+        let (alarms, requests, _) = run(0.04, true);
+        assert!(alarms >= 1 && requests == alarms, "{alarms} {requests}");
+        // Off by default.
+        let core = OdomCorrector::new(&MapLocalizeOptions::default());
+        assert!(core.consistency_statistic().is_none());
     }
 
     /// Used fixes come back as odometry-frame body poses, once each; pending

@@ -386,8 +386,10 @@ impl OdomCorrection {
         }
     }
 
-    /// The χ² test of the newest full fix that came with a covariance, while
-    /// `chi2_gate_probability` is on and the offset was set.
+    /// The χ² test of the newest full fix that came with a covariance once
+    /// the offset was set, whether or not `chi2_gate_probability` gates by
+    /// it (the prediction's spread comes from the `chi2_*` fields either
+    /// way). For sequential checks such as `ChiSquareCusum`.
     pub const fn last_nis(&self) -> Option<FixNis> {
         self.last_nis
     }
@@ -633,8 +635,8 @@ impl OdomCorrection {
         } else {
             self.config.gate_per_m
         };
-        let chi2 = self.chi2_gate(&offset, &fix, travel);
-        let accepted = match chi2 {
+        let chi2 = self.fix_nis(&offset, &fix, travel);
+        let accepted = match chi2.filter(|_| self.chi2_on()) {
             Some(nis) => nis.nis <= nis.threshold,
             None => {
                 position_residual <= self.config.gate_m + gate_per_m * travel
@@ -665,14 +667,17 @@ impl OdomCorrection {
         }
     }
 
-    /// The χ² test of a full fix with a covariance, when the gate is on:
-    /// the innovation of its position and yaw against `offset`, over the
-    /// fix's covariance plus the offset's, which grows with `travel`.
-    fn chi2_gate(&self, offset: &Offset, fix: &Fix, travel: f64) -> Option<FixNis> {
-        if !self.chi2_on() {
-            return None;
-        }
-        let probability = self.config.chi2_gate_probability;
+    /// The χ² test of a full fix with a covariance: the innovation of its
+    /// position and yaw against `offset`, over the fix's covariance plus the
+    /// offset's, which grows with `travel`. Computed whether or not the gate
+    /// is on (for [`Self::last_nis`]); the threshold is the gate's quantile,
+    /// or the 0.999 one with the gate off.
+    fn fix_nis(&self, offset: &Offset, fix: &Fix, travel: f64) -> Option<FixNis> {
+        let probability = if self.chi2_on() {
+            self.config.chi2_gate_probability
+        } else {
+            0.999
+        };
         let (position_covariance, yaw_variance) = fix.covariance?;
         // While settling, the drift widens as `settle_gate_per_m` widens the
         // metre gate (at a third, as the defaults relate the two).
@@ -1218,7 +1223,8 @@ mod tests {
         add(&mut metric, 0, Vector3::zeros(), sharp);
         add(&mut metric, 1, Vector3::zeros(), sharp);
         assert_eq!(add(&mut metric, 2, off, sharp), FixOutcome::Accepted);
-        assert!(metric.last_nis().is_none());
+        // The NIS is still reported with the gate off.
+        assert!(metric.last_nis().is_some());
     }
 
     #[test]

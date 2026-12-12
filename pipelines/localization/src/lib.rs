@@ -17,6 +17,7 @@ mod integrity;
 mod keyframe_retrieval;
 mod map_merge;
 mod odom_correction;
+mod sequential;
 mod view_diagnostics;
 mod wheel_calibration;
 mod wheel_gyro;
@@ -54,6 +55,7 @@ pub use map_merge::{
     merge_maps, register_map, MapMergeConfig, MapMergeError, MapRegistration, MergedMap,
 };
 pub use odom_correction::{FixNis, FixOutcome, OdomCorrection, OdomCorrectionConfig};
+pub use sequential::{ChiSquareCusum, ChiSquareCusumConfig};
 pub use view_diagnostics::{
     apply_inlier_spread_gate, view_diagnostics, ExpectedVisibility, ImageGrid, ViewDiagnostics,
     VisibilityGates, MAX_GRID as VIEW_GRID_MAX,

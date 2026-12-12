@@ -21,6 +21,16 @@ All notable changes to `visloc-rs` will be documented here.
   undetected single-inlier fault tried); not yet measured on real data. See
   docs/localization_integrity.md.
 
+- Sequential consistency check (`visloc_localization::ChiSquareCusum`, Page's CUSUM on a
+  variance change of chi-square statistics; `MapLocalizeOptions::consistency`;
+  `visloc_map_localize_node -p consistency:=true` with `integrity:=true`): each full fix's
+  NIS against the odometry feeds the CUSUM, which raises an alarm after a run of fixes
+  that are each only somewhat inconsistent; `consistency_recover` also asks the VIO to
+  reset. Monte Carlo: no alarm in 400,000 consistent fixes; innovations twice their
+  covariance alarm after 5.8 fixes, 1.4 times after 32, where 3 rejections in a row
+  fired 3 times in 20,000. `OdomCorrection::last_nis` is now reported for every fix with
+  a covariance, gate on or off. Opt-in; not measured on real data.
+
 - `OdomCorrectionConfig::chi2_gate_probability` (`OdomCorrection::add_fix_with_covariance`,
   `visloc_map_localize_node -p fix_chi2_gate:=P` with `integrity:=true`): a fix with a
   covariance is gated against the odometry by a chi-square test of its position and yaw
