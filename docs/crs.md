@@ -119,4 +119,47 @@ python3 scripts/crs/check_against_proj.py target/release/examples/crs \
 
 ## Measured: gravel-mine UAV block
 
-Measurements in progress.
+An end-to-end check on the block of the [GPS-prior notes](gps_prior_sfm.md)
+(158 images, onboard GNSS, reference camera positions in NAD83 / MTM zone 7
+with ellipsoidal heights). The images carry no EXIF GPS, so the set's
+GNSS positions were turned into what a drone's EXIF holds, with pyproj:
+latitude / longitude (NAD83, taken as WGS 84) and altitude above the EGM96
+geoid (`N` = −27.9 m here). The SfM ran on those in a local ENU frame
+(`--gps-priors FILE --gps-priors-format wgs84`, otherwise the flags of the
+earlier run), and `geo_export` moved it into MTM zone 7 with ellipsoidal
+heights. The cameras are compared with the reference positions as they are,
+with no alignment.
+
+| Model | Absolute camera RMSE | Bias removed | Shape (Sim3) |
+|---|---|---|---|
+| Earlier run: priors given directly in MTM 7 | 2.982 m | 0.178 m | 0.025 m |
+| WGS 84 / EGM96 priors → ENU SfM → `geo_export --crs mtm:7 --input-heights orthometric --heights ellipsoidal --geoid us_nga_egm96_15.tif` | **2.982 m** | 0.178 m | 0.025 m |
+| Same, altitudes taken as ellipsoidal (no geoid) | 30.361 m | 0.179 m | 0.025 m |
+| The onboard GNSS itself | 3.439 m | 1.719 m | – |
+
+- The route through WGS 84, a local ENU frame and back lands on the same
+  cameras as working in the map grid from the start: what is left is the
+  GNSS's own bias.
+- Mixing up the height reference costs the geoid undulation, 28 m here,
+  invisible in the shape: hence `--input-heights` is required.
+- Over the 238 × 149 × 74 m extent the fitted similarity reproduces the
+  exact conversion to 0.7 mm RMS (1.4 mm max). Its scale, 0.9999965, is the
+  grid scale there (1.0000534, 1.4° from the zone's central meridian)
+  times the reduction from about 400 m altitude to the ellipsoid
+  (`1 − h / R`).
+- With 8 GCPs given in full MTM 7 coordinates, `georeference --crs mtm:7
+  --heights ellipsoidal` picks the offset (193000, 5025000, 0) itself and
+  reproduces the earlier check-point RMSE exactly (0.51 cm horizontal,
+  1.26 cm vertical); `ortho` then needs no `--epsg` / `--offset`.
+
+```bash
+unordered_sfm_demo --feature-extractor sift --images-dir prep/images --image-suffix .jpg \
+  --width 1218 --height 812 --fx 1216.5643 --fy 1216.5643 --cx 609 --cy 406 \
+  --pair-source spatial --sift-max-keypoints 8192 --verification-mode full \
+  --min-matches 15 --min-pnp-inliers 10 \
+  --gps-priors prep/gps_priors_wgs84_msl.txt --gps-priors-format wgs84 \
+  --gps-prior-std 1 --gps-prior-std-vertical 2 --out-colmap out_wgs84/
+geo_export --sparse out_wgs84 --out exp_ell --crs mtm:7 --input-heights orthometric \
+  --heights ellipsoidal --geoid us_nga_egm96_15.tif --offset 193000,5025000,0
+python3 scripts/gps_prior/eval_metric.py prep/truth.csv exp_ell
+```

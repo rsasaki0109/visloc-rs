@@ -1,0 +1,130 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/crs.md"
+    ],
+    "id": "gravel-crs-export",
+    "name": "Gravel-mine UAV block: WGS 84 / EGM96 priors through ENU SfM and geo_export to NAD83 / MTM 7 (absolute camera accuracy)",
+    "protocol": null,
+    "script": "scripts/gps_prior/eval_metric.py"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "geo_export",
+      "--sparse",
+      "out_wgs84",
+      "--out",
+      "exp_ell",
+      "--crs",
+      "mtm:7",
+      "--input-heights",
+      "orthometric",
+      "--heights",
+      "ellipsoidal",
+      "--geoid",
+      "us_nga_egm96_15.tif",
+      "--offset",
+      "193000,5025000,0"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "geo_export --sparse out_wgs84 --out exp_ell --crs mtm:7 --input-heights orthometric --heights ellipsoidal --geoid us_nga_egm96_15.tif --offset 193000,5025000,0"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "geoid": "us_nga_egm96_15.tif",
+      "gps_prior_std": "1 m / 2 m",
+      "priors": "DirectEOPs as WGS 84 lat/lon + EGM96 altitude (pyproj)"
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T10:30:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "158 images, 1/4 scale; gps_priors_wgs84_msl.txt; truth.csv (RefinedEOPs)",
+    "version": "mmc2.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "15e0327c4511ab807e1d53227e1708f928a3f516",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": null,
+      "name": "camera_center_abs_rmse_m",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 2.982
+    },
+    {
+      "implementation": null,
+      "name": "camera_center_bias_removed_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.178
+    },
+    {
+      "implementation": null,
+      "name": "camera_center_shape_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.025
+    },
+    {
+      "implementation": null,
+      "name": "camera_center_abs_rmse_without_geoid_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 30.361
+    },
+    {
+      "implementation": null,
+      "name": "similarity_fit_residual_max_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0014
+    },
+    {
+      "implementation": null,
+      "name": "image_count",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "images",
+      "value": 158
+    }
+  ],
+  "models": [],
+  "notes": "Same absolute accuracy as the run with priors given directly in MTM 7 (2.982 m). Simulated EXIF priors (no datum shift applied).",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-crs-export-wgs84-egm96-20261212T103000Z",
+  "schema_version": 1,
+  "status": "success"
+}

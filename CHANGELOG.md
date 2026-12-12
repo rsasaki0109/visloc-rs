@@ -6,6 +6,25 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Coordinate reference systems and geoids: `visloc_io::crs` (transverse
+  Mercator by Krüger's series, with EPSG presets for UTM, Japan's plane
+  rectangular I–XIX in JGD2011 / JGD2000, NAD83 MTM and geographic CRSs),
+  `visloc_io::geoid` (PROJ GeoTIFF, ISG and GSI ASCII grids) and
+  `visloc_io::geo_frame` (a model's `crs.txt`: CRS, height reference,
+  offset; the ENU-to-CRS similarity fit). New examples `crs` (convert
+  coordinate files) and `geo_export` (move a GPS-prior model from its ENU
+  frame into a CRS); `georeference --crs --heights [--offset]` writes the
+  model in the GCPs' CRS with `crs.txt`, and `ortho` takes its EPSG code and
+  offset from it. No datum shift is applied
+  ([notes](docs/crs.md)).
+  - Matches PROJ 9.8 to under 1 µm on 13,600 points over 68 CRSs and on
+    the EGM96, GSIGEO2011 and CGG2013a grids
+    (`scripts/crs/check_against_proj.py`).
+  - On the gravel-mine block, priors as a drone's EXIF would give them
+    (WGS 84, altitude above EGM96) through an ENU SfM and `geo_export` land
+    the cameras exactly where priors given in the map grid did (2.982 m
+    absolute, the GNSS's bias); ignoring the geoid puts them 30 m off.
+
 - DSM and orthomosaic GeoTIFFs: `visloc_mvs::ortho` grids a georeferenced
   model's points (dense or sparse) into a digital surface model (median
   or max per cell, spike removal, pull-push gap filling) and drapes the
