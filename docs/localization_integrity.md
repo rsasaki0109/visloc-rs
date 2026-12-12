@@ -163,9 +163,10 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   sensor watchdog's.)
 - The sensor watchdog on live drivers, where messages arrive in bursts and
   the transport drops some on its own.
-- The VIO health thresholds on another platform and on long runs (bias
-  drift with temperature)
-  ([The VIO's own health](#the-vios-own-health-next-to-the-nis-2026-12-12)).
+- The VIO health bounds outdoors, and on runs long enough for the IMU's
+  temperature to change: measured on EuRoC and on TUM-VI indoors (rooms,
+  and 8-13 min in a hall), where the bias showed episodes but no drift
+  ([long runs](#the-vio-health-checks-on-long-runs-tum-vi-magistrale-2026-12-12)).
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -561,6 +562,57 @@ And EuRoC's bounds applied to TUM-VI as they are
 - **The margin is thin.** Healthy room4's largest 30 s bias median is 0.0793
   m/s², 2% under the bound. Two short calibration runs do not cover a
   platform's range. Calibrate on more, and longer, runs than this.
+
+## The VIO health checks on long runs: TUM-VI magistrale (2026-12-12)
+
+The rooms last about 2 minutes. TUM-VI's magistrale sequences walk through
+a university hall, with motion capture only at the start and end:
+magistrale1 lasts 12.9 min and magistrale3 8.1 min. The VIO ends 1.82 m and
+1.89 m off (ATE over the motion-captured parts). magistrale1 served for
+calibration and magistrale3 was held out. Faults: a 30 ms clock offset from
+75% of magistrale1 (9.6 min in), and the 1° extrinsic on magistrale3.
+
+**The accelerometer bias does not drift; it has episodes.** The 60 s median
+stays between 0.027 and 0.082 m/s², with a linear trend of +0.009 and
+−0.017 m/s² per 10 min. The exception is magistrale1 between 8.3 and 9.1 min,
+where the bias rose to 0.15 m/s² for about 50 s and came back. Tracking was
+normal there (60–100 connected tracks), and so was the rotation correction.
+No ground truth covers that stretch, so whether the bias really moved is not
+known. Temperature drift may need longer or outdoor runs to show.
+
+The checks, with each set of bounds (share of frames flagged, rotation
+correction / accelerometer bias):
+
+| Bounds | healthy magistrale1 / magistrale3 | clock 30 ms at 9.6 min (magistrale1) | extrinsic 1° (magistrale3) |
+| --- | --- | --- | --- |
+| rooms, 30 s window (0.0294° / 0.0811) | 0 / 7%, 0 / 7% | clock 14.3 s after onset | bias 69%, at once |
+| rooms, 5 s window, 2× (0.0742° / 0.1673) | 0 / 0%, 0 / 0% | clock **3.2 s** after onset | bias 10%, from 242 s |
+| magistrale1, 30 s (0.0363° / 0.2192) | 0 / 0%, 0 / 0% | clock 15.0 s | missed (and missed on the rooms) |
+| magistrale1, 120 s (0.0213° / 0.1060) | 0 / 0%, 0 / 0% | clock 48.9 s | bias 51%, from 238 s; room3 at 120 s |
+
+- **The rotation-correction checks hold on long runs.** With the rooms'
+  bounds, neither long run flagged a frame on it in 21 minutes, and the
+  clock offset 9.6 minutes in was flagged 3.2 s (fast) and 14.3 s (slow)
+  after its onset.
+- **A 30 s bias median cannot tell an episode from a 1° extrinsic.** The
+  rooms' bound flags 7% of both healthy long runs. Raising it above
+  magistrale1's episode (0.219) misses every 1° extrinsic, whose 30 s
+  medians are 0.16–0.20 m/s².
+- **A 120 s window can.** It dilutes a 50 s episode (magistrale1's 120 s
+  peak is 0.071) but not a fault that lasts. With bounds from magistrale1,
+  nothing healthy is flagged, magistrale3's held-out 1° extrinsic is flagged
+  from 238 s, and the rooms' from 120 s. The clock is slower to show through
+  that window (49 s), but the fast check covers it.
+- **A 1° extrinsic did not worsen magistrale3's end error** (1.82 m against
+  1.89 m healthy). The check flags a wrong calibration before it shows in
+  the trajectory, and it cannot say how much it costs.
+
+For a platform that runs for long, then: a slow check with a 120 s window
+(`vio_health_window_s:=120`, `vio_health_warmup_s:=120`) and bounds from a
+long healthy run, plus the fast check from short ones. On TUM-VI:
+`0.0213` / `0.106` slow, `0.0742` / `0.1673` fast. Two long runs in one
+building are still a small sample: an outdoor run, or a session long enough
+for the IMU to warm up, may need more room.
 
 ## The sensors themselves: a watchdog (2026-12-12)
 

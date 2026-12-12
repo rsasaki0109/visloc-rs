@@ -126,8 +126,12 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   a moderate one looks like a hard healthy flight, and the recommended CUSUM
   takes 22-55 s. The VIO's own health (rotation correction, accelerometer
   bias) separates them; `visloc_vio_node -p vio_health:=true` flags a gross
-  fault in 4.7 s online. Next: calibrate its bounds on another platform and
-  on long runs (accelerometer bias drift with temperature)
+  fault in 4.7 s online. Calibrated again on TUM-VI: the method carries over,
+  the bias bounds do not. On 8-13 min runs the bias has healthy episodes, so
+  a long-running platform needs a 120 s slow window and bounds from long runs.
+  A sensor watchdog (`sensor_watchdog:=true`) reports input dropouts, clock
+  jumps and skew. Next: outdoor runs and runs long enough for the IMU's
+  temperature to change; acting on the watchdog (resetting after an IMU gap)
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)

@@ -89,7 +89,11 @@ All notable changes to `visloc-rs` will be documented here.
   offset and extrinsic rotation there (mid-run 30 ms offset: 13-17 s slow, 4-6 s fast).
   EuRoC's slow accelerometer-bias bound flags 10-14% of healthy TUM-VI frames, so the bounds
   are per platform. `scripts/evaluate_vio_health.py --limits CLOCK_DEG,BIAS` applies fixed
-  bounds. See docs/localization_integrity.md.
+  bounds. On long runs (TUM-VI magistrale1 / 3, 13 / 8 min): the rotation-correction
+  checks never flag healthy frames and catch a clock offset 9.6 min in after 3.2 s; the
+  accelerometer bias shows no drift but a 50 s healthy episode that a 30 s median cannot tell
+  from a 1° extrinsic. A 120 s slow window with bounds from a long run can (held-out 1°
+  extrinsic flagged from 238 s, nothing healthy flagged). See docs/localization_integrity.md.
 
 - `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
   `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every
