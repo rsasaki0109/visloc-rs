@@ -48,7 +48,7 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 |---|---:|---:|
 | Check points, triangulated from the final cameras: RMSE XY / Z / 3D (n = 101) | **0.50 / 1.25 / 1.35 cm** (`geo_gps_c8_ba`: `georeference` BA with the control points) | 1.58 / 1.51 / 2.19 cm |
 | DSM vs laser scan (11.2 cm grid): NMAD / RMSE | 2.75 / 3.73 cm | **2.31 / 3.35 cm** |
-| DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm | **3.3 / 5.2 cm** |
+| DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; **3.2 / 6.2 cm** with `--max-normal-tilt 60` | 3.3 / **5.2 cm** |
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
 | Dense matching time (4 CPU cores, depth maps at 609 px) | 68 min (`mvs`) | 56 min (OpenMVS) |
 | Whole run | not timed end to end | 73 min (OpenSfM 7.3 min) |
@@ -61,8 +61,11 @@ ODM with the same methods as the visloc-rs evaluation scripts.
   against 2.75 cm. It is much more robust at the check points: its RMSE is
   5 cm where visloc-rs has 19.5 cm. The visloc-rs DSM's large errors sit
   on step edges and in the plant area (the same few points that
-  [ground_dtm.md](ground_dtm.md) lists). OpenMVS's depth-map fusion and
-  ODM's DEM gridding smooth across those steps.
+  [ground_dtm.md](ground_dtm.md) lists): MVS leaves points at
+  intermediate heights across a step edge, and the cell median follows
+  them. `ortho --max-normal-tilt 60` drops those near-vertical-normal
+  points and brings the RMSE to 6.2 cm, close to ODM's
+  ([orthomosaic_dsm.md](orthomosaic_dsm.md)).
 - **DTM.** ODM's default pipeline keeps more of the stockpile than the
   visloc-rs `ground` example does at the same SMRF slope: 0.68 % of the
   cells more than 0.5 m low, against 6.2 %. Its gap interpolation differs.

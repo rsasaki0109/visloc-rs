@@ -40,6 +40,20 @@ pub fn read_ply_positions(path: &Path) -> std::io::Result<Vec<[f64; 3]>> {
 /// colours of a binary little-endian PLY (see [`read_ply_positions`]).
 #[allow(clippy::type_complexity)]
 pub fn read_ply_points(path: &Path) -> std::io::Result<(Vec<[f64; 3]>, Option<Vec<[u8; 3]>>)> {
+    read_ply_cloud(path).map(|c| (c.positions, c.colours))
+}
+
+/// A PLY vertex cloud: positions, and colours and normals when present.
+#[derive(Debug, Clone, Default)]
+pub struct PlyCloud {
+    pub positions: Vec<[f64; 3]>,
+    pub colours: Option<Vec<[u8; 3]>>,
+    /// From float/double `nx`, `ny`, `nz` properties (e.g. [`write_ply`]'s).
+    pub normals: Option<Vec<[f32; 3]>>,
+}
+
+/// Positions, colours and normals of a binary little-endian PLY.
+pub fn read_ply_cloud(path: &Path) -> std::io::Result<PlyCloud> {
     let bytes = std::fs::read(path)?;
     let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
     let end = bytes
@@ -53,7 +67,7 @@ pub fn read_ply_points(path: &Path) -> std::io::Result<(Vec<[f64; 3]>, Option<Ve
     let mut vertices = None;
     let mut in_vertex = false;
     let mut offset = 0usize;
-    let mut fields: [Option<(usize, &str)>; 3] = [None; 3];
+    let mut fields: [Option<(usize, &str)>; 6] = [None; 6];
     let mut colours: [Option<usize>; 3] = [None; 3];
     for line in header.lines() {
         let t: Vec<&str> = line.split_whitespace().collect();
@@ -76,6 +90,9 @@ pub fn read_ply_points(path: &Path) -> std::io::Result<(Vec<[f64; 3]>, Option<Ve
                     "x" => Some(0),
                     "y" => Some(1),
                     "z" => Some(2),
+                    "nx" => Some(3),
+                    "ny" => Some(4),
+                    "nz" => Some(5),
                     _ => None,
                 };
                 if let Some(axis) = axis {
@@ -132,7 +149,27 @@ pub fn read_ply_points(path: &Path) -> std::io::Result<(Vec<[f64; 3]>, Option<Ve
         ),
         _ => None,
     };
-    Ok((positions, rgb))
+    let normals = if fields[3..].iter().all(Option::is_some) {
+        Some(
+            (0..n)
+                .map(|i| {
+                    let record = &body[i * stride..(i + 1) * stride];
+                    Ok([
+                        read(record, fields[3])? as f32,
+                        read(record, fields[4])? as f32,
+                        read(record, fields[5])? as f32,
+                    ])
+                })
+                .collect::<std::io::Result<Vec<_>>>()?,
+        )
+    } else {
+        None
+    };
+    Ok(PlyCloud {
+        positions,
+        colours: rgb,
+        normals,
+    })
 }
 
 #[cfg(test)]
@@ -159,6 +196,8 @@ mod tests {
         assert_eq!(back, vec![[1.0, 2.0, 3.5], [-4.0, 5.25, 6.0]]);
         let (_, rgb) = read_ply_points(&path).unwrap();
         assert_eq!(rgb, Some(vec![[1, 2, 3], [4, 5, 6]]));
+        let cloud = read_ply_cloud(&path).unwrap();
+        assert_eq!(cloud.normals, Some(vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]));
         std::fs::remove_file(&path).ok();
     }
 }

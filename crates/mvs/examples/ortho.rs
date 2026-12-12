@@ -6,7 +6,8 @@
 //!     --images <image dir> --out <dir> [--points fused.ply] \
 //!     [--gsd <m>] [--dsm-gsd <m>] [--epsg <code>] [--offset X,Y,Z] \
 //!     [--statistic median|max] [--min-points 1] [--spike <m>] [--max-gap <m>] \
-//!     [--blend weighted|best] [--power 4] [--resolution-weight Q] [--no-occlusion] \
+//!     [--blend weighted|best] [--power 4] [--resolution-weight Q] \
+//!     [--max-normal-tilt DEG] [--no-occlusion] \
 //!     [--bounds minX,minY,maxX,maxY]
 //! ```
 //!
@@ -21,6 +22,9 @@
 //! distance), `--dsm-gsd` the DSM's (default twice that). Cells more than
 //! `--spike` (default 10 DSM cells) from their neighbourhood's median are
 //! dropped, and gaps are interpolated up to `--max-gap` (5 m) from data.
+//! `--max-normal-tilt DEG` drops dense points whose normal is tilted more
+//! than DEG from vertical before gridding (walls and the points that bleed
+//! across step edges; needs normals in the PLY, as `mvs` writes them).
 //! `--resolution-weight Q` multiplies each image's blending weight by its
 //! pixels per cell on the surface to the power Q (oblique or mixed blocks;
 //! 1 is a good start).
@@ -38,7 +42,7 @@ use visloc_mvs::ortho::{
     dsm_from_points, fill_all, remove_spikes, CellStatistic, Grid, OrthoBlend, OrthoOptions,
     OrthoView, Orthomosaic,
 };
-use visloc_mvs::ply::read_ply_positions;
+use visloc_mvs::ply::read_ply_cloud;
 use visloc_mvs::read_text_model;
 
 type Error = Box<dyn std::error::Error>;
@@ -55,6 +59,7 @@ struct Args {
     statistic: CellStatistic,
     spike: Option<f64>,
     max_gap: f64,
+    max_normal_tilt: Option<f64>,
     min_points: usize,
     options: OrthoOptions,
     bounds: Option<[f64; 4]>,
@@ -62,7 +67,7 @@ struct Args {
 
 const USAGE: &str = "usage: ortho --sparse DIR --images DIR --out DIR [--points fused.ply] \
 [--gsd M] [--dsm-gsd M] [--epsg CODE] [--offset X,Y,Z] [--statistic median|max] \
-[--min-points N] [--spike M] [--max-gap M] [--blend weighted|best] [--power P] [--resolution-weight Q] [--no-occlusion] \
+[--min-points N] [--spike M] [--max-gap M] [--blend weighted|best] [--power P] [--resolution-weight Q] [--max-normal-tilt DEG] [--no-occlusion] \
 [--bounds minX,minY,maxX,maxY]";
 
 fn parse_list<const N: usize>(s: &str) -> Result<[f64; N], Error> {
@@ -88,6 +93,7 @@ fn parse_args() -> Result<Args, Error> {
         statistic: CellStatistic::Median,
         spike: None,
         max_gap: 5.0,
+        max_normal_tilt: None,
         min_points: 1,
         options: OrthoOptions::default(),
         bounds: None,
@@ -139,6 +145,7 @@ fn parse_args() -> Result<Args, Error> {
             }
             "--power" => power = value()?.parse()?,
             "--no-occlusion" => args.options.no_occlusion = true,
+            "--max-normal-tilt" => args.max_normal_tilt = Some(value()?.parse()?),
             "--resolution-weight" => args.options.resolution_weight = value()?.parse()?,
             "--bounds" => args.bounds = Some(parse_list::<4>(&value()?)?),
             "-h" | "--help" => {
@@ -220,7 +227,31 @@ fn run() -> Result<(), Error> {
     }
 
     let points: Vec<[f64; 3]> = match &args.points {
-        Some(path) => read_ply_positions(path)?,
+        Some(path) => {
+            let cloud = read_ply_cloud(path)?;
+            match (args.max_normal_tilt, &cloud.normals) {
+                (Some(deg), Some(normals)) => {
+                    // Wall and edge-bleed points (normals near horizontal)
+                    // drag a DSM cell at a step towards the lower level.
+                    let min_nz = deg.to_radians().cos() as f32;
+                    let kept: Vec<[f64; 3]> = cloud
+                        .positions
+                        .iter()
+                        .zip(normals)
+                        .filter(|(_, n)| n[2].abs() >= min_nz)
+                        .map(|(p, _)| *p)
+                        .collect();
+                    eprintln!(
+                        "ortho: --max-normal-tilt {deg}: kept {} of {} points",
+                        kept.len(),
+                        cloud.positions.len()
+                    );
+                    kept
+                }
+                (Some(_), None) => return Err("--max-normal-tilt needs a PLY with normals".into()),
+                _ => cloud.positions,
+            }
+        }
         None => model.points.values().map(|p| p.xyz.into()).collect(),
     };
     if points.is_empty() {

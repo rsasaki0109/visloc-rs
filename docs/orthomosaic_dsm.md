@@ -73,6 +73,7 @@ where the orthomosaic puts it.
 |---|---|---|---|---|---|
 | Sparse (SfM tracks) | 0.107 m, 92 % with data | −1.1 / 3.9 / 7.1 cm | 5.2 cm (101) | 0.75 / 3.6 cm (101) | 68 s |
 | Dense (`mvs`, 609 px, 1 scale) | 0.112 m, 94 % with data | −1.0 / **2.8** / **3.7** cm | 14.5 cm (101); 5.8 cm (100) | 8.1 / 81 cm (101); **0.65** / 2.5 cm (100) | 32 s (+ 68 min MVS) |
+| Dense, `--max-normal-tilt 60` | 0.112 m, 94 % with data | −1.0 / 2.8 / 3.7 cm | **6.4 cm** (101) | 6.5 / 65 cm (101) | 42 s |
 
 - The dense surface halves the scatter against the laser scan; the
   sparse one is already within a few centimetres on open ground and is
@@ -86,6 +87,15 @@ where the orthomosaic puts it.
   edges, but on this CPU it was too slow to finish here: a run at
   1218 px with two scales spent 23 min on its coarse photometric pass
   alone and was stopped.
+- `--max-normal-tilt 60` drops the 1.2 % of dense points whose normal is
+  tilted more than 60° from vertical before gridding. At a step, MVS
+  leaves a ramp of points between the two levels ("edge bleed"), and the
+  cell median slides down it. Without them, gcp99947 is 0.43 m low
+  instead of 1.86 m (nearest cell), and the DSM's RMSE at the check
+  points drops from 14.5 to 6.4 cm; the scan comparison does not change.
+  The stockpile's 35° faces stay. 45° gives the same heights and a
+  slightly better orthomosaic (5.2 cm XY RMSE). Opt-in, because the
+  points it drops are real on vertical structures.
 - The orthomosaic's planimetric error is below the GSD (5.4–5.6 cm) and
   close to the georeferencing's own 0.5 cm check-point RMSE.
 - `--blend best` is visibly sharper than the default weighted blend on

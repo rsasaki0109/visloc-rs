@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `ortho --max-normal-tilt DEG` drops dense points with near-horizontal
+  normals before gridding the DSM. `visloc_mvs::ply::read_ply_cloud`
+  reads the normals. On the gravel-mine block, at 60°, the DSM's error at
+  the check points falls from 19.5 to 6.2 cm RMSE (ODM: 5.2 cm), with the
+  laser-scan fit unchanged. Opt-in ([notes](docs/orthomosaic_dsm.md)).
+
 - Rolling-shutter bundle adjustment: `visloc_slam::rolling_shutter`
   (linear motion during readout, per image or one shared readout scale;
   Schur-complement LM with control points held) and the `rolling_shutter`
