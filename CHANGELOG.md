@@ -54,6 +54,14 @@ All notable changes to `visloc-rs` will be documented here.
   `odom2` (wheels) carries the pose. `profile:=dynamic_indoor` sets 2 s with `fusion:=true`.
   Replayed over DDS with 64 people: 9.5 (55) cm -> 2.0 (5.2) cm; 32 and 48 people unchanged.
 
+- `scripts/degrade_wheel_odometry.py`: re-integrates a planar wheel odometry with a scale
+  error, a curvature bias, yaw noise, slips and bumps. The fix-gap gate
+  (`--fusion-drop-vio-after-gap-s`, `fusion_drop_vio_after_gap_s`) no longer drops the VIO
+  while the source check has the wheels suspect: with slipping, bumped wheels (10 deg/m
+  bias) it had handed them the pose through a fix gap and run 1.1 m off. With 64 people
+  and wheels 10% off with a 5 deg/m bias, the gate holds 9.6 (27) cm against 17.8 (85) cm
+  without it (`docs/dynamic_obstacle_localization.md`, Worse wheels).
+
 - The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
   `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
   bytes, with their spherical harmonics (dropping the highest bands only

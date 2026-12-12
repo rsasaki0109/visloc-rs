@@ -1281,7 +1281,7 @@ rigid fit. "Camera only" is `--vio --vio-map-prior --init-warmup-s 3
   fool, or a view people do not fill (a camera looking up, a wider one).
 
 The wheels here are the simulator's (2% distance, 3% turn error on a level
-floor): better than a real base's, so the margin is optimistic.
+floor): better than a real base's. Worse wheels are below.
 
 The ROS 2 node does the same (`visloc_map_localize_node -p
 fusion_drop_vio_after_gap_s:=2`, on in `profile:=dynamic_indoor` with
@@ -1293,6 +1293,60 @@ fusion_drop_vio_after_gap_s:=2`, on in `profile:=dynamic_indoor` with
 | --- | --- | --- | --- |
 | `fusion_drop_vio_after_gap_s:=0` | 1.1 (3.4) cm | 1.3 (5.2) cm | **9.5 (55) cm** |
 | `fusion_drop_vio_after_gap_s:=2` | 1.1 (3.4) cm | 1.3 (5.2) cm | **2.0 (5.2) cm** |
+
+### Worse wheels
+
+The gate hands the pose to the wheels, and these are the simulator's.
+`scripts/degrade_wheel_odometry.py` re-integrates them with a distance scale
+error, a curvature bias (unequal wheel radii), yaw noise, slips (1 s losing
+60% of the motion) and bumps (heading jumps), all at fixed random times
+(seed 7):
+
+| Level | scale | bias | noise | slips, bumps |
+| --- | --- | --- | --- | --- |
+| L0 | the simulator's wheels | | | |
+| L1 | 1.03 | 1 deg/m | 0.5 deg/sqrt(m) | none |
+| L2 | 1.05 | 3 deg/m | 1 deg/sqrt(m) | 2, 2 deg |
+| L3 | 1.10 | 5 deg/m | 2 deg/sqrt(m) | 3, 5 deg |
+| L4 | 0.85 | 10 deg/m | 3 deg/sqrt(m) | 4, 10 deg |
+
+Offline, map pose RMSE (max), "camera + wheels" with the source check of
+`profile:=dynamic_indoor` (`--fusion-source-check-s 1 --fusion-seed-s 3`):
+
+| 64 people | L0 | L2 | L3 | L4 |
+| --- | --- | --- | --- | --- |
+| wheels alone, corrected by the fixes | 2.8 (8) cm | 8.2 (22) cm | 15.2 (37) cm | 35.5 (93) cm |
+| camera + wheels | 12.5 (69) cm | 15.8 (80) cm | 17.8 (85) cm | 23.9 (94) cm |
+| + `--fusion-drop-vio-after-gap-s 2` | **2.7 (10) cm** | **7.0 (21) cm** | **9.6 (27) cm** | 22.2 (60) cm |
+
+At 32 people the gate changes nothing at any level (1.1 to 2.5 cm, max
+3 to 9 cm): with the source check, even L4's wheels stay at 1.6 (4) cm
+there, against 7.5 (19) cm without it.
+
+- **Up to L3 (10% scale, 5 deg/m) the gate still roughly halves the error
+  and holds the worst under 30 cm**, where the dragged VIO takes it to
+  70-85 cm. What it holds degrades with the wheels: the pose through the
+  blind 6 s is the wheels' dead reckoning.
+- **At L4 nothing holds the blind stretch:** wheels and camera are both
+  wrong there (60 cm max, wheels alone 93 cm).
+- **The gate must not hand the pose to wheels caught lying.** At L4 the
+  fixes also stop for 3 s at 24-27 s, where the camera still sees (the bad
+  wheels' prediction turns right fixes down). The first version of the gate
+  dropped the VIO there too and the pose ran 1.1 m off on the wheels. Now
+  it leaves the VIO in while the source check has the wheels suspect
+  (`MapFusion::suspect_sources`): 4 cm there, and nothing else changes.
+
+Over DDS (the ROS 2 node, as above, once each):
+
+| 64 people, `profile:=dynamic_indoor fusion:=true` | L0 | L3 | L4 |
+| --- | --- | --- | --- |
+| `fusion_drop_vio_after_gap_s:=0` | 9.5 (55) cm | 12.1 (62) cm | 14.9 (69) cm |
+| `fusion_drop_vio_after_gap_s:=2` | **2.0 (5.2) cm** | **4.5 (14) cm** | **10.7 (29) cm** |
+
+```sh
+scripts/degrade_wheel_odometry.py WORK/in64/wheel_odom.tum WORK/in64_L3.tum \
+  --scale 1.10 --yaw-per-m 5 --yaw-noise 2 --slips 3 --bump-deg 5
+```
 
 ```sh
 # RNE: the query with silhouettes; N = 32 (drjohnson_crowd), 48, 64 (drjohnson_crowdN)
