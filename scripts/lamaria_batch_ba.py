@@ -1966,8 +1966,6 @@ def cmd_solve(a):
     nb, ne, npar = n * DOF, rp.n_par * rp.n_ext, rp.n_par
     modes = expand_modes(a.modes)
     nm = len(modes)
-    if ng and nm:
-        raise SystemExit("--est-gyro-m and --est-accel-m do not combine with --modes")
     nz = ne + nm + ng  # border: the camera rotations, the deformation modes (undamped), then the gyroscope's M
     order = np.argsort(rp.lm, kind="stable")
     lm_first = np.zeros(rp.n_lm, np.int64)
@@ -2169,8 +2167,9 @@ def cmd_solve(a):
                 border[:, gi] = g_border
                 corner[np.ix_(gi, gi)] = g_corner + np.diag(lam * np.diag(g_corner) + 1e-9)
                 rhs[nb + gi] = g_rhs
+            mi_ = slice(ne, ne + nm)  # the modes' rows and columns of the border
             if nm and not modes_on:
-                corner[ne:, ne:] = np.eye(nm)  # inert until --modes-start
+                corner[mi_, mi_] = np.eye(nm)  # inert until --modes-start
             if modes_on:  # the modes' column after eliminating the landmarks; no damping
                 q = np.einsum("lij,mlj->mli", h_ll_inv, hv_l)
                 for mi in range(nm):
@@ -2182,10 +2181,13 @@ def cmd_solve(a):
                     ce = hv_e.copy()
                     for sl in range(rp.n_ext):
                         ce[:, sl * npar:sl * npar + npar] -= pe[:, rp.ext_slot[rp.cam[has]] == sl].sum(1)
-                    corner[:ne, ne:], corner[ne:, :ne] = ce.T, ce
+                    corner[:ne, mi_], corner[mi_, :ne] = ce.T, ce
                 cmm = vhv - np.einsum("mlk,nlk->mn", hv_l, q)
-                corner[ne:, ne:] = cmm + np.diag((mu + 1e-12) * np.abs(np.diag(cmm)) + 1e-12)
-                rhs[nb + ne:] = b_v + np.einsum("mlk,lk->m", hv_l, np.einsum("lij,lj->li", h_ll_inv, g_l))
+                corner[mi_, mi_] = cmm + np.diag((mu + 1e-12) * np.abs(np.diag(cmm)) + 1e-12)
+                rhs[nb + ne:nb + ne + nm] = b_v + np.einsum("mlk,lk->m", hv_l, np.einsum("lij,lj->li", h_ll_inv, g_l))
+                if ng:  # the modes against the IMU's response: only the IMU factors couple them
+                    cg = vxf @ g_border
+                    corner[mi_, gi], corner[gi, mi_] = cg, cg.T
             try:
                 cfac = cholesky_banded(ab, lower=True)
             except np.linalg.LinAlgError:
@@ -2201,11 +2203,11 @@ def cmd_solve(a):
                     cap = np.array([a.mode_cap_yaw if m_.startswith("yaw") else a.mode_cap_scale for m_ in modes])
                     extra = 0.0
                     for _ in range(30):
-                        if np.all(np.abs((s_inv @ rz)[ne:]) <= cap):
+                        if np.all(np.abs((s_inv @ rz)[ne:ne + nm]) <= cap):
                             break
                         extra = 4 * extra if extra else 1e-3
                         damped = schur.copy()
-                        damped[ne:, ne:] += np.diag(extra * np.abs(np.diag(cmm)))
+                        damped[ne:ne + nm, ne:ne + nm] += np.diag(extra * np.abs(np.diag(cmm)))
                         s_inv = np.linalg.inv(damped)
 
             def precond(r_):
