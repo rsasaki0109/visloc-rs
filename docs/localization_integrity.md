@@ -161,7 +161,7 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
 - The CUSUM against faults other than a sensor's clock or extrinsic: a
   map that has changed, a dropped camera, people in view.
 - The VIO health thresholds on another platform and on long runs (bias
-  drift with temperature), and an online monitor in the nodes
+  drift with temperature)
   ([The VIO's own health](#the-vios-own-health-next-to-the-nis-2026-12-12)).
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
@@ -475,8 +475,18 @@ onset; "at once" means flagged as soon as the warm-up ended.
   noise and the motion, and the accelerometer bias drifts with temperature
   on long runs, which these 2-minute flights do not show. Calibrate on
   healthy runs of the platform, as for the χ² spread.
-- Not wired into the nodes: these are offline logs and a script, not an
-  online monitor.
+- **Online in `visloc_vio_node`** (`-p vio_health:=true`, both checks with
+  the bounds above). The node ran on the sequences played back over DDS by
+  `euroc_dds_replay` at half speed, with no frames dropped:
+  - MH_03 with the 30 ms clock offset from the middle: the fast check
+    flagged 4.7 s after the onset and the slow one 15.5 s after (offline:
+    5.0 s and 15.8 s). Both stayed flagged to the end of the flight.
+  - Healthy MH_03 and MH_04 (held out): no flag.
+
+  The checks are reported on `/diagnostics` every frame. A check that starts
+  flagging is logged at once; it is logged as back within bounds only after
+  a whole window inside them. Without that, the fast check started flagging
+  12 times in the first run.
 
 ```bash
 target/release/examples/basalt_euroc_localize_demo ... --vio-health runs/mh04.health.csv
@@ -514,6 +524,16 @@ visloc_map_localize_node --map runs/map --ros-args \
 # and watch the fixes' consistency with the odometry over time
 visloc_map_localize_node --map runs/map --ros-args \
   -p integrity:=true -p consistency:=true -p consistency_recover:=true
+```
+
+And the VIO's own health, with the platform's bounds (here EuRoC's):
+
+```sh
+visloc_vio_node --calibration calib.json --config config.json --ros-args \
+  -p vio_health:=true \
+  -p vio_health_max_rotation_correction_deg:=0.0225 -p vio_health_max_accel_bias:=0.0611 \
+  -p vio_health_fast_max_rotation_correction_deg:=0.0594 \
+  -p vio_health_fast_max_accel_bias:=0.1425
 ```
 
 With `consistency:=true`, diagnostics carry `consistency_cusum` (the

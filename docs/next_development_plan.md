@@ -125,8 +125,9 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   sensor faults (clock offset, extrinsic) the NIS rises with every fault but
   a moderate one looks like a hard healthy flight, and the recommended CUSUM
   takes 22-55 s. The VIO's own health (rotation correction, accelerometer
-  bias) separates them and catches a gross fault in 4-5 s offline; next is
-  an online monitor in the VIO node, thresholds calibrated per platform
+  bias) separates them; `visloc_vio_node -p vio_health:=true` flags a gross
+  fault in 4.7 s online. Next: calibrate its bounds on another platform and
+  on long runs (accelerometer bias drift with temperature)
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)

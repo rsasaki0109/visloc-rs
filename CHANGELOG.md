@@ -73,7 +73,16 @@ All notable changes to `visloc-rs` will be documented here.
   with 3 deg, while a hard healthy flight (MH_05, NIS as high as a 30 ms fault) stays
   normal. Rolling medians against 1.5x the healthy MH_02/03 maximum over 30 s flag every
   fault and neither held-out healthy flight; 2x over 5 s flags a mid-run 30 ms offset in
-  4-5 s (the CUSUM: 22-55 s). Thresholds are per platform; not an online monitor yet.
+  4-5 s (the CUSUM: 22-55 s). Thresholds are per platform.
+
+- VIO health online: `visloc_localization::VioHealthMonitor` (rolling medians per check:
+  window, warm-up, bounds) and `visloc_vio_node -p vio_health:=true` with
+  `vio_health_max_rotation_correction_deg` / `vio_health_max_accel_bias` (slow check, 30 s)
+  and the `vio_health_fast_*` bounds (5 s): WARN on `/diagnostics` naming the likely cause
+  (clock offset or extrinsic), and a log line when a check starts flagging or has been back
+  within bounds for a whole window. `VioEstimate::rotation_correction_deg` is new. Replayed
+  over DDS with EuRoC's bounds: a mid-run 30 ms clock offset on MH_03 flagged 4.7 s (fast)
+  and 15.5 s (slow) after the onset; healthy MH_03 and MH_04 never flagged. Off by default.
 
 - `OdomCorrectionConfig::chi2_gate_probability` (`OdomCorrection::add_fix_with_covariance`,
   `visloc_map_localize_node -p fix_chi2_gate:=P` with `integrity:=true`): a fix with a

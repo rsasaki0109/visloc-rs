@@ -34,6 +34,11 @@
 //! frame, so the map corrects the VIO's velocity and biases too; with
 //! `wheel_velocity:=true` and `wheel_odom_topic`, the wheel odometry's
 //! twist becomes a body-velocity factor on every frame.
+//!
+//! With `vio_health:=true` and the platform's bounds, the node watches the
+//! VIO's own health ([`visloc_ros2::vio_health`]): rolling medians of the
+//! rotation correction to the IMU prediction (a camera-IMU clock offset) and
+//! of the accelerometer bias (a wrong camera-IMU rotation), on `/diagnostics`.
 
 use std::process;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
