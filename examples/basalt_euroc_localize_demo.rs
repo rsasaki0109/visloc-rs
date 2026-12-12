@@ -190,9 +190,10 @@ use visloc_core::geometry::{Pose, SE3};
 use visloc_core::types::{Camera, LocalizationFailureReason, LocalizationResult, QueryImage};
 use visloc_rs::localization::{
     apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source,
-    view_diagnostics, BinaryLandmarkIndex, BinaryMatchGates, ExpectedVisibility, FixOutcome,
-    ImageGrid, KeyframeRetrieval, MapFusion, MapFusionConfig, OdomCorrection, OdomCorrectionConfig,
-    OdometryNoise, ViewDiagnostics, VisibilityGates, VIEW_GRID_MAX,
+    pose_integrity, view_diagnostics, BinaryLandmarkIndex, BinaryMatchGates, ChiSquareCusum,
+    ChiSquareCusumConfig, ExpectedVisibility, FixOutcome, ImageGrid, KeyframeRetrieval, MapFusion,
+    MapFusionConfig, OdomCorrection, OdomCorrectionConfig, OdometryNoise, PoseIntegrity,
+    PoseIntegrityConfig, ViewDiagnostics, VisibilityGates, VIEW_GRID_MAX,
 };
 use visloc_rs::vision::matching::HammingMatcher;
 use visloc_rs::vision::pnp::{GaussNewtonPoseRefiner, P3PSolver, P3P};
@@ -397,6 +398,23 @@ struct Args {
     /// with that fix under one odometry's motion, not that fix alone, so the
     /// source check has their history at once (0: off).
     fusion_seed_s: f64,
+    /// `--integrity-map-stddev-m M`: each accepted fix's covariance
+    /// (`visloc_localization::pose_integrity`, with the map's own error M
+    /// added) goes into `fix_integrity.csv` and, with `--vio` or
+    /// `--odometry`, to the correction with the fix
+    /// (`OdomCorrection::add_fix_with_covariance`; the same result unless
+    /// `--fix-chi2-gate`), which then logs each fix's NIS in `fix_nis.csv`.
+    integrity_map_stddev_m: Option<f64>,
+    /// `--integrity-max-stddev-cm CM`: a full fix whose predicted position
+    /// stddev is larger is not used (0: off).
+    integrity_max_stddev_m: f64,
+    /// `--fix-chi2-gate P`: `OdomCorrectionConfig::chi2_gate_probability`
+    /// (0: off): fixes gated by their NIS and the offset fit weighted by
+    /// their covariance.
+    fix_chi2_gate: f64,
+    /// `--consistency`: a CUSUM (`ChiSquareCusum`, `nis4`) on the fixes'
+    /// NIS; its alarms are counted and logged.
+    consistency: bool,
 }
 
 impl Args {
@@ -417,7 +435,7 @@ impl Args {
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] [--settle-gate-per-m M] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S] [--integrity-map-stddev-m M [--integrity-max-stddev-cm CM] [--fix-chi2-gate P] [--consistency]]"
             .into()
     }
 
@@ -512,6 +530,10 @@ impl Args {
             fusion_source_check_s: 0.0,
             fusion_max_speed: 0.0,
             fusion_seed_s: 0.0,
+            integrity_map_stddev_m: None,
+            integrity_max_stddev_m: 0.0,
+            fix_chi2_gate: 0.0,
+            consistency: false,
         };
         let mut arguments = arguments.into_iter();
         while let Some(option) = arguments.next() {
@@ -689,6 +711,14 @@ impl Args {
                 }
                 "--fusion-seed-s" => args.fusion_seed_s = number(&option, value()?)?,
                 "--fusion-max-speed" => args.fusion_max_speed = number(&option, value()?)?,
+                "--integrity-map-stddev-m" => {
+                    args.integrity_map_stddev_m = Some(number(&option, value()?)?)
+                }
+                "--integrity-max-stddev-cm" => {
+                    args.integrity_max_stddev_m = number::<f64>(&option, value()?)? / 100.0
+                }
+                "--fix-chi2-gate" => args.fix_chi2_gate = number(&option, value()?)?,
+                "--consistency" => args.consistency = true,
                 other => return Err(format!("unknown option {other}\n\n{}", Self::usage())),
             }
         }
@@ -772,6 +802,33 @@ impl Args {
         }
         if !(args.fusion_seed_s >= 0.0 && args.fusion_seed_s.is_finite()) {
             return Err("--fusion-seed-s must be a non-negative number".into());
+        }
+        if let Some(stddev) = args.integrity_map_stddev_m {
+            if !(stddev >= 0.0 && stddev.is_finite()) {
+                return Err("--integrity-map-stddev-m must be a non-negative number".into());
+            }
+        }
+        if !(args.integrity_max_stddev_m >= 0.0 && args.integrity_max_stddev_m.is_finite()) {
+            return Err("--integrity-max-stddev-cm must be a non-negative number".into());
+        }
+        if !(0.0..1.0).contains(&args.fix_chi2_gate) {
+            return Err("--fix-chi2-gate must be in [0, 1)".into());
+        }
+        if args.integrity_map_stddev_m.is_none()
+            && (args.integrity_max_stddev_m > 0.0 || args.fix_chi2_gate > 0.0 || args.consistency)
+        {
+            return Err(
+                "--integrity-max-stddev-cm, --fix-chi2-gate and --consistency need \
+                 --integrity-map-stddev-m"
+                    .into(),
+            );
+        }
+        if !(args.vio || args.odometry.is_some()) && args.integrity_map_stddev_m.is_some() {
+            return Err(
+                "--integrity-map-stddev-m needs --vio or --odometry (examples/\
+                 map_fix_integrity_eval.rs scores fixes without them)"
+                    .into(),
+            );
         }
         if args.diagnostics.is_none() && args.eval_mask_dir.is_some() {
             return Err("--eval-mask-dir needs --diagnostics".into());
@@ -966,6 +1023,8 @@ struct Attempt {
     inliers: Vec<(Point2<f64>, u64)>,
     /// With `--diagnostics`.
     diagnostics: Option<AttemptDiagnostics>,
+    /// With `--integrity-map-stddev-m`, of an accepted localization.
+    integrity: Option<PoseIntegrity>,
 }
 
 /// `--diagnostics` of one attempt. Computed after the attempt's latency is
@@ -1025,6 +1084,8 @@ struct Localizer {
     /// `--min-inlier-cells` (0: off) on the `--diag-grid` grid.
     min_inlier_cells: u32,
     spread_grid: ImageGrid,
+    /// `--integrity-map-stddev-m`.
+    integrity: Option<PoseIntegrityConfig>,
 }
 
 impl Localizer {
@@ -1136,6 +1197,12 @@ impl Localizer {
             diagnostics,
             min_inlier_cells: args.min_inlier_cells,
             spread_grid: ImageGrid::new(&camera_for_grid, args.diag_grid),
+            integrity: args
+                .integrity_map_stddev_m
+                .map(|map_position_stddev_m| PoseIntegrityConfig {
+                    map_position_stddev_m,
+                    ..PoseIntegrityConfig::default()
+                }),
         })
     }
 
@@ -1389,8 +1456,28 @@ impl Localizer {
                 millis: started.elapsed().as_secs_f64() * 1e3,
             }
         });
+        let integrity = self
+            .integrity
+            .as_ref()
+            .zip(result.pose.as_ref().filter(|_| world_from_imu.is_some()))
+            .and_then(|(config, pose)| {
+                let observations: Vec<_> = inliers
+                    .iter()
+                    .filter_map(|(pixel, landmark)| {
+                        Some((*pixel, self.map.map.landmarks.get(landmark)?.position))
+                    })
+                    .collect();
+                pose_integrity(
+                    &self.camera,
+                    pose,
+                    &observations,
+                    &self.camera_from_imu.translation,
+                    config,
+                )
+            });
         Ok(Attempt {
             diagnostics,
+            integrity,
             inliers,
             keypoints: query.keypoints.len(),
             result,
@@ -1623,6 +1710,14 @@ struct CorrectedRun {
     /// The last localization attempt's outcome (`outcome_name`, "-" for none).
     last_outcome: Option<&'static str>,
     started: Instant,
+    /// With `--integrity-map-stddev-m`: one row per full fix with a
+    /// covariance (`fix_nis.csv`).
+    fix_nis: Option<String>,
+    /// `--integrity-max-stddev-cm`.
+    integrity_max_stddev_m: f64,
+    /// `--consistency`, and its alarms.
+    consistency: Option<ChiSquareCusum>,
+    consistency_alarms: usize,
 }
 
 impl CorrectedRun {
@@ -1645,6 +1740,7 @@ impl CorrectedRun {
                     init_min_travel_m: args.init_min_travel_m,
                     init_min_turn_deg: args.init_min_turn_deg,
                     init_warmup_s: args.init_warmup_s,
+                    chi2_gate_probability: args.fix_chi2_gate,
                     ..defaults
                 }
             }),
@@ -1703,6 +1799,14 @@ impl CorrectedRun {
             outcomes: std::collections::BTreeMap::new(),
             last_outcome: None,
             started: Instant::now(),
+            fix_nis: args.integrity_map_stddev_m.map(|_| {
+                "timestamp_ns,inliers,stddev_m,nis,threshold,correction,cusum,alarm\n".to_owned()
+            }),
+            integrity_max_stddev_m: args.integrity_max_stddev_m,
+            consistency: args
+                .consistency
+                .then(|| ChiSquareCusum::new(ChiSquareCusumConfig::nis4())),
+            consistency_alarms: 0,
         }
     }
 
@@ -1818,17 +1922,37 @@ impl CorrectedRun {
                     "held-back"
                 }
                 (None, Some(_)) if held_back => "weak-held-back",
+                (Some(_), _)
+                    if self.integrity_max_stddev_m > 0.0
+                        && attempt.integrity.as_ref().is_none_or(|integrity| {
+                            !(integrity.position_stddev_m <= self.integrity_max_stddev_m)
+                        }) =>
+                {
+                    self.localized += 1;
+                    "integrity-rejected"
+                }
                 (Some(map_from_imu), _) => {
                     self.localized += 1;
                     self.last_localized_ns = Some(timestamp_ns);
                     self.fixes_tum
                         .push_str(&tum_line(timestamp_ns, map_from_imu));
-                    let outcome = self.correction.add_scored_fix(
-                        timestamp_ns,
-                        map_from_imu,
-                        odom_from_imu,
-                        attempt.result.inlier_count as f64,
-                    );
+                    let score = attempt.result.inlier_count as f64;
+                    let outcome = match &attempt.integrity {
+                        Some(integrity) => self.correction.add_fix_with_covariance(
+                            timestamp_ns,
+                            map_from_imu,
+                            odom_from_imu,
+                            score,
+                            &integrity.covariance,
+                        ),
+                        None => self.correction.add_scored_fix(
+                            timestamp_ns,
+                            map_from_imu,
+                            odom_from_imu,
+                            score,
+                        ),
+                    };
+                    self.check_consistency(timestamp_ns, &attempt, outcome);
                     self.fuse(timestamp_ns, map_from_imu, sources, outcome, false);
                     outcome_name(outcome)
                 }
@@ -1886,6 +2010,51 @@ impl CorrectedRun {
             self.map_poses += 1;
         }
         Ok(())
+    }
+
+    /// With `--integrity-map-stddev-m`: logs a full fix's NIS against the
+    /// correction's prediction and, with `--consistency`, runs the CUSUM on
+    /// it (restarted when the correction starts over), as
+    /// `visloc_map_localize_node` does with `consistency`.
+    fn check_consistency(&mut self, timestamp_ns: i64, attempt: &Attempt, outcome: FixOutcome) {
+        let Some(rows) = self.fix_nis.as_mut() else {
+            return;
+        };
+        let nis = self
+            .correction
+            .last_nis()
+            .filter(|nis| nis.timestamp_ns == timestamp_ns);
+        let mut alarm = false;
+        if let Some(cusum) = self.consistency.as_mut() {
+            if matches!(outcome, FixOutcome::Initialized | FixOutcome::Reset) {
+                cusum.reset();
+            } else if let Some(nis) = nis {
+                alarm = cusum.update(nis.nis);
+            }
+        }
+        if alarm {
+            self.consistency_alarms += 1;
+            eprintln!(
+                "consistency: fixes inconsistent with the correction at {:.2} s",
+                timestamp_ns as f64 * 1e-9
+            );
+        }
+        let _ = writeln!(
+            rows,
+            "{timestamp_ns},{},{},{},{},{},{},{}",
+            attempt.result.inlier_count,
+            attempt
+                .integrity
+                .as_ref()
+                .map_or(String::new(), |i| format!("{:.5}", i.position_stddev_m)),
+            nis.map_or(String::new(), |n| format!("{:.4}", n.nis)),
+            nis.map_or(String::new(), |n| format!("{:.3}", n.threshold)),
+            outcome_name(outcome),
+            self.consistency
+                .as_ref()
+                .map_or(String::new(), |c| format!("{:.3}", c.statistic())),
+            u8::from(alarm),
+        );
     }
 
     /// Passes a full fix on to the fusion, as `visloc_map_localize_node`
@@ -2076,6 +2245,12 @@ impl CorrectedRun {
         }
         if let Some(path) = &args.diagnostics {
             fs::write(path, self.diagnostics)?;
+        }
+        if let Some(rows) = &self.fix_nis {
+            fs::write(args.out_dir.join("fix_nis.csv"), rows)?;
+        }
+        if self.consistency.is_some() {
+            println!("consistency alarms {}", self.consistency_alarms);
         }
         println!(
             "frames {}, localized {}/{} attempts (median {:.1} ms), map poses {}/{} frames, \
@@ -2642,6 +2817,43 @@ mod tests {
         assert!(with(&["--odometry", "o.tum", "--stride", "2"]).is_err());
         let vio = ["--vio", "--calibration", "c.json", "--config", "k.json"];
         assert!(with(&[&vio[..], &["--odometry", "o.tum"]].concat()).is_err());
+    }
+
+    #[test]
+    fn parser_checks_the_integrity_options() {
+        let base = ["--map", "m", "--euroc-dir", "d"];
+        let with = |extra: &[&str]| parse(&base.iter().chain(extra).copied().collect::<Vec<_>>());
+        let vio = ["--vio", "--calibration", "c.json", "--config", "k.json"];
+        let on = [&vio[..], &["--integrity-map-stddev-m", "0.01"]].concat();
+        // Off by default; needs --vio or --odometry.
+        let args = with(&vio).expect("parses");
+        assert_eq!(args.integrity_map_stddev_m, None);
+        assert_eq!(args.fix_chi2_gate, 0.0);
+        assert!(!args.consistency);
+        assert!(with(&["--integrity-map-stddev-m", "0.01"]).is_err());
+        assert!(with(&[&vio[..], &["--integrity-map-stddev-m", "-1"]].concat()).is_err());
+        // The gates need the covariance.
+        for extra in [
+            &["--fix-chi2-gate", "0.999"][..],
+            &["--consistency"][..],
+            &["--integrity-max-stddev-cm", "2.5"][..],
+        ] {
+            assert!(with(&[&vio[..], extra].concat()).is_err());
+            assert!(with(&[&on[..], extra].concat()).is_ok());
+        }
+        assert!(with(&[&on[..], &["--fix-chi2-gate", "1"]].concat()).is_err());
+        assert!(with(&[&on[..], &["--integrity-max-stddev-cm", "-1"]].concat()).is_err());
+        let args = with(
+            &[
+                &on[..],
+                &["--fix-chi2-gate", "0.999", "--integrity-max-stddev-cm", "2.5"],
+            ]
+            .concat(),
+        )
+        .expect("parses");
+        assert_eq!(args.integrity_map_stddev_m, Some(0.01));
+        assert_eq!(args.fix_chi2_gate, 0.999);
+        assert!((args.integrity_max_stddev_m - 0.025).abs() < 1e-12);
     }
 
     #[test]
