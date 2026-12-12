@@ -21,7 +21,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 bytemuck = "1"
 nalgebra = "0.33"
-visloc-gsplat-core = { path = "../../crates/gsplat-core" }
+visloc-gsplat-core = { path = "../../crates/gsplat-core", features = ["compressed-formats"] }
 visloc-gsplat-render = { path = "../../crates/gsplat-render", features = ["gpu"] }
 wgpu = "30"
 
