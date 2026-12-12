@@ -1822,6 +1822,7 @@ dependencies = [
 name = "visloc-vision"
 version = "0.5.0"
 dependencies = [
+ "bytemuck",
  "nalgebra",
  "ndarray",
  "ort",

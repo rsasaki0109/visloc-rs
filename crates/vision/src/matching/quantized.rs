@@ -66,8 +66,8 @@ pub(super) fn top2(
         .collect();
 
     for q0 in (0..n_query).step_by(QUERY_TILE) {
-        let rows: [&[i16]; QUERY_TILE] =
-            std::array::from_fn(|i| &query_rows[(q0 + i) * dim..(q0 + i + 1) * dim]);
+        let rows: [&[i32]; QUERY_TILE] =
+            std::array::from_fn(|i| &query_rows[(q0 + i) * pairs..(q0 + i + 1) * pairs]);
         for (tile, t0) in (0..n_train).step_by(TRAIN_TILE).enumerate() {
             let block = &packed_train[tile * 2 * block_len..(tile + 1) * 2 * block_len];
             let dots = kernel(rows, &block[..block_len], &block[block_len..], pairs);
@@ -137,12 +137,17 @@ pub(super) fn top2(
     }
 }
 
-/// Rows as contiguous `i16`, zero rows appended up to `padded`.
-fn quantize_rows(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Vec<i16> {
-    let mut out = vec![0i16; padded * dim];
-    for (row, chunk) in rows.iter().zip(out.chunks_exact_mut(dim)) {
-        for (value, slot) in row.iter().zip(chunk) {
-            *slot = (value * scale) as i16;
+/// Rows as dimension pairs packed into one `i32` each (dimension `2p` in the
+/// low half, `2p + 1` in the high half), so the kernel broadcasts a pair with
+/// one 32-bit splat; zero rows appended up to `padded`.
+fn quantize_rows(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Vec<i32> {
+    let pairs = dim / 2;
+    let mut out = vec![0i32; padded * pairs];
+    for (row, chunk) in rows.iter().zip(out.chunks_exact_mut(pairs)) {
+        for (p, slot) in chunk.iter_mut().enumerate() {
+            let low = (row[2 * p] * scale) as i16 as u16 as u32;
+            let high = (row[2 * p + 1] * scale) as i16 as u16 as u32;
+            *slot = (low | (high << 16)) as i32;
         }
     }
     out
@@ -169,7 +174,7 @@ fn pack_train(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Vec<i
 /// rows: `[query][block]`, one lane per train row.
 #[inline]
 fn kernel(
-    rows: [&[i16]; QUERY_TILE],
+    rows: [&[i32]; QUERY_TILE],
     block0: &[i16],
     block1: &[i16],
     pairs: usize,
@@ -179,8 +184,8 @@ fn kernel(
         let t0 = i16x16::new(block0[p * 16..p * 16 + 16].try_into().unwrap());
         let t1 = i16x16::new(block1[p * 16..p * 16 + 16].try_into().unwrap());
         for (row, acc) in rows.iter().zip(acc.iter_mut()) {
-            let (a, b) = (row[2 * p], row[2 * p + 1]);
-            let pair = i16x16::new([a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b]);
+            // Little-endian: each 32-bit lane holds the i16 pair (2p, 2p + 1).
+            let pair: i16x16 = bytemuck::cast(i32x8::splat(row[p]));
             acc[0] += pair.dot(t0);
             acc[1] += pair.dot(t1);
         }
