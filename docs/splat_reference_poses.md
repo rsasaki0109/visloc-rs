@@ -50,6 +50,37 @@ views were scored. The reference is the OXTS GPS/INS pose.
   0.23 m LiDAR trajectory loses 4.4 dB.
 - The OXTS reference has errors of its own, so part of each drop is the
   reference's error, not the pose source's.
-- The study is one segment, one run per source, and no pose refinement
-  during training. Its scripts and its write-up are in lidar_slam's
+- The study is one segment and one run per source. Its scripts and its write-up are in lidar_slam's
   `docs/readme-media.md`.
+
+## Pose refinement during training does not close the gap
+
+`gsplat_train --pose-lr <lr>` refines each training view's pose with Adam
+while it trains, and writes the refined poses to `<out>.images.txt`. The
+pose gradient comes only through the projected means. The held-out views
+keep their input poses.
+
+On GPS/INS poses with added noise (0.3 m, 1 degree; 3,000 steps), the
+refinement moves the training poses back part of the way:
+
+| Training poses | Position RMSE | Rotation error |
+| --- | ---: | ---: |
+| With noise | 0.51 m | 1.61 deg |
+| Refined, `--pose-lr 1e-3` | 0.44 m | 1.09 deg |
+| Refined, `--pose-lr 3e-4` | 0.39 m | 1.43 deg |
+
+On the KITTI 0018 pose sources above (`--pose-lr 1e-3`, 7,000 steps), it
+does not fix them:
+
+| Camera poses from | Trajectory error, before -> after | PSNR at reference pose, before -> after |
+| --- | ---: | ---: |
+| LiDAR + IMU odometry | 0.23 -> 0.37 m | 15.06 -> 14.66 dB |
+| Camera-only SfM, overlap 20 | 1.83 -> 1.89 m | 11.36 -> 11.57 dB |
+| Camera-only SfM, overlap 10 | 23.05 -> 23.01 m | 8.40 -> 8.43 dB |
+
+- Small, local pose errors shrink a little.
+- The SfM trajectories' scale jumps stay. Refinement does not change their
+  PSNR at the reference pose.
+- The LiDAR trajectory gets slightly worse.
+- These are one run each.
+
