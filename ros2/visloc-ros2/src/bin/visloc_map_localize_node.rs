@@ -100,6 +100,8 @@ PARAMETERS (--name value  or  -p name:=value):
                          residuals and a horizontal protection level (RAIM), reported on
                          diagnostics                                             [false]
   integrity_pixel_sigma  keypoint noise (px) of the integrity model                [1.0]
+  integrity_map_stddev_m  1-sigma error of the map itself (m), added to the
+                         position covariance; ~0.01 on EuRoC (SLAM ATE 1.5 cm)   [0]
   integrity_false_alarm  false-alarm probability of the residual test           [0.001]
   integrity_missed_detection  missed-detection probability of the protection level [0.001]
   integrity_residual_test  turn down a localization that fails the residual test [false]
@@ -324,6 +326,11 @@ fn run() -> Result<(), String> {
             "integrity_missed_detection",
             config.missed_detection_probability,
         )?;
+        config.map_position_stddev_m =
+            args.parsed_or("integrity_map_stddev_m", config.map_position_stddev_m)?;
+        if !(config.map_position_stddev_m >= 0.0 && config.map_position_stddev_m.is_finite()) {
+            return Err("integrity_map_stddev_m must be a non-negative number".into());
+        }
         if !(config.pixel_sigma > 0.0 && config.pixel_sigma.is_finite()) {
             return Err("integrity_pixel_sigma must be a positive number".into());
         }

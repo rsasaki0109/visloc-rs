@@ -61,6 +61,15 @@ pub struct PoseIntegrityConfig {
     /// `pixel_sigma` mean the noise model was optimistic, and the pose is
     /// less certain than it claims.
     pub scale_by_residuals: bool,
+    /// One-sigma error (m) of the map itself, added isotropically to the
+    /// position covariance (and so to the fault-free protection level). The
+    /// keypoint noise alone leaves out the map's own landmark error, which
+    /// dominates on real maps: on EuRoC MH_02 in an MH_01 map (SLAM ATE
+    /// 1.5 cm) the keypoint-only covariance was ~3x too small, and 1.0-1.2 cm
+    /// here made it consistent with ground truth
+    /// (`docs/localization_integrity.md`). 0, the default: keypoint noise
+    /// only.
+    pub map_position_stddev_m: f64,
 }
 
 impl Default for PoseIntegrityConfig {
@@ -70,6 +79,7 @@ impl Default for PoseIntegrityConfig {
             false_alarm_probability: 1.0e-3,
             missed_detection_probability: 1.0e-3,
             scale_by_residuals: true,
+            map_position_stddev_m: 0.0,
         }
     }
 }
@@ -204,7 +214,13 @@ pub fn pose_integrity(
         .fixed_view_mut::<3, 3>(0, 3)
         .copy_from(&(-lever.cross_matrix()));
     let covariance = symmetrize(&(to_reference * covariance_unit * to_reference.transpose()));
-    let covariance_scaled = covariance * scale;
+    let mut covariance_scaled = covariance * scale;
+    let map_variance = config.map_position_stddev_m.powi(2);
+    if map_variance.is_finite() && map_variance > 0.0 {
+        for axis in 0..3 {
+            covariance_scaled[(axis, axis)] += map_variance;
+        }
+    }
 
     let (position_stddev_m, weakest_position_axis) =
         largest_axis(&covariance_scaled.fixed_view::<3, 3>(0, 0).into_owned());
@@ -966,6 +982,36 @@ mod tests {
         let rot = |i: &PoseIntegrity| i.covariance.fixed_view::<3, 3>(3, 3).into_owned();
         assert!((rot(&at_camera) - rot(&lever)).norm() < 1e-12);
         assert!((at_camera.position_stddev_m - lever.position_stddev_m).abs() > 1e-4);
+    }
+
+    #[test]
+    fn the_map_error_floors_the_position_covariance() {
+        let camera = camera();
+        let truth = pose();
+        let mut rng = Rng(21);
+        let points = scene(&truth, &mut rng, 60, 1.0, 2.0, 8.0);
+        let observations = observe(&camera, &truth, &points, &mut rng, 0.0);
+        let plain = PoseIntegrityConfig::default();
+        let with_map = PoseIntegrityConfig {
+            map_position_stddev_m: 0.012,
+            ..plain
+        };
+        let a = pose_integrity(&camera, &truth, &observations, &Vector3::zeros(), &plain).unwrap();
+        let b =
+            pose_integrity(&camera, &truth, &observations, &Vector3::zeros(), &with_map).unwrap();
+        for axis in 0..3 {
+            let added = b.covariance[(axis, axis)] - a.covariance[(axis, axis)];
+            assert!((added - 0.012f64.powi(2)).abs() < 1e-12);
+        }
+        // Rotation, the residual test and the information are unchanged.
+        assert_eq!(
+            a.covariance.fixed_view::<3, 3>(3, 3),
+            b.covariance.fixed_view::<3, 3>(3, 3)
+        );
+        assert_eq!(a.residual_statistic, b.residual_statistic);
+        assert_eq!(a.min_information_eigenvalue, b.min_information_eigenvalue);
+        assert!(b.position_stddev_m >= 0.012);
+        assert!(b.horizontal_protection_level_m >= normal_quantile(1.0 - 5e-4) * 0.012);
     }
 
     #[test]

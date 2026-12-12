@@ -9,6 +9,9 @@
 //! covariances scale with sigma², the residual statistic with 1 / sigma², the
 //! protection level with sigma.
 //!
+//! With `--map-stddev-m M` the map-error term is included (score with
+//! `--sigmas 1` then: it does not rescale with the keypoint sigma).
+//!
 //! ```text
 //! cargo run --release --example map_fix_integrity_eval -- \
 //!   --map runs/mh01_map --run runs/mh02_in_mh01 [--camera 0] --out integrity.csv
@@ -32,6 +35,7 @@ struct Args {
     run: PathBuf,
     camera: u16,
     out: PathBuf,
+    map_stddev_m: f64,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -39,6 +43,7 @@ fn parse_args() -> Result<Args, String> {
     let mut run = None;
     let mut out = None;
     let mut camera = 0u16;
+    let mut map_stddev_m = 0.0;
     let mut iter = std::env::args().skip(1);
     while let Some(flag) = iter.next() {
         let mut value = || iter.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -47,9 +52,14 @@ fn parse_args() -> Result<Args, String> {
             "--run" => run = Some(PathBuf::from(value()?)),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--camera" => camera = value()?.parse().map_err(|e| format!("--camera: {e}"))?,
+            "--map-stddev-m" => {
+                map_stddev_m = value()?
+                    .parse()
+                    .map_err(|e| format!("--map-stddev-m: {e}"))?
+            }
             "--help" | "-h" => {
                 return Err(
-                    "usage: map_fix_integrity_eval --map DIR --run DIR [--camera N] \
+                    "usage: map_fix_integrity_eval --map DIR --run DIR [--camera N] [--map-stddev-m M] \
                             --out FILE.csv"
                         .into(),
                 )
@@ -62,6 +72,7 @@ fn parse_args() -> Result<Args, String> {
         run: run.ok_or("--run is required")?,
         camera,
         out: out.ok_or("--out is required")?,
+        map_stddev_m,
     })
 }
 
@@ -114,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = PoseIntegrityConfig {
         pixel_sigma: 1.0,
         scale_by_residuals: false,
+        map_position_stddev_m: args.map_stddev_m,
         ..PoseIntegrityConfig::default()
     };
     let mut csv = String::from(
