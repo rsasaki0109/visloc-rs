@@ -18,6 +18,11 @@ All notable changes to `visloc-rs` will be documented here.
   but does not save the map pose when they fill the view. See
   `docs/dynamic_obstacle_localization.md` (Denser crowds).
 
+- `visloc_map_localize_node -p fusion_drop_vio_after_gap_s:=S` (`FusionOptions::drop_first_after_gap_s`):
+  leaves `odom` (the VIO) out of the fusion while the newest fix is older than S s, so
+  `odom2` (wheels) carries the pose. `profile:=dynamic_indoor` sets 2 s with `fusion:=true`.
+  Replayed over DDS with 64 people: 9.5 (55) cm -> 2.0 (5.2) cm; 32 and 48 people unchanged.
+
 - `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
   `.splat` round trips rendered and compared (worst view 35.5 / 62.2 /
   26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,

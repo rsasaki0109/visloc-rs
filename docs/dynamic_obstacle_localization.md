@@ -1283,6 +1283,17 @@ rigid fit. "Camera only" is `--vio --vio-map-prior --init-warmup-s 3
 The wheels here are the simulator's (2% distance, 3% turn error on a level
 floor): better than a real base's, so the margin is optimistic.
 
+The ROS 2 node does the same (`visloc_map_localize_node -p
+fusion_drop_vio_after_gap_s:=2`, on in `profile:=dynamic_indoor` with
+`fusion:=true`). The queries were replayed over DDS in real time
+(`euroc_dds_replay`, with `visloc_vio_node -p map_prior:=true`, wheels on
+`odom2`), and each run twice; the two runs agreed:
+
+| `profile:=dynamic_indoor fusion:=true`, wheels | 32 people | 48 | 64 |
+| --- | --- | --- | --- |
+| `fusion_drop_vio_after_gap_s:=0` | 1.1 (3.4) cm | 1.3 (5.2) cm | **9.5 (55) cm** |
+| `fusion_drop_vio_after_gap_s:=2` | 1.1 (3.4) cm | 1.3 (5.2) cm | **2.0 (5.2) cm** |
+
 ```sh
 # RNE: the query with silhouettes; N = 32 (drjohnson_crowd), 48, 64 (drjohnson_crowdN)
 RNE_PEOPLE_MASKS=1 RNE_NO_PREVIEW=1 RNE_WALKERS=WALKERS RNE_WALKER_COUNT=64 \
