@@ -16,6 +16,7 @@ pub mod fusion;
 pub mod geotiff;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod las;
 pub mod mesh;
 pub mod model;
 pub mod ortho;

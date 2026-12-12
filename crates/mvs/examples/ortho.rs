@@ -172,35 +172,13 @@ fn parse_args() -> Result<Args, Error> {
 
 /// The `CRS EPSG:<code>` and `OFFSET X Y Z` of a model's `crs.txt`
 /// (`visloc_io::geo_frame::ModelFrame`, written by `geo_export`), if any.
-type ModelFrame = (Option<u16>, [f64; 3]);
+/// EPSG code (when it fits GeoTIFF's 16 bits) and offset of a model's
+/// `crs.txt`, if it has one.
+type FrameDefaults = (Option<u16>, [f64; 3]);
 
-fn read_model_frame(dir: &std::path::Path) -> Result<Option<ModelFrame>, Error> {
-    let path = dir.join("crs.txt");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(None);
-    };
-    let mut epsg = None;
-    let mut offset = [0.0; 3];
-    for line in text.lines() {
-        let mut f = line.split_whitespace();
-        match f.next() {
-            Some("CRS") => {
-                let spec = f.next().unwrap_or("");
-                epsg = spec
-                    .strip_prefix("EPSG:")
-                    .and_then(|c| c.parse::<u16>().ok());
-            }
-            Some("OFFSET") => {
-                let v: Vec<f64> = f.map(str::parse).collect::<Result<_, _>>()?;
-                if v.len() != 3 {
-                    return Err(format!("{}: OFFSET needs 3 values", path.display()).into());
-                }
-                offset = [v[0], v[1], v[2]];
-            }
-            _ => {}
-        }
-    }
-    Ok(Some((epsg, offset)))
+fn read_model_frame(dir: &std::path::Path) -> Result<Option<FrameDefaults>, Error> {
+    Ok(visloc_mvs::model::read_crs_info(dir)?
+        .map(|info| (info.epsg.and_then(|c| u16::try_from(c).ok()), info.offset)))
 }
 
 /// Value at quantile `q` of `v` (reorders it).

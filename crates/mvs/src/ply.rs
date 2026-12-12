@@ -33,6 +33,13 @@ pub fn write_ply(path: &Path, points: &[FusedPoint]) -> std::io::Result<()> {
 /// layout with `x`, `y` and `z` properties, e.g. [`write_ply`]'s or
 /// COLMAP's `fused.ply`).
 pub fn read_ply_positions(path: &Path) -> std::io::Result<Vec<[f64; 3]>> {
+    read_ply_points(path).map(|(positions, _)| positions)
+}
+
+/// Positions and, when the vertices have `uchar` `red`, `green` and `blue`,
+/// colours of a binary little-endian PLY (see [`read_ply_positions`]).
+#[allow(clippy::type_complexity)]
+pub fn read_ply_points(path: &Path) -> std::io::Result<(Vec<[f64; 3]>, Option<Vec<[u8; 3]>>)> {
     let bytes = std::fs::read(path)?;
     let bad = |m: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string());
     let end = bytes
@@ -47,6 +54,7 @@ pub fn read_ply_positions(path: &Path) -> std::io::Result<Vec<[f64; 3]>> {
     let mut in_vertex = false;
     let mut offset = 0usize;
     let mut fields: [Option<(usize, &str)>; 3] = [None; 3];
+    let mut colours: [Option<usize>; 3] = [None; 3];
     for line in header.lines() {
         let t: Vec<&str> = line.split_whitespace().collect();
         match t.as_slice() {
@@ -73,6 +81,15 @@ pub fn read_ply_positions(path: &Path) -> std::io::Result<Vec<[f64; 3]>> {
                 if let Some(axis) = axis {
                     fields[axis] = Some((offset, ty));
                 }
+                let channel = match *name {
+                    "red" => Some(0),
+                    "green" => Some(1),
+                    "blue" => Some(2),
+                    _ => None,
+                };
+                if let (Some(c), "uchar" | "uint8") = (channel, *ty) {
+                    colours[c] = Some(offset);
+                }
                 offset += size;
             }
             _ => {}
@@ -94,7 +111,7 @@ pub fn read_ply_positions(path: &Path) -> std::io::Result<Vec<[f64; 3]>> {
             _ => return Err(bad("x, y and z must be float or double")),
         })
     };
-    (0..n)
+    let positions = (0..n)
         .map(|i| {
             let record = &body[i * stride..(i + 1) * stride];
             Ok([
@@ -103,7 +120,19 @@ pub fn read_ply_positions(path: &Path) -> std::io::Result<Vec<[f64; 3]>> {
                 read(record, fields[2])?,
             ])
         })
-        .collect()
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let rgb = match colours {
+        [Some(r), Some(g), Some(b)] => Some(
+            (0..n)
+                .map(|i| {
+                    let record = &body[i * stride..(i + 1) * stride];
+                    [record[r], record[g], record[b]]
+                })
+                .collect(),
+        ),
+        _ => None,
+    };
+    Ok((positions, rgb))
 }
 
 #[cfg(test)]
@@ -128,6 +157,8 @@ mod tests {
         write_ply(&path, &points).unwrap();
         let back = read_ply_positions(&path).unwrap();
         assert_eq!(back, vec![[1.0, 2.0, 3.5], [-4.0, 5.25, 6.0]]);
+        let (_, rgb) = read_ply_points(&path).unwrap();
+        assert_eq!(rgb, Some(vec![[1, 2, 3], [4, 5, 6]]));
         std::fs::remove_file(&path).ok();
     }
 }

@@ -44,6 +44,59 @@ impl Camera {
             _ => None,
         }
     }
+
+    /// Projects a point in camera coordinates to pixels (COLMAP's
+    /// convention) for the `SIMPLE_PINHOLE`, `PINHOLE`, `SIMPLE_RADIAL`,
+    /// `RADIAL`, `OPENCV` and `FULL_OPENCV` models; `None` behind the camera
+    /// or for another model.
+    pub fn project(&self, p: &Vector3<f64>) -> Option<[f64; 2]> {
+        if p.z <= 0.0 {
+            return None;
+        }
+        let (x, y) = (p.x / p.z, p.y / p.z);
+        let radial = |k1: f64, k2: f64, k3: f64, x: f64, y: f64| {
+            let r2 = x * x + y * y;
+            1.0 + r2 * (k1 + r2 * (k2 + r2 * k3))
+        };
+        let (fx, fy, cx, cy, u, v) = match (self.model.as_str(), self.params.as_slice()) {
+            ("SIMPLE_PINHOLE", &[f, cx, cy]) => (f, f, cx, cy, x, y),
+            ("PINHOLE", &[fx, fy, cx, cy]) => (fx, fy, cx, cy, x, y),
+            ("SIMPLE_RADIAL", &[f, cx, cy, k]) => {
+                let d = radial(k, 0.0, 0.0, x, y);
+                (f, f, cx, cy, x * d, y * d)
+            }
+            ("RADIAL", &[f, cx, cy, k1, k2]) => {
+                let d = radial(k1, k2, 0.0, x, y);
+                (f, f, cx, cy, x * d, y * d)
+            }
+            ("OPENCV", &[fx, fy, cx, cy, k1, k2, p1, p2]) => {
+                let d = radial(k1, k2, 0.0, x, y);
+                let r2 = x * x + y * y;
+                (
+                    fx,
+                    fy,
+                    cx,
+                    cy,
+                    x * d + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x),
+                    y * d + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y,
+                )
+            }
+            ("FULL_OPENCV", &[fx, fy, cx, cy, k1, k2, p1, p2, k3, k4, k5, k6]) => {
+                let r2 = x * x + y * y;
+                let d = radial(k1, k2, k3, x, y) / radial(k4, k5, k6, x, y);
+                (
+                    fx,
+                    fy,
+                    cx,
+                    cy,
+                    x * d + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x),
+                    y * d + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y,
+                )
+            }
+            _ => return None,
+        };
+        Some([fx * u + cx, fy * v + cy])
+    }
 }
 
 /// One image of `images.txt`.
@@ -58,6 +111,8 @@ pub struct Image {
     pub tvec: [f64; 3],
     /// The 3D point each keypoint observes, if any.
     pub point3d_ids: Vec<Option<u64>>,
+    /// Each keypoint's pixel position (parallel to `point3d_ids`).
+    pub keypoints: Vec<[f64; 2]>,
 }
 
 impl Image {
@@ -85,6 +140,12 @@ impl Image {
 pub struct Point3D {
     pub id: u64,
     pub xyz: Vector3<f64>,
+    /// Colour (black when the file has none).
+    pub rgb: [u8; 3],
+    /// Mean reprojection error the file states (pixels; `NaN` if absent).
+    pub error: f64,
+    /// Number of observations in the track.
+    pub track_len: usize,
 }
 
 /// A COLMAP sparse model; images in file order.
@@ -93,6 +154,61 @@ pub struct SparseModel {
     pub cameras: HashMap<u32, Camera>,
     pub images: Vec<Image>,
     pub points: HashMap<u64, Point3D>,
+}
+
+/// A model directory's `crs.txt` (written by `geo_export` and
+/// `georeference --crs`; `visloc_io::geo_frame::ModelFrame`), as the raster
+/// and point-cloud writers need it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CrsInfo {
+    /// `CRS` line, e.g. `EPSG:6677`.
+    pub crs: String,
+    /// The EPSG code, when `crs` is one.
+    pub epsg: Option<u32>,
+    pub name: Option<String>,
+    /// `ellipsoidal` or `orthometric`.
+    pub heights: Option<String>,
+    pub geoid: Option<String>,
+    /// Model coordinates = CRS coordinates − offset.
+    pub offset: [f64; 3],
+}
+
+/// Reads `dir/crs.txt`, if there is one.
+pub fn read_crs_info(dir: &Path) -> Result<Option<CrsInfo>, ModelError> {
+    const FILE: &str = "crs.txt";
+    let path = dir.join(FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let mut info = CrsInfo::default();
+    for line in data_lines(&text) {
+        let (key, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let value = value.trim();
+        match key {
+            "CRS" => {
+                info.crs = value.to_string();
+                info.epsg = value.strip_prefix("EPSG:").and_then(|c| c.parse().ok());
+            }
+            "NAME" => info.name = Some(value.to_string()),
+            "HEIGHTS" => info.heights = Some(value.to_string()),
+            "GEOID" => info.geoid = Some(value.to_string()),
+            "OFFSET" => {
+                let tokens: Vec<&str> = value.split_whitespace().collect();
+                if tokens.len() != 3 {
+                    return Err(ModelError::Parse {
+                        file: FILE,
+                        line: line.to_owned(),
+                        message: "OFFSET needs three values",
+                    });
+                }
+                for k in 0..3 {
+                    info.offset[k] = field(&tokens, k, FILE, line)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(Some(info))
 }
 
 /// Reads `cameras.txt`, `images.txt` and `points3D.txt` from `dir`.
@@ -180,17 +296,20 @@ fn parse_images(contents: &str) -> Result<Vec<Image>, ModelError> {
                 message: "expected (X, Y, POINT3D_ID) triples",
             });
         }
-        let point3d_ids = point_tokens
-            .chunks_exact(3)
-            .map(|chunk| {
-                let id: i64 = chunk[2].parse().map_err(|_| ModelError::Parse {
-                    file: FILE,
-                    line: points_line.to_owned(),
-                    message: "malformed POINT3D_ID",
-                })?;
-                Ok(u64::try_from(id).ok())
-            })
-            .collect::<Result<_, ModelError>>()?;
+        let malformed = || ModelError::Parse {
+            file: FILE,
+            line: points_line.to_owned(),
+            message: "malformed keypoint triple",
+        };
+        let mut point3d_ids = Vec::with_capacity(point_tokens.len() / 3);
+        let mut keypoints = Vec::with_capacity(point_tokens.len() / 3);
+        for chunk in point_tokens.chunks_exact(3) {
+            let id: i64 = chunk[2].parse().map_err(|_| malformed())?;
+            let x: f64 = chunk[0].parse().map_err(|_| malformed())?;
+            let y: f64 = chunk[1].parse().map_err(|_| malformed())?;
+            point3d_ids.push(u64::try_from(id).ok());
+            keypoints.push([x, y]);
+        }
         images.push(Image {
             id: field(&tokens, 0, FILE, header)?,
             qvec: [
@@ -208,6 +327,7 @@ fn parse_images(contents: &str) -> Result<Vec<Image>, ModelError> {
             // Names may contain spaces: everything after the camera id.
             name: tokens[9..].join(" "),
             point3d_ids,
+            keypoints,
         });
     }
     Ok(images)
@@ -225,6 +345,12 @@ fn parse_points(contents: &str) -> Result<HashMap<u64, Point3D>, ModelError> {
                 field(&tokens, 2, FILE, line)?,
                 field(&tokens, 3, FILE, line)?,
             ),
+            rgb: [4, 5, 6].map(|i| tokens.get(i).and_then(|t| t.parse().ok()).unwrap_or(0)),
+            error: tokens
+                .get(7)
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(f64::NAN),
+            track_len: tokens.len().saturating_sub(8) / 2,
         };
         points.insert(point.id, point);
     }
@@ -256,5 +382,36 @@ mod tests {
 
         let points = parse_points("7 1 2 3 255 0 0 0.5 3 0\n").unwrap();
         assert_eq!(points[&7].xyz, Vector3::new(1.0, 2.0, 3.0));
+        assert_eq!(points[&7].rgb, [255, 0, 0]);
+        assert_eq!(points[&7].track_len, 1);
+        assert_eq!(images[0].keypoints, vec![[10.0, 20.0], [30.0, 40.0]]);
+    }
+
+    #[test]
+    fn projects_with_distortion() {
+        let cam = |model: &str, params: Vec<f64>| Camera {
+            id: 1,
+            model: model.into(),
+            width: 100,
+            height: 100,
+            params,
+        };
+        let p = Vector3::new(0.2, -0.1, 2.0);
+        let pin = cam("PINHOLE", vec![100.0, 100.0, 50.0, 50.0])
+            .project(&p)
+            .unwrap();
+        assert_eq!(pin, [60.0, 45.0]);
+        // r^2 = 0.0125; k = 0.1 scales by 1.00125.
+        let sr = cam("SIMPLE_RADIAL", vec![100.0, 50.0, 50.0, 0.1])
+            .project(&p)
+            .unwrap();
+        assert!((sr[0] - (50.0 + 10.0 * 1.00125)).abs() < 1e-12);
+        let cv = cam("OPENCV", vec![100.0, 100.0, 50.0, 50.0, 0.1, 0.0, 0.0, 0.0])
+            .project(&p)
+            .unwrap();
+        assert!((cv[0] - sr[0]).abs() < 1e-12);
+        assert!(cam("PINHOLE", vec![1.0, 1.0, 0.0, 0.0])
+            .project(&-p)
+            .is_none());
     }
 }
