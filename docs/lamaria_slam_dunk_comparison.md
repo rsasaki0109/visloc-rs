@@ -914,3 +914,49 @@ It does not: the pass takes 11 and 14 points off SLAM Dunk's result and ends nea
 minimum elsewhere than SLAM Dunk's solution, and is flat enough that the start still shows. What remains to find
 is which of its residuals (the reprojections, their weights, the IMU's terms, the priors) prefers its own
 trajectory over SLAM Dunk's.
+
+#### Where the pass leaves SLAM Dunk's solution, and why it does not reach it
+
+The reruns above used the daytime pass's settings; sequence_4_11 is a low-light recording, whose pass solves 30
+iterations to a relative tolerance of 1e-5 and estimates the gyroscope's matrix (`--est-gyro-m`). With those
+settings, locally on the kept work of run 48867651610 (`--fix-poses` / `--fix-positions`: the trajectory held, the
+rest solved):
+
+| sequence_4_11, the trajectory held | Total cost | Reprojection | IMU | Median px |
+|---|---:|---:|---:|---:|
+| visloc-rs's ba3 (76.05), poses held | 65,038 | 62,788 | 2,229 | 0.428 |
+| SLAM Dunk full (93.27), poses held | 83,185 | 69,150 | 13,981 | 0.451 |
+| visloc-rs's ba3, positions held | 64,981 | 62,756 | 2,203 | 0.428 |
+| SLAM Dunk full, positions held | 68,349 | 66,384 | 1,920 | 0.440 |
+
+SLAM Dunk's rotations differ from visloc-rs's by 0.06° per keyframe (0.26° over 10 s), which visloc-rs's gyroscope
+term rejects; with the rotations solved its positions cost less IMU than visloc-rs's (position residual 0.065
+against 0.264 per factor, velocity 0.36 against 1.12) and 6 % more reprojection. Solved freely with the rematch
+matches and the revisits, though, SLAM Dunk's trajectory stays where it is and ends below visloc-rs's cost:
+
+| sequence_4_11, ba3 (rematch, revisits) from | Score | Final cost |
+|---|---:|---:|
+| visloc-rs's ba2 (the chain) | 76.05 | 64,460 |
+| SLAM Dunk full | 92.66 | 62,880 |
+| SLAM Dunk full, IMU noise × 0.3 / × 0.1 | 92.78 / 92.95 | 65,057 / 68,907 |
+| visloc-rs's ba2, IMU noise × 0.3 / × 0.1 | 75.56 / 75.86 | 66,505 / 68,842 |
+| visloc-rs's ba2, outlier gates 10 px / 30 px | 76.08 / 76.08 | 79,091 |
+
+From SLAM Dunk's full trajectory the chain's own stages give ba1 79.01, loop-correct 78.74, ba2 78.82: the first
+solve, which has no revisit matches, is where it is lost. With the revisits it is kept (ba1's matches with the
+revisits 91.82; the rematch without them 78.65). The 63 revisits are all 34–48 s apart, where visloc-rs's and SLAM
+Dunk's trajectories agree within 0.1–0.5 m.
+
+Between the two solutions (keyframe-wise blends of visloc-rs's ba3 and SLAM Dunk's full, solved freely):
+
+| Share of SLAM Dunk's trajectory | 0 | 0.25 | 0.5 | 0.75 | 1 |
+|---|---:|---:|---:|---:|---:|
+| Start's score | 76.05 | 80.82 | 86.46 | 91.61 | 93.27 |
+| Solved: score | 76.05 | 80.63 | 86.42 | 91.32 | 92.66 |
+| Solved: cost | 64,460 | 64,164 | 63,932 | 63,392 | 62,880 |
+
+No barrier: the solved cost falls steadily toward SLAM Dunk's solution, and every start stays where it is. The
+objective points the right way; the solver does not follow a slope that shallow (17 points for 2.5 % of the
+cost). From the chain's ba2 with a relative tolerance of 1e-8 and 100 iterations it creeps: 76.20 at a cost of
+64,202, the damping staying at 1e-5–1e-4 instead of falling. The gap to SLAM Dunk on this recording is a
+convergence problem along the slow, low-frequency directions of the trajectory, not the objective's minimum.
