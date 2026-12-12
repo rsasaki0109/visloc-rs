@@ -332,6 +332,11 @@ struct Args {
     stale_projection_min_inliers: usize,
     /// Write each accepted localization's inliers here.
     dump_inliers: Option<PathBuf>,
+    /// `--vio-health FILE` (with `--vio`): per frame, the VIO's own health:
+    /// tracks connected to the window, new tracks, the window's landmarks,
+    /// how far the optimization moved the IMU-propagated state (position,
+    /// rotation, velocity) and the bias estimates. Measurement only.
+    vio_health: Option<PathBuf>,
     /// Write per-attempt view diagnostics here (measurement only).
     diagnostics: Option<PathBuf>,
     /// Side of the diagnostics' image grid (4: 4 x 4 cells, at most 8).
@@ -441,7 +446,7 @@ impl Args {
          [--vio --calibration FILE --config FILE | --odometry FILE \
          [--imu-from-body tx,ty,tz,qx,qy,qz,qw]] [--fusion [--odometry-noise wheel|legged] \
          [--drop-vio-s START:END]] [--vio-map-prior [--map-prior-sigma M,YAW_DEG,TILT_DEG]] \
-         [--vio-wheel-velocity] [--vio-static-hold] [--vio-recover N] [--mono] \
+         [--vio-wheel-velocity] [--vio-static-hold] [--vio-recover N] [--mono] [--vio-health FILE] \
          [--localize-every N] \
          [--initial-localize-every N] [--initial-window-s S] [--weak-min-inliers N] \
          [--stale-projection-min-inliers N] \
@@ -519,6 +524,7 @@ impl Args {
             projection_fresh_m: 2.0,
             stale_projection_min_inliers: 0,
             dump_inliers: None,
+            vio_health: None,
             diagnostics: None,
             diag_grid: 4,
             eval_mask_dir: None,
@@ -690,6 +696,7 @@ impl Args {
                         .map_err(|_| format!("{option}: expected a count"))?;
                 }
                 "--dump-inliers" => args.dump_inliers = Some(PathBuf::from(value()?)),
+                "--vio-health" => args.vio_health = Some(PathBuf::from(value()?)),
                 "--diagnostics" => args.diagnostics = Some(PathBuf::from(value()?)),
                 "--diag-grid" => args.diag_grid = number(&option, value()?)?,
                 "--eval-mask-dir" => args.eval_mask_dir = Some(PathBuf::from(value()?)),
@@ -860,6 +867,9 @@ impl Args {
                  map_fix_integrity_eval.rs scores fixes without them)"
                     .into(),
             );
+        }
+        if args.vio_health.is_some() && !args.vio {
+            return Err("--vio-health needs --vio".into());
         }
         if args.diagnostics.is_none() && args.eval_mask_dir.is_some() {
             return Err("--eval-mask-dir needs --diagnostics".into());
@@ -2384,6 +2394,37 @@ impl CorrectedRun {
 /// Runs the Basalt VIO on every frame and corrects it into the map frame with
 /// the fixes from every `--localize-every`-th frame (every
 /// `--initial-localize-every`-th until the odometry has a map pose).
+const VIO_HEALTH_HEADER: &str = "timestamp_ns,connected,unconnected,landmarks,keyframe,\
+     correction_m,correction_deg,correction_m_s,gyro_bias_rad_s,accel_bias_m_s2\n";
+
+/// One `--vio-health` row: what the window optimization did to the newest
+/// frame's IMU-propagated state.
+fn vio_health_row(
+    rows: &mut String,
+    timestamp_ns: i64,
+    output: &visloc_basalt::vio::EstimatorOutput,
+) {
+    let predicted = &output.state_trace.predicted_state;
+    let solved = &output.state_trace.post_opt_state;
+    let position = (solved.imu_to_world.translation - predicted.imu_to_world.translation).norm();
+    let rotation = predicted
+        .imu_to_world
+        .rotation
+        .angle_to(&solved.imu_to_world.rotation)
+        .to_degrees();
+    let velocity = (solved.velocity_world_m_s - predicted.velocity_world_m_s).norm();
+    let _ = writeln!(
+        rows,
+        "{timestamp_ns},{},{},{},{},{position:.6},{rotation:.5},{velocity:.5},{:.6},{:.5}",
+        output.connected_cam0,
+        output.unconnected_cam0,
+        output.window.landmark_count,
+        u8::from(output.is_keyframe),
+        solved.gyro_bias_rad_s.norm(),
+        solved.accel_bias_m_s2.norm(),
+    );
+}
+
 fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::error::Error>> {
     let calibration = args.calibration.as_ref().expect("checked by Args::parse");
     let config = args.config.as_ref().expect("checked by Args::parse");
@@ -2395,6 +2436,10 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
     let mut adapter =
         BasaltVioEstimatorAdapter::from_config(dataset.calibration(), dataset.config())?;
     adapter.estimator.set_lean_marg_data(true);
+    let mut vio_health = args
+        .vio_health
+        .as_ref()
+        .map(|_| VIO_HEALTH_HEADER.to_owned());
     if let Some(path) = &args.object_boxes {
         let boxes = visloc_basalt::dynamic_objects::read_object_boxes_csv(path)?;
         eprintln!(
@@ -2499,6 +2544,9 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
         };
         let (odom_from_imu, gyro_bias) = {
             let output = adapter.process_without_marg_data_no_trace(frame)?;
+            if let Some(rows) = vio_health.as_mut() {
+                vio_health_row(rows, timestamp_ns, &output.estimator);
+            }
             (
                 output.estimator.state.imu_to_world.clone(),
                 output.estimator.state.gyro_bias_rad_s,
@@ -2629,6 +2677,9 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
             100.0 * stats.coverage_sum / stats.frames_with_mask.max(1) as f64,
             stats.dropped_observations
         );
+    }
+    if let (Some(path), Some(rows)) = (&args.vio_health, vio_health) {
+        fs::write(path, rows)?;
     }
     run.finish(args, "trajectory_vio.tum")
 }
@@ -2841,6 +2892,7 @@ mod tests {
         let vio = ["--vio", "--calibration", "c.json", "--config", "k.json"];
         assert!(with(&["--vio-static-hold"]).is_err());
         assert!(with(&["--vio-recover", "3"]).is_err());
+        assert!(with(&["--vio-health", "h.csv"]).is_err());
         let args = with(&[&vio[..], &["--vio-static-hold", "--vio-recover", "3"]].concat())
             .expect("parses");
         assert!(args.vio_static_hold);
