@@ -6,7 +6,8 @@ browser: WebGPU through wgpu, drawn into a canvas. The page gives it a scene
 and a camera; `Renderer::render_async` renders without
 blocking (it awaits the compaction counts instead of polling for them) and a
 full-screen pass draws the image from the GPU buffer, so the frame never
-comes back to the CPU.
+comes back to the CPU. A frame whose counts the GPU does not hand back (a
+lost device) is skipped and reported on the page rather than aborting it.
 
 The site carries it at <https://rsasaki0109.github.io/visloc-rs/splat/>
 (`.github/workflows/pages.yml` builds it on every push to `main`).

@@ -552,10 +552,14 @@ mod web {
                 };
                 let v = |s: &[f32]| Vector3::new(s[0], s[1], s[2]);
                 let view = look_at(v(&eye), v(&target), v(&up), fov_y, w, h);
-                renderer.render_async(&view, BACKGROUND).await;
+                let rendered = renderer.render_async(&view, BACKGROUND).await;
                 let mut state = inner.borrow_mut();
                 state.renderer = Some(renderer);
                 state.rendering = false;
+                // A frame the GPU did not hand back is skipped (the canvas
+                // keeps the last one) and reported, never a panic: the page
+                // stays alive and the next frame tries again.
+                rendered.map_err(err)?;
                 state.present_frame();
                 Ok(JsValue::UNDEFINED)
             })
