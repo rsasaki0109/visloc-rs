@@ -28,7 +28,8 @@
 //! points right under its foot (stairs and kerbs). The middle of its box's
 //! bottom edge comes from the gravity direction, so a sideways camera works.
 //! That gives each one a metric height, width, distance and speed, moving or
-//! not. Boxes cut by the image border or scored below 0.5 are skipped. The
+//! not. Boxes cut by the image border or scored below 0.5 are skipped
+//! (`--keep-head-cut` keeps those cut only at the top, for the foot). The
 //! trajectory is
 //! the IMU pose (`T_w_i`), as `basalt_euroc_vio_demo` writes it; for
 //! `--mono-vo` runs, whose trajectory is the camera pose, pass
@@ -58,6 +59,11 @@ struct Args {
     boxes: PathBuf,
     out: Option<PathBuf>,
     trajectory_is_camera: bool,
+    /// `--keep-head-cut`: also place boxes cut only by the top of the image
+    /// (people standing close to a low camera). Their foot is still on the
+    /// bottom edge, but their height is then only a lower bound. Upright
+    /// cameras only: "top" is the image's, not the world's.
+    keep_head_cut: bool,
 }
 
 struct ObjectBox {
@@ -306,7 +312,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let out = out.with_file_name("ground_objects.csv");
-    let (csv, frames) = ground_objects(&boxes, &scene, &poses, &calibration, &camera_pose)?;
+    let (csv, frames) = ground_objects(
+        &boxes,
+        &scene,
+        &poses,
+        &calibration,
+        &camera_pose,
+        args.keep_head_cut,
+    )?;
     fs::write(&out, csv)?;
     println!("objects on the ground: {}", out.display());
     let out = out.with_file_name("ground_tracks.csv");
@@ -323,6 +336,7 @@ fn ground_objects(
     poses: &[(i64, Isometry3<f64>)],
     calibration: &visloc_basalt::BasaltCalibration,
     camera_pose: &dyn Fn(i64, u16) -> Option<Isometry3<f64>>,
+    keep_head_cut: bool,
 ) -> Result<(String, String), Box<dyn std::error::Error>> {
     let camera = calibration.camera(0).ok_or("no camera 0")?;
     let (width, height) = calibration.resolutions[0];
@@ -331,7 +345,7 @@ fn ground_objects(
     for (&timestamp_ns, frame) in boxes {
         for b in frame {
             let inside = b.x_min > BORDER_PX
-                && b.y_min > BORDER_PX
+                && (keep_head_cut || b.y_min > BORDER_PX)
                 && b.x_max < width - BORDER_PX
                 && b.y_max < height - BORDER_PX;
             if MOVABLE_COCO_CLASSES.contains(&b.class_id) && b.score >= MIN_GROUND_SCORE && inside {
@@ -568,10 +582,11 @@ fn read_boxes(path: &PathBuf) -> Result<HashMap<i64, Vec<ObjectBox>>, String> {
 
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: objects_metric_offline --tracks FILE --trajectory FILE --calibration FILE \
-                 --boxes FILE [--out FILE] [--trajectory-is-camera]";
+                 --boxes FILE [--out FILE] [--trajectory-is-camera] [--keep-head-cut]";
     let (mut tracks, mut trajectory, mut calibration, mut boxes, mut out) =
         (None, None, None, None, None);
     let mut trajectory_is_camera = false;
+    let mut keep_head_cut = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -586,6 +601,7 @@ fn parse_args() -> Result<Args, String> {
             "--boxes" => boxes = Some(value()?),
             "--out" => out = Some(value()?),
             "--trajectory-is-camera" => trajectory_is_camera = true,
+            "--keep-head-cut" => keep_head_cut = true,
             _ => return Err(format!("unknown argument {arg}\n{usage}")),
         }
     }
@@ -596,5 +612,6 @@ fn parse_args() -> Result<Args, String> {
         boxes: boxes.ok_or(usage)?,
         out,
         trajectory_is_camera,
+        keep_head_cut,
     })
 }

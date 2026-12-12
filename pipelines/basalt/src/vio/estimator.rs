@@ -24,7 +24,8 @@ use super::window::{
 };
 use crate::camera::DoubleSphereCamera;
 use crate::dynamic_objects::{
-    DynamicObjectFilter, DynamicObjectParams, DynamicObjectStats, ObjectBox, ScoredObservation,
+    DynamicObjectFilter, DynamicObjectParams, DynamicObjectStats, MovingTrackFilter,
+    MovingTrackParams, MovingTrackStats, ObjectBox, ScoredObservation,
 };
 use crate::fma::FusedMulAdd;
 use crate::imu::{
@@ -74,6 +75,10 @@ pub struct EstimatorConfig {
     /// visual residuals' standard deviation and Huber threshold.
     pub observation_stddev: f64,
     pub observation_huber: f64,
+    /// Opt-in (not upstream; `config.vio_obs_std_dev_per_camera`): the
+    /// visual standard deviation per observing camera, overriding
+    /// `observation_stddev`; `0.0` entries keep it.
+    pub camera_observation_stddev: [f64; crate::vio::aom::MAX_STDDEV_CAMERAS],
     /// Opt-in adaptive keyframe spacing (not upstream).  When the connected
     /// ratio falls below `threshold`, a keyframe may be taken once
     /// `frames_after_kf > min_frames_after_kf` instead of the regular
@@ -105,6 +110,14 @@ pub struct EstimatorConfig {
     /// reprojection error exceeds the threshold, then re-solves.  `None`
     /// keeps the pinned behaviour.
     pub outlier_filter: Option<OutlierFilter>,
+    /// Opt-in (not upstream; `config.vio_obs_std_dev_adaptive_max`).  When
+    /// set, each camera's visual standard deviation is its configured value
+    /// times the ratio of its running residual scale (median reprojection
+    /// error in the solved window, see [`ADAPTIVE_STDDEV_ALPHA`]) to the
+    /// best-fitting camera's, capped at this value (pixels).  A camera that
+    /// degrades, e.g. RGB in smoke or thermal in a room at uniform
+    /// temperature, then counts for less without a hand-set weight.
+    pub adaptive_stddev_max: Option<f64>,
     /// Opt-in (not upstream; `config.vio_earth_rotation_latitude_deg`).
     /// Vertical component of Earth's rotation in rad/s, `w_e sin(latitude)`.
     /// A gyroscope also measures Earth's rotation, which a world fixed to the
@@ -137,6 +150,16 @@ pub struct EstimatorConfig {
     /// the gauge is 7-DoF (see `docs/mono_visual_only_vio.md`).  `false` keeps
     /// every IMU path unchanged.
     pub visual_only: bool,
+    /// Opt-in (not upstream; `config.vio_init_static_bias`).  With
+    /// `config.vio_init_accel_average_s`, the platform is assumed at rest over
+    /// the averaging span: the initial gyro bias is the mean gyro sample and
+    /// the initial accelerometer bias is the part of the mean accelerometer
+    /// sample beyond gravity (`a - 9.81 * a/|a|`, the only component a
+    /// static, levelled IMU observes).  The initial bias prior is centred on
+    /// these values.  Upstream starts both biases at zero, so a 0.17 m/s^2
+    /// accelerometer offset (UZH-FPV indoor_45_12) makes a monocular VIO climb
+    /// through a static start and diverge at take-off.  `false` keeps zero.
+    pub init_static_bias: bool,
 }
 
 /// Earth's sidereal rotation rate (WGS-84), rad/s.
@@ -152,6 +175,14 @@ pub struct OutlierFilter {
     pub min_num_obs: usize,
     /// LM iterations of the re-solve after a removal.
     pub refine_iterations: usize,
+    /// Opt-in (`config.vio_filter_upstream_schedule`): run only
+    /// `max_iterations - refine_iterations` (upstream's
+    /// `vio_filter_iteration`) LM iterations before filtering, as upstream
+    /// Basalt filters inside its iteration loop. `false` keeps this port's
+    /// full first solve followed by the re-solve, which costs about two
+    /// extra linearizations per frame (EuRoC MH_03: estimator 18.9 -> 26.9
+    /// ms/frame with the filter on).
+    pub upstream_schedule: bool,
 }
 
 impl Default for EstimatorConfig {
@@ -164,6 +195,7 @@ impl Default for EstimatorConfig {
             min_triangulation_distance: 0.05,
             observation_stddev: 0.5,
             observation_huber: 1.0,
+            camera_observation_stddev: [0.0; crate::vio::aom::MAX_STDDEV_CAMERAS],
             urgent_kf: None,
             solver: LmConfig::default(),
             initial_pose_weight: 1.0e8,
@@ -172,9 +204,11 @@ impl Default for EstimatorConfig {
             landmarks_all_cameras: false,
             kf_connectivity_all_cameras: false,
             outlier_filter: None,
+            adaptive_stddev_max: None,
             earth_rotation_up_rad_s: 0.0,
             imu_noise_per_step: false,
             visual_only: false,
+            init_static_bias: false,
         }
     }
 }
@@ -535,6 +569,18 @@ fn append_triangulation_trace(
     }
 }
 
+/// Weight of the newest window in the running per-camera standard
+/// deviation of [`EstimatorConfig::adaptive_stddev_max`].
+pub const ADAPTIVE_STDDEV_ALPHA: f64 = 0.1;
+/// Fewest observations of a camera in the window for its running standard
+/// deviation to be updated.
+pub const ADAPTIVE_STDDEV_MIN_OBSERVATIONS: usize = 30;
+
+fn adaptive_stddev_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BASALT_ADAPTIVE_STDDEV_LOG").is_some())
+}
+
 /// Basalt's active-window estimator boundary.
 ///
 /// The public `states`/`nav` fields retain the existing API. Internally the
@@ -576,6 +622,8 @@ pub struct BasaltVioEstimator {
     /// Moving-object filter; `None` until boxes are supplied
     /// ([`Self::set_object_boxes`]).
     dynamic_objects: Option<DynamicObjectFilter>,
+    /// Box-free moving-track filter (`set_moving_track_filter`), off by default.
+    moving_tracks: Option<MovingTrackFilter>,
     imu_links: Vec<(u64, u64, ImuPreintegratedDelta)>,
     prior: Option<WindowPrior>,
     anchor_point: Option<DVector<f64>>,
@@ -618,6 +666,9 @@ pub struct BasaltVioEstimator {
     last_kf_to_marg: Vec<(u64, u64)>,
     last_marg_targets: MarginalizationTargets,
     last_lost_landmarks: Vec<u64>,
+    /// Per-camera running residual scale (pixels) for
+    /// [`EstimatorConfig::adaptive_stddev_max`]; `0.0` until measured.
+    adaptive_stddev: [f64; crate::vio::aom::MAX_STDDEV_CAMERAS],
     /// Captured before the active window is shifted.  Upstream emits
     /// MargData before erasing selected keyframes, so a post-shift snapshot is
     /// semantically wrong even when its dimensions happen to validate.
@@ -706,6 +757,7 @@ impl BasaltVioEstimator {
             track_history: BTreeMap::new(),
             landmark_world: BTreeMap::new(),
             dynamic_objects: None,
+            moving_tracks: None,
             imu_links: Vec::new(),
             prior: None,
             anchor_point: None,
@@ -725,6 +777,7 @@ impl BasaltVioEstimator {
             last_kf_to_marg: Vec::new(),
             last_marg_targets: MarginalizationTargets::default(),
             last_lost_landmarks: Vec::new(),
+            adaptive_stddev: [0.0; crate::vio::aom::MAX_STDDEV_CAMERAS],
             pending_marg_data: None,
             pending_marg_prior_pre: None,
             pending_marg_effective_pose_fej: BTreeMap::new(),
@@ -898,6 +951,19 @@ impl BasaltVioEstimator {
         self.dynamic_objects = Some(DynamicObjectFilter::new(boxes, params));
     }
 
+    /// Turn on the box-free moving-track filter
+    /// (`MovingTrackFilter`): tracks whose motion
+    /// disagrees with the IMU-predicted pose are left out. Independent of, and
+    /// combinable with, the boxes.
+    pub fn set_moving_track_filter(&mut self, params: MovingTrackParams) {
+        self.moving_tracks = Some(MovingTrackFilter::new(params));
+    }
+
+    /// Counts of the box-free moving-track filter, if on.
+    pub fn moving_track_stats(&self) -> Option<MovingTrackStats> {
+        self.moving_tracks.as_ref().map(|filter| filter.stats)
+    }
+
     /// Counts of the moving-object filter, if boxes were supplied.
     pub fn dynamic_object_stats(&self) -> Option<DynamicObjectStats> {
         self.dynamic_objects.as_ref().map(|filter| filter.stats)
@@ -952,7 +1018,8 @@ impl BasaltVioEstimator {
     }
 
     /// The observations without the tracks of moving objects, or `None` when
-    /// the filter is off, the frame has no boxes, or nothing is moving.
+    /// both filters are off, the box filter has no boxes for the frame and
+    /// the box-free one is off, or nothing is moving.
     fn drop_moving_object_observations(
         &mut self,
         timestamp_ns: i64,
@@ -961,9 +1028,12 @@ impl BasaltVioEstimator {
     ) -> Option<Vec<TrackObservation>> {
         let boxes = self
             .dynamic_objects
-            .as_ref()?
-            .boxes_at(timestamp_ns)?
-            .to_vec();
+            .as_ref()
+            .and_then(|filter| filter.boxes_at(timestamp_ns))
+            .map(<[ObjectBox]>::to_vec);
+        if boxes.is_none() && self.moving_tracks.is_none() {
+            return None;
+        }
         let scored = observations
             .iter()
             .filter(|observation| observation.camera_id == 0)
@@ -973,17 +1043,42 @@ impl BasaltVioEstimator {
                 residual_px: self.moving_object_residual_px(observation, predicted_nav),
             })
             .collect::<Vec<_>>();
-        let filter = self.dynamic_objects.as_mut()?;
-        let moving = filter.moving_tracks(timestamp_ns, &boxes, &scored);
-        if moving.is_empty() {
+        let mut moving = BTreeSet::new();
+        if let (Some(boxes), Some(filter)) = (&boxes, self.dynamic_objects.as_mut()) {
+            moving = filter.moving_tracks(timestamp_ns, boxes, &scored);
+        }
+        let from_boxes = moving.len();
+        let mut box_free = BTreeSet::new();
+        if let Some(filter) = self.moving_tracks.as_mut() {
+            box_free = filter.moving_tracks(timestamp_ns, &scored);
+        }
+        if moving.is_empty() && box_free.is_empty() {
             return None;
         }
+        let dropped = |set: &BTreeSet<TrackId>| {
+            observations
+                .iter()
+                .filter(|observation| set.contains(&observation.track_id))
+                .count() as u64
+        };
+        if from_boxes > 0 {
+            let count = dropped(&moving);
+            if let Some(filter) = self.dynamic_objects.as_mut() {
+                filter.stats.dropped_observations += count;
+            }
+        }
+        if !box_free.is_empty() {
+            let count = dropped(&box_free);
+            if let Some(filter) = self.moving_tracks.as_mut() {
+                filter.stats.dropped_observations += count;
+            }
+        }
+        moving.extend(box_free);
         let kept = observations
             .iter()
             .filter(|observation| !moving.contains(&observation.track_id))
             .cloned()
             .collect::<Vec<_>>();
-        filter.stats.dropped_observations += (observations.len() - kept.len()) as u64;
         Some(kept)
     }
 
@@ -1231,7 +1326,19 @@ impl BasaltVioEstimator {
             .collect::<Vec<_>>();
         let calibrated_initialization_imu =
             initialization_imu.map(|sample| self.calibrate_imu(sample));
-        for sample in &calibrated_imu {
+        // The first frame carries every IMU sample recorded before it (with
+        // `vio_init_accel_average_s`, half a second or more: 1000 samples
+        // at 4Seasons' 2 kHz). None of them is integrated, so only the
+        // newest queue-full is handed to the stream; later frames are
+        // unaffected.
+        let skip = if self.last_timestamp_ns.is_none() {
+            calibrated_imu
+                .len()
+                .saturating_sub(crate::streaming::IMU_INPUT_CAPACITY)
+        } else {
+            0
+        };
+        for sample in &calibrated_imu[skip..] {
             self.stream
                 .push_imu(*sample)
                 .map_err(|error| format!("IMU input: {error:?}"))?;
@@ -1262,6 +1369,24 @@ impl BasaltVioEstimator {
                 initialization_samples,
                 self.config.scalar_mode,
             );
+            if self.config.init_static_bias {
+                // Only when the IMU really was at rest before the first
+                // frame: a vehicle already moving (AQUALOC's ROVs) would
+                // otherwise turn its motion into bias.
+                if imu_at_rest(&calibrated_imu, timestamp_ns) {
+                    if let Some((gyro_bias, accel_bias)) = calibrated_initialization_imu
+                        .as_ref()
+                        .and_then(static_biases)
+                    {
+                        previous_nav.gyro_bias_rad_s = gyro_bias;
+                        previous_nav.accel_bias_m_s2 = accel_bias;
+                    }
+                } else {
+                    eprintln!(
+                        "init_static_bias: IMU not at rest before the first frame; biases start at zero"
+                    );
+                }
+            }
         }
         let initialization_output =
             (retain_trace_payload && previous_timestamp.is_none()).then(|| previous_nav.clone());
@@ -1443,9 +1568,21 @@ impl BasaltVioEstimator {
             let mut problem = self.build_problem();
             self.timing
                 .finish(TimingBucket::EstimatorBuildProblem, build_started);
+            let first_solver = match self.config.outlier_filter {
+                Some(filter) if filter.upstream_schedule => LmConfig {
+                    max_iterations: self
+                        .config
+                        .solver
+                        .max_iterations
+                        .saturating_sub(filter.refine_iterations)
+                        .max(1),
+                    ..self.config.solver
+                },
+                _ => self.config.solver,
+            };
             let mut solution = self.solve_window(
                 &mut problem,
-                self.config.solver,
+                first_solver,
                 retain_marg_data,
                 retain_trace_payload,
             )?;
@@ -1502,6 +1639,9 @@ impl BasaltVioEstimator {
             self.window_poses = problem.poses.clone();
             self.window_states = problem.states.clone();
             self.apply_landmark_writeback(&problem.landmarks);
+            if self.config.adaptive_stddev_max.is_some() {
+                self.update_adaptive_stddev();
+            }
             let plan = self.marginalization_plan(frame_id);
             let needs_marginalization = !plan.drop_states.is_empty()
                 || !plan.convert_states.is_empty()
@@ -2791,6 +2931,7 @@ impl BasaltVioEstimator {
             factor_config: FactorConfig {
                 observation_stddev: self.config.observation_stddev,
                 huber_delta: self.config.observation_huber,
+                camera_observation_stddev: self.effective_camera_stddev(),
                 ..FactorConfig::default()
             },
             visual_only: if self.config.visual_only {
@@ -2854,6 +2995,131 @@ impl BasaltVioEstimator {
     /// `computeError` does.  The host observation is never tested.  Returns
     /// the number of removed observations, including those of removed
     /// landmarks.
+    /// The configured per-camera visual standard deviation.  With
+    /// [`EstimatorConfig::adaptive_stddev_max`] on, each camera's value is
+    /// scaled by how much larger its running residual scale is than the
+    /// best-fitting camera's: the camera that fits best keeps its configured
+    /// value, the others count for less in proportion, up to the cap.
+    /// Ratios, not absolute residuals: the solved window fits its own
+    /// observations, so absolute residuals underestimate the noise.
+    fn effective_camera_stddev(&self) -> [f64; crate::vio::aom::MAX_STDDEV_CAMERAS] {
+        let mut out = self.config.camera_observation_stddev;
+        let Some(max_px) = self.config.adaptive_stddev_max else {
+            return out;
+        };
+        let reference = self
+            .adaptive_stddev
+            .iter()
+            .copied()
+            .filter(|v| *v > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        if !reference.is_finite() {
+            return out;
+        }
+        for (slot, &scale) in out.iter_mut().zip(&self.adaptive_stddev) {
+            if scale <= 0.0 {
+                continue;
+            }
+            let base = if *slot > 0.0 {
+                *slot
+            } else {
+                self.config.observation_stddev
+            };
+            *slot = (base * scale / reference).min(max_px.max(base));
+        }
+        out
+    }
+
+    /// Reprojection error (pixels) of every non-host observation in the
+    /// window, by observing camera.
+    fn window_reprojection_errors_by_camera(
+        &self,
+    ) -> [Vec<f64>; crate::vio::aom::MAX_STDDEV_CAMERAS] {
+        let mut out: [Vec<f64>; crate::vio::aom::MAX_STDDEV_CAMERAS] = Default::default();
+        let pose_of = |frame_id: u64| {
+            self.window_poses
+                .iter()
+                .find(|pose| pose.frame_id == frame_id)
+                .map(|pose| &pose.pose)
+                .or_else(|| {
+                    self.window_states
+                        .iter()
+                        .find(|state| state.frame_id == frame_id)
+                        .map(|state| &state.nav.imu_to_world)
+                })
+        };
+        let camera_pose = |frame_id: u64, camera_id: u16| {
+            Some(pose_of(frame_id)?.compose(self.t_imu_cam.get(camera_id as usize)?))
+        };
+        for (track_id, records) in &self.window_observations {
+            let Some(record) = self.landmarks.landmarks.get(track_id) else {
+                continue;
+            };
+            if record.status == LandmarkStatus::Removed {
+                continue;
+            }
+            let landmark = record.landmark;
+            let Some(anchor) = camera_pose(landmark.anchor_pose, landmark.anchor_camera_id) else {
+                continue;
+            };
+            let bearing = landmark.direction.bearing();
+            for observation in records {
+                if observation.frame_id == landmark.anchor_pose
+                    && observation.camera_id == landmark.anchor_camera_id
+                {
+                    continue;
+                }
+                let Some(bucket) = out.get_mut(observation.camera_id as usize) else {
+                    continue;
+                };
+                let error = (|| {
+                    let target = camera_pose(observation.frame_id, observation.camera_id)?;
+                    let relative = target.inverse().compose(&anchor);
+                    let point = relative.rotation.transform_vector(&bearing)
+                        + relative.translation * landmark.inverse_distance;
+                    let projected = self
+                        .camera_models
+                        .get(observation.camera_id as usize)?
+                        .project(&Point3::from(point))?;
+                    Some((projected - observation.pixel).norm())
+                })();
+                if let Some(error) = error.filter(|e| e.is_finite()) {
+                    bucket.push(error);
+                }
+            }
+        }
+        out
+    }
+
+    /// Update the running per-camera standard deviation from the solved
+    /// window: the median 2D reprojection error divided by
+    /// `sqrt(2 ln 2)` (the median of a 2D Gaussian error's norm), averaged
+    /// over frames with weight [`ADAPTIVE_STDDEV_ALPHA`].  A camera with fewer than
+    /// [`ADAPTIVE_STDDEV_MIN_OBSERVATIONS`] observations keeps its value.
+    fn update_adaptive_stddev(&mut self) {
+        let errors = self.window_reprojection_errors_by_camera();
+        for (slot, mut camera_errors) in self.adaptive_stddev.iter_mut().zip(errors) {
+            if camera_errors.len() < ADAPTIVE_STDDEV_MIN_OBSERVATIONS {
+                continue;
+            }
+            let mid = camera_errors.len() / 2;
+            let (_, median, _) = camera_errors.select_nth_unstable_by(mid, f64::total_cmp);
+            let sample = *median / (2.0 * std::f64::consts::LN_2).sqrt();
+            *slot = if *slot > 0.0 {
+                *slot + ADAPTIVE_STDDEV_ALPHA * (sample - *slot)
+            } else {
+                sample
+            };
+        }
+        if adaptive_stddev_log_enabled() {
+            eprintln!(
+                "[adaptive_stddev] residual={:?} effective={:?}",
+                self.adaptive_stddev,
+                self.effective_camera_stddev()
+            );
+        }
+    }
+
     fn filter_outliers(&mut self, filter: OutlierFilter) -> usize {
         let mut removed = 0;
         let mut removed_landmarks = Vec::new();
@@ -2913,6 +3179,20 @@ impl BasaltVioEstimator {
             if inliers < filter.min_num_obs {
                 removed += records.len();
                 removed_landmarks.push(*track_id);
+                if outlier_log_enabled() {
+                    if let Some(last) = records.iter().max_by_key(|o| o.frame_id) {
+                        eprintln!(
+                            "[outlier] frame={} track={} cam={} x={:.1} y={:.1} obs={} inliers={}",
+                            last.frame_id,
+                            track_id,
+                            last.camera_id,
+                            last.pixel.x,
+                            last.pixel.y,
+                            records.len(),
+                            inliers
+                        );
+                    }
+                }
             } else {
                 removed += records.len() - inliers;
                 records.retain(|observation| is_inlier(observation));
@@ -5255,6 +5535,47 @@ fn visual_only_two_view(left: &[Vector3<f64>], right: &[Vector3<f64>]) -> Option
     })
 }
 
+/// `BASALT_VIO_OUTLIER_LOG`: one `[outlier]` line on stderr per landmark the
+/// outlier filter (`config.vio_filter_outliers`) removes, with its last
+/// observation.  Diagnostic only; read once.
+fn outlier_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("BASALT_VIO_OUTLIER_LOG").is_some())
+}
+
+/// Whether the IMU samples of the last 0.5 s up to `end_ns` look like a
+/// platform at rest: every gyro sample under 0.1 rad/s and the
+/// accelerometer magnitude's standard deviation under 0.3 m/s^2 (vibration
+/// of a parked drone or robot passes; a moving vehicle does not).  `false`
+/// with fewer than 10 samples.
+fn imu_at_rest(samples: &[ImuSample], end_ns: i64) -> bool {
+    let window: Vec<&ImuSample> = samples
+        .iter()
+        .filter(|s| s.timestamp_ns <= end_ns && s.timestamp_ns >= end_ns - 500_000_000)
+        .collect();
+    if window.len() < 10 {
+        return false;
+    }
+    let norms: Vec<f64> = window.iter().map(|s| s.accel_m_s2.norm()).collect();
+    let mean = norms.iter().sum::<f64>() / norms.len() as f64;
+    let var = norms.iter().map(|n| (n - mean) * (n - mean)).sum::<f64>() / norms.len() as f64;
+    window.iter().all(|s| s.gyro_rad_s.norm() < 0.1) && var.sqrt() < 0.3
+}
+
+/// Biases implied by an IMU sample taken at rest (`init_static_bias`): the
+/// gyro reads its bias, and the accelerometer reads gravity (9.81 m/s^2,
+/// the estimator's constant) plus its bias, of which only the component
+/// along gravity is observable.  `None` for a non-finite or zero sample.
+fn static_biases(sample: &ImuSample) -> Option<(Vector3<f64>, Vector3<f64>)> {
+    let accel = sample.accel_m_s2;
+    let norm = accel.norm();
+    let finite = accel
+        .iter()
+        .chain(sample.gyro_rad_s.iter())
+        .all(|v| v.is_finite());
+    (finite && norm > 1.0e-9).then(|| (sample.gyro_rad_s, accel * (1.0 - 9.81 / norm)))
+}
+
 fn initial_nav_from_imu(
     timestamp_ns: i64,
     samples: &[ImuSample],
@@ -6804,6 +7125,7 @@ mod tests {
             threshold_px: 3.0,
             min_num_obs: 4,
             refine_iterations: 3,
+            upstream_schedule: false,
         };
         assert_eq!(estimator.filter_outliers(filter), 1 + 4);
         let frames = |track_id: u64| {
@@ -7771,6 +8093,47 @@ mod tests {
         assert!(state.velocity_world_m_s.norm() < 1.0e-12);
         assert!(state.gyro_bias_rad_s.norm() < 1.0e-12);
         assert!(state.accel_bias_m_s2.norm() < 1.0e-12);
+    }
+
+    #[test]
+    fn imu_at_rest_accepts_vibration_and_rejects_motion() {
+        let at = |i: i64, gyro: f64, accel: f64| {
+            ImuSample::new(
+                i * 5_000_000,
+                Vector3::new(gyro, 0.0, 0.0),
+                Vector3::new(0.0, 0.0, accel),
+            )
+        };
+        let still: Vec<_> = (0..200)
+            .map(|i| at(i, 0.01, 9.81 + 0.05 * ((i % 2) as f64)))
+            .collect();
+        assert!(imu_at_rest(&still, 199 * 5_000_000));
+        let turning: Vec<_> = (0..200).map(|i| at(i, 0.3, 9.81)).collect();
+        assert!(!imu_at_rest(&turning, 199 * 5_000_000));
+        let shaking: Vec<_> = (0..200)
+            .map(|i| at(i, 0.01, 9.81 + 1.0 * ((i % 2) as f64)))
+            .collect();
+        assert!(!imu_at_rest(&shaking, 199 * 5_000_000));
+        assert!(!imu_at_rest(&still[..5], 4 * 5_000_000));
+    }
+
+    #[test]
+    fn static_biases_take_gyro_and_the_accel_excess_over_gravity() {
+        // At rest, levelled along y, reading 9.98 m/s^2: 0.17 is bias.
+        let sample = ImuSample::new(
+            100,
+            Vector3::new(0.01, -0.02, 0.005),
+            Vector3::new(0.0, 9.98, 0.0),
+        );
+        let (gyro, accel) = static_biases(&sample).unwrap();
+        assert!((gyro - Vector3::new(0.01, -0.02, 0.005)).norm() < 1.0e-15);
+        assert!((accel - Vector3::new(0.0, 0.17, 0.0)).norm() < 1.0e-12);
+        // What remains after removing the bias is exactly gravity.
+        assert!(((sample.accel_m_s2 - accel).norm() - 9.81).abs() < 1.0e-12);
+        let zero = ImuSample::new(100, Vector3::zeros(), Vector3::zeros());
+        assert!(static_biases(&zero).is_none());
+        let bad = ImuSample::new(100, Vector3::new(f64::NAN, 0.0, 0.0), Vector3::z() * 9.8);
+        assert!(static_biases(&bad).is_none());
     }
 
     #[test]

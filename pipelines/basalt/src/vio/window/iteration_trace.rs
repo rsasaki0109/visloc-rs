@@ -255,7 +255,7 @@ fn json_trial_native_geometry(problem: &WindowProblem, state: &DVector<f64>) -> 
                     landmark.inverse_distance as f32,
                 ),
                 nalgebra::Vector2::new(observation.pixel.x as f32, observation.pixel.y as f32),
-                problem.factor_config,
+                problem.factor_config.for_camera(target.1),
             );
             let raw = result.map(|(raw, _)| {
                 [

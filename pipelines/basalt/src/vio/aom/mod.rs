@@ -139,6 +139,29 @@ pub struct FactorConfig {
     pub observation_stddev: f64,
     pub huber_delta: f64,
     pub outlier_threshold: f64,
+    /// Opt-in (not upstream): a per-camera visual standard deviation
+    /// (pixels), indexed by the observing camera.  `0.0` (the default) means
+    /// `observation_stddev`.  For rigs whose cameras differ in quality, e.g.
+    /// RGB + a noisy thermal camera.
+    pub camera_observation_stddev: [f64; MAX_STDDEV_CAMERAS],
+}
+
+/// Cameras that [`FactorConfig::camera_observation_stddev`] can address.
+pub const MAX_STDDEV_CAMERAS: usize = 4;
+
+impl FactorConfig {
+    /// This config with `observation_stddev` set for observations made by
+    /// `camera_id`.  Unchanged when no per-camera value is set.
+    #[inline]
+    pub fn for_camera(self, camera_id: u16) -> Self {
+        match self.camera_observation_stddev.get(camera_id as usize) {
+            Some(&stddev) if stddev > 0.0 => Self {
+                observation_stddev: stddev,
+                ..self
+            },
+            _ => self,
+        }
+    }
 }
 impl Default for FactorConfig {
     fn default() -> Self {
@@ -146,6 +169,7 @@ impl Default for FactorConfig {
             observation_stddev: 0.5,
             huber_delta: 1.0,
             outlier_threshold: 3.0,
+            camera_observation_stddev: [0.0; MAX_STDDEV_CAMERAS],
         }
     }
 }
@@ -647,3 +671,30 @@ pub struct DiagnosticNormalSystem {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod factor_config_tests {
+    use super::*;
+
+    #[test]
+    fn per_camera_stddev_overrides_only_the_cameras_it_names() {
+        let base = FactorConfig::default();
+        // Unset: every camera keeps the shared value, bit for bit.
+        assert_eq!(base.for_camera(0), base);
+        assert_eq!(base.for_camera(1), base);
+        let config = FactorConfig {
+            camera_observation_stddev: [0.0, 2.0, 0.0, 0.0],
+            ..base
+        };
+        assert_eq!(
+            config.for_camera(0).observation_stddev,
+            base.observation_stddev
+        );
+        assert_eq!(config.for_camera(1).observation_stddev, 2.0);
+        // Cameras past the table keep the shared value.
+        assert_eq!(
+            config.for_camera(9).observation_stddev,
+            base.observation_stddev
+        );
+    }
+}

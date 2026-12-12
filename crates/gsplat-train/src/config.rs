@@ -43,6 +43,20 @@ pub struct TrainConfig {
     /// `normal_start` on.
     pub normal_weight: f32,
     pub normal_start: usize,
+    /// Weight of the depth-prior loss `mean |D - P| / P` (relative L1 of the
+    /// rendered depth channel against a per-view prior depth, e.g. LiDAR; see
+    /// `shaders/depth_prior.wgsl` and `Trainer::load_depth_priors`);
+    /// 0 = off. Applied on every `depth_every`-th step: the geometry
+    /// channels take the device rasterizer, slower than the host one on a
+    /// CPU adapter.
+    pub depth_weight: f32,
+    pub depth_every: usize,
+    /// Weight of the depth-prior loss on LiDAR views (see
+    /// `Trainer::add_lidar_views`): cameras placed at the LiDAR, with the
+    /// scan as their prior and no photo. Every `lidar_every`-th step is such
+    /// a step in place of a photo step (0 = never).
+    pub lidar_weight: f32,
+    pub lidar_every: usize,
     /// brush's auxiliary losses (see `shaders/aux_loss.wgsl`): opacity-logit
     /// and scale weights, applied with weight `aux_loss_time - t` (t = step /
     /// steps, clamped to [0, 1]). 0 = off.
@@ -83,6 +97,10 @@ impl Default for TrainConfig {
             lr_scale_final: None,
             normal_weight: 0.0,
             normal_start: 7000,
+            depth_weight: 0.0,
+            depth_every: 1,
+            lidar_weight: 0.0,
+            lidar_every: 0,
             opac_loss_weight: 0.0,
             scale_loss_weight: 0.0,
             aux_loss_time: 0.9,
@@ -114,6 +132,21 @@ impl TrainConfig {
             scale_loss_weight: 1e-8,
             ..Self::default()
         }
+    }
+
+    /// [`brush_preset`](Self::brush_preset) growing more, for the best
+    /// quality on a large GPU: half the growth threshold (2e-5) and a 10M
+    /// cap. On the outdoor Mip-NeRF 360 scenes (RTX 4090, three runs
+    /// against two) LPIPS 0.020 lower, SSIM 0.005 higher and PSNR +0.07 dB
+    /// (+0.36 dB on room), with about twice the gaussians (4-5M outdoors)
+    /// and 1.5-2x the training time; see `docs/gsplat_cuda.md`.
+    pub fn brush_high_quality_preset() -> Self {
+        let mut cfg = Self::brush_preset();
+        if let Some(b) = cfg.brush_refine.as_mut() {
+            b.growth_grad_threshold = 2e-5;
+            b.max_gaussians = 10_000_000;
+        }
+        cfg
     }
 }
 
@@ -181,4 +214,25 @@ pub fn population_to_scene(pop: &Population, degree: u32) -> Scene {
         })
         .collect();
     Scene::new(gaussians, degree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_quality_preset_only_grows_more() {
+        let base = TrainConfig::brush_preset();
+        let hq = TrainConfig::brush_high_quality_preset();
+        let (b, h) = (
+            base.brush_refine.as_ref().unwrap(),
+            hq.brush_refine.as_ref().unwrap(),
+        );
+        assert_eq!(h.growth_grad_threshold, 2e-5);
+        assert_eq!(h.max_gaussians, 10_000_000);
+        assert_eq!(h.growth_select_fraction, b.growth_select_fraction);
+        assert_eq!(h.growth_stop, b.growth_stop);
+        assert_eq!(hq.lr_mean, base.lr_mean);
+        assert_eq!(hq.steps, base.steps);
+    }
 }

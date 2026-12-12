@@ -2292,6 +2292,180 @@ pub fn match_temporal_ransac_seeded(
     run_opengv_ransac(left, right, &raw_matches, config, seed)
 }
 
+/// [`match_temporal_ransac_seeded`] on mutual matches the caller already
+/// has (from [`mutual_descriptor_matches`] on the same features and
+/// config, in its order), so a caller that also needs the raw matches
+/// computes them once.
+pub fn match_temporal_ransac_with_matches(
+    left: &MapperImageFeatures,
+    right: &MapperImageFeatures,
+    raw_matches: &[DescriptorMatch],
+    config: OfflineMapperConfig,
+    seed: Option<u32>,
+) -> TemporalRansacResult {
+    run_opengv_ransac(
+        left,
+        right,
+        raw_matches,
+        config,
+        seed.unwrap_or_else(opengv_time_seed),
+    )
+}
+
+/// Two-view RANSAC with the relative rotation given: only the translation
+/// direction is estimated, from 2-point samples.
+///
+/// `rotation_prior` is `R_cl_cr`, the same convention as the 5-point
+/// result's `refined_model_rotation` (a left-camera ray `a` and right-camera
+/// ray `b` of one point satisfy `a ~ R b * depth + t`). With the rotation
+/// known, the epipolar constraint `a . (t x R b) = 0` makes `t` orthogonal to
+/// `a x R b`, so two correspondences fix its direction.
+///
+/// This avoids the rotation/translation ambiguity of the 5-point solver in
+/// low-parallax forward motion. In the 4Seasons parking garage the 5-point
+/// solution traded the car's forward motion for a sideways one plus a
+/// yaw error of several degrees, while the VIO's relative rotation agrees
+/// with the ground truth to 0.5 degrees.
+///
+/// The inlier test is the 5-point path's (`relative_pose_inliers`, the same
+/// `ransac_threshold`). The direction is refined by least squares over the
+/// inliers and the inliers are recomputed. The rotation is kept, and the
+/// translation is reported normalized. Accepted with at least
+/// `min_matches` inliers.
+pub fn match_temporal_ransac_rotation_prior(
+    left: &MapperImageFeatures,
+    right: &MapperImageFeatures,
+    raw_matches: &[DescriptorMatch],
+    config: OfflineMapperConfig,
+    rotation_prior: Matrix3<f64>,
+    seed: Option<u32>,
+) -> TemporalRansacResult {
+    let seed = seed.unwrap_or_else(opengv_time_seed);
+    let mut result = TemporalRansacResult {
+        seed,
+        ransac_model_rotation: [[0.0; 3]; 3],
+        ransac_model_translation: [0.0; 3],
+        refined_model_rotation: [[0.0; 3]; 3],
+        refined_model_translation: [0.0; 3],
+        ransac_inlier_indices: Vec::new(),
+        ransac_inlier_ids: Vec::new(),
+        refined_inlier_indices: Vec::new(),
+        refined_inlier_ids: Vec::new(),
+        ransac_iterations: 0,
+        model_found: false,
+        accepted: false,
+    };
+    // Per correspondence: n = a x (R b); the translation is orthogonal to it.
+    let normals = raw_matches
+        .iter()
+        .map(|m| {
+            let a = left.rays.get(m.left as usize)?;
+            let b = right.rays.get(m.right as usize)?;
+            let a = Vector3::new(a[0], a[1], a[2]);
+            let b = rotation_prior * Vector3::new(b[0], b[1], b[2]);
+            let n = a.cross(&b);
+            (n.norm() > 1e-12).then(|| n.normalize())
+        })
+        .collect::<Vec<_>>();
+    let usable = normals.iter().filter(|n| n.is_some()).count();
+    if usable < 2 {
+        return result;
+    }
+    let inliers_for = |translation: Vector3<f64>| {
+        relative_pose_inliers(
+            &left.rays,
+            &right.rays,
+            raw_matches,
+            RelativePoseModel {
+                rotation: rotation_prior,
+                translation,
+            },
+            config.ransac_threshold,
+        )
+    };
+    let mut rng = OpenGvMt19937::new(seed);
+    let mut shuffled = (0..raw_matches.len()).collect::<Vec<_>>();
+    let mut best: Option<(Vector3<f64>, Vec<usize>)> = None;
+    let mut iterations = 0_usize;
+    let mut needed = f64::INFINITY;
+    const MAX_ITERATIONS: usize = 200;
+    while iterations < MAX_ITERATIONS && (iterations as f64) < needed {
+        iterations += 1;
+        let sample = opengv_draw_sample(&mut shuffled, 2, &mut rng);
+        let (Some(n1), Some(n2)) = (normals[sample[0]], normals[sample[1]]) else {
+            continue;
+        };
+        let t = n1.cross(&n2);
+        if t.norm() < 1e-9 {
+            continue;
+        }
+        let t = t.normalize();
+        // The epipolar constraint fixes t up to sign; the triangulation-based
+        // inlier test needs points in front of both cameras.
+        for candidate in [t, -t] {
+            let inliers = inliers_for(candidate);
+            if best.as_ref().is_none_or(|(_, b)| inliers.len() > b.len()) {
+                let w = inliers.len() as f64 / raw_matches.len() as f64;
+                let no_outliers = (1.0 - w * w).clamp(f64::EPSILON, 1.0 - f64::EPSILON);
+                needed = (1.0 - OPENGV_RANSAC_PROBABILITY).ln() / no_outliers.ln();
+                best = Some((candidate, inliers));
+            }
+        }
+    }
+    result.ransac_iterations = iterations;
+    let Some((t_ransac, ransac_inliers)) = best else {
+        return result;
+    };
+    // Least squares over the inliers: t = the eigenvector of sum(n n^T) with
+    // the smallest eigenvalue, signed like the RANSAC model.
+    let mut scatter = Matrix3::zeros();
+    for &index in &ransac_inliers {
+        if let Some(n) = normals[index] {
+            scatter += n * n.transpose();
+        }
+    }
+    let eigen = scatter.symmetric_eigen();
+    let (smallest, _) =
+        eigen
+            .eigenvalues
+            .iter()
+            .enumerate()
+            .fold(
+                (0, f64::INFINITY),
+                |acc, (i, &v)| if v < acc.1 { (i, v) } else { acc },
+            );
+    let mut t_refined: Vector3<f64> = eigen.eigenvectors.column(smallest).into_owned();
+    if t_refined.dot(&t_ransac) < 0.0 {
+        t_refined = -t_refined;
+    }
+    let mut refined_inliers = inliers_for(t_refined);
+    if refined_inliers.len() < ransac_inliers.len() {
+        t_refined = t_ransac;
+        refined_inliers = ransac_inliers.clone();
+    }
+    let ids = |indices: &[usize]| {
+        indices
+            .iter()
+            .map(|&index| (raw_matches[index].left, raw_matches[index].right))
+            .collect::<Vec<_>>()
+    };
+    for row in 0..3 {
+        for column in 0..3 {
+            result.ransac_model_rotation[row][column] = rotation_prior[(row, column)];
+            result.refined_model_rotation[row][column] = rotation_prior[(row, column)];
+        }
+        result.ransac_model_translation[row] = t_ransac[row];
+        result.refined_model_translation[row] = t_refined[row];
+    }
+    result.model_found = true;
+    result.accepted = refined_inliers.len() >= config.min_matches;
+    result.ransac_inlier_ids = ids(&ransac_inliers);
+    result.ransac_inlier_indices = ransac_inliers;
+    result.refined_inlier_ids = ids(&refined_inliers);
+    result.refined_inlier_indices = refined_inliers;
+    result
+}
+
 /// Production-compatible temporal RANSAC entry point.  OpenGV's default
 /// `randomSeed=true` is `time(0)+clock()`; the Rust helper uses equivalent
 /// wall-clock invocation variability.  Golden fixtures must use the seeded
@@ -2321,7 +2495,11 @@ pub fn extract_mapper_features_with(
     config: OfflineMapperConfig,
     quality_level: f32,
 ) -> Result<MapperImageFeatures, FeaturePipelineError> {
-    let corners = detect_keypoints_mapping_with(image, config.max_points, quality_level);
+    let mut corners = detect_keypoints_mapping_with(image, config.max_points, quality_level);
+    // A wide fisheye can have corners outside the Double Sphere model's valid
+    // region (e.g. an image edge past its fitted field of view); drop them
+    // instead of failing the frame. On EuRoC-style lenses none are dropped.
+    corners.retain(|corner| camera.unproject(corner).is_some());
     let corner_angles = compute_angles(image, &corners, true);
     let descriptors = compute_descriptors(image, &corners, &corner_angles)?;
     let rays = unproject_rays(camera, &corners)?;
@@ -2379,6 +2557,83 @@ pub fn match_stereo_features(
         raw_matches,
         essential_inliers,
     })
+}
+
+/// [`mutual_descriptor_matches`] (upstream's `matchDescriptors`: two one-way
+/// brute-force passes, then the mutual check), fused. Both directions are computed from one sweep over the N x M
+/// Hamming distances: the outer loop runs over `left` and the inner over
+/// `right` in ascending order, so each row's and each column's best /
+/// second-best update in exactly the order of the two separate passes
+/// (ties included). Output is identical to
+/// [`mutual_descriptor_matches`] at half the distance evaluations.
+pub fn mutual_descriptor_matches_fused(
+    left: &[[u8; 32]],
+    right: &[[u8; 32]],
+    config: OfflineMapperConfig,
+) -> Vec<DescriptorMatch> {
+    const NONE: usize = usize::MAX;
+    let threshold = config.max_hamming;
+    let ratio = config.second_best_ratio;
+    let accept = |best_index: usize, best: u32, second: u32| {
+        best_index != NONE && best < threshold && best as f64 * ratio <= second as f64
+    };
+    // Per column (right descriptor): best/second distance over the left ones.
+    let mut col_best = vec![500_u32; right.len()];
+    let mut col_second = vec![500_u32; right.len()];
+    let mut col_index = vec![NONE; right.len()];
+    let mut forward_accepted = BTreeMap::new();
+    for (left_index, left_descriptor) in left.iter().enumerate() {
+        let mut best_index = NONE;
+        let mut best_distance = 500_u32;
+        let mut second_distance = 500_u32;
+        for (right_index, right_descriptor) in right.iter().enumerate() {
+            let distance = hamming_distance(left_descriptor, right_descriptor);
+            // Intentionally <=, matching upstream's tie behavior (the
+            // latest candidate wins the best slot), in both directions.
+            if distance <= best_distance {
+                second_distance = best_distance;
+                best_distance = distance;
+                best_index = right_index;
+            } else if distance < second_distance {
+                second_distance = distance;
+            }
+            if distance <= col_best[right_index] {
+                col_second[right_index] = col_best[right_index];
+                col_best[right_index] = distance;
+                col_index[right_index] = left_index;
+            } else if distance < col_second[right_index] {
+                col_second[right_index] = distance;
+            }
+        }
+        if accept(best_index, best_distance, second_distance) {
+            forward_accepted.insert(left_index, best_index);
+        }
+    }
+    // The forward pass's accepted keys in libstdc++ `unordered_map` order
+    // (see `mutual_descriptor_matches`).
+    libstdcxx_unordered_keys(forward_accepted.keys().map(|&key| key as u64))
+        .into_iter()
+        .filter_map(|key| {
+            let left_index = key as usize;
+            let right_index = forward_accepted[&left_index];
+            // Upstream's `matches_2_1[kv.second]` inserts a missing reverse
+            // key with value zero: a rejected column reads as left index 0.
+            let reverse = if accept(
+                col_index[right_index],
+                col_best[right_index],
+                col_second[right_index],
+            ) {
+                col_index[right_index]
+            } else {
+                0
+            };
+            (reverse == left_index).then_some(DescriptorMatch {
+                left: left_index as u64,
+                right: right_index as u64,
+                distance: hamming_distance(&left[left_index], &right[right_index]),
+            })
+        })
+        .collect()
 }
 
 pub fn mutual_descriptor_matches(
@@ -3133,5 +3388,139 @@ mod tests {
             &(0..matches.len()).collect::<Vec<_>>(),
         );
         eprintln!("M8C_FIXED_ORACLE_MODEL={model:?}");
+    }
+}
+
+#[cfg(test)]
+mod fused_matching_tests {
+    use super::{mutual_descriptor_matches, mutual_descriptor_matches_fused};
+    use crate::mapper::OfflineMapperConfig;
+
+    /// Descriptors from a tiny xorshift generator; `bits` limits how many
+    /// bytes vary, so small values give many equal distances (ties).
+    fn descriptors(count: usize, seed: u64, varying_bytes: usize) -> Vec<[u8; 32]> {
+        let mut state = seed;
+        (0..count)
+            .map(|_| {
+                let mut descriptor = [0_u8; 32];
+                for byte in descriptor.iter_mut().take(varying_bytes) {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    *byte = state as u8;
+                }
+                descriptor
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fused_matches_equal_two_pass_including_ties() {
+        let config = OfflineMapperConfig::default();
+        for (seed, varying, n, m) in [
+            (1, 32, 300, 280),
+            (2, 4, 200, 220),
+            (3, 2, 150, 150),
+            (4, 1, 60, 90),
+            (5, 32, 0, 50),
+            (6, 32, 50, 0),
+            (7, 8, 1, 1),
+        ] {
+            let left = descriptors(n, seed, varying);
+            let mut right = descriptors(m, seed * 7919 + 1, varying);
+            // Shared descriptors so there are true mutual matches.
+            for (index, descriptor) in left.iter().take(m / 3).enumerate() {
+                right[(index * 3) % m.max(1)] = *descriptor;
+            }
+            assert_eq!(
+                mutual_descriptor_matches_fused(&left, &right, config),
+                mutual_descriptor_matches(&left, &right, config),
+                "seed {seed} varying {varying} {n}x{m}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod rotation_prior_ransac_tests {
+    use super::{match_temporal_ransac_rotation_prior, MapperImageFeatures};
+    use crate::mapper::{DescriptorMatch, OfflineMapperConfig};
+    use nalgebra::{Matrix3, Rotation3, Vector3};
+
+    fn features(rays: Vec<[f64; 4]>) -> MapperImageFeatures {
+        MapperImageFeatures {
+            corners: Vec::new(),
+            corner_angles: Vec::new(),
+            descriptors: Vec::new(),
+            rays,
+            hashes: Vec::new(),
+            bow_vector: Vec::new(),
+        }
+    }
+
+    /// Forward motion with a small yaw: the translation direction and the
+    /// inliers are recovered with the true rotation given, and outliers are
+    /// rejected.
+    #[test]
+    fn recovers_forward_translation_and_rejects_outliers() {
+        // Right camera pose in the left frame: p_left = R p_right + t.
+        let rotation: Matrix3<f64> =
+            Rotation3::from_euler_angles(0.0, 2.0_f64.to_radians(), 0.0).into_inner();
+        let translation = Vector3::new(0.05, 0.0, 1.0).normalize();
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        let mut state = 7_u64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 10_000) as f64 / 10_000.0
+        };
+        for index in 0..120 {
+            let point = Vector3::new(
+                uniform() * 20.0 - 10.0,
+                uniform() * 6.0 - 3.0,
+                5.0 + uniform() * 30.0,
+            );
+            let in_right = rotation.transpose() * (point - translation);
+            let a = point.normalize();
+            let mut b = in_right.normalize();
+            if index % 4 == 0 {
+                // A quarter are outliers: a random unrelated ray.
+                b = Vector3::new(uniform() - 0.5, uniform() - 0.5, 1.0).normalize();
+            }
+            left.push([a.x, a.y, a.z, 0.0]);
+            right.push([b.x, b.y, b.z, 0.0]);
+        }
+        let matches = (0..120)
+            .map(|i| DescriptorMatch {
+                left: i,
+                right: i,
+                distance: 0,
+            })
+            .collect::<Vec<_>>();
+        let config = OfflineMapperConfig::default();
+        let result = match_temporal_ransac_rotation_prior(
+            &features(left),
+            &features(right),
+            &matches,
+            config,
+            rotation,
+            Some(1),
+        );
+        assert!(result.accepted);
+        let t = Vector3::from(result.refined_model_translation);
+        assert!(
+            t.dot(&translation) > 0.999,
+            "direction {t:?} vs {translation:?}"
+        );
+        let inliers = &result.refined_inlier_indices;
+        assert!(inliers.len() >= 85, "{} inliers", inliers.len());
+        assert!(
+            inliers.iter().filter(|&&i| i % 4 == 0).count() <= 3,
+            "outliers kept"
+        );
+        let r = Matrix3::from_fn(|i, j| result.refined_model_rotation[i][j]);
+        assert_eq!(r, rotation);
     }
 }

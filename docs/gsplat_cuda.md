@@ -30,7 +30,7 @@ The packaging follows the DPVO CUDA kernels:
 | Backward to every gaussian parameter (mean, quaternion, log-scale, opacity logit, SH) | Done |
 | Training step: L1 + D-SSIM, Adam with brush's aux losses, refine statistics, mean noise; opt-in sparse SH Adam and bf16 moments | Done |
 | Trainer loop (`trainer::CudaTrainer`, example `gsplat_train_cuda`): brush's refine strategy and learning rates, or a fixed population | Done |
-| Mip-NeRF 360 bonsai, room, garden at `images_4`, 30k steps, 2.5M cap | Done; 32.97 / 33.00 / 27.62 dB over two runs, within 0.05 dB of brush's 33.02 / 32.95 / 27.62 ([Mip-NeRF 360](#mip-nerf-360)); all nine scenes at the 3DGS paper's resolutions 27.86 dB on average, the paper's 27.21 ([against the paper](#against-the-3dgs-paper)); 3DGS-MCMC's growth tried and not adopted ([tried](#tried-and-not-adopted-3dgs-mcmcs-growth)); Mip-Splatting's 3D filter (`--filter3d 0.2`, opt-in) level at the training resolution (27.89 dB) and +0.8 to +1.4 dB rendering at 2x ([3D filter](#mip-splattings-3d-filter-opt-in)) |
+| Mip-NeRF 360 bonsai, room, garden at `images_4`, 30k steps, 2.5M cap | Done; 32.97 / 33.00 / 27.62 dB over two runs, within 0.05 dB of brush's 33.02 / 32.95 / 27.62 ([Mip-NeRF 360](#mip-nerf-360)); all nine scenes at the 3DGS paper's resolutions 27.86 dB on average, the paper's 27.21 ([against the paper](#against-the-3dgs-paper)); Tanks and Temples and Deep Blending too, PSNR / SSIM / LPIPS ahead of the paper on all three datasets, +0.60 to +1.41 dB ([with LPIPS](#all-three-of-the-papers-datasets-with-lpips)); 3DGS-MCMC's growth tried and not adopted ([tried](#tried-and-not-adopted-3dgs-mcmcs-growth)); Mip-Splatting's 3D filter (`--filter3d 0.2`, opt-in) level at the training resolution (27.89 dB) and +0.8 to +1.4 dB rendering at 2x ([3D filter](#mip-splattings-3d-filter-opt-in)) |
 | Inria densification rule, per-image appearance | Not supported (the trainer refuses these configurations) |
 | Median depth (splat centre, or where the ray meets the splat plane) and mesh extraction (`gsplat_mesh_cuda`, `gsplat_train_cuda --mesh`) | Done |
 | Depth prior: an expected-depth channel and a relative L1 against visloc-mvs's fused depth (`--depth-prior`, opt-in) | Done; ETH3D mesh F1 33.1% → 35.0% at w = 0.1 |
@@ -274,6 +274,142 @@ numbers are its per-scene "Ours-30K" table (Kerbl et al. 2023, appendix).
   wgpu benchmark's); the paper's runs have no cap.
 - **Time.** 8-13 minutes a scene on the 8 GB laptop GPU, the refines
   included.
+
+### All three of the paper's datasets, with LPIPS
+
+The paper's table 1 also scores Tanks and Temples (truck, train) and Deep
+Blending (drjohnson, playroom), and reports LPIPS next to PSNR and SSIM.
+`scripts/bench_3dgs_paper.sh` runs all thirteen scenes with the protocol
+above (30k steps, 2.5M cap, every 8th view held out, `images_4` outdoors and
+`images_2` indoors for Mip-NeRF 360, the 3DGS authors' `tandt_db.zip` for
+the other two) and scores the 8-bit renders with `scripts/score_renders.py`:
+PSNR, SSIM with the paper's 11x11 gaussian window, LPIPS with VGG. One run
+per scene on a RunPod RTX 4090 (driver 595, CUDA 12.6), 2026-12-09.
+
+LPIPS is given twice. The `lpips` network expects images in [-1, 1]. The
+3DGS authors' `metrics.py` passes its [0, 1] images to the same VGG network
+and weights unscaled (its `lpipsPyTorch` only applies the z-score that
+expects [-1, 1]), which gives lower values. "LPIPS (paper's)" reproduces
+that and is the column to compare with the paper; "LPIPS" is the usual
+convention.
+
+| Scene | PSNR / SSIM | LPIPS | LPIPS (paper's) | Gaussians | Training time |
+|---|---|---|---|---|---|
+| bicycle | 25.49 / 0.789 | 0.204 | 0.179 | 2.50M (the cap) | 325 s |
+| flowers | 21.79 / 0.633 | 0.317 | 0.285 | 2.50M (the cap) | 336 s |
+| garden | 27.57 / 0.866 | 0.133 | 0.115 | 2.50M (the cap) | 333 s |
+| stump | 27.16 / 0.801 | 0.219 | 0.187 | 2.18M | 274 s |
+| treehill | 22.89 / 0.654 | 0.338 | 0.288 | 2.43M | 304 s |
+| room | 32.24 / 0.928 | 0.266 | 0.201 | 1.00M | 205 s |
+| counter | 29.15 / 0.911 | 0.250 | 0.193 | 0.77M | 184 s |
+| kitchen | 31.77 / 0.928 | 0.155 | 0.126 | 0.62M | 161 s |
+| bonsai | 32.45 / 0.946 | 0.234 | 0.190 | 1.09M | 212 s |
+| truck | 26.20 / 0.896 | 0.137 | 0.113 | 1.54M | 197 s |
+| train | 22.90 / 0.839 | 0.198 | 0.164 | 2.21M | 320 s |
+| drjohnson | 29.75 / 0.913 | 0.288 | 0.221 | 2.50M (the cap) | 340 s |
+| playroom | 30.26 / 0.908 | 0.282 | 0.224 | 1.43M | 218 s |
+
+| Dataset | PSNR / SSIM / LPIPS (paper's) | 3DGS paper, 30k | Δ PSNR |
+|---|---|---|---|
+| Mip-NeRF 360, 9 scenes | **27.84 / 0.828 / 0.196** | 27.21 / 0.815 / 0.214 | +0.63 |
+| Tanks and Temples, 2 | **24.55 / 0.868 / 0.139** | 23.14 / 0.841 / 0.183 | +1.41 |
+| Deep Blending, 2 | **30.01 / 0.911 / 0.223** | 29.41 / 0.903 / 0.243 | +0.60 |
+
+- **Quality.** Ahead of the paper on all three datasets in all three
+  metrics. As above, this is brush's strategy and learning rates against
+  the 2023 reference code as much as this implementation against it.
+- **Reproducible.** The Mip-NeRF 360 mean, 27.84 dB, is within 0.02 dB of
+  the two laptop runs above (27.86), on another GPU and CUDA version.
+- **Time.** 2.7-5.7 minutes a scene on the RTX 4090, 2-2.5x faster than the
+  8 GB laptop GPU. The whole benchmark, downloads and build included, took
+  about 75 minutes and cost about $1.6 at RunPod's on-demand price.
+- **LPIPS conventions.** On these renders the usual convention is 0.03-0.07
+  higher than the paper's: Mip-NeRF 360 0.235, Tanks and Temples 0.168,
+  Deep Blending 0.285. Compare a number with a paper's only when both use
+  the same one.
+- **Data.** The datasets are their owners' and are not redistributed;
+  `--download` fetches them from the 3DGS and Mip-NeRF 360 authors' hosts.
+
+#### Without the 2.5M cap
+
+Four Mip-NeRF 360 scenes and drjohnson stop at or near the cap, so they
+were trained again with `--max-gaussians 10000000`, on another RTX 4090
+pod (one run each):
+
+| Scene | Capped: PSNR / SSIM / LPIPS, gaussians | Cap 10M | Δ PSNR |
+|---|---|---|---|
+| bicycle | 25.49 / 0.789 / 0.204, 2.50M | 25.47 / 0.792 / 0.199, 3.01M | -0.02 |
+| flowers | 21.79 / 0.633 / 0.317, 2.50M | 21.75 / 0.637 / 0.308, 2.92M | -0.04 |
+| garden | 27.57 / 0.866 / 0.133, 2.50M | 27.55 / 0.866 / 0.132, 2.51M | -0.02 |
+| treehill | 22.89 / 0.654 / 0.338, 2.43M | 22.91 / 0.654 / 0.340, 2.42M | +0.02 |
+| drjohnson | 29.75 / 0.913 / 0.288, 2.50M | 29.84 / 0.914 / 0.285, 2.94M | +0.09 |
+
+(LPIPS in the usual convention.)
+
+- **The cap is not what limits these scenes.** brush's growth stops at
+  15k steps, and by then it has made 2.4-3.0M gaussians. The 3DGS paper's
+  runs grow to about twice that on bicycle. The changes are within the
+  0.03-0.09 dB the two laptop runs of a scene differ by, and LPIPS
+  improves by at most 0.009.
+- **So the 2.5M default stays.** It costs nothing measurable here and fits
+  an 8 GB GPU. Doing better outdoors would take a different growth rule,
+  and 3DGS-MCMC's was tried and not adopted (below); brush's own rule
+  with a lower threshold is a small gain at twice the cost (next).
+
+#### Growing more: brush's growth rule, three ways
+
+`gsplat_train_cuda` has `--growth-threshold`, `--growth-fraction` and
+`--growth-stop` for brush's growth rule (defaults 4e-5, 0.1 and 15000).
+Each was changed on its own and the four outdoor scenes and room were
+trained again with the 10M cap, on three RTX 4090 pods (one run each,
+`bench_3dgs_paper.sh --train-args`). PSNR / SSIM / LPIPS (usual
+convention), gaussians, and Δ PSNR against the 10M-cap runs above (room
+against its capped run, which stays under the cap):
+
+| Scene | A: threshold 2e-5 | B: stop at 22500 | C: fraction 0.2 |
+|---|---|---|---|
+| bicycle | 25.57 / 0.796 / 0.185, 5.14M, +0.10 | 25.54 / 0.798 / 0.185, 6.28M, +0.07 | 25.50 / 0.797 / 0.182, 6.21M, +0.03 |
+| flowers | 21.81 / 0.642 / 0.294, 5.04M, +0.06 | 21.60 / 0.641 / 0.288, 6.78M, -0.15 | 21.72 / 0.644 / 0.286, 6.26M, -0.03 |
+| garden | 27.86 / 0.876 / 0.111, 4.58M, +0.31 | 27.70 / 0.871 / 0.123, 3.78M, +0.15 | 27.74 / 0.873 / 0.117, 4.15M, +0.19 |
+| treehill | 22.88 / 0.657 / 0.309, 4.33M, -0.03 | 22.80 / 0.654 / 0.309, 6.62M, -0.11 | 22.80 / 0.655 / 0.303, 6.02M, -0.11 |
+| room | 32.58 / 0.932 / 0.251, 1.83M, +0.34 | 32.39 / 0.929 / 0.260, 1.37M, +0.15 | 32.37 / 0.930 / 0.258, 1.45M, +0.13 |
+| Outdoor mean | 24.53 / 0.743 / 0.225, +0.11 | 24.41 / 0.741 / 0.226, -0.01 | 24.44 / 0.742 / 0.222, +0.02 |
+| Training time, 5 scenes | 45 min | 37 min | 43 min |
+
+The 10M-cap defaults average 24.42 / 0.737 / 0.245 outdoors.
+
+- **More gaussians buy LPIPS, not PSNR.** All three settings grow 1.5-2.7x
+  as many gaussians and lower LPIPS by 0.014-0.031 on every outdoor scene.
+  PSNR moves by more than run-to-run noise only on garden and room.
+- **A lower threshold is the best of the three** (+0.11 dB outdoors,
+  +0.34 dB on room): it adds gaussians where the gradient says detail is
+  missing. Growing for longer (B) or faster (C) adds more of them for no
+  PSNR, and costs treehill and flowers 0.1-0.15 dB.
+- **The default stays.** A doubles the gaussian count (4-5M outdoors:
+  past an 8 GB GPU) and takes 1.5-2x as long. For the best outdoor quality
+  on a large GPU, use `--quality high` (`TrainConfig::brush_high_quality_preset`):
+  the same as `--max-gaussians 10000000 --growth-threshold 2e-5`.
+- **Cost.** Three pods for about 45 minutes, about $3.2.
+
+Setting A was run twice more, and the defaults once more, to see whether
+its gain is more than noise (PSNR of each run; LPIPS averaged):
+
+| Scene | A, three runs | Defaults, two runs | Δ PSNR (means) | LPIPS, A / defaults |
+|---|---|---|---|---|
+| bicycle | 25.57, 25.58, 25.58 | 25.47, 25.38 | +0.16 | 0.184 / 0.200 |
+| flowers | 21.81, 21.80, 21.74 | 21.75, 21.81 | +0.00 | 0.294 / 0.309 |
+| garden | 27.86, 27.79, 27.74 | 27.55, 27.60 | +0.22 | 0.111 / 0.132 |
+| treehill | 22.88, 22.81, 22.83 | 22.91, 22.95 | -0.09 | 0.309 / 0.340 |
+| room | 32.58, 32.59, 32.60 | 32.24, 32.22 | +0.36 | 0.250 / 0.267 |
+| Outdoor mean | 24.53, 24.50, 24.47 | 24.42, 24.43 | +0.07 | 0.225 / 0.245 |
+
+- **The LPIPS gain is real; the PSNR gain is per scene.** Every A run is
+  ahead on LPIPS (by 0.015-0.031) and SSIM (outdoor mean 0.742 against
+  0.737). PSNR is ahead beyond the runs' spread on bicycle, garden and
+  room, level on flowers, and 0.09 dB behind on treehill.
+- **Time.** A took 452-620 s on garden and the defaults 295 s, on
+  different pods of the same GPU: 1.5-2x, as the gaussian count suggests.
+- **Cost.** Another three pods for about 45 minutes, about $2.3.
 
 ### Tried and not adopted: 3DGS-MCMC's growth
 

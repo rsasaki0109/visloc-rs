@@ -26,6 +26,9 @@ host-loss = ["dep:rayon"]
 # TSDF mesh extraction from rendered depth (`mesh::fuse_views`), without a
 # renderer of its own (the wgpu one is `gpu`).
 mesh = ["visloc-gsplat-core/mesh", "dep:rayon"]
+# `gsplat_studio`: open, edit and save a splat in a browser (with SPZ / SOG),
+# or train one from photos first (`euroc`: the photo SfM).
+studio = ["gpu", "euroc", "visloc-gsplat-core/compressed-formats", "dep:serde_json"]
 # Raw EuRoC -> dataset via visloc-rs SIFT + incremental SfM (no COLMAP/Python).
 euroc = ["dep:rayon", "dep:visloc-slam", "dep:visloc-vision"]
 
@@ -35,6 +38,7 @@ image = { version = "=0.25.5", default-features = false, features = ["png", "jpe
 nalgebra = { workspace = true }
 rayon = { workspace = true, optional = true }
 thiserror = { workspace = true }
+serde_json = { version = "1", optional = true }
 visloc-gsplat-core = { path = "../gsplat-core", version = "0.5.0", features = ["colmap-io"] }
 visloc-core = { path = "../core", version = "0.5.0" }
 visloc-gsplat-render = { path = "../gsplat-render", version = "0.5.0" }
@@ -54,6 +58,16 @@ required-features = ["gpu"]
 name = "gsplat_render_server"
 path = "examples/gsplat_render_server.rs"
 required-features = ["gpu"]
+
+[[example]]
+name = "gsplat_studio"
+path = "examples/gsplat_studio.rs"
+required-features = ["studio"]
+
+[[example]]
+name = "splat_format_fidelity"
+path = "examples/splat_format_fidelity.rs"
+required-features = ["studio"]
 
 [[example]]
 name = "gsplat_mesh"

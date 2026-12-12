@@ -40,8 +40,10 @@ use visloc_core::types::{Camera, LandmarkDescriptorStore, LocalizationFailureRea
 use visloc_io::colmap::read_colmap_text_model;
 use visloc_io::descriptors::{read_landmark_descriptor_rows, read_landmark_descriptors_txt};
 use visloc_localization::{
-    AllLandmarksSelector, BinaryLandmarkIndex, BinaryMatchGates, FixOutcome, LocalizationConfig,
-    LocalizationPipeline, OdomCorrection, OdomCorrectionConfig, PackedDescriptors,
+    apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source,
+    AllLandmarksSelector, BinaryLandmarkIndex, BinaryMatchGates, FixOutcome, ImageGrid,
+    LocalizationConfig, LocalizationPipeline, MapFusion, MapFusionConfig, OdomCorrection,
+    OdomCorrectionConfig, OdometryNoise, PackedDescriptors,
 };
 use visloc_vision::matching::HammingMatcher;
 use visloc_vision::pnp::{GaussNewtonPoseRefiner, P3PSolver, P3P};
@@ -97,6 +99,16 @@ pub struct MapLocalizeOptions {
     /// gates as any; 0 turns it off (map-wide matching only until the
     /// correction is set again).
     pub reset_prior_s: f64,
+    /// No map pose until a full fix has been used, by the correction or the
+    /// fusion. A correction started from weak fixes still steers the
+    /// localization meanwhile ([`OdomCorrector::prior`]): weak fixes from
+    /// views off the map's path can agree on a wrong pose.
+    pub map_pose_needs_full: bool,
+    /// After this many full fixes in a row are rejected (without agreeing
+    /// among themselves, which resets the correction instead), the odometry
+    /// has left the map: [`OdomCorrector::recovery_requests`] counts one
+    /// more, for the VIO to reset. 0 (the default) turns it off.
+    pub recover_after: usize,
     /// Threads of the map-wide search (and of the radius search).
     pub match_threads: usize,
     /// With a prior whose projection search fails: match only the landmarks
@@ -118,7 +130,17 @@ pub struct MapLocalizeOptions {
     /// from the main descriptor); 0, the default, matches the main one
     /// only.
     pub extra_descriptors: usize,
+    /// A localization whose inliers occupy fewer than this many cells of a
+    /// 4 x 4 image grid is turned down as if it had too few inliers (it can
+    /// still be weak): inliers bunched on one patch, the rest of the view
+    /// hidden by people, give poorly conditioned poses
+    /// (`docs/dynamic_obstacle_localization.md`). 0, the default: off.
+    pub min_inlier_cells: u32,
     pub correction: OdomCorrectionConfig,
+    /// With a second odometry (e.g. wheels beside a VIO): fuse both with
+    /// the fixes in `MapFusion` and publish its map pose. `None`, the
+    /// default: the correction of the one odometry, as before.
+    pub fusion: Option<FusionOptions>,
     /// Odometry poses kept for pairing with fixes.
     pub odom_history_s: f64,
     /// Largest gap between two odometry poses a fix may be interpolated in.
@@ -147,12 +169,16 @@ impl Default for MapLocalizeOptions {
             projection_fresh_s: 5.0,
             projection_fresh_m: 2.0,
             reset_prior_s: 30.0,
+            map_pose_needs_full: false,
+            recover_after: 0,
             match_threads: 1,
             prior_radius_m: None,
             no_global_with_prior: false,
             duplicate_radius_m: None,
             extra_descriptors: 0,
+            min_inlier_cells: 0,
             correction: OdomCorrectionConfig::default(),
+            fusion: None,
             odom_history_s: 10.0,
             max_odom_gap_s: 0.2,
             position_stddev_m: 0.03,
@@ -378,6 +404,9 @@ pub struct MapLocalizer {
     match_threads: usize,
     prior_radius_m: Option<f64>,
     no_global_with_prior: bool,
+    /// `MapLocalizeOptions::min_inlier_cells` and its grid.
+    min_inlier_cells: u32,
+    grid: ImageGrid,
     pipeline: Pipeline,
 }
 
@@ -428,6 +457,8 @@ impl MapLocalizer {
                 .with_duplicate_radius(options.duplicate_radius_m.unwrap_or(0.0)),
             max_points: options.max_points.unwrap_or(map.max_points),
             map,
+            min_inlier_cells: options.min_inlier_cells,
+            grid: ImageGrid::new(&camera, 4),
             camera,
             camera_from_imu,
             gates: BinaryMatchGates {
@@ -641,9 +672,17 @@ impl MapLocalizer {
         features: &ImageFeatures,
         camera_from_body: &SE3,
     ) -> Fix {
-        let result = self
+        let mut result = self
             .pipeline
             .localize_correspondences(&self.camera, correspondences);
+        if self.min_inlier_cells > 0 {
+            apply_inlier_spread_gate(
+                &mut result,
+                &self.grid,
+                &features.keypoints,
+                self.min_inlier_cells,
+            );
+        }
         let map_from_body = (result.success)
             .then_some(result.pose.as_ref())
             .flatten()
@@ -778,6 +817,90 @@ pub struct MapPose {
     pub metres_since_fix: f64,
 }
 
+/// With fusion: a fix within this distance and angle of the fusion's own
+/// prediction is used (the same gate as the correction's at a fresh fix).
+const FUSION_GATE_M: f64 = 0.15;
+const FUSION_GATE_DEG: f64 = 3.0;
+/// With `map_pose_needs_full`: a first full fix this close to the fusion's
+/// weak start confirms it.
+const WEAK_START_CONFIRM_M: f64 = 0.30;
+/// [`FusionOptions::seed_s`]: how closely an earlier fix must agree with the
+/// one the correction starts from, under one odometry's motion between them
+/// (and within `FUSION_GATE_DEG`).
+const SEED_AGREEMENT_M: f64 = 0.10;
+const SEED_AGREEMENT_PER_M: f64 = 0.10;
+
+/// The second odometry fused with the first and the fixes
+/// ([`MapLocalizeOptions::fusion`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FusionOptions {
+    /// Drift models of the first odometry (the `odom` topic) and the second.
+    pub noise: OdometryNoise,
+    pub second_noise: OdometryNoise,
+    /// The second odometry's body in the first's body frame
+    /// (`T_body_body2`, e.g. a VIO's IMU <- `base_link`).
+    pub body_from_second_body: SE3,
+    /// `MapFusionConfig::source_check_window_s`: leave out an odometry that
+    /// disagrees with the fixes while it does (0: off).
+    pub source_check_window_s: f64,
+    /// When the correction initializes or resets, start the fusion from the
+    /// full fixes of the last this many seconds that agree with that fix
+    /// under one odometry's motion, not that fix alone (0: off).
+    pub seed_s: f64,
+    /// `MapFusionConfig::max_speed_m_s`: leave out an odometry moving faster
+    /// than this (m/s) while the other moves slower (0: off).
+    pub max_speed_m_s: f64,
+}
+
+impl Default for FusionOptions {
+    fn default() -> Self {
+        Self {
+            noise: OdometryNoise::VIO,
+            second_noise: OdometryNoise::WHEEL,
+            body_from_second_body: SE3::identity(),
+            source_check_window_s: 0.0,
+            seed_s: 0.0,
+            max_speed_m_s: 0.0,
+        }
+    }
+}
+
+/// An odometry drift model by name: `vio`, `wheel` or `legged`.
+pub fn odometry_noise_by_name(name: &str) -> Result<OdometryNoise, String> {
+    match name {
+        "vio" => Ok(OdometryNoise::VIO),
+        "wheel" => Ok(OdometryNoise::WHEEL),
+        "legged" => Ok(OdometryNoise::LEGGED),
+        other => Err(format!(
+            "unknown odometry noise {other:?} (vio, wheel, legged)"
+        )),
+    }
+}
+
+/// A pose from `tx,ty,tz,qx,qy,qz,qw`.
+pub fn se3_from_csv(text: &str) -> Result<SE3, String> {
+    let numbers = text
+        .split(',')
+        .map(|field| {
+            field
+                .trim()
+                .parse::<f64>()
+                .map_err(|e| format!("{field:?}: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let [tx, ty, tz, qx, qy, qz, qw] = numbers[..] else {
+        return Err(format!("expected tx,ty,tz,qx,qy,qz,qw, got {text:?}"));
+    };
+    let q = NaQuaternion::new(qw, qx, qy, qz);
+    if !(q.norm() > 1e-9 && q.norm().is_finite()) {
+        return Err(format!("not a rotation: {text:?}"));
+    }
+    Ok(SE3::new(
+        UnitQuaternion::from_quaternion(q),
+        Vector3::new(tx, ty, tz),
+    ))
+}
+
 /// What happened to one fix in [`OdomCorrector`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FixEvent {
@@ -798,7 +921,8 @@ pub struct OdomCorrector {
     correction: OdomCorrection,
     odom: OdomBuffer,
     /// Fixes waiting for their odometry: stamp, map pose, weak.
-    pending: VecDeque<(i64, SE3, bool)>,
+    /// Stamp, map pose, weak, and strength (inliers) of each queued fix.
+    pending: VecDeque<(i64, SE3, bool, f64)>,
     max_gap_ns: i64,
     latest_odom: Option<(i64, SE3)>,
     latest_fix_ns: Option<i64>,
@@ -813,6 +937,23 @@ pub struct OdomCorrector {
     /// odometry frame (through the correction right after it): stamp and
     /// pose. Drained by [`Self::take_odom_fixes`].
     odom_fixes: Vec<(i64, SE3)>,
+    /// With [`MapLocalizeOptions::fusion`]: the fusion, fed the fixes the
+    /// correction uses, and the second odometry, as poses of the first
+    /// odometry's body in the second odometry's frame.
+    fusion: Option<MapFusion>,
+    second: OdomBuffer,
+    /// Consecutive full fixes the running fusion turned away, with both
+    /// odometries' poses at each: when enough agree under one odometry's
+    /// motion, the fusion restarts from them.
+    fusion_rejected: Vec<(i64, SE3, [Option<SE3>; 2])>,
+    /// With [`FusionOptions::seed_s`]: the full fixes of that span.
+    recent_fixes: VecDeque<(i64, SE3, [Option<SE3>; 2])>,
+    /// Full fixes rejected in a row, and recoveries asked for so far
+    /// ([`MapLocalizeOptions::recover_after`]); the count survives resets.
+    rejected_in_a_row: usize,
+    recovery_requests: u32,
+    /// Whether a full fix has been used (`map_pose_needs_full`).
+    full_fix_used: bool,
 }
 
 impl OdomCorrector {
@@ -830,7 +971,58 @@ impl OdomCorrector {
             carried: None,
             reset_guess: None,
             odom_fixes: Vec::new(),
+            fusion: options.fusion.as_ref().map(|fusion| {
+                MapFusion::new(MapFusionConfig {
+                    sources: vec![fusion.noise, fusion.second_noise],
+                    source_check_window_s: fusion.source_check_window_s,
+                    max_speed_m_s: fusion.max_speed_m_s,
+                    ..MapFusionConfig::default()
+                })
+            }),
+            second: OdomBuffer::new(options.odom_history_s),
+            fusion_rejected: Vec::new(),
+            recent_fixes: VecDeque::new(),
+            rejected_in_a_row: 0,
+            recovery_requests: 0,
+            full_fix_used: false,
         }
+    }
+
+    /// How many times the odometry was found to have left the map
+    /// ([`MapLocalizeOptions::recover_after`] full fixes rejected in a row).
+    /// The VIO node resets its estimator when this grows.
+    pub const fn recovery_requests(&self) -> u32 {
+        self.recovery_requests
+    }
+
+    /// Adds a pose of the second odometry's body in its frame (with
+    /// [`MapLocalizeOptions::fusion`]; ignored otherwise).
+    pub fn add_second_odom(&mut self, stamp_ns: i64, second_from_second_body: SE3) {
+        let Some(fusion) = &self.options.fusion else {
+            return;
+        };
+        self.second.push(
+            stamp_ns,
+            second_from_second_body.compose(&fusion.body_from_second_body.inverse()),
+        );
+    }
+
+    /// Per odometry (the first, the second): the stretches the fusion's
+    /// source check has left out; `None` without fusion.
+    pub fn fusion_excluded_edges(&self) -> Option<Vec<u64>> {
+        self.fusion
+            .as_ref()
+            .map(|fusion| fusion.excluded_edges().to_vec())
+    }
+
+    /// Both odometries' poses of the first one's body at `stamp_ns`, as the
+    /// fusion takes them; the second is `None` where it has no pose yet.
+    fn fusion_sources(&self, stamp_ns: i64, first: &SE3) -> [Option<SE3>; 2] {
+        let second = match self.second.lookup(stamp_ns, self.max_gap_ns) {
+            OdomLookup::Pose(pose) => Some(pose),
+            _ => None,
+        };
+        [Some(first.clone()), second]
     }
 
     /// The fixes the correction used (initialized from, accepted, or reset
@@ -850,12 +1042,14 @@ impl OdomCorrector {
     /// (`MapLocalizeOptions::reset_prior_s`), through further resets too.
     pub fn reset(&mut self) {
         let latest_fix_ns = self.latest_fix_ns;
+        let recovery_requests = self.recovery_requests;
         let carried = self
-            .latest_map_pose()
+            .map_pose_now()
             .map(|pose| (pose.stamp_ns, pose.map_from_body))
             .or_else(|| self.carried.clone());
         *self = Self::new(&self.options);
         self.latest_fix_ns = latest_fix_ns;
+        self.recovery_requests = recovery_requests;
         if self.options.reset_prior_s > 0.0 {
             self.carried = carried;
         }
@@ -878,18 +1072,46 @@ impl OdomCorrector {
     /// Queues an accepted localization and applies every queued fix whose
     /// odometry is known.
     pub fn add_fix(&mut self, stamp_ns: i64, map_from_body: SE3) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, false)
+        self.queue_fix(stamp_ns, map_from_body, false, 0.0)
+    }
+
+    /// [`Self::add_fix`] with the localization's inlier count, which the
+    /// correction's warm-up (`init_warmup_s`) ranks the first fixes by.
+    pub fn add_scored_fix(
+        &mut self,
+        stamp_ns: i64,
+        map_from_body: SE3,
+        inliers: usize,
+    ) -> Vec<FixEvent> {
+        self.queue_fix(stamp_ns, map_from_body, false, inliers as f64)
+    }
+
+    /// [`Self::add_weak_fix`] with the localization's inlier count.
+    pub fn add_scored_weak_fix(
+        &mut self,
+        stamp_ns: i64,
+        map_from_body: SE3,
+        inliers: usize,
+    ) -> Vec<FixEvent> {
+        self.queue_fix(stamp_ns, map_from_body, true, inliers as f64)
     }
 
     /// Queues a weak localization (`OdomCorrection::add_weak_fix`) like
     /// [`Self::add_fix`].
     pub fn add_weak_fix(&mut self, stamp_ns: i64, map_from_body: SE3) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, true)
+        self.queue_fix(stamp_ns, map_from_body, true, 0.0)
     }
 
-    fn queue_fix(&mut self, stamp_ns: i64, map_from_body: SE3, weak: bool) -> Vec<FixEvent> {
+    fn queue_fix(
+        &mut self,
+        stamp_ns: i64,
+        map_from_body: SE3,
+        weak: bool,
+        score: f64,
+    ) -> Vec<FixEvent> {
         self.latest_fix_ns = Some(self.latest_fix_ns.map_or(stamp_ns, |t| t.max(stamp_ns)));
-        self.pending.push_back((stamp_ns, map_from_body, weak));
+        self.pending
+            .push_back((stamp_ns, map_from_body, weak, score));
         self.flush()
     }
 
@@ -902,6 +1124,12 @@ impl OdomCorrector {
     ) -> (Vec<FixEvent>, Option<MapPose>) {
         self.odom.push(stamp_ns, odom_from_body.clone());
         self.correction.observe_odometry(stamp_ns, &odom_from_body);
+        if self.fusion.is_some() {
+            let sources = self.fusion_sources(stamp_ns, &odom_from_body);
+            if let Some(fusion) = &mut self.fusion {
+                fusion.observe(stamp_ns, &sources);
+            }
+        }
         if self.reset_guess.is_none() {
             if let Some((_, map_from_body)) = &self.carried {
                 self.reset_guess = Some((
@@ -973,9 +1201,25 @@ impl OdomCorrector {
 
     /// The newest odometry pose in the map frame, once the correction is set.
     pub fn latest_map_pose(&self) -> Option<MapPose> {
+        if self.options.map_pose_needs_full && !self.full_fix_used {
+            return None;
+        }
+        self.map_pose_now()
+    }
+
+    /// [`Self::latest_map_pose`] before `map_pose_needs_full`.
+    fn map_pose_now(&self) -> Option<MapPose> {
         let (stamp_ns, odom_from_body) = self.latest_odom.as_ref()?;
-        let map_from_odom = self.correction.map_from_odom()?;
+        let mut map_from_odom = self.correction.map_from_odom()?;
         let (fix_ns, fix_position) = self.correction.last_fix()?;
+        // With fusion, its pose; map -> odom follows from it, so the
+        // published transform and pose agree.
+        // A running fusion that gives no pose (with max_speed_m_s, only a
+        // source moving faster than the robot can) gives no map pose either.
+        if let Some(fusion) = self.fusion.as_ref().filter(|fusion| fusion.is_set()) {
+            let fused = fusion.map_from_body(&self.fusion_sources(*stamp_ns, odom_from_body))?;
+            map_from_odom = fused.compose(&odom_from_body.inverse());
+        }
         Some(MapPose {
             stamp_ns: *stamp_ns,
             map_from_body: map_from_odom.compose(odom_from_body),
@@ -987,7 +1231,7 @@ impl OdomCorrector {
 
     fn flush(&mut self) -> Vec<FixEvent> {
         let mut events = Vec::new();
-        while let Some((stamp_ns, _, _)) = self.pending.front() {
+        while let Some((stamp_ns, _, _, _)) = self.pending.front() {
             let stamp_ns = *stamp_ns;
             match self.odom.lookup(stamp_ns, self.max_gap_ns) {
                 OdomLookup::NotYet => break,
@@ -996,21 +1240,170 @@ impl OdomCorrector {
                     events.push(FixEvent::Dropped { stamp_ns });
                 }
                 OdomLookup::Pose(odom_from_body) => {
-                    let (_, map_from_body, weak) = self.pending.pop_front().expect("front exists");
+                    let (_, map_from_body, weak, score) =
+                        self.pending.pop_front().expect("front exists");
                     let outcome = if weak {
-                        self.correction
-                            .add_weak_fix(stamp_ns, &map_from_body, &odom_from_body)
+                        self.correction.add_scored_weak_fix(
+                            stamp_ns,
+                            &map_from_body,
+                            &odom_from_body,
+                            score,
+                        )
                     } else {
-                        self.correction
-                            .add_fix(stamp_ns, &map_from_body, &odom_from_body)
+                        self.correction.add_scored_fix(
+                            stamp_ns,
+                            &map_from_body,
+                            &odom_from_body,
+                            score,
+                        )
                     };
+                    // A weak fix that starts (or restarts) the correction
+                    // starts the fusion too, so a runaway odometry can be
+                    // left out from the first map pose on (`max_speed_m_s`);
+                    // other weak fixes stay out of it.
+                    let starts = matches!(outcome, FixOutcome::Initialized | FixOutcome::Reset);
+                    if (!weak || starts) && self.fusion.is_some() {
+                        let sources = self.fusion_sources(stamp_ns, &odom_from_body);
+                        let seed_ns = self
+                            .options
+                            .fusion
+                            .as_ref()
+                            .map_or(0, |fusion| (fusion.seed_s * 1e9) as i64);
+                        if seed_ns > 0 && !weak {
+                            self.recent_fixes
+                                .retain(|(stamp, _, _)| stamp_ns - stamp <= seed_ns);
+                            self.recent_fixes.push_back((
+                                stamp_ns,
+                                map_from_body.clone(),
+                                sources.clone(),
+                            ));
+                        }
+                        if let Some(fusion) = &mut self.fusion {
+                            // The fusion starts (and restarts) with the
+                            // correction; once running it gates fixes
+                            // against its own prediction, not the first
+                            // odometry's correction, which a runaway first
+                            // odometry would turn against good fixes.
+                            if matches!(outcome, FixOutcome::Initialized | FixOutcome::Reset)
+                                || (!fusion.is_set() && outcome == FixOutcome::Accepted)
+                            {
+                                fusion.reset();
+                                // With seed_s: the earlier fixes that agree
+                                // with this one under some odometry, so the
+                                // source check has their history at once.
+                                for (stamp, fix, fix_sources) in &self.recent_fixes {
+                                    if *stamp < stamp_ns
+                                        && fixes_agree_under_a_source(
+                                            fix,
+                                            fix_sources,
+                                            &map_from_body,
+                                            &sources,
+                                            SEED_AGREEMENT_M,
+                                            SEED_AGREEMENT_PER_M,
+                                            FUSION_GATE_DEG,
+                                        )
+                                    {
+                                        fusion.add_fix(*stamp, fix, fix_sources);
+                                    }
+                                }
+                                fusion.add_fix(stamp_ns, &map_from_body, &sources);
+                                self.fusion_rejected.clear();
+                            } else if fusion.is_set() || self.correction.map_from_odom().is_some() {
+                                // Not started yet although the correction
+                                // is (it started from weak fixes, then
+                                // rejects every fix against a runaway first
+                                // odometry): start from agreeing fixes below,
+                                // as after a fusion gone wrong.
+                                let close = fusion.map_from_body(&sources).is_some_and(|p| {
+                                    (p.translation - map_from_body.translation).norm()
+                                        <= FUSION_GATE_M
+                                        && p.rotation.angle_to(&map_from_body.rotation)
+                                            <= FUSION_GATE_DEG.to_radians()
+                                });
+                                // With map_pose_needs_full, before any full
+                                // fix: a full fix near the weak start
+                                // confirms it; the fusion moves onto it and
+                                // map poses begin, without waiting for three
+                                // agreeing full fixes.
+                                let confirms_weak_start = self.options.map_pose_needs_full
+                                    && !self.full_fix_used
+                                    && fusion.map_from_body(&sources).is_some_and(|p| {
+                                        (p.translation - map_from_body.translation).norm()
+                                            <= WEAK_START_CONFIRM_M
+                                            && p.rotation.angle_to(&map_from_body.rotation)
+                                                <= (2.0 * FUSION_GATE_DEG).to_radians()
+                                    });
+                                if close {
+                                    fusion.add_fix(stamp_ns, &map_from_body, &sources);
+                                    self.fusion_rejected.clear();
+                                    self.full_fix_used = true;
+                                } else if confirms_weak_start {
+                                    fusion.reset();
+                                    fusion.add_fix(stamp_ns, &map_from_body, &sources);
+                                    self.fusion_rejected.clear();
+                                    self.full_fix_used = true;
+                                } else {
+                                    // Gating only on its own prediction, a
+                                    // fusion that went wrong (both
+                                    // odometries off, or a bad start) would
+                                    // never take a fix again: restart it from
+                                    // rejected fixes that agree, as the
+                                    // correction resets.
+                                    let needed = self.options.correction.reset_after.max(2);
+                                    self.fusion_rejected.push((
+                                        stamp_ns,
+                                        map_from_body.clone(),
+                                        sources.clone(),
+                                    ));
+                                    if self.fusion_rejected.len() > needed {
+                                        self.fusion_rejected
+                                            .drain(..self.fusion_rejected.len() - needed);
+                                    }
+                                    if self.fusion_rejected.len() == needed
+                                        && fixes_move_as_one_source(
+                                            &self.fusion_rejected,
+                                            self.options.correction.agreement_m,
+                                            3.0,
+                                        )
+                                    {
+                                        fusion.reset();
+                                        for (stamp, fix, sources) in self.fusion_rejected.drain(..)
+                                        {
+                                            fusion.add_fix(stamp, &fix, &sources);
+                                        }
+                                        self.full_fix_used = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if matches!(
                         outcome,
                         FixOutcome::Initialized | FixOutcome::Accepted | FixOutcome::Reset
                     ) {
+                        self.full_fix_used |= !weak;
                         if let Some(map_from_odom) = self.correction.map_from_odom() {
                             self.odom_fixes
                                 .push((stamp_ns, map_from_odom.inverse().compose(&map_from_body)));
+                        }
+                    }
+                    // A weak reset (`weak_reset_after`) puts the odometry
+                    // back on the map, like a full one.
+                    if weak && outcome == FixOutcome::Reset {
+                        self.rejected_in_a_row = 0;
+                    }
+                    if !weak && self.options.recover_after > 0 {
+                        match outcome {
+                            FixOutcome::Rejected => self.rejected_in_a_row += 1,
+                            FixOutcome::Accepted
+                            | FixOutcome::Initialized
+                            | FixOutcome::Reset
+                            | FixOutcome::Pending => self.rejected_in_a_row = 0,
+                            FixOutcome::Unused => {}
+                        }
+                        if self.rejected_in_a_row >= self.options.recover_after {
+                            self.rejected_in_a_row = 0;
+                            self.recovery_requests += 1;
                         }
                     }
                     events.push(FixEvent::Applied { stamp_ns, outcome });
@@ -1256,6 +1649,311 @@ mod tests {
         )
     }
 
+    /// A body driving a circle of 2 m radius at 0.5 rad/s, in the map.
+    fn circle(t: f64) -> SE3 {
+        SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 0.5 * t + std::f64::consts::FRAC_PI_2),
+            Vector3::new(2.0 * (0.5 * t).cos(), 2.0 * (0.5 * t).sin(), 0.0),
+        )
+    }
+
+    /// The first odometry (a VIO) runs off at 6 s, reporting three times the
+    /// true motion; the second (wheels, mounted elsewhere on the body) and
+    /// the fixes (10 Hz, none from 6 s until `fixes_back_s`) are exact. The
+    /// worst map pose error from one second after the fixes are back.
+    fn runaway_first_odometry(fusion: Option<FusionOptions>, fixes_back_s: f64) -> f64 {
+        runaway(fusion, 6.0, fixes_back_s, 0.0, fixes_back_s.max(6.0) + 1.0)
+    }
+
+    /// As [`runaway_first_odometry`], with the VIO running off from
+    /// `runaway_s`, the correction's warm-up `warmup_s`, and the worst error
+    /// measured from `measure_s` on (or from the first map pose).
+    fn runaway(
+        fusion: Option<FusionOptions>,
+        runaway_s: f64,
+        fixes_back_s: f64,
+        warmup_s: f64,
+        measure_s: f64,
+    ) -> f64 {
+        let body_from_wheels = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 0.3),
+            Vector3::new(0.2, -0.1, -0.4),
+        );
+        let fusion = fusion.map(|mut fusion| {
+            fusion.body_from_second_body = body_from_wheels.clone();
+            fusion
+        });
+        let mut options = MapLocalizeOptions {
+            fusion,
+            ..MapLocalizeOptions::default()
+        };
+        options.correction.init_warmup_s = warmup_s;
+        let mut core = OdomCorrector::new(&options);
+        let odom_from_map = offset().inverse();
+        let wheels_from_map = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, -1.1),
+            Vector3::new(-4.0, 3.0, 0.0),
+        );
+        let mut vio = odom_from_map.compose(&circle(0.0));
+        let mut worst: f64 = 0.0;
+        for k in 0..300_i64 {
+            let t = k as f64 * 0.05;
+            let stamp = k * 50 * MS;
+            if k > 0 {
+                let mut step = circle(t - 0.05).inverse().compose(&circle(t));
+                if t >= runaway_s {
+                    step.translation *= 3.0;
+                }
+                vio = vio.compose(&step);
+            }
+            core.add_second_odom(
+                stamp,
+                wheels_from_map
+                    .compose(&circle(t))
+                    .compose(&body_from_wheels),
+            );
+            core.add_odom(stamp, vio.clone());
+            if k % 2 == 0 && !(runaway_s..fixes_back_s).contains(&t) {
+                core.add_fix(stamp, circle(t));
+            }
+            if t >= measure_s {
+                let Some(map_pose) = core.latest_map_pose() else {
+                    continue;
+                };
+                worst =
+                    worst.max((map_pose.map_from_body.translation - circle(t).translation).norm());
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn fusing_a_second_odometry_with_the_source_check_outlasts_a_runaway_first() {
+        let alone = runaway_first_odometry(None, 0.0);
+        let fused = runaway_first_odometry(
+            Some(FusionOptions {
+                source_check_window_s: 1.0,
+                ..FusionOptions::default()
+            }),
+            0.0,
+        );
+        assert!(alone > 0.1, "the correction of the VIO alone: {alone}");
+        assert!(fused < 0.05, "fused with the wheels, source check: {fused}");
+    }
+
+    #[test]
+    fn a_fusion_carried_off_while_fixes_are_missing_restarts_from_agreeing_fixes() {
+        // No fixes for 2 s (people in front of the camera) while the VIO
+        // runs off: the fusion follows it well past its 15 cm gate, so it
+        // must restart from the fixes that come back, which agree under the
+        // wheels' motion.
+        let fused = runaway_first_odometry(
+            Some(FusionOptions {
+                source_check_window_s: 1.0,
+                ..FusionOptions::default()
+            }),
+            8.0,
+        );
+        assert!(fused < 0.05, "fused after the gap: {fused}");
+    }
+
+    #[test]
+    fn a_full_fix_near_the_weak_start_confirms_it() {
+        // Weak fixes start the correction and the fusion; the first full fix
+        // is off the fusion's prediction by 20 cm (confirmed: map poses
+        // begin, from it) or by 50 cm (not: still no map pose).
+        let run = |off_m: f64| {
+            let mut core = OdomCorrector::new(&MapLocalizeOptions {
+                map_pose_needs_full: true,
+                fusion: Some(FusionOptions::default()),
+                ..MapLocalizeOptions::default()
+            });
+            let odom = |i: i64| pose(i as f64 * 0.05, 0.0);
+            for i in 0..10 {
+                core.add_second_odom(i * 50 * MS, odom(i));
+                core.add_odom(i * 50 * MS, odom(i));
+                core.add_weak_fix(i * 50 * MS, offset().compose(&odom(i)));
+            }
+            assert!(
+                core.latest_map_pose().is_none(),
+                "weak start alone: no map pose"
+            );
+            core.add_second_odom(10 * 50 * MS, odom(10));
+            core.add_odom(10 * 50 * MS, odom(10));
+            let mut fix = offset().compose(&odom(10));
+            fix.translation.y += off_m;
+            core.add_fix(10 * 50 * MS, fix.clone());
+            core.latest_map_pose()
+                .map(|pose| (pose.map_from_body.translation - fix.translation).norm())
+        };
+        assert!(run(0.20).is_some_and(|error| error < 0.01));
+        assert!(run(0.50).is_none());
+    }
+
+    #[test]
+    fn map_pose_needs_full_waits_for_a_full_fix() {
+        let run = |needs_full: bool| {
+            let mut core = OdomCorrector::new(&MapLocalizeOptions {
+                map_pose_needs_full: needs_full,
+                ..MapLocalizeOptions::default()
+            });
+            let odom = |i: i64| pose(i as f64 * 0.05, 0.0);
+            let mut after_weak = None;
+            for i in 0..10 {
+                core.add_odom(i * 50 * MS, odom(i));
+                core.add_weak_fix(i * 50 * MS, offset().compose(&odom(i)));
+                if core.correction.map_from_odom().is_some() && after_weak.is_none() {
+                    after_weak = Some(core.latest_map_pose().is_some());
+                }
+            }
+            core.add_odom(10 * 50 * MS, odom(10));
+            core.add_fix(10 * 50 * MS, offset().compose(&odom(10)));
+            (after_weak, core.latest_map_pose().is_some())
+        };
+        assert_eq!(run(false), (Some(true), true));
+        assert_eq!(run(true), (Some(false), true));
+    }
+
+    #[test]
+    fn weak_fixes_that_start_the_correction_start_the_fusion() {
+        let mut core = OdomCorrector::new(&MapLocalizeOptions {
+            fusion: Some(FusionOptions::default()),
+            ..MapLocalizeOptions::default()
+        });
+        let odom = |i: i64| pose(i as f64 * 0.05, 0.0);
+        let mut started = false;
+        for i in 0..20 {
+            core.add_second_odom(i * 50 * MS, odom(i));
+            core.add_odom(i * 50 * MS, odom(i));
+            let events = core.add_weak_fix(i * 50 * MS, offset().compose(&odom(i)));
+            if events.iter().any(|event| {
+                matches!(
+                    event,
+                    FixEvent::Applied {
+                        outcome: FixOutcome::Initialized,
+                        ..
+                    }
+                )
+            }) {
+                started = true;
+                break;
+            }
+        }
+        assert!(started, "the weak fixes start the correction");
+        assert!(core.fusion.as_ref().is_some_and(MapFusion::is_set));
+    }
+
+    #[test]
+    fn a_fusion_never_started_starts_from_agreeing_fixes() {
+        // Weak fixes start the correction (no fusion yet: it starts on a
+        // used full fix); then the VIO runs off and the correction rejects
+        // every full fix against it. The fusion must start from fixes that
+        // agree under the wheels instead of leaving the map pose on the VIO.
+        let body_from_wheels = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 0.3),
+            Vector3::new(0.2, -0.1, -0.4),
+        );
+        let mut core = OdomCorrector::new(&MapLocalizeOptions {
+            fusion: Some(FusionOptions {
+                source_check_window_s: 1.0,
+                body_from_second_body: body_from_wheels.clone(),
+                ..FusionOptions::default()
+            }),
+            ..MapLocalizeOptions::default()
+        });
+        let odom_from_map = offset().inverse();
+        let wheels_from_map = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, -1.1),
+            Vector3::new(-4.0, 3.0, 0.0),
+        );
+        let mut vio = odom_from_map.compose(&circle(0.0));
+        let (mut weakly_started, mut worst) = (false, 0.0_f64);
+        for k in 0..300_i64 {
+            let t = k as f64 * 0.05;
+            let stamp = k * 50 * MS;
+            if k > 0 {
+                let mut step = circle(t - 0.05).inverse().compose(&circle(t));
+                if t >= 1.0 {
+                    step.translation *= 3.0;
+                }
+                vio = vio.compose(&step);
+            }
+            core.add_second_odom(
+                stamp,
+                wheels_from_map
+                    .compose(&circle(t))
+                    .compose(&body_from_wheels),
+            );
+            core.add_odom(stamp, vio.clone());
+            if k % 2 == 0 {
+                if t < 2.0 {
+                    weakly_started |= core.add_weak_fix(stamp, circle(t)).iter().any(|event| {
+                        matches!(
+                            event,
+                            FixEvent::Applied {
+                                outcome: FixOutcome::Initialized,
+                                ..
+                            }
+                        )
+                    });
+                } else {
+                    core.add_fix(stamp, circle(t));
+                }
+            }
+            if t >= 8.0 {
+                if let Some(map_pose) = core.latest_map_pose() {
+                    worst = worst
+                        .max((map_pose.map_from_body.translation - circle(t).translation).norm());
+                }
+            }
+        }
+        assert!(weakly_started, "the weak fixes start the correction");
+        assert!(worst < 0.05, "map pose after the VIO ran off: {worst}");
+    }
+
+    #[test]
+    fn seeding_the_fusion_with_the_warm_up_fixes_leaves_a_vio_bad_from_the_start_out() {
+        // The VIO runs off from the start; the map pose starts after a 3 s
+        // warm-up. Started from one fix, the fusion follows the VIO until
+        // the source check has a second of fixes; seeded with the warm-up's
+        // fixes, it leaves the VIO out at once.
+        let fused = |seed_s| {
+            runaway(
+                Some(FusionOptions {
+                    source_check_window_s: 1.0,
+                    seed_s,
+                    ..FusionOptions::default()
+                }),
+                0.0,
+                0.0,
+                3.0,
+                0.0,
+            )
+        };
+        let (one, seeded) = (fused(0.0), fused(3.0));
+        assert!(seeded < 0.03, "seeded: {seeded}");
+        assert!(one > 2.0 * seeded, "from one fix: {one}, seeded: {seeded}");
+    }
+
+    #[test]
+    fn fusion_parameters_parse() {
+        assert_eq!(odometry_noise_by_name("wheel"), Ok(OdometryNoise::WHEEL));
+        assert!(odometry_noise_by_name("legs").is_err());
+        let pose = se3_from_csv("1, 2, 3, 0, 0, 0.7071068, 0.7071068").expect("pose");
+        assert!((pose.translation - Vector3::new(1.0, 2.0, 3.0)).norm() < 1e-12);
+        assert!((pose.rotation.angle() - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        assert!(se3_from_csv("1,2,3").is_err());
+        assert!(se3_from_csv("0,0,0,0,0,0,0").is_err());
+    }
+
+    #[test]
+    fn without_fusion_the_second_odometry_is_ignored() {
+        let mut core = OdomCorrector::new(&MapLocalizeOptions::default());
+        core.add_second_odom(0, pose(1.0, 0.2));
+        assert!(core.fusion_excluded_edges().is_none());
+        assert_eq!(core.second.lookup(0, 1), OdomLookup::NotYet);
+    }
+
     /// Used fixes come back as odometry-frame body poses, once each; pending
     /// and rejected ones do not.
     #[test]
@@ -1283,6 +1981,110 @@ mod tests {
             assert!(odom_from_body.rotation.angle_to(&expected.rotation) < 1e-9);
         }
         assert!(core.take_odom_fixes().is_empty());
+    }
+
+    #[test]
+    fn a_warm_up_starts_from_the_fixes_with_most_inliers() {
+        // Every third fix exact with 50 inliers, the others 20 cm off with
+        // 25: a still body, fixes every 100 ms.
+        let run = |warmup_s: f64| {
+            let mut options = MapLocalizeOptions::default();
+            options.correction.init_warmup_s = warmup_s;
+            let mut core = OdomCorrector::new(&options);
+            let still = pose(0.5, 0.2);
+            for i in 0..20_i64 {
+                core.add_odom(i * 100 * MS, still.clone());
+                let mut map_from_body = offset().compose(&still);
+                let inliers = if i % 3 == 0 {
+                    50
+                } else {
+                    map_from_body.translation.x += 0.2;
+                    25
+                };
+                core.add_scored_fix(i * 100 * MS, map_from_body, inliers);
+            }
+            let map_pose = core.latest_map_pose().expect("set");
+            (map_pose.map_from_body.translation - offset().compose(&still).translation).norm()
+        };
+        // Default: the first two agreeing (biased) fixes set it.
+        assert!((run(0.0) - 0.2).abs() < 1e-6);
+        // A 1 s warm-up starts from the strong, exact ones.
+        assert!(run(1.0) < 1e-9);
+    }
+
+    #[test]
+    fn fixes_rejected_in_a_row_ask_for_a_recovery() {
+        let options = MapLocalizeOptions {
+            recover_after: 3,
+            ..MapLocalizeOptions::default()
+        };
+        let mut core = OdomCorrector::new(&options);
+        // Set the correction on a still odometry.
+        let still = pose(0.5, 0.2);
+        for i in 0..4_i64 {
+            core.add_odom(i * 100 * MS, still.clone());
+            core.add_fix(i * 100 * MS, offset().compose(&still));
+        }
+        assert!(core.is_set());
+        assert_eq!(core.recovery_requests(), 0);
+        // The odometry runs away: each fix falls further behind it, so the
+        // rejected fixes do not agree with each other.
+        for k in 1..=3_i64 {
+            let i = 3 + k;
+            let runaway = pose(0.5 + 0.5 * (k * k) as f64, 0.2);
+            core.add_odom(i * 100 * MS, runaway);
+            core.add_fix(i * 100 * MS, offset().compose(&still));
+        }
+        assert_eq!(core.recovery_requests(), 1);
+        // A reset (the VIO's, on odom_reset) keeps the count.
+        core.reset();
+        assert_eq!(core.recovery_requests(), 1);
+        // Off by default.
+        let mut quiet = OdomCorrector::new(&MapLocalizeOptions::default());
+        for i in 0..4_i64 {
+            quiet.add_odom(i * 100 * MS, still.clone());
+            quiet.add_fix(i * 100 * MS, offset().compose(&still));
+        }
+        for k in 1..=5_i64 {
+            let i = 3 + k;
+            quiet.add_odom(i * 100 * MS, pose(0.5 + 0.5 * (k * k) as f64, 0.2));
+            quiet.add_fix(i * 100 * MS, offset().compose(&still));
+        }
+        assert_eq!(quiet.recovery_requests(), 0);
+    }
+
+    #[test]
+    fn agreeing_weak_fixes_replace_a_drifted_correction_with_weak_reset_after() {
+        let run = |weak_reset_after: usize| {
+            let mut options = MapLocalizeOptions::default();
+            options.correction.weak_reset_after = weak_reset_after;
+            let mut core = OdomCorrector::new(&options);
+            for i in 0..3_i64 {
+                let odom = pose(0.2 * i as f64, 0.0);
+                core.add_odom(i * 100 * MS, odom.clone());
+                core.add_fix(i * 100 * MS, offset().compose(&odom));
+            }
+            assert!(core.is_set());
+            // The odometry drifted 2 m while no full fix came; the weak
+            // fixes see the robot where it is, 20 cm apart.
+            let drift = SE3::new(UnitQuaternion::identity(), Vector3::new(2.0, 0.0, 0.0));
+            let mut outcomes = Vec::new();
+            for i in 3..6_i64 {
+                let truth = pose(0.2 * i as f64, 0.0);
+                core.add_odom(i * 100 * MS, drift.compose(&truth));
+                for event in core.add_weak_fix(i * 100 * MS, offset().compose(&truth)) {
+                    if let FixEvent::Applied { outcome, .. } = event {
+                        outcomes.push(outcome);
+                    }
+                }
+            }
+            outcomes
+        };
+        assert_eq!(run(0), [FixOutcome::Unused; 3]);
+        assert_eq!(
+            run(3),
+            [FixOutcome::Unused, FixOutcome::Unused, FixOutcome::Reset]
+        );
     }
 
     #[test]

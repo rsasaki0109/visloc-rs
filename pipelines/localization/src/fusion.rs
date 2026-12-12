@@ -28,6 +28,14 @@
 //! is block-tridiagonal, so dropping the oldest node is one Schur complement
 //! into a linear prior on the next one.
 //!
+//! With [`MapFusionConfig::source_check_window_s`] set, each source is also
+//! checked against the fixes: at every fix, the motion a source reports since
+//! the oldest fix of that window is compared with the motion between the two
+//! fixes. A source that disagrees (a VIO dragged off by people walking in
+//! front of its camera, while the wheels and the fixes agree) has its edges
+//! over that stretch left out of the graph, and the pose is carried by the
+//! sources that agree; it comes back where it agrees again. Off by default.
+//!
 //! The fusion does not gate fixes. Callers feed it the fixes that an
 //! `OdomCorrection` running beside it accepted (or initialized), so the two
 //! see the same fixes and differ only in how they combine them.
@@ -126,6 +134,20 @@ pub struct MapFusionConfig {
     pub gap_sigma_yaw_deg: f64,
     /// Gauss-Newton iterations per update.
     pub iterations: usize,
+    /// When positive, the source check described in the module
+    /// documentation looks back this far (s) at every fix. 0 turns it off.
+    pub source_check_window_s: f64,
+    /// A source disagrees with the fixes past this position error (m) ...
+    pub source_check_tolerance_m: f64,
+    /// ... plus this share of the distance between the two fixes ...
+    pub source_check_tolerance_per_m: f64,
+    /// ... or past this yaw error (deg).
+    pub source_check_tolerance_yaw_deg: f64,
+    /// When positive, a source whose motion between two nodes is faster than
+    /// this (m/s) is left out as by the source check, while another source
+    /// moves slower: a runaway VIO is caught before any second fix can show
+    /// it. 0 turns it off.
+    pub max_speed_m_s: f64,
 }
 
 impl Default for MapFusionConfig {
@@ -140,9 +162,18 @@ impl Default for MapFusionConfig {
             gap_sigma_m: 1.0,
             gap_sigma_yaw_deg: 30.0,
             iterations: 3,
+            source_check_window_s: 0.0,
+            source_check_tolerance_m: 0.05,
+            source_check_tolerance_per_m: 0.1,
+            source_check_tolerance_yaw_deg: 3.0,
+            max_speed_m_s: 0.0,
         }
     }
 }
+
+/// `max_speed_m_s` measures speeds over at least this span (s), so the
+/// odometry's noise over a few milliseconds does not read as a runaway.
+const MIN_SPEED_SPAN_S: f64 = 0.1;
 
 /// Position and yaw of the body in the map.
 type State = Vector4<f64>;
@@ -155,6 +186,10 @@ struct Node {
     odometry: Vec<Option<SE3>>,
     /// The fix at this node: map position and yaw.
     fix: Option<State>,
+    /// Per source: its edge from the previous node to this one is left out
+    /// (the source disagreed with the fixes over it, or at the last check
+    /// before this node was added).
+    excluded: Vec<bool>,
 }
 
 /// Linear prior left on the oldest node by marginalization:
@@ -194,15 +229,36 @@ pub struct MapFusion {
     config: MapFusionConfig,
     nodes: VecDeque<Node>,
     prior: Option<Prior>,
+    /// Per source: whether the newest check found it disagreeing.
+    suspect: Vec<bool>,
+    /// Stamp of the newest odometry poses passed in (`observe`, `add_fix`).
+    newest_odometry_ns: Option<i64>,
+    /// Per source: edges left out so far.
+    excluded_edges: Vec<u64>,
 }
 
 impl MapFusion {
     pub fn new(config: MapFusionConfig) -> Self {
+        let sources = config.sources.len();
         Self {
             config,
             nodes: VecDeque::new(),
             prior: None,
+            suspect: vec![false; sources],
+            newest_odometry_ns: None,
+            excluded_edges: vec![0; sources],
         }
+    }
+
+    /// Per source: the number of edges the source check has left out.
+    pub fn excluded_edges(&self) -> &[u64] {
+        &self.excluded_edges
+    }
+
+    /// Per source: whether the newest check found it disagreeing with the
+    /// fixes (its motion is then not used for the current pose).
+    pub fn suspect_sources(&self) -> &[bool] {
+        &self.suspect
     }
 
     pub const fn config(&self) -> &MapFusionConfig {
@@ -223,6 +279,7 @@ impl MapFusion {
     /// at this stamp). Adds a node once `node_interval_s` has passed since
     /// the newest.
     pub fn observe(&mut self, timestamp_ns: i64, odometry: &[Option<SE3>]) {
+        self.newest_odometry_ns = Some(timestamp_ns);
         let Some(last) = self.nodes.back() else {
             return;
         };
@@ -234,6 +291,10 @@ impl MapFusion {
     /// A map fix of the body at `timestamp_ns`, with each source's pose at
     /// the same instant.
     pub fn add_fix(&mut self, timestamp_ns: i64, map_from_body: &SE3, odometry: &[Option<SE3>]) {
+        self.newest_odometry_ns = Some(
+            self.newest_odometry_ns
+                .map_or(timestamp_ns, |t| t.max(timestamp_ns)),
+        );
         let fix = Vector4::new(
             map_from_body.translation.x,
             map_from_body.translation.y,
@@ -252,27 +313,135 @@ impl MapFusion {
                     stored.clone_from(pose);
                 }
             }
+            self.check_sources();
             self.optimize();
             return;
         }
         self.push(timestamp_ns, odometry, Some(fix));
     }
 
+    /// The source check (see the module documentation), at the newest node,
+    /// which holds a fix.
+    fn check_sources(&mut self) {
+        if self.config.source_check_window_s <= 0.0 || self.nodes.len() < 2 {
+            return;
+        }
+        let newest = self.nodes.len() - 1;
+        let Some(fix_b) = self.nodes[newest].fix else {
+            return;
+        };
+        let window_ns = (self.config.source_check_window_s * 1e9) as i64;
+        let start_ns = self.nodes[newest].timestamp_ns - window_ns;
+        let sources = self.config.sources.len();
+        // Per source: None when it cannot be checked (no pose, or no earlier
+        // fix in the window), Some(None) when it agrees, Some(Some(a)) when
+        // it disagrees since node a.
+        let mut disagree = vec![None::<Option<usize>>; sources];
+        for (source, verdict) in disagree.iter_mut().enumerate() {
+            let Some(pose_b) = self.nodes[newest].odometry[source].clone() else {
+                continue;
+            };
+            // The oldest node of the window with a fix and this source's pose.
+            let Some(a) = (0..newest).find(|&i| {
+                self.nodes[i].timestamp_ns >= start_ns
+                    && self.nodes[i].fix.is_some()
+                    && self.nodes[i].odometry[source].is_some()
+            }) else {
+                continue;
+            };
+            let fix_a = self.nodes[a].fix.expect("checked");
+            let pose_a = self.nodes[a].odometry[source].as_ref().expect("checked");
+            let fix_delta = rz(fix_a[3]).transpose() * (fix_b.xyz() - fix_a.xyz());
+            let fix_turn = wrap_angle(fix_b[3] - fix_a[3]);
+            let yaw_a = yaw_of(&pose_a.rotation);
+            let source_delta = rz(yaw_a).transpose() * (pose_b.translation - pose_a.translation);
+            let source_turn = wrap_angle(yaw_of(&pose_b.rotation) - yaw_a);
+            let tolerance = self.config.source_check_tolerance_m
+                + self.config.source_check_tolerance_per_m * fix_delta.norm();
+            let off = (source_delta - fix_delta).norm() > tolerance
+                || wrap_angle(source_turn - fix_turn).abs().to_degrees()
+                    > self.config.source_check_tolerance_yaw_deg;
+            *verdict = Some(off.then_some(a));
+        }
+        // Every source disagreeing says more about the fixes than about the
+        // sources: leave them all in.
+        let checked = disagree.iter().filter(|d| d.is_some()).count();
+        let disagreeing = disagree
+            .iter()
+            .filter(|d| matches!(d, Some(Some(_))))
+            .count();
+        let drop = disagreeing > 0 && disagreeing < checked;
+        if disagreeing > 0 && !drop {
+            // All disagree: the fix is the odd one out, which says nothing
+            // new about the sources; keep their verdicts (a runaway source
+            // cleared here would get the prediction until the next check).
+            return;
+        }
+        for (source, verdict) in disagree.iter().enumerate() {
+            // A source that could not be checked (the first fix after a gap
+            // longer than the window) keeps its verdict: clearing it would
+            // hand the prediction back to a runaway source until the next
+            // check.
+            let Some(from) = verdict else {
+                continue;
+            };
+            self.suspect[source] = drop && from.is_some();
+            if !drop {
+                continue;
+            }
+            if let Some(a) = *from {
+                for i in a + 1..=newest {
+                    if !self.nodes[i].excluded[source] {
+                        self.nodes[i].excluded[source] = true;
+                        self.excluded_edges[source] += 1;
+                    }
+                }
+            }
+        }
+    }
+
     /// Forgets everything (e.g. after the caller's fix gate reset).
     pub fn reset(&mut self) {
         self.nodes.clear();
         self.prior = None;
+        self.suspect.iter_mut().for_each(|s| *s = false);
     }
 
     /// The body's map pose now, from the newest node and the motion of the
-    /// first source that has a pose both there and in `odometry`.
+    /// first source that has a pose both there and in `odometry`, skipping
+    /// sources the source check found disagreeing unless none other has one.
     pub fn map_from_body(&self, odometry: &[Option<SE3>]) -> Option<SE3> {
         let node = self.nodes.back()?;
-        let (then, now) = node
-            .odometry
-            .iter()
-            .zip(odometry)
-            .find_map(|(then, now)| Some((then.as_ref()?, now.as_ref()?)))?;
+        let pairs =
+            || {
+                node.odometry.iter().zip(odometry).enumerate().filter_map(
+                    |(source, (then, now))| Some((source, then.as_ref()?, now.as_ref()?)),
+                )
+            };
+        // With max_speed_m_s, a source moving faster than that since the
+        // node is passed over now, before the next node marks it.
+        let dt = self
+            .newest_odometry_ns
+            .map_or(0.0, |now_ns| (now_ns - node.timestamp_ns) as f64 * 1e-9)
+            .max(0.0);
+        let capped = self.config.max_speed_m_s > 0.0;
+        let too_fast = |then: &SE3, now: &SE3| {
+            capped
+                && (now.translation - then.translation).norm() / dt.max(MIN_SPEED_SPAN_S)
+                    > self.config.max_speed_m_s
+        };
+        let sound = |source: usize| !self.suspect.get(source).copied().unwrap_or(false);
+        let (_, then, now) = pairs()
+            .find(|(source, then, now)| sound(*source) && !too_fast(then, now))
+            .or_else(|| pairs().find(|(_, then, now)| !too_fast(then, now)))
+            // With the cap on, no pose beats one from a source moving faster
+            // than the robot can (e.g. the other's newest pose not in yet).
+            .or_else(|| {
+                (!capped)
+                    .then(|| pairs().find(|(source, _, _)| sound(*source)))
+                    .flatten()
+            })
+            .or_else(|| (!capped).then(|| pairs().next()).flatten())?;
         // map <- odom of this source, as the node's state puts it.
         let yaw = node.state[3] - yaw_of(&then.rotation);
         let rotation = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw);
@@ -283,6 +452,7 @@ impl MapFusion {
     fn push(&mut self, timestamp_ns: i64, odometry: &[Option<SE3>], fix: Option<State>) {
         let mut odometry = odometry.to_vec();
         odometry.resize(self.config.sources.len(), None);
+        self.check_speeds(timestamp_ns, &odometry);
         let state = match (self.nodes.back(), fix) {
             (None, Some(fix)) => fix,
             (None, None) => return,
@@ -307,18 +477,67 @@ impl MapFusion {
                 }
             }
         };
+        // A source found disagreeing at the last check stays out until a
+        // check finds it agreeing again.
+        let excluded = if self.nodes.is_empty() {
+            vec![false; self.config.sources.len()]
+        } else {
+            self.suspect.clone()
+        };
+        for (count, &out) in self.excluded_edges.iter_mut().zip(&excluded) {
+            *count += u64::from(out);
+        }
         self.nodes.push_back(Node {
             timestamp_ns,
             state,
             odometry,
             fix,
+            excluded,
         });
+        if fix.is_some() {
+            self.check_sources();
+        }
         while self.nodes.len() > 2
             && (timestamp_ns - self.nodes[0].timestamp_ns) as f64 * 1e-9 > self.config.window_s
         {
             self.marginalize_oldest();
         }
         self.optimize();
+    }
+
+    /// With `max_speed_m_s`: leaves out a source that moved faster than that
+    /// since the newest node, while another moved slower. It stays out until
+    /// a source check finds it agreeing with the fixes again.
+    fn check_speeds(&mut self, timestamp_ns: i64, odometry: &[Option<SE3>]) {
+        let Some(last) = self.nodes.back() else {
+            return;
+        };
+        let dt = (timestamp_ns - last.timestamp_ns) as f64 * 1e-9;
+        if self.config.max_speed_m_s <= 0.0 || dt < 0.0 {
+            return;
+        }
+        let fast: Vec<Option<bool>> = last
+            .odometry
+            .iter()
+            .zip(odometry)
+            .map(|(then, now)| {
+                let (Some(then), Some(now)) = (then, now) else {
+                    return None;
+                };
+                Some(
+                    (now.translation - then.translation).norm() / dt.max(MIN_SPEED_SPAN_S)
+                        > self.config.max_speed_m_s,
+                )
+            })
+            .collect();
+        if !fast.contains(&Some(false)) {
+            return; // every source too fast (or none to compare): say nothing
+        }
+        for (source, too_fast) in fast.iter().enumerate() {
+            if *too_fast == Some(true) {
+                self.suspect[source] = true;
+            }
+        }
     }
 
     /// The edges between consecutive nodes `i` and `i + 1`: one per source
@@ -330,6 +549,9 @@ impl MapFusion {
             let (Some(pa), Some(pb)) = (&a.odometry[source], &b.odometry[source]) else {
                 continue;
             };
+            if b.excluded[source] {
+                continue;
+            }
             let yaw_a = yaw_of(&pa.rotation);
             let delta = rz(yaw_a).transpose() * (pb.translation - pa.translation);
             let delta_yaw = wrap_angle(yaw_of(&pb.rotation) - yaw_a);
@@ -518,6 +740,65 @@ fn solve_block_tridiagonal(
     Some(x)
 }
 
+/// Whether fix `b` lies where fix `a` and one odometry's motion between
+/// them put it, within `tolerance_m` plus `tolerance_per_m` of that motion's
+/// length, and `tolerance_deg`. `a_sources` and `b_sources` are the
+/// odometries' poses of the body at the two fixes, as [`MapFusion`] takes
+/// them; a source missing at either is skipped.
+pub fn fixes_agree_under_a_source(
+    a: &SE3,
+    a_sources: &[Option<SE3>],
+    b: &SE3,
+    b_sources: &[Option<SE3>],
+    tolerance_m: f64,
+    tolerance_per_m: f64,
+    tolerance_deg: f64,
+) -> bool {
+    a_sources.iter().zip(b_sources).any(|(odom_a, odom_b)| {
+        let (Some(odom_a), Some(odom_b)) = (odom_a, odom_b) else {
+            return false;
+        };
+        let motion = odom_a.inverse().compose(odom_b);
+        let predicted = a.compose(&motion);
+        (predicted.translation - b.translation).norm()
+            <= tolerance_m + tolerance_per_m * motion.translation.norm()
+            && predicted.rotation.angle_to(&b.rotation) <= tolerance_deg.to_radians()
+    })
+}
+
+/// Whether consecutive `fixes` (stamp, map pose, the odometries' poses)
+/// all moved as one and the same odometry did between them: within
+/// `tolerance_m` and `tolerance_deg` per pair. A caller that gates fixes on
+/// a fusion's prediction restarts it from such a run of rejected fixes, so
+/// a fusion carried off by a runaway odometry takes fixes again.
+pub fn fixes_move_as_one_source<S: AsRef<[Option<SE3>]>>(
+    fixes: &[(i64, SE3, S)],
+    tolerance_m: f64,
+    tolerance_deg: f64,
+) -> bool {
+    let sources = fixes
+        .iter()
+        .map(|(_, _, s)| s.as_ref().len())
+        .max()
+        .unwrap_or(0);
+    (0..sources).any(|source| {
+        fixes.windows(2).all(|pair| {
+            let (_, fix_a, sources_a) = &pair[0];
+            let (_, fix_b, sources_b) = &pair[1];
+            let (Some(Some(odom_a)), Some(Some(odom_b))) = (
+                sources_a.as_ref().get(source),
+                sources_b.as_ref().get(source),
+            ) else {
+                return false;
+            };
+            let fix_motion = fix_a.inverse().compose(fix_b);
+            let odom_motion = odom_a.inverse().compose(odom_b);
+            (fix_motion.translation - odom_motion.translation).norm() <= tolerance_m
+                && fix_motion.rotation.angle_to(&odom_motion.rotation) <= tolerance_deg.to_radians()
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,6 +914,189 @@ mod tests {
         assert!(worst < 0.05, "worst {worst}");
     }
 
+    /// A VIO that runs off (from 5 s on it reports three times the true
+    /// motion, as when people walking along in front of its camera drag it),
+    /// fused with exact wheels and exact fixes every 0.5 s. Returns the worst
+    /// map pose error from the first fix after the VIO runs off (the check
+    /// runs at fixes, so until then nothing tells the two sources apart),
+    /// and the fusion. No fixes come at the indices in `gap`; the fix at
+    /// `outlier` is 1 m off.
+    fn runaway_vio(
+        check_window_s: f64,
+        gap: std::ops::Range<usize>,
+        outlier: Option<usize>,
+    ) -> (f64, MapFusion) {
+        let mut fusion = MapFusion::new(MapFusionConfig {
+            sources: vec![OdometryNoise::VIO, OdometryNoise::WHEEL],
+            source_check_window_s: check_window_s,
+            ..MapFusionConfig::default()
+        });
+        let wheel_frame = pose(-3.0, 4.0, 0.0, -1.2);
+        let mut vio = map_from_odom().inverse().compose(&truth(0));
+        let mut worst: f64 = 0.0;
+        for index in 0..300 {
+            if index > 0 {
+                let mut step = truth(index - 1).inverse().compose(&truth(index));
+                if index >= 100 {
+                    step.translation *= 3.0;
+                }
+                vio = vio.compose(&step);
+            }
+            let poses = [Some(vio.clone()), Some(wheel_frame.compose(&truth(index)))];
+            fusion.observe(index as i64 * 50_000_000, &poses);
+            if index % 10 == 0 && !gap.contains(&index) {
+                let mut fix = truth(index);
+                if outlier == Some(index) {
+                    fix.translation.x += 1.0;
+                }
+                fusion.add_fix(index as i64 * 50_000_000, &fix, &poses);
+            }
+            if index >= 110 && outlier.is_none_or(|o| !(o..o + 10).contains(&index)) {
+                let estimate = fusion.map_from_body(&poses).expect("set");
+                worst = worst.max((estimate.translation - truth(index).translation).norm());
+            }
+        }
+        (worst, fusion)
+    }
+
+    #[test]
+    fn the_source_check_drops_a_runaway_vio_that_the_wheels_and_fixes_contradict() {
+        let (without, plain) = runaway_vio(0.0, 0..0, None);
+        let (with, checked) = runaway_vio(1.0, 0..0, None);
+        assert!(without > 0.1, "without the check: {without}");
+        assert!(with < 0.05, "with the check: {with}");
+        assert_eq!(plain.excluded_edges(), &[0, 0]);
+        assert!(checked.excluded_edges()[0] > 0);
+        assert_eq!(checked.excluded_edges()[1], 0);
+        assert_eq!(checked.suspect_sources(), &[true, false]);
+    }
+
+    #[test]
+    fn a_runaway_source_stays_out_after_a_gap_longer_than_the_check_window() {
+        // No fixes for 2 s (people in front of the camera): the first fix
+        // after the gap has no earlier one within the 1 s window, so the
+        // VIO cannot be checked there; it must stay out, not be handed the
+        // prediction back until the next fix.
+        let (worst, fusion) = runaway_vio(1.0, 160..200, None);
+        assert!(worst < 0.05, "after the gap: {worst}");
+        assert_eq!(fusion.suspect_sources(), &[true, false]);
+    }
+
+    #[test]
+    fn a_runaway_source_stays_out_past_a_fix_that_every_source_disagrees_with() {
+        // One fix 1 m off (a wrong match): the wheels disagree with it too,
+        // so it says nothing about the sources and the VIO must stay out
+        // (the poses until the next fix, pulled by the bad one, are not
+        // scored).
+        let (worst, fusion) = runaway_vio(1.0, 0..0, Some(200));
+        assert!(worst < 0.05, "after the outlier: {worst}");
+        assert_eq!(fusion.suspect_sources(), &[true, false]);
+    }
+
+    #[test]
+    fn fixes_move_as_one_source_needs_one_source_for_every_pair() {
+        // The fixes walk 0.1 m per step; source 0 runs off (0.3 m per step),
+        // source 1 follows them; a source with no pose cannot vouch.
+        let fix = |i: usize| pose(0.1 * i as f64, 0.0, 0.0, 0.0);
+        let odom = |i: usize, step: f64| pose(step * i as f64, 1.0, 0.0, 0.0);
+        let fixes: Vec<(i64, SE3, Vec<Option<SE3>>)> = (0..3)
+            .map(|i| {
+                (
+                    i as i64,
+                    fix(i),
+                    vec![Some(odom(i, 0.3)), Some(odom(i, 0.1))],
+                )
+            })
+            .collect();
+        assert!(fixes_move_as_one_source(&fixes, 0.05, 3.0));
+        let mut runaway_only = fixes.clone();
+        for (_, _, sources) in &mut runaway_only {
+            sources[1] = None;
+        }
+        assert!(!fixes_move_as_one_source(&runaway_only, 0.05, 3.0));
+        // One fix 1 m off breaks the run for every source.
+        let mut outlier = fixes;
+        outlier[1].1.translation.y += 1.0;
+        assert!(!fixes_move_as_one_source(&outlier, 0.05, 3.0));
+    }
+
+    #[test]
+    fn a_speed_cap_leaves_out_a_runaway_source_before_a_second_fix() {
+        // One fix at the start; the body drives at 0.5 m/s; from 5 s the VIO
+        // reports 10 m/s. No second fix can show it, but the cap can.
+        let worst = |max_speed_m_s: f64| {
+            let mut fusion = MapFusion::new(MapFusionConfig {
+                sources: vec![OdometryNoise::VIO, OdometryNoise::WHEEL],
+                source_check_window_s: 1.0,
+                max_speed_m_s,
+                ..MapFusionConfig::default()
+            });
+            let truth = |t: f64| pose(0.5 * t, 0.0, 0.0, 0.0);
+            let wheel_frame = pose(-3.0, 4.0, 0.0, -1.2);
+            let vio_x = |t: f64| 0.5 * t.min(5.0) + 10.0 * (t - 5.0).max(0.0);
+            let mut worst: f64 = 0.0;
+            for index in 0..200 {
+                let t = index as f64 * 0.05;
+                let poses = [
+                    Some(pose(vio_x(t), 0.0, 0.0, 0.0)),
+                    Some(wheel_frame.compose(&truth(t))),
+                ];
+                let stamp = index as i64 * 50_000_000;
+                if index == 0 {
+                    fusion.add_fix(stamp, &truth(t), &poses);
+                } else {
+                    fusion.observe(stamp, &poses);
+                }
+                let estimate = fusion.map_from_body(&poses).expect("set");
+                worst = worst.max((estimate.translation - truth(t).translation).norm());
+            }
+            (worst, fusion.suspect_sources().to_vec())
+        };
+        let (without, _) = worst(0.0);
+        let (with, suspect) = worst(2.0);
+        assert!(without > 1.0, "without the cap: {without}");
+        assert!(with < 0.05, "with the cap: {with}");
+        assert_eq!(suspect, vec![true, false]);
+    }
+
+    #[test]
+    fn the_source_check_keeps_sound_sources_and_a_lone_one() {
+        // Exact sources: nothing is left out.
+        let mut fusion = MapFusion::new(MapFusionConfig {
+            sources: vec![OdometryNoise::VIO, OdometryNoise::WHEEL],
+            source_check_window_s: 1.0,
+            ..MapFusionConfig::default()
+        });
+        let wheel_frame = pose(-3.0, 4.0, 0.0, -1.2);
+        let odom = map_from_odom().inverse();
+        for index in 0..200 {
+            let poses = [
+                Some(odom.compose(&truth(index))),
+                Some(wheel_frame.compose(&truth(index))),
+            ];
+            fusion.observe(index as i64 * 50_000_000, &poses);
+            if index % 10 == 0 {
+                fusion.add_fix(index as i64 * 50_000_000, &truth(index), &poses);
+            }
+        }
+        assert_eq!(fusion.excluded_edges(), &[0, 0]);
+        // One source that disagrees is still the only one: kept.
+        let mut lone = MapFusion::new(MapFusionConfig {
+            source_check_window_s: 1.0,
+            ..MapFusionConfig::default()
+        });
+        for index in 0..60 {
+            let mut odom_pose = odom.compose(&truth(index));
+            odom_pose.translation *= 3.0;
+            let poses = [Some(odom_pose)];
+            lone.observe(index as i64 * 50_000_000, &poses);
+            if index % 10 == 0 {
+                lone.add_fix(index as i64 * 50_000_000, &truth(index), &poses);
+            }
+        }
+        assert_eq!(lone.excluded_edges(), &[0]);
+    }
+
     #[test]
     fn block_tridiagonal_solve_matches_dense() {
         let n = 5;
@@ -670,5 +1134,33 @@ mod tests {
         for (i, xi) in x.iter().enumerate() {
             assert!((xi - expected.rows(4 * i, 4)).norm() < 1e-9);
         }
+    }
+
+    #[test]
+    fn fixes_agree_when_one_source_moved_as_they_did() {
+        let a = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 0.4),
+            Vector3::new(1.0, 2.0, 0.0),
+        );
+        let step = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 0.1),
+            Vector3::new(0.5, 0.0, 0.0),
+        );
+        let b = a.compose(&step);
+        let good = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, -1.0),
+            Vector3::new(5.0, 0.0, 0.0),
+        );
+        let runaway = good.compose(&SE3::new(step.rotation, step.translation * 3.0));
+        let a_sources = [Some(good.clone()), Some(good.clone())];
+        // The second source moved as the fixes did; the first ran off.
+        let b_sources = [Some(runaway.clone()), Some(good.compose(&step))];
+        assert!(fixes_agree_under_a_source(
+            &a, &a_sources, &b, &b_sources, 0.05, 0.1, 3.0
+        ));
+        let b_sources = [Some(runaway), None];
+        assert!(!fixes_agree_under_a_source(
+            &a, &a_sources, &b, &b_sources, 0.05, 0.1, 3.0
+        ));
     }
 }

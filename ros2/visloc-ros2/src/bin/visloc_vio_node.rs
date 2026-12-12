@@ -36,7 +36,7 @@
 //! twist becomes a body-velocity factor on every frame.
 
 use std::process;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 use nalgebra::Vector3;
 
 use visloc_basalt::mapper_correction::tum_string;
+use visloc_basalt::vio::StaticHold;
 use visloc_basalt::RawU16Image;
 use visloc_ros2::dds::latched_qos;
 use visloc_ros2::dds::{
@@ -78,6 +79,11 @@ USAGE:
   visloc_vio_node --ros-args -p calibration:=<..> -p config:=<..> [-r from:=to ...]
 
 PARAMETERS (--name value  or  -p name:=value):
+  profile                default, or mono_no_wheels: a monocular VIO without wheels
+                         localized against a map (mono, map_prior, static_hold and
+                         map_recover on; pair it with visloc_map_localize_node's
+                         profile mono_no_wheels and a static-start mono config);
+                         parameters given explicitly still win                [default]
   calibration            Basalt calibration JSON (same file as the EuRoC demo)   [required]
   config                 Basalt VIO config JSON (same file as the EuRoC demo)    [required]
   odom_frame             header.frame_id of the outputs                          [odom]
@@ -101,7 +107,7 @@ PARAMETERS (--name value  or  -p name:=value):
   urgent_keyframes       demo's urgent-keyframe spacing defaults                 [true]
   imu_seed_klt           seed KLT with the IMU rotation                          [false]
   max_iterations         LM iterations per frame; overrides config.vio_max_iterations
-                         (0: keep the config's)                                  [3]
+                         (0: keep the config's)                   [3; 0 with mono]
   mapper                 run Basalt's online mapper (loop closure + global BA)
                          and publish the map_frame -> odom_frame correction      [false]
   map_frame              frame of the corrected outputs (with mapper)           [map]
@@ -131,6 +137,12 @@ PARAMETERS (--name value  or  -p name:=value):
   map_prior_stddev_deg   1-sigma yaw of such a prior (deg)                        [1.0]
   map_prior_tilt_stddev_deg  1-sigma roll/pitch of such a prior (deg; 0: none)
                          [1.0; 0 with mono and no wheel_velocity]
+  map_recover            reset the estimator when visloc_map_localize_node asks on
+                         vio_recover (its recover_after: fixes rejected in a row
+                         show the VIO left the map)                             [false]
+  static_hold            from a static start, a zero velocity on every frame until
+                         the IMU first shows motion; stops a monocular VIO's
+                         start-up run-away under map_prior                      [false]
   domain_id              DDS domain (default: $ROS_DOMAIN_ID or 0)
   node_name              node name                                              [visloc_vio]
 
@@ -269,7 +281,9 @@ struct WheelSample {
 
 /// Frontend-thread output: a tracked frame, or a tracking error for the
 /// estimator thread to handle, tagged with the stream generation.
-type FrontendResult = (u64, Result<TrackedFrame, VioError>);
+/// A tracked frame with its generation, and whether `static_hold` still
+/// holds it (no motion seen in the IMU yet).
+type FrontendResult = (u64, Result<TrackedFrame, VioError>, bool);
 
 /// Logs at most once per `period` per call site.
 struct RateLimitedLog {
@@ -337,8 +351,18 @@ fn run() -> Result<(), String> {
     let image_depth = args.parsed_or("image_qos_depth", 5usize)?;
     let imu_depth = args.parsed_or("imu_qos_depth", 400usize)?;
     let mapper_params = MapperParams::from_args(&args)?;
+    // A profile only changes defaults; a parameter given explicitly wins.
+    let mono_no_wheels = match args.string_or("profile", "default").as_str() {
+        "default" => false,
+        "mono_no_wheels" => true,
+        other => {
+            return Err(format!(
+                "profile: expected default or mono_no_wheels, got {other:?}"
+            ))
+        }
+    };
     let mono_camera = args
-        .flag("mono", false)?
+        .flag("mono", mono_no_wheels)?
         .then(|| args.parsed_or("mono_camera", 0usize))
         .transpose()?;
     let tracking = TrackingConfig {
@@ -351,7 +375,16 @@ fn run() -> Result<(), String> {
         .string("wheel_odom_topic")
         .filter(|topic| !topic.is_empty());
     let wheel_velocity = args.flag("wheel_velocity", false)?;
-    let map_prior = args.flag("map_prior", false)?;
+    let map_prior = args.flag("map_prior", mono_no_wheels)?;
+    let static_hold = args.flag("static_hold", mono_no_wheels)?;
+    let map_recover = args.flag("map_recover", mono_no_wheels)?;
+    if mono_no_wheels {
+        eprintln!(
+            "visloc_vio_node: profile mono_no_wheels: mono {}, map_prior {map_prior}, \
+             static_hold {static_hold}, map_recover {map_recover}",
+            mono_camera.is_some()
+        );
+    }
     let external_noise = ExternalNoise {
         fix_position_m: args.parsed_or("map_prior_stddev_m", 0.03f64)?,
         fix_orientation_rad: args.parsed_or("map_prior_stddev_deg", 1.0f64)?.to_radians(),
@@ -386,7 +419,15 @@ fn run() -> Result<(), String> {
     let options = VioOptions {
         urgent_keyframes: args.flag("urgent_keyframes", true)?,
         imu_seed_klt: args.flag("imu_seed_klt", false)?,
-        max_iterations: Some(args.parsed_or("max_iterations", 3u32)?).filter(|&n| n > 0),
+        // Three iterations keep the stereo VIO real time on 4 cores; the
+        // monocular estimator is cheaper, and on a ground robot it needs the
+        // config's iterations (OpenLORIS office1-6: 14.4 cm with 3, 7.9 cm
+        // with 5, the offline demo's 7.7 cm).
+        max_iterations: Some(args.parsed_or(
+            "max_iterations",
+            if mono_camera.is_some() { 0u32 } else { 3 },
+        )?)
+        .filter(|&n| n > 0),
         retain_marg_data: mapper_params.is_some(),
         mono_camera,
     };
@@ -408,12 +449,20 @@ fn run() -> Result<(), String> {
     let map_path_topic = args.topic("map_path");
     let odom_reset_topic = args.topic("odom_reset");
     let odom_fix_topic = args.topic("odom_fix");
+    let vio_recover_topic = args.topic("vio_recover");
     args.finish()?;
 
     let read = |path: &str| {
         std::fs::read_to_string(path).map_err(|error| format!("reading {path}: {error}"))
     };
     let core = VioCore::from_json(&read(&calibration_path)?, &read(&config_path)?, &options)?;
+    // `config.vio_init_accel_average_s`, as the EuRoC reader reads it: the
+    // stream starts that long after its first frame, levelled by the mean
+    // IMU sample over the span (for a robot that starts still).
+    let init_accel_average_s = core
+        .config()
+        .init_accel_average_s()
+        .map_err(|error| format!("config: {error:?}"))?;
     let expected = [core.expected_resolution(0), core.expected_resolution(1)];
     let shared = Arc::new(Shared {
         inputs: Mutex::new(Inputs {
@@ -427,7 +476,8 @@ fn run() -> Result<(), String> {
                     imu_buffer,
                     core.cam_time_offset_ns(),
                 )
-            },
+            }
+            .with_init_accel_average(init_accel_average_s),
             generation: 0,
         }),
         ready: Condvar::new(),
@@ -525,6 +575,22 @@ fn run() -> Result<(), String> {
         )?;
         eprintln!("visloc_vio_node: map fixes on {odom_fix_topic} go into the estimator");
     }
+    // Map recovery: resets visloc_map_localize_node asked for on vio_recover
+    // (a count that grows; its first value is the baseline).
+    let recover_requests = Arc::new(AtomicU64::new(0));
+    if map_recover {
+        let sub = ros.subscription::<Int32>(&vio_recover_topic, latched_qos(1))?;
+        let requests = Arc::clone(&recover_requests);
+        let mut last = None::<i32>;
+        spawn_receiver("vio-recover-rx", sub, move |msg: Int32| {
+            if last.is_some_and(|count| msg.data > count) {
+                requests.fetch_add(1, Ordering::SeqCst);
+            }
+            last = Some(msg.data);
+        })?;
+        eprintln!("visloc_vio_node: resets the estimator on requests on {vio_recover_topic}");
+    }
+    let mut recover_handled = 0u64;
     let mut tf_static = (base_frame.is_some() || wheel_odom_topic.is_some())
         .then(|| StaticTfListener::new(&mut ros, &tf_static_topic))
         .transpose()?;
@@ -670,8 +736,10 @@ fn run() -> Result<(), String> {
         std::thread::Builder::new()
             .name("vio-frontend".into())
             .spawn(move || match pool {
-                Some(pool) => pool.install(|| run_frontend(frontend, &shared, &tracked_tx)),
-                None => run_frontend(frontend, &shared, &tracked_tx),
+                Some(pool) => {
+                    pool.install(|| run_frontend(frontend, &shared, &tracked_tx, static_hold))
+                }
+                None => run_frontend(frontend, &shared, &tracked_tx, static_hold),
             })
             .map_err(|error| format!("spawning the frontend thread: {error}"))?;
     }
@@ -788,7 +856,7 @@ fn run() -> Result<(), String> {
             );
             last_status = Instant::now();
         }
-        let (frame_generation, tracked) = match received {
+        let (frame_generation, tracked, still) = match received {
             Ok(received) => received,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -804,6 +872,15 @@ fn run() -> Result<(), String> {
         estimator_time.add(started.elapsed());
         // Why the estimator must start over, if it must.
         let mut estimated = estimated;
+        let requested = recover_requests.load(Ordering::SeqCst);
+        if requested > recover_handled {
+            recover_handled = requested;
+            estimated = Err(VioError {
+                message: "visloc_map_localize_node: the map's fixes show the VIO left the map"
+                    .into(),
+                needs_reset: true,
+            });
+        }
         if let Ok((estimate, _)) = &estimated {
             *shared.gyro_bias.lock().unwrap_or_else(|e| e.into_inner()) = estimate.gyro_bias;
             observations.add(estimate.observation_count);
@@ -833,6 +910,9 @@ fn run() -> Result<(), String> {
                     eprintln!("visloc_vio_node: first pose published");
                 }
                 frame_stamps.record(estimate.header_stamp_ns, estimate.frame_id);
+                if still {
+                    backend.add_external_factor(StaticHold::default().factor(estimate.frame_id));
+                }
                 if wheel_velocity {
                     let sample = wheel_latest
                         .lock()
@@ -1090,8 +1170,12 @@ fn run_frontend(
     mut frontend: VioFrontend,
     shared: &Shared,
     tracked_tx: &mpsc::SyncSender<FrontendResult>,
+    static_hold: bool,
 ) {
     let mut generation = 0u64;
+    // Watches the IMU from the start until the first motion; a reset does
+    // not restart it (the robot has moved by then).
+    let mut hold = static_hold.then(StaticHold::default);
     let mut waiting_log = RateLimitedLog::new(Duration::from_secs(5));
     loop {
         let (packet, packet_generation): (Option<SensorPacket<RawU16Image>>, u64) = {
@@ -1118,6 +1202,14 @@ fn run_frontend(
             }
             generation = packet_generation;
         }
+        let held = hold.as_mut().is_some_and(|hold| {
+            let was_holding = hold.moved_at_ns().is_none();
+            let held = hold.observe(&packet.imu);
+            if was_holding && !held {
+                eprintln!("visloc_vio_node: static hold ends, the IMU shows motion");
+            }
+            held
+        });
         let gyro_bias = *shared.gyro_bias.lock().unwrap_or_else(|e| e.into_inner());
         // Errors go to the estimator thread too, which owns resets.
         let started = Instant::now();
@@ -1127,7 +1219,7 @@ fn run_frontend(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .add(started.elapsed());
-        if tracked_tx.send((generation, tracked)).is_err() {
+        if tracked_tx.send((generation, tracked, held)).is_err() {
             return;
         }
     }

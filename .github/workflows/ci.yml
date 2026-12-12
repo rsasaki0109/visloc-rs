@@ -292,6 +292,11 @@ jobs:
       - name: Release metadata
         run: scripts/check_release_metadata.sh
 
+      # .spz / .sog are behind a feature the workspace test leaves off: their
+      # round trips, rendered and compared, and damaged files.
+      - name: Splat formats (spz, sog)
+        run: cargo test --locked -p visloc-gsplat-core --features compressed-formats
+
       - name: Examples
         run: scripts/run_examples.sh
 

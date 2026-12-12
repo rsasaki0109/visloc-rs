@@ -70,7 +70,8 @@ use serde_json::json;
 use visloc_basalt::{
     contrast::LocalContrast,
     mapper_online::{
-        run_mapper_thread, OnlineIngestReport, OnlineMapperConfig, OnlineNfrMapper, SentImageFilter,
+        run_mapper_thread_with_catch_up, MapperCatchUp, OnlineIngestReport, OnlineMapperConfig,
+        OnlineNfrMapper, SentImageFilter,
     },
     smoothing::GaussianSmoothing,
     vio::{FramePoseData, FrameStateData, MargData},
@@ -127,6 +128,24 @@ struct Args {
     pipeline_capacity: usize,
     decode_threads: usize,
     threads: Option<usize>,
+    /// `--mapper-threads N`: run the mapper thread's parallel work (feature
+    /// detection, candidate matching + RANSAC) in its own N-thread rayon pool
+    /// at below-normal priority instead of the process-wide pool the VIO
+    /// uses, so a busy mapper falls behind instead of slowing the VIO.
+    /// Unset: the shared pool (the previous behavior).
+    mapper_threads: Option<usize>,
+    /// `--mapper-catch-up N`: while more than N mapper packets wait, ingest
+    /// them with `--match-top-k` lowered to `--mapper-catch-up-top-k`
+    /// (default 2), so a mapper that falls behind catches up instead of
+    /// filling its queue and blocking the VIO
+    /// (`visloc_basalt::mapper_online::MapperCatchUp`). Unset: off.
+    mapper_catch_up: Option<usize>,
+    mapper_catch_up_top_k: usize,
+    /// `--frame-stride N`: process every Nth camera frame (N=2 turns a 20 Hz
+    /// camera into 10 Hz). A skipped frame's images are not decoded; its IMU
+    /// samples are carried over to the next processed frame. Serial loop
+    /// only (like the field priors). Default 1.
+    frame_stride: usize,
     mapper_queue_capacity: usize,
     no_urgent_keyframes: bool,
     imu_seed_klt: bool,
@@ -134,6 +153,13 @@ struct Args {
     /// `docs/mono_inertial_vio.md`). The mapper then has a one-camera rig
     /// and builds its landmarks from temporal matches alone.
     mono: bool,
+    /// Field priors (`visloc_basalt::vio::FieldPriorOptions`): the same
+    /// `--static-hold`, `--depth-csv`, `--velocity-prior-*` and
+    /// `--speed-limit*` flags as basalt_euroc_vio_demo, applied to the VIO
+    /// that feeds the mapper. They need the serial replay: with any of them
+    /// the default `--pipeline` falls back to serial (an explicit
+    /// `--pipeline` is rejected).
+    field_priors: visloc_basalt::vio::FieldPriorOptions,
     /// Restores the legacy diagnostic MargData LM path (per-trial landmark
     /// re-factorization + pre-solve diagnostic linearization).  Off by default:
     /// the compact path is byte-identical in trajectory and MargData bytes, so
@@ -160,6 +186,44 @@ struct Args {
     no_loop_matching: bool,
     /// Loop-match rotation gate override in degrees (None keeps the default).
     loop_match_max_rotation_error_deg: Option<f64>,
+    /// Minimum path length in metres between the keyframes of a loop match
+    /// (None keeps the default, 0 = off).
+    loop_min_travelled_m: Option<f64>,
+    /// `--loop-max-map-distance M[:PER_M]`: reject loop matches whose
+    /// keyframes are farther apart in the map than M metres plus PER_M per
+    /// metre travelled between them (`OnlineMapperConfig::loop_max_map_distance_m`).
+    loop_max_map_distance: Option<(f64, f64)>,
+    /// `--rotation-prior-ransac`: verify match candidates with the map's
+    /// relative rotation (`OnlineMapperConfig::rotation_prior_ransac`).
+    rotation_prior_ransac: bool,
+    /// `--track-check-max-residual-deg D`: drop feature tracks that do not
+    /// meet at one point under the keyframes' first VIO poses
+    /// (`OnlineMapperConfig::track_check_max_residual_deg`).
+    track_check_max_residual_deg: f64,
+    /// `--loop-metric-check M[:PER_M]`: reject loop matches whose stereo
+    /// 3D-3D pose is off from the map's by more than M metres plus PER_M
+    /// per metre travelled (`OnlineMapperConfig::loop_metric_check_max_m`).
+    loop_metric_check: Option<(f64, f64)>,
+    /// `--loop-metric-check-strict`: also reject loops the metric check
+    /// cannot check (`OnlineMapperConfig::loop_metric_check_strict`).
+    loop_metric_check_strict: bool,
+    /// `--loop-pointwise-check DEG[:MIN]`
+    /// (`OnlineMapperConfig::loop_pointwise_check_deg`, `_min_matches`).
+    loop_pointwise_check: Option<(f64, usize)>,
+    /// `--mapper-cam0-only`: map with cam0 only
+    /// (`OnlineMapperConfig::cam0_only`), e.g. for an RGB + thermal rig.
+    mapper_cam0_only: bool,
+    /// `--mapper-deterministic`: reproducible mapper scheduling for
+    /// evaluation (`OnlineMapperConfig::deterministic`).
+    mapper_deterministic: bool,
+    /// `--mapper-cooldown-factor F` (`OnlineMapperConfig::optimize_cooldown_factor`).
+    mapper_cooldown_factor: f64,
+    /// `--mapper-seed N` (`OnlineMapperConfig::ransac_seed`): base seed for
+    /// loop RANSAC, one derived seed per image pair (default: wall clock).
+    mapper_seed: Option<u32>,
+    /// `--mapper-propagate-correction`
+    /// (`OnlineMapperConfig::propagate_merge_correction`).
+    mapper_propagate_correction: bool,
     /// Enable loop-closure relative-pose factors recovered from map landmarks.
     loop_closure_factors: bool,
     /// Minimum 3D-3D correspondences for a loop factor.
@@ -185,6 +249,7 @@ struct Args {
     /// Relative-pose factors per marginalized keyframe, to the keyframes
     /// nearest in time; None keeps every keyframe in the window.
     relative_pose_max_neighbors: Option<usize>,
+    joint_relative_pose: bool,
     /// Replace the window poses in each mapper packet with the VIO's own
     /// per-frame output before the mapper recovers its factors.
     mapper_vio_output_poses: bool,
@@ -299,6 +364,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
     args.pipeline =
         resolve_pipeline_realtime(args.pipeline, args.pipeline_explicit, args.realtime)?;
+    if args.field_priors.any() && args.pipeline {
+        if args.pipeline_explicit {
+            return Err("the field priors (--static-hold, --depth-csv, --velocity-prior-*, --speed-limit*) are not supported together with --pipeline".into());
+        }
+        args.pipeline = false;
+    }
+    if args.frame_stride > 1 && args.pipeline {
+        if args.pipeline_explicit {
+            return Err("--frame-stride is not supported together with --pipeline".into());
+        }
+        args.pipeline = false;
+    }
+    let mut field_priors = args.field_priors.build()?;
     // Sizes the process-wide rayon pool used by data-parallel stages inside
     // the adapter/estimator (PR #153). Same flag/behavior as
     // examples/basalt_euroc_vio_demo.rs's `--threads`.
@@ -357,6 +435,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(weight) = args.roll_pitch_weight {
         mapper_config.roll_pitch_weight = weight;
     }
+    mapper_config.joint_relative_pose = args.joint_relative_pose;
     if let Some(neighbors) = args.relative_pose_max_neighbors {
         mapper_config.relative_pose_max_neighbors = neighbors;
     }
@@ -399,6 +478,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loop_match_max_rotation_error_deg: args
                 .loop_match_max_rotation_error_deg
                 .unwrap_or(OnlineMapperConfig::default().loop_match_max_rotation_error_deg),
+            loop_min_travelled_m: args
+                .loop_min_travelled_m
+                .unwrap_or(OnlineMapperConfig::default().loop_min_travelled_m),
+            loop_max_map_distance_m: args.loop_max_map_distance.map_or(0.0, |(m, _)| m),
+            loop_max_map_distance_per_m: args.loop_max_map_distance.map_or(0.0, |(_, per)| per),
+            rotation_prior_ransac: args.rotation_prior_ransac,
+            track_check_max_residual_deg: args.track_check_max_residual_deg,
+            loop_metric_check_max_m: args.loop_metric_check.map_or(0.0, |(m, _)| m),
+            loop_metric_check_per_m: args.loop_metric_check.map_or(0.0, |(_, per)| per),
+            loop_metric_check_strict: args.loop_metric_check_strict,
+            loop_pointwise_check_deg: args.loop_pointwise_check.map_or(0.0, |(deg, _)| deg),
+            loop_pointwise_min_matches: args.loop_pointwise_check.map_or(
+                OnlineMapperConfig::default().loop_pointwise_min_matches,
+                |(_, min)| min,
+            ),
+            cam0_only: args.mapper_cam0_only,
+            deterministic: args.mapper_deterministic,
+            optimize_cooldown_factor: args.mapper_cooldown_factor,
+            propagate_merge_correction: args.mapper_propagate_correction,
+            ransac_seed: args.mapper_seed,
             loop_closure_factors: args.loop_closure_factors,
             loop_closure_min_correspondences: args.loop_closure_min_correspondences,
             loop_closure_weight: args.loop_closure_weight,
@@ -436,25 +535,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let send_times_for_mapper = Arc::clone(&send_times);
     let lag_seconds_for_mapper = Arc::clone(&lag_seconds);
     let aggregate_for_mapper = Arc::clone(&aggregate);
+    let mapper_pool = match args.mapper_threads {
+        Some(threads) => Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|index| format!("mapper-{index}"))
+                .start_handler(|_| {
+                    visloc_basalt::rt_priority::set_current_thread_priority_below_normal_best_effort()
+                })
+                .build()
+                .map_err(|error| format!("failed to build the mapper thread pool: {error}"))?,
+        ),
+        None => None,
+    };
+    let catch_up = args.mapper_catch_up.map(|backlog_threshold| MapperCatchUp {
+        backlog_threshold,
+        reduced_top_k: args.mapper_catch_up_top_k,
+    });
     let mapper_handle = thread::spawn(move || {
         let mapper_processed = std::sync::atomic::AtomicU64::new(0);
-        run_mapper_thread(online_mapper, receiver, None, move |report| {
-            if let Some(sent_at) = send_times_for_mapper.lock().expect("lock").pop_front() {
-                lag_seconds_for_mapper
-                    .lock()
-                    .expect("lock")
-                    .push(sent_at.elapsed().as_secs_f64());
-            }
-            aggregate_for_mapper.lock().expect("lock").add(report);
-            let processed = mapper_processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            // Live progress: this is the only visibility into the mapper
-            // thread once the VIO thread's own frame-count log has finished
-            // (mapper packets can queue up behind a slow keyframe, and a
-            // periodic optimize's own cost only shows up here). Print every
-            // packet during the (typically short) tail so a queue drain or
-            // an unexpectedly slow optimize pass is visible live rather than
-            // only in the final aggregate JSON.
-            let merge_note = match report.optimize_merge {
+        let run = move || {
+            run_mapper_thread_with_catch_up(
+                online_mapper,
+                receiver,
+                None,
+                catch_up,
+                move |report| {
+                    if let Some(sent_at) = send_times_for_mapper.lock().expect("lock").pop_front() {
+                        lag_seconds_for_mapper
+                            .lock()
+                            .expect("lock")
+                            .push(sent_at.elapsed().as_secs_f64());
+                    }
+                    aggregate_for_mapper.lock().expect("lock").add(report);
+                    let processed =
+                        mapper_processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    // Live progress: this is the only visibility into the mapper
+                    // thread once the VIO thread's own frame-count log has finished
+                    // (mapper packets can queue up behind a slow keyframe, and a
+                    // periodic optimize's own cost only shows up here). Print every
+                    // packet during the (typically short) tail so a queue drain or
+                    // an unexpectedly slow optimize pass is visible live rather than
+                    // only in the final aggregate JSON.
+                    let merge_note = match report.optimize_merge {
                 Some(breakdown) => format!(
                     " MERGED(total={:.2}s build_tracks={:.2}s setup_opt={:.2}s lm={:.2}s filter={:.2}s)",
                     breakdown.total_seconds,
@@ -465,7 +588,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 None => String::new(),
             };
-            eprintln!(
+                    eprintln!(
                 "mapper packet={processed} new_keys={} detect={:.2}s stereo={:.2}s match={:.2}s \
                  optimize_triggered={} accepted_loops={}{merge_note}",
                 report.new_key_count,
@@ -475,7 +598,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 report.optimize_triggered,
                 report.accepted_loop_pair_count,
             );
-        })
+                },
+            )
+        };
+        match mapper_pool {
+            Some(pool) => pool.install(run),
+            None => run(),
+        }
     });
 
     let mut first_timestamp_ns: Option<i64> = None;
@@ -645,8 +774,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // itself) -- pacing only needs the first frame's own timestamp,
         // read directly off the dataset before `handle_output` runs.
         let mut pacing_first_timestamp_ns: Option<i64> = None;
+        let mut carried_imu = Vec::new();
         for index in 0..frame_limit {
-            let sensor_frame = dataset.frame(index)?;
+            if index % args.frame_stride != 0 {
+                carried_imu.extend(dataset.frame_imu(index)?);
+                continue;
+            }
+            let mut sensor_frame = dataset.frame(index)?;
+            if !carried_imu.is_empty() {
+                carried_imu.append(&mut sensor_frame.imu);
+                sensor_frame.imu = std::mem::take(&mut carried_imu);
+            }
             if args.realtime {
                 let first = *pacing_first_timestamp_ns.get_or_insert(sensor_frame.timestamp_ns);
                 let target_offset =
@@ -657,8 +795,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     thread::sleep(target - now);
                 }
             }
+            let timestamp_ns = sensor_frame.timestamp_ns;
+            field_priors.before_frame(&sensor_frame.imu);
             let output = adapter.process(sensor_frame)?;
+            let newest_state = output.estimator.state.clone();
+            let frame_observations = output.tracks.observations.len();
             handle_output(output, &mut timing)?;
+            field_priors.after_frame(
+                &mut adapter.estimator,
+                timestamp_ns,
+                &newest_state,
+                frame_observations,
+            );
         }
     }
     let vio_wall_seconds = vio_start.elapsed().as_secs_f64();
@@ -1045,9 +1193,14 @@ impl Args {
         // the same `on_output` callback the serial path already used.
         let mut pipeline = true;
         let mut pipeline_explicit = false;
+        let mut field_priors = visloc_basalt::vio::FieldPriorOptions::default();
         let mut pipeline_capacity = 4usize;
         let mut decode_threads = 3usize;
         let mut threads = None;
+        let mut mapper_threads = None;
+        let mut mapper_catch_up = None;
+        let mut mapper_catch_up_top_k = 2;
+        let mut frame_stride = 1;
         let mut mapper_queue_capacity = DEFAULT_MAPPER_QUEUE_CAPACITY;
         let mut no_urgent_keyframes = false;
         let mut imu_seed_klt = false;
@@ -1061,6 +1214,18 @@ impl Args {
         let mut projection_radius_px = None;
         let mut no_loop_matching = false;
         let mut loop_match_max_rotation_error_deg = None;
+        let mut loop_min_travelled_m = None;
+        let mut loop_max_map_distance = None;
+        let mut rotation_prior_ransac = false;
+        let mut track_check_max_residual_deg = 0.0;
+        let mut loop_metric_check = None;
+        let mut loop_metric_check_strict = false;
+        let mut mapper_cam0_only = false;
+        let mut mapper_deterministic = false;
+        let mut mapper_cooldown_factor = OnlineMapperConfig::default().optimize_cooldown_factor;
+        let mut mapper_seed = None;
+        let mut mapper_propagate_correction = false;
+        let mut loop_pointwise_check = None;
         let mut loop_closure_factors = false;
         let mut loop_closure_min_correspondences =
             OnlineMapperConfig::default().loop_closure_min_correspondences;
@@ -1073,11 +1238,19 @@ impl Args {
         let mut joint_vi_ba_weight = None;
         let mut relative_pose_weight = None;
         let mut relative_pose_max_neighbors = None;
+        let mut joint_relative_pose = false;
         let mut mapper_vio_output_poses = false;
         let mut roll_pitch_weight = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             let option = argument.to_string_lossy().into_owned();
+            if field_priors.take(&option, || {
+                arguments
+                    .next()
+                    .map(|value| value.to_string_lossy().into_owned())
+            })? {
+                continue;
+            }
             match option.as_str() {
                 "--help" | "-h" => return Err(Self::usage()),
                 "--euroc-dir" => euroc_dir = Some(PathBuf::from(next(&mut arguments, &option)?)),
@@ -1170,6 +1343,39 @@ impl Args {
                     }
                     threads = Some(value);
                 }
+                "--mapper-threads" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<usize>()
+                        .map_err(|error| format!("invalid --mapper-threads: {error}"))?;
+                    if value == 0 {
+                        return Err("--mapper-threads must be positive".into());
+                    }
+                    mapper_threads = Some(value);
+                }
+                "--mapper-catch-up" => {
+                    mapper_catch_up = Some(
+                        next(&mut arguments, &option)?
+                            .to_string_lossy()
+                            .parse::<usize>()
+                            .map_err(|error| format!("invalid --mapper-catch-up: {error}"))?,
+                    );
+                }
+                "--frame-stride" => {
+                    frame_stride = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<usize>()
+                        .map_err(|error| format!("invalid --frame-stride: {error}"))?;
+                    if frame_stride == 0 {
+                        return Err("--frame-stride must be positive".into());
+                    }
+                }
+                "--mapper-catch-up-top-k" => {
+                    mapper_catch_up_top_k = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<usize>()
+                        .map_err(|error| format!("invalid --mapper-catch-up-top-k: {error}"))?;
+                }
                 "--mapper-queue-capacity" => {
                     mapper_queue_capacity = next(&mut arguments, &option)?
                         .to_string_lossy()
@@ -1207,6 +1413,85 @@ impl Args {
                             .to_string_lossy()
                             .parse::<f64>()
                             .map_err(|e| format!("invalid --loop-match-max-rot-error: {e}"))?,
+                    )
+                }
+                "--rotation-prior-ransac" => rotation_prior_ransac = true,
+                "--track-check-max-residual-deg" => {
+                    track_check_max_residual_deg = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|value| value.is_finite() && *value >= 0.0)
+                        .ok_or("invalid --track-check-max-residual-deg")?;
+                }
+                "--loop-metric-check-strict" => loop_metric_check_strict = true,
+                "--mapper-cam0-only" => mapper_cam0_only = true,
+                "--mapper-deterministic" => mapper_deterministic = true,
+                "--mapper-propagate-correction" => mapper_propagate_correction = true,
+                "--mapper-cooldown-factor" => {
+                    mapper_cooldown_factor = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<f64>()
+                        .map_err(|error| format!("invalid --mapper-cooldown-factor: {error}"))?;
+                    if !(mapper_cooldown_factor >= 0.0 && f64::is_finite(mapper_cooldown_factor)) {
+                        return Err("--mapper-cooldown-factor must be finite and >= 0".into());
+                    }
+                }
+                "--mapper-seed" => {
+                    mapper_seed = Some(
+                        next(&mut arguments, &option)?
+                            .to_string_lossy()
+                            .parse::<u32>()
+                            .map_err(|error| format!("invalid --mapper-seed: {error}"))?,
+                    );
+                }
+                "--loop-pointwise-check" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (deg, min) = value.split_once(':').unwrap_or((value.as_str(), "15"));
+                    let deg = deg
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                        .ok_or("invalid --loop-pointwise-check")?;
+                    let min = min
+                        .parse::<usize>()
+                        .map_err(|_| "invalid --loop-pointwise-check")?;
+                    loop_pointwise_check = Some((deg, min));
+                }
+                "--loop-metric-check" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (base, per) = value.split_once(':').unwrap_or((value.as_str(), "0"));
+                    let parse = |text: &str| {
+                        text.parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v >= 0.0)
+                            .ok_or_else(|| format!("invalid --loop-metric-check: {value}"))
+                    };
+                    loop_metric_check = Some((parse(base)?, parse(per)?));
+                }
+                "--loop-max-map-distance" => {
+                    let value = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .into_owned();
+                    let (base, per) = value.split_once(':').unwrap_or((value.as_str(), "0"));
+                    let parse = |text: &str| {
+                        text.parse::<f64>()
+                            .ok()
+                            .filter(|v| v.is_finite() && *v >= 0.0)
+                            .ok_or_else(|| format!("invalid --loop-max-map-distance: {value}"))
+                    };
+                    loop_max_map_distance = Some((parse(base)?, parse(per)?));
+                }
+                "--loop-min-travelled-m" => {
+                    loop_min_travelled_m = Some(
+                        next(&mut arguments, &option)?
+                            .to_string_lossy()
+                            .parse::<f64>()
+                            .map_err(|e| format!("invalid --loop-min-travelled-m: {e}"))?,
                     )
                 }
                 "--loop-closure-factors" => loop_closure_factors = true,
@@ -1257,6 +1542,7 @@ impl Args {
                     );
                 }
                 "--mapper-vio-output-poses" => mapper_vio_output_poses = true,
+                "--joint-relative-pose" => joint_relative_pose = true,
                 "--relative-pose-max-neighbors" => {
                     relative_pose_max_neighbors = Some(
                         next(&mut arguments, &option)?
@@ -1327,10 +1613,15 @@ impl Args {
             pipeline_capacity,
             decode_threads,
             threads,
+            mapper_threads,
+            mapper_catch_up,
+            mapper_catch_up_top_k,
+            frame_stride,
             mapper_queue_capacity,
             no_urgent_keyframes,
             imu_seed_klt,
             mono,
+            field_priors,
             retained_marg_diagnostics,
             num_opt_iter,
             match_top_k,
@@ -1340,6 +1631,18 @@ impl Args {
             projection_radius_px,
             no_loop_matching,
             loop_match_max_rotation_error_deg,
+            loop_min_travelled_m,
+            loop_max_map_distance,
+            rotation_prior_ransac,
+            track_check_max_residual_deg,
+            loop_metric_check,
+            loop_metric_check_strict,
+            mapper_cam0_only,
+            mapper_deterministic,
+            mapper_cooldown_factor,
+            mapper_seed,
+            mapper_propagate_correction,
+            loop_pointwise_check,
             loop_closure_factors,
             loop_closure_min_correspondences,
             loop_closure_weight,
@@ -1350,6 +1653,7 @@ impl Args {
             joint_vi_ba_weight,
             relative_pose_weight,
             relative_pose_max_neighbors,
+            joint_relative_pose,
             mapper_vio_output_poses,
             roll_pitch_weight,
         })
@@ -1359,17 +1663,18 @@ impl Args {
         "usage: basalt_euroc_online_slam_demo --euroc-dir DIR --calibration FILE \
          [--config FILE] [--out-dir DIR] [--max-frames N] [--optimize-every-k K] \
          [--periodic-iterations N] [--realtime | --as-fast-as-possible] \
+         [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] \
          [--pipeline | --no-pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] \
-         [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
+         [--mapper-threads N] [--mapper-catch-up N] [--mapper-catch-up-top-k K] [--frame-stride N] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
          [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] \
          [--equalize-local-contrast] [--smooth-features SIGMA] [--detector-quality Q] \
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \
          [--projection-host-window N] [--projection-radius PX] \
-         [--loop-match-max-rot-error DEG] \
+         [--loop-match-max-rot-error DEG] [--loop-min-travelled-m M] [--loop-max-map-distance M[:PER_M]] [--rotation-prior-ransac] [--track-check-max-residual-deg D] [--loop-metric-check M[:PER_M]] [--loop-metric-check-strict] [--loop-pointwise-check DEG[:MIN]] [--mapper-cam0-only] [--mapper-deterministic] [--mapper-cooldown-factor F] [--mapper-seed N] [--mapper-propagate-correction] \
          [--loop-closure-factors] [--loop-closure-min-corr N] [--loop-closure-weight W] \
          [--loop-closure-max-rot-error DEG] [--local-ba-window N] [--local-ba-iterations N] \
-         [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--mapper-vio-output-poses] \
+         [--relative-pose-weight W] [--relative-pose-max-neighbors N] [--joint-relative-pose] [--mapper-vio-output-poses] \
          [--roll-pitch-weight W] \
          [--imu-preintegration-weight W] [--joint-vi-ba-weight W]"
             .into()

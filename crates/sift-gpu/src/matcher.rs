@@ -475,8 +475,9 @@ impl GpuMatcher {
             pass.dispatch_workgroups(max_t.div_ceil(64) as u32, pairs.len() as u32, 1);
         }
         queue.submit(Some(encoder.finish()));
+        // Copied, not cast: the bytes come back in a byte-aligned Vec.
         let raw: Vec<u32> =
-            bytemuck::cast_slice(&read_bytes(dev, queue, &out, rows * 16).await?).to_vec();
+            bytemuck::pod_collect_to_vec(&read_bytes(dev, queue, &out, rows * 16).await?);
         let read = |off: usize, n: usize| -> Vec<Top2> {
             (0..n)
                 .map(|r| {

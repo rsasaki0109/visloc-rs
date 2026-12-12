@@ -35,3 +35,27 @@ The second stage — **motion-based initialisation** (ORB-SLAM3's "wait for tran
 Visual odometry should be able to use deep frontends, but the core crates should not depend on one model runtime or ship large weights. Learned keypoints, descriptors, and matchers should enter through the existing feature-extractor and matcher traits, or through a future VO frontend trait that returns frame-to-frame pose priors.
 
 Loop closure is a roadmap goal, but the first milestone should be candidate detection and geometric verification rather than full pose-graph optimization. This keeps the demo honest: the system can show that it recognizes a previously visited place before claiming globally optimized SLAM.
+
+## GPL-Licensed Reference Projects
+
+visloc-rs is MIT OR Apache-2.0. Several projects it learns from are GPL-3.0,
+among them the splat studios LichtFeld-Studio and spirula-studio. Code,
+shaders and documentation text from a GPL project would bring the GPL with
+them, so they are never copied into this repository, not even translated
+line by line into Rust. What visloc-rs takes from them is limited to:
+
+- **Ideas and workflows**: which edits a splat editor offers (crop boxes,
+  floater selection by opacity and scale, transforms, merges), how a
+  single binary chains photos to splat to mesh, and watching training
+  from a browser over a forwarded port.
+- **Published maths**: what the papers and the file-format specifications
+  describe. An implementation is written from the paper or the spec, not
+  from the GPL source.
+- **Behaviour seen from outside**: what a tool's output looks like, so that
+  results can be compared.
+
+Each page that implements such an idea names the project it came from and
+its license; see [splat_editing.md](splat_editing.md) and
+[photos_to_splat.md](photos_to_splat.md#watching-training-live). Dependencies are
+checked as before by `cargo deny` (`deny.toml`), which allows only
+permissive licenses.

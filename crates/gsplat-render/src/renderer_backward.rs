@@ -240,8 +240,8 @@ impl Renderer {
                     ],
                 );
                 t_read = t0.elapsed();
-                let f32s = |b: &[u8]| -> Vec<f32> { bytemuck::cast_slice(b).to_vec() };
-                let u32s = |b: &[u8]| -> Vec<u32> { bytemuck::cast_slice(b).to_vec() };
+                let f32s = |b: &[u32]| -> Vec<f32> { bytemuck::cast_slice(b).to_vec() };
+                let u32s = |b: &[u32]| -> Vec<u32> { b.to_vec() };
                 let (projected, sorted, offsets) = (f32s(&bufs[0]), u32s(&bufs[1]), u32s(&bufs[2]));
                 let (final_t, last_idx, d_image) = (f32s(&bufs[3]), u32s(&bufs[4]), f32s(&bufs[5]));
                 super::cpu_raster::raster_backward(

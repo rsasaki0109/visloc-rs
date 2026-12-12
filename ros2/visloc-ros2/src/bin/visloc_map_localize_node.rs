@@ -24,12 +24,13 @@ use visloc_ros2::dds::{
 use visloc_ros2::image::decode_luma;
 use visloc_ros2::map_localize::{
     fix_outcome_name, load_basalt_map, map_diagnostics_msg, map_fix_msg, map_pose_msg,
-    map_to_odom_tf, odom_fix_msg, se3_from_ros, Fix, FixEvent, ImageCadence, MapLocalizeOptions,
-    MapLocalizer, Matching, OdomCorrector, OdomLookup,
+    map_to_odom_tf, odom_fix_msg, odometry_noise_by_name, se3_from_csv, se3_from_ros, Fix,
+    FixEvent, FusionOptions, ImageCadence, MapLocalizeOptions, MapLocalizer, Matching,
+    OdomCorrector, OdomLookup,
 };
 use visloc_ros2::msgs::{
-    DiagnosticArray, Header, Image, Int32, Odometry, PointCloud2, PoseWithCovarianceStamped,
-    TfMessage, Time,
+    DiagnosticArray, Header, Image, Int32, KeyValue, Odometry, PointCloud2,
+    PoseWithCovarianceStamped, TfMessage, Time,
 };
 use visloc_ros2::params::NodeArgs;
 use visloc_ros2::queue::DropOldestQueue;
@@ -42,6 +43,16 @@ USAGE:
   visloc_map_localize_node --map <dir from basalt_euroc_online_slam_demo --save-map> [options]
 
 PARAMETERS (--name value  or  -p name:=value):
+  profile                default, dynamic_indoor or mono_no_wheels. dynamic_indoor: the
+                         defaults measured with people about
+                         (docs/dynamic_obstacle_localization.md): init_warmup_s 3,
+                         map_pose_needs_full true, reset_speed_m_s 1 (speed_reset_after 1)
+                         and, with fusion, fusion_source_check_s 1, fusion_seed_s 3 and
+                         fusion_max_speed_m_s 1.5. mono_no_wheels: for a monocular VIO
+                         without wheels (visloc_vio_node profile mono_no_wheels):
+                         recover_after 3, weak_reset_after 3, settle_gate_per_m 0.15
+                         (docs/odometry_fusion.md);
+                         parameters given explicitly still win                [default]
   map                    saved map directory (map.json, sparse/, landmark_descriptors.txt) [required]
   camera                 Basalt camera index of the image topic                       [0]
   map_frame              frame of the map; parent of the published map -> odom       [map]
@@ -64,6 +75,42 @@ PARAMETERS (--name value  or  -p name:=value):
   weak_gate_m            once the odometry has a map pose, a weak localization (also by
                          projection) this close (m) to the corrected odometry is used
                          too; for robots whose images rarely reach min_inliers     [0: off]
+  weak_reset_after       once the odometry has a map pose, this many consecutive weak or
+                         rejected localizations that agree, over more travel than they
+                         agree within, replace its correction (an odometry that drifted
+                         metres while only weak localizations came)               [0: off]
+  reset_speed_m_s        rejected localizations consistent by their map positions at this
+                         speed (m/s) replace the correction: the odometry between them was
+                         dragged (a VIO stalled by people walking ahead)
+                         [0: off; dynamic_indoor: 1]
+  speed_reset_after      ... this many of them; 1: one, consistent with the last used
+                         localization                       [2; dynamic_indoor: 1]
+  settle_gate_per_m      right after the map pose is set or replaced, the fix gate widens
+                         by this much per metre of travel (instead of 0.05) until two
+                         fixes are accepted (a monocular VIO whose scale drifted)  [0: off]
+  min_inlier_cells       turn down a localization whose inliers occupy fewer cells of a
+                         4x4 image grid (bunched on one patch, e.g. the rest of the view
+                         hidden by people); 6 was measured on TUM walking          [0: off]
+  init_warmup_s          before the first map pose, wait this long, then start from the
+                         strongest fixes (most inliers) that agree, not the first two
+                         that agree; 3 was measured on TUM walking                 [0: off]
+  fusion                 also subscribe odom2 (a second odometry, e.g. wheels next to a
+                         VIO on odom) and fuse both with the fixes in a sliding-window
+                         pose graph; the map pose follows the fusion             [false]
+  odom_noise             drift model of odom: vio, wheel or legged                    [vio]
+  odom2_noise            ... of odom2                                                 [wheel]
+  odom2_body_offset      odom2's body in odom's body frame (T_body_body2),
+                         tx,ty,tz,qx,qy,qz,qw, e.g. a VIO's IMU <- base_link   [identity]
+  fusion_source_check_s  leave out an odometry whose motion over the last this many
+                         seconds disagrees with the fixes (people dragging a VIO)
+                         while it does; 1 was measured in RNE                    [0: off]
+  fusion_seed_s          when the map pose starts (or resets), start the fusion from
+                         the fixes of the last this many seconds that agree with that
+                         fix under one odometry, so the source check judges the VIO
+                         from the start; 3 (with init_warmup_s 3) measured in RNE [0: off]
+  fusion_max_speed_m_s   leave out an odometry moving faster than this (m/s) while
+                         the other moves slower: a runaway VIO before a second fix
+                         can show it                                             [0: off]
   max_hamming            largest ORB Hamming distance of a match                      [70]
   ratio                  nearest / second-nearest ratio (<= 0 disables)               [0.8]
   ransac_iterations      P3P RANSAC iterations                                        [1000]
@@ -79,6 +126,11 @@ PARAMETERS (--name value  or  -p name:=value):
   projection_fresh_m     ... and this many metres of odometry travel from it          [2]
   reset_prior_s          after a VIO reset (odom_reset), the last map pose is the
                          prior for this many seconds (0: off)                         [30]
+  map_pose_needs_full    publish no map pose until a full fix has been used (a start
+                         from weak fixes can be off; they still steer the search)  [false]
+  recover_after          after this many full fixes in a row are rejected without
+                         agreeing (the odometry left the map), ask the VIO to reset
+                         on vio_recover (0: off)                                      [0]
   dump_inliers           CSV file: each accepted localization's PnP inliers,
                          `timestamp_ns,x,y,landmark_id` (keypoint px), for visualizations [none]
   prior_wait_ms          longest wait for the odometry of an image's stamp before
@@ -104,14 +156,16 @@ TOPICS (remap with --remap from=to or -r from:=to):
        its header.frame_id and child_frame_id name the odometry and body frames),
        /tf_static (tf2_msgs/TFMessage, with extrinsics tf), odom_reset (std_msgs/Int32,
        from visloc_vio_node: when it changes, the odometry restarted in a new frame, and
-       the map pose starts over from new fixes)
+       the map pose starts over from new fixes), odom2 (nav_msgs/Odometry, with fusion)
   out: /tf (map_frame -> odometry frame), map_pose (geometry_msgs/PoseWithCovarianceStamped,
        body pose in map_frame, after two agreeing fixes), map_fix (geometry_msgs/
        PoseWithCovarianceStamped, the body pose of each image localized with min_inliers,
        e.g. for visloc_wheel_calibration_node), odom_fix (geometry_msgs/
        PoseWithCovarianceStamped, each fix the correction used, as the body pose it
        implies in the odometry frame; for visloc_vio_node's map_prior), /diagnostics (diagnostic_msgs/DiagnosticArray),
-       map_cloud (sensor_msgs/PointCloud2, the map's landmarks in map_frame, transient-local)
+       map_cloud (sensor_msgs/PointCloud2, the map's landmarks in map_frame, transient-local),
+       with recover_after: vio_recover (std_msgs/Int32, recoveries asked for so far, for
+       visloc_vio_node's map_recover; transient-local)
 ";
 
 fn main() {
@@ -155,13 +209,139 @@ fn run() -> Result<(), String> {
     if !(initial_window_s >= 0.0 && initial_window_s.is_finite()) {
         return Err("initial_window_s must be a non-negative number".into());
     }
+    // A profile only changes defaults; a parameter given explicitly wins.
+    let profile = args.string_or("profile", "default");
+    let (dynamic_indoor, mono_no_wheels) = match profile.as_str() {
+        "default" => (false, false),
+        "dynamic_indoor" => (true, false),
+        "mono_no_wheels" => (false, true),
+        other => {
+            return Err(format!(
+                "profile: expected default, dynamic_indoor or mono_no_wheels, got {other:?}"
+            ))
+        }
+    };
     let mut options = MapLocalizeOptions::default();
+    if dynamic_indoor {
+        options.correction.init_warmup_s = 3.0;
+    }
+    if mono_no_wheels {
+        options.recover_after = 3;
+        options.correction.weak_reset_after = 3;
+        options.correction.settle_gate_per_m = 0.15;
+    }
     options.min_inliers = args.parsed_or("min_inliers", options.min_inliers)?;
     options.weak_min_inliers = args.parsed_or("weak_min_inliers", options.weak_min_inliers)?;
     options.correction.weak_gate_m =
         args.parsed_or("weak_gate_m", options.correction.weak_gate_m)?;
     if !(options.correction.weak_gate_m >= 0.0 && options.correction.weak_gate_m.is_finite()) {
         return Err("weak_gate_m must be a non-negative number".into());
+    }
+    options.correction.weak_reset_after =
+        args.parsed_or("weak_reset_after", options.correction.weak_reset_after)?;
+    // dynamic_indoor: a rejected full fix consistent at 1 m/s with the last
+    // used one replaces the correction (people walking ahead with the
+    // camera stall the VIO, then it jumps; the fixes stay right).
+    options.correction.reset_speed_m_s = args.parsed_or(
+        "reset_speed_m_s",
+        if dynamic_indoor {
+            1.0
+        } else {
+            options.correction.reset_speed_m_s
+        },
+    )?;
+    if !(options.correction.reset_speed_m_s >= 0.0
+        && options.correction.reset_speed_m_s.is_finite())
+    {
+        return Err("reset_speed_m_s must be a non-negative number".into());
+    }
+    options.correction.speed_reset_after = args.parsed_or(
+        "speed_reset_after",
+        if dynamic_indoor {
+            1
+        } else {
+            options.correction.speed_reset_after
+        },
+    )?;
+    options.correction.settle_gate_per_m =
+        args.parsed_or("settle_gate_per_m", options.correction.settle_gate_per_m)?;
+    if !(options.correction.settle_gate_per_m >= 0.0
+        && options.correction.settle_gate_per_m.is_finite())
+    {
+        return Err("settle_gate_per_m must be a non-negative number".into());
+    }
+    options.min_inlier_cells = args.parsed_or("min_inlier_cells", options.min_inlier_cells)?;
+    if options.min_inlier_cells > 16 {
+        return Err("min_inlier_cells must be between 0 and 16".into());
+    }
+    options.correction.init_warmup_s =
+        args.parsed_or("init_warmup_s", options.correction.init_warmup_s)?;
+    if !(options.correction.init_warmup_s >= 0.0 && options.correction.init_warmup_s.is_finite()) {
+        return Err("init_warmup_s must be a non-negative number".into());
+    }
+    options.map_pose_needs_full = args.flag("map_pose_needs_full", dynamic_indoor)?;
+    if args.flag("fusion", false)? {
+        let mut fusion = FusionOptions::default();
+        if dynamic_indoor {
+            fusion.source_check_window_s = 1.0;
+            fusion.seed_s = 3.0;
+            fusion.max_speed_m_s = 1.5;
+        }
+        if let Some(name) = args.string("odom_noise") {
+            fusion.noise = odometry_noise_by_name(&name).map_err(|e| format!("odom_noise: {e}"))?;
+        }
+        if let Some(name) = args.string("odom2_noise") {
+            fusion.second_noise =
+                odometry_noise_by_name(&name).map_err(|e| format!("odom2_noise: {e}"))?;
+        }
+        if let Some(text) = args.string("odom2_body_offset") {
+            fusion.body_from_second_body =
+                se3_from_csv(&text).map_err(|e| format!("odom2_body_offset: {e}"))?;
+        }
+        fusion.source_check_window_s =
+            args.parsed_or("fusion_source_check_s", fusion.source_check_window_s)?;
+        if !(fusion.source_check_window_s >= 0.0 && fusion.source_check_window_s.is_finite()) {
+            return Err("fusion_source_check_s must be a non-negative number".into());
+        }
+        fusion.seed_s = args.parsed_or("fusion_seed_s", fusion.seed_s)?;
+        if !(fusion.seed_s >= 0.0 && fusion.seed_s.is_finite()) {
+            return Err("fusion_seed_s must be a non-negative number".into());
+        }
+        fusion.max_speed_m_s = args.parsed_or("fusion_max_speed_m_s", fusion.max_speed_m_s)?;
+        if !(fusion.max_speed_m_s >= 0.0 && fusion.max_speed_m_s.is_finite()) {
+            return Err("fusion_max_speed_m_s must be a non-negative number".into());
+        }
+        options.fusion = Some(fusion);
+    } else {
+        for key in [
+            "odom_noise",
+            "odom2_noise",
+            "odom2_body_offset",
+            "fusion_source_check_s",
+            "fusion_seed_s",
+            "fusion_max_speed_m_s",
+        ] {
+            if args.string(key).is_some() {
+                return Err(format!("{key} needs fusion:=true"));
+            }
+        }
+    }
+    if dynamic_indoor {
+        eprintln!(
+            "visloc_map_localize_node: profile dynamic_indoor: init_warmup_s {}, map_pose_needs_full {}, \
+             reset_speed_m_s {} (after {}){}",
+            options.correction.init_warmup_s,
+            options.map_pose_needs_full,
+            options.correction.reset_speed_m_s,
+            options.correction.speed_reset_after,
+            options.fusion.as_ref().map_or_else(
+                || ", no fusion (set fusion:=true with a wheel odometry on odom2)".to_owned(),
+                |f| format!(
+                    ", fusion_source_check_s {}, fusion_seed_s {}, fusion_max_speed_m_s {}",
+                    f.source_check_window_s, f.seed_s, f.max_speed_m_s
+                ),
+            ),
+        );
     }
     options.max_hamming = args.parsed_or("max_hamming", options.max_hamming)?;
     let ratio = args.parsed_or("ratio", options.ratio.unwrap_or(0.0))?;
@@ -180,6 +360,16 @@ fn run() -> Result<(), String> {
     options.projection_fresh_m =
         args.parsed_or("projection_fresh_m", options.projection_fresh_m)?;
     options.reset_prior_s = args.parsed_or("reset_prior_s", options.reset_prior_s)?;
+    options.recover_after = args.parsed_or("recover_after", options.recover_after)?;
+    if mono_no_wheels {
+        eprintln!(
+            "visloc_map_localize_node: profile mono_no_wheels: recover_after {}, \
+             weak_reset_after {}, settle_gate_per_m {}",
+            options.recover_after,
+            options.correction.weak_reset_after,
+            options.correction.settle_gate_per_m
+        );
+    }
     let prior_wait = Duration::from_millis(args.parsed_or("prior_wait_ms", 300u64)?);
     options.match_threads = args.parsed_or("match_threads", options.match_threads)?;
     let prior_radius = args.parsed_or("prior_radius", 0.0f64)?;
@@ -203,6 +393,7 @@ fn run() -> Result<(), String> {
     let namespace = args.namespace.clone().unwrap_or_else(|| "/".into());
     let image_topic = args.topic("image");
     let odom_topic = args.topic("odom");
+    let odom2_topic = args.topic("odom2");
     let tf_topic = args.topic("/tf");
     let tf_static_topic = args.topic("/tf_static");
     let pose_topic = args.topic("map_pose");
@@ -211,6 +402,7 @@ fn run() -> Result<(), String> {
     let diagnostics_topic = args.topic("/diagnostics");
     let map_cloud_topic = args.topic("map_cloud");
     let odom_reset_topic = args.topic("odom_reset");
+    let vio_recover_topic = args.topic("vio_recover");
     args.finish()?;
 
     let map = load_basalt_map(&map_dir)?;
@@ -245,10 +437,22 @@ fn run() -> Result<(), String> {
     let mut ros = RosNode::new(domain_id, &namespace, &node_name)?;
     let image_sub = ros.subscription::<Image>(&image_topic, sensor_qos(2))?;
     let odom_sub = ros.subscription::<Odometry>(&odom_topic, sensor_qos(50))?;
+    let odom2_sub = options
+        .fusion
+        .is_some()
+        .then(|| ros.subscription::<Odometry>(&odom2_topic, sensor_qos(50)))
+        .transpose()?;
     let odom_reset_sub = ros.subscription::<Int32>(&odom_reset_topic, latched_qos(1))?;
     let tf_pub = ros.publisher::<TfMessage>(&tf_topic, output_qos(10))?;
     let pose_pub = ros.publisher::<PoseWithCovarianceStamped>(&pose_topic, output_qos(10))?;
     let fix_pub = ros.publisher::<PoseWithCovarianceStamped>(&fix_topic, output_qos(10))?;
+    let recover_pub = (options.recover_after > 0)
+        .then(|| ros.publisher::<Int32>(&vio_recover_topic, latched_qos(1)))
+        .transpose()?;
+    if let Some(publisher) = &recover_pub {
+        publish_logged(publisher, Int32 { data: 0 }, "vio_recover");
+    }
+    let mut recoveries_published = 0u32;
     let odom_fix_pub =
         ros.publisher::<PoseWithCovarianceStamped>(&odom_fix_topic, output_qos(10))?;
     let diagnostics_pub = ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10))?;
@@ -339,6 +543,18 @@ fn run() -> Result<(), String> {
         })?;
     }
 
+    // The second odometry, for the fusion: only buffered; the first one's
+    // messages publish.
+    if let Some(odom2_sub) = odom2_sub {
+        let core = Arc::clone(&core);
+        spawn_receiver("odom2-rx", odom2_sub, move |msg: Odometry| {
+            core.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .add_second_odom(msg.header.stamp.to_nanos(), se3_from_ros(&msg.pose.pose));
+        })?;
+        eprintln!("visloc_map_localize_node: fusing {odom_topic} and {odom2_topic} with the fixes");
+    }
+
     // Images: keep every N-th (every M-th until the first map pose, while
     // images localize), localize the latest one when free.
     let queue = Arc::new(DropOldestQueue::<Image>::new(image_queue));
@@ -426,7 +642,7 @@ fn run() -> Result<(), String> {
         if fix.matching == Some(Matching::Projection) {
             projected += 1;
         }
-        let (map_pose, pending) = {
+        let (map_pose, pending, excluded) = {
             let mut core = core.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(map_from_body) = &fix.map_from_body {
                 localized += 1;
@@ -447,19 +663,48 @@ fn run() -> Result<(), String> {
                     map_fix_msg(stamp.to_nanos(), map_from_body, &map_frame, &options),
                     "map_fix",
                 );
-                let events = core.add_fix(stamp.to_nanos(), map_from_body.clone());
+                let events =
+                    core.add_scored_fix(stamp.to_nanos(), map_from_body.clone(), fix.inliers);
                 log_events(&events);
+                if let Some(publisher) = &recover_pub {
+                    let requests = core.recovery_requests();
+                    if requests > recoveries_published {
+                        recoveries_published = requests;
+                        eprintln!(
+                            "visloc_map_localize_node: {} full fixes rejected in a row; the \
+                             odometry left the map, asking the VIO to reset ({requests})",
+                            options.recover_after
+                        );
+                        publish_logged(
+                            publisher,
+                            Int32 {
+                                data: i32::try_from(requests).unwrap_or(i32::MAX),
+                            },
+                            "vio_recover",
+                        );
+                    }
+                }
             } else if let Some(map_from_body) = &fix.weak_map_from_body {
-                let events = core.add_weak_fix(stamp.to_nanos(), map_from_body.clone());
+                let events =
+                    core.add_scored_weak_fix(stamp.to_nanos(), map_from_body.clone(), fix.inliers);
                 log_events(&events);
             }
-            (core.latest_map_pose(), core.pending_fixes())
+            (
+                core.latest_map_pose(),
+                core.pending_fixes(),
+                core.fusion_excluded_edges(),
+            )
         };
-        publish_logged(
-            &diagnostics_pub,
-            map_diagnostics_msg(&fix, stamp, map_pose.as_ref(), pending, &node_name),
-            "diagnostics",
-        );
+        let mut diagnostics =
+            map_diagnostics_msg(&fix, stamp, map_pose.as_ref(), pending, &node_name);
+        if let (Some(excluded), Some(status)) = (&excluded, diagnostics.status.first_mut()) {
+            // Per odometry (odom, odom2): stretches the source check left out.
+            status.values.push(KeyValue {
+                key: "fusion_excluded_edges".into(),
+                value: format!("{excluded:?}"),
+            });
+        }
+        publish_logged(&diagnostics_pub, diagnostics, "diagnostics");
         if attempts <= 3 || attempts.is_multiple_of(50) {
             eprintln!(
                 "visloc_map_localize_node: attempt {attempts}: localized={} inliers={} \

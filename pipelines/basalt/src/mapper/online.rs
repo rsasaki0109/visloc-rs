@@ -61,10 +61,9 @@ use crate::{
 
 use crate::mapper::{
     features::{
-        extract_mapper_features_with, match_stereo_features, match_temporal_ransac,
-        match_temporal_ransac_seeded, match_temporal_stage, mutual_descriptor_matches,
-        query_bow_candidates, BowQueryCandidate, FeaturePipelineError, MapperImageFeatures,
-        MapperImageId, MAPPING_QUALITY_LEVEL,
+        extract_mapper_features_with, match_stereo_features, match_temporal_ransac_rotation_prior,
+        match_temporal_ransac_with_matches, mutual_descriptor_matches_fused, BowQueryCandidate,
+        FeaturePipelineError, MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
     },
     hamming_distance,
     session::{
@@ -212,6 +211,130 @@ pub struct OnlineMapperConfig {
     /// *match itself*, which always feeds the global problem. A single
     /// ungated false loop was measured to destroy the V2_03 estimate.
     pub loop_match_max_rotation_error_deg: f64,
+    /// Minimum path length (metres, along the current map's keyframe poses)
+    /// between the two keyframes of a loop match. A pair past the
+    /// `loop_gap_keyframes` rank gap but closer than this along the path is
+    /// discarded (`reject-short`) instead of being inserted as a loop.
+    ///
+    /// On long, straight forest trails (FoMo magenta) a forward camera keeps
+    /// seeing the same trail 30+ keyframes later; with loose BoW thresholds
+    /// hundreds of such near-sequential pairs (median 26 m apart) were
+    /// accepted as loops. They add no global information, pull in local
+    /// drift, and slow down the global optimisation. `0` (the default) disables the gate.
+    pub loop_min_travelled_m: f64,
+    /// Reject a loop match whose two keyframes are farther apart in the
+    /// current map than `loop_max_map_distance_m +
+    /// loop_max_map_distance_per_m * travelled` (`reject-far`), where
+    /// `travelled` is the map path length between them.
+    ///
+    /// Repetitive structure passes the appearance and RANSAC checks. In
+    /// the 4Seasons parking garage, the bays and pillars of one floor match
+    /// another floor's or a neighbouring bay's. 198 of 1584 accepted loops
+    /// joined keyframes more than 5 m apart in the ground truth, and they
+    /// lay 9.5 m apart in the map (median) against 1.7 m for the true ones.
+    /// `0` for both (the default) disables the gate.
+    pub loop_max_map_distance_m: f64,
+    /// Allowed drift per metre travelled, added to
+    /// [`Self::loop_max_map_distance_m`].
+    pub loop_max_map_distance_per_m: f64,
+    /// Verify each candidate pair with a 2-point, translation-only RANSAC
+    /// whose rotation is the pair's relative camera rotation in the current
+    /// map (`match_temporal_ransac_rotation_prior`), and fall back to the
+    /// 5-point solver when that finds too few inliers.
+    ///
+    /// In low-parallax forward motion (the 4Seasons parking garage) the
+    /// 5-point solver mistakes forward motion for sideways motion plus a few
+    /// degrees of yaw (5.3 degrees median disagreement with the map, against
+    /// 0.7 on EuRoC), while the VIO's relative rotation is within 0.5 degrees
+    /// of the ground truth. Default off.
+    pub rotation_prior_ransac: bool,
+    /// Before each optimize pass, drop feature tracks whose observations do
+    /// not meet at one point under the keyframes' first VIO poses: a track
+    /// is triangulated from its rays, and dropped when any ray misses the
+    /// point by more than this many degrees (`drop_tracks_inconsistent_with_poses`).
+    ///
+    /// Repetitive texture can join observations of different physical
+    /// points into one track. On the 4Seasons parking garage's perforated
+    /// facade, loop matches pass RANSAC (they lie on the epipolar lines),
+    /// and 36-40% of the map's tracks then mix observations that point
+    /// away from each other (ray residual near 180 degrees under both the
+    /// ground truth and the VIO). The map bends to fit them, so the
+    /// post-optimization outlier filter no longer sees them. `0` (the
+    /// default) disables the check.
+    pub track_check_max_residual_deg: f64,
+    /// Metric check of loop matches against the map, from stereo depth:
+    /// the loop's inlier matches that have a stereo point in both keyframes
+    /// give a 3D-3D relative pose (RANSAC + Kabsch, `loop_metric_offset`),
+    /// and the loop is rejected (`reject-metric`) when its translation
+    /// differs from the map's relative camera pose by more than
+    /// `loop_metric_check_max_m + loop_metric_check_per_m * travelled`.
+    ///
+    /// Look-alike places (parking bays 2.5 m apart, the same spot one floor
+    /// up) match in appearance and pass the two-view epipolar check: the
+    /// 4Seasons parking garage's facade pattern repeats along the epipolar
+    /// lines. Their metric pose, however, is off from the map's by the
+    /// distance between the look-alikes, while a true revisit's is off only
+    /// by the VIO's drift. Loops without enough stereo points (mono rigs)
+    /// are not checked. `0` for both (the default) disables the check.
+    pub loop_metric_check_max_m: f64,
+    /// Allowed drift per metre travelled, added to
+    /// [`Self::loop_metric_check_max_m`].
+    pub loop_metric_check_per_m: f64,
+    /// With the metric check on, also reject loops it cannot check (fewer
+    /// than 8 inliers with a stereo point on both sides): `reject-unverified`.
+    pub loop_metric_check_strict: bool,
+    /// Point-by-point check of loop matches against stereo depth: each
+    /// keyframe's stereo points (up to [`POINTWISE_MAX_DEPTH_M`]) are
+    /// projected into the other keyframe with a relative pose fitted to
+    /// them (RANSAC from the map's relative rotation, then Gauss-Newton),
+    /// and a match is kept only when its point lands within this many
+    /// degrees of its observed ray (`loop_pointwise_matches`). Matches
+    /// without a stereo point on either side are dropped. A loop left with
+    /// fewer than `loop_pointwise_min_matches` matches is rejected
+    /// (`reject-pointwise`).
+    ///
+    /// The two-view RANSAC only tests the epipolar constraint, and a
+    /// repeating pattern lies along the epipolar lines (the 4Seasons parking
+    /// garage's facade): a match one period off passes it even between two
+    /// views of the same place, and joins different points into one track.
+    /// With the stereo depth, such a match projects one period away from its
+    /// observation. `0` (the default) disables the check.
+    pub loop_pointwise_check_deg: f64,
+    /// Matches a loop must keep after [`Self::loop_pointwise_check_deg`].
+    pub loop_pointwise_min_matches: usize,
+    /// Map with cam0 only: the other cameras' images are not ingested and
+    /// no cam0/cam1 stereo match is made, as for a mono rig.  For rigs whose
+    /// cameras do not form a stereo pair, e.g. RGB + thermal: their
+    /// "stereo" matches and cross-camera loop matches would be wrong.
+    /// `false` (the default) maps every camera.
+    pub cam0_only: bool,
+    /// Reproducible scheduling for evaluation: a background optimize is
+    /// joined (blocking) at the start of the next packet instead of being
+    /// merged whenever it happens to finish, and the wall-clock cooldown
+    /// between optimizes is skipped. The mapper's output then depends only
+    /// on the packet stream, not on thread timing or machine load. The VIO
+    /// thread may wait on a full channel more often. `false` (the default)
+    /// keeps the real-time behaviour.
+    pub deterministic: bool,
+    /// Wall-clock wait between periodic optimizes, as a multiple of the
+    /// last optimize's duration (measured from its start). `2.0` (the
+    /// default) keeps the mapper idle for about half the time; `0.0`
+    /// starts the next optimize as soon as the previous one is merged.
+    /// Ignored under `deterministic`.
+    pub optimize_cooldown_factor: f64,
+    /// Carry each merged optimize's correction to the keyframes it did not
+    /// see. A background optimize corrects only the keyframes in its
+    /// snapshot; keyframes ingested while it ran (and every later one) keep
+    /// the VIO's raw pose, so the map has a step at the snapshot boundary
+    /// that grows with the optimize's run time. With this set, the newest
+    /// snapshot keyframe's correction `T_map_vio = T_merged * T_raw^-1` is
+    /// applied to those keyframes at the merge and to every keyframe pose
+    /// ingested after it. `false` (the default) keeps the raw poses.
+    pub propagate_merge_correction: bool,
+    /// Fixed base seed for loop/temporal RANSAC when the caller passes none:
+    /// each image pair gets its own seed derived from it and the pair's
+    /// ids. `None` (the default) seeds every RANSAC from the wall clock.
+    pub ransac_seed: Option<u32>,
     /// Candidates considered per new keyframe query in
     /// `match_new_keyframe`, i.e. the `num_results` truncation passed to
     /// `query_bow_candidates` -- independent of (and by default smaller
@@ -327,6 +450,21 @@ impl Default for OnlineMapperConfig {
             loop_gap_keyframes: 30,
             loop_matching: true,
             loop_match_max_rotation_error_deg: 30.0,
+            loop_min_travelled_m: 0.0,
+            loop_max_map_distance_m: 0.0,
+            loop_max_map_distance_per_m: 0.0,
+            rotation_prior_ransac: false,
+            track_check_max_residual_deg: 0.0,
+            loop_metric_check_max_m: 0.0,
+            loop_metric_check_per_m: 0.0,
+            loop_metric_check_strict: false,
+            loop_pointwise_check_deg: 0.0,
+            loop_pointwise_min_matches: 15,
+            cam0_only: false,
+            deterministic: false,
+            optimize_cooldown_factor: 2.0,
+            propagate_merge_correction: false,
+            ransac_seed: None,
             match_top_k: 5,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
@@ -409,6 +547,14 @@ pub struct OnlineFinalReport {
 /// for the design rationale.
 pub struct OnlineNfrMapper {
     mapper: NfrMapper,
+    /// Each keyframe's pose as the VIO first delivered it (`T_w_i`), before
+    /// any optimize pass moved it: the reference for
+    /// [`OnlineMapperConfig::track_check_max_residual_deg`].
+    reference_poses: std::collections::BTreeMap<u64, SE3>,
+    /// `T_map_vio` of the last merged optimize, applied to newly ingested
+    /// keyframe poses under
+    /// [`OnlineMapperConfig::propagate_merge_correction`].
+    map_from_vio: Option<SE3>,
     config: OnlineMapperConfig,
     last_imu_factor_keyframe: Option<u64>,
     // Cumulative history; poses are looked up afresh at each optimize pass.
@@ -447,7 +593,12 @@ pub struct OnlineNfrMapper {
     /// detected image -- is an *exact* reduction of the candidate set
     /// `query_bow_candidates` scans, not an approximation: see
     /// `tests::inverted_index_candidates_equal_full_scan` below.
-    hash_index: std::collections::BTreeMap<u32, BTreeSet<TimeCamId>>,
+    ///
+    /// Each posting also carries that image's weight for the hash, so a
+    /// query's scores are accumulated from the postings alone
+    /// (`bow_candidates_via_index`), without searching every candidate's
+    /// `bow_vector`.
+    hash_index: std::collections::BTreeMap<u32, std::collections::BTreeMap<TimeCamId, f64>>,
     /// At most one background optimize job in flight at a time (rule 3):
     /// `ingest_packet` never blocks on it, but also never starts a second
     /// one while the first is still running, so the mapper thread's own
@@ -526,6 +677,8 @@ impl OnlineNfrMapper {
             total_optimize_passes: 0,
             keyframe_rank: std::collections::BTreeMap::new(),
             next_keyframe_rank: 0,
+            reference_poses: std::collections::BTreeMap::new(),
+            map_from_vio: None,
             hash_index: std::collections::BTreeMap::new(),
             pending_optimizer: None,
             last_optimize_started_at: None,
@@ -571,7 +724,9 @@ impl OnlineNfrMapper {
     /// introduced, then (if the trigger policy fires) a periodic
     /// optimization pass. `seed` is `None` in production (matching
     /// `NfrMapper::match_all`'s wall-clock RANSAC seed) and `Some` only for
-    /// deterministic tests.
+    /// deterministic tests. With a `None` seed,
+    /// [`OnlineMapperConfig::ransac_seed`] (or, under `deterministic`,
+    /// [`DETERMINISTIC_RANSAC_SEED`]) seeds each image pair separately.
     pub fn ingest_packet(
         &mut self,
         data: &mut MargData,
@@ -594,6 +749,39 @@ impl OnlineNfrMapper {
         self.mapper
             .add_marg_data_with_velocity_bias(data, retain_velocity_bias)
             .map_err(OnlineMapperError::Ingest)?;
+        {
+            let first_new = self
+                .reference_poses
+                .keys()
+                .next_back()
+                .map_or(0, |&last| last + 1);
+            for (&id, pose) in self.mapper.frame_poses.range(first_new..) {
+                self.reference_poses.insert(id, pose.clone());
+            }
+        }
+        if let Some(correction) = self.map_from_vio.clone() {
+            // The packet just wrote raw VIO poses for its frames (new ones
+            // and keyframes still in the VIO window): move them into the
+            // map frame of the last merge.
+            let keyframes = data.kfs_all.iter().copied().collect::<BTreeSet<_>>();
+            let ids = data
+                .frame_poses
+                .iter()
+                .map(|pose| pose.frame_id)
+                .chain(
+                    data.frame_states
+                        .iter()
+                        .map(|state| state.frame_id)
+                        .filter(|id| keyframes.contains(id)),
+                )
+                .collect::<BTreeSet<_>>();
+            for id in ids {
+                if let Some(raw) = self.mapper.frame_poses.get(&id) {
+                    let corrected = correction.compose(raw);
+                    self.mapper.frame_poses.insert(id, corrected);
+                }
+            }
+        }
         if self.config.imu_preintegration_weight > 0.0 {
             use std::ops::Bound::{Excluded, Unbounded};
             // An unbounded initial range includes the legitimate frame ID zero.
@@ -745,6 +933,9 @@ impl OnlineNfrMapper {
                 if !self.mapper.frame_poses.contains_key(&image.frame_id) {
                     continue;
                 }
+                if self.config.cam0_only && image.camera_id != 0 {
+                    continue;
+                }
                 let key = TimeCamId::new(image.frame_id, image.camera_id);
                 if self.mapper.feature_corners.contains_key(&key) {
                     continue;
@@ -863,9 +1054,12 @@ impl OnlineNfrMapper {
         // in `feature_matches`/`feature_match_data` immediately (rule 2 is
         // unaffected); they are simply picked up by whichever optimize job
         // runs next instead of each forcing their own.
-        let cooldown_elapsed = self.last_optimize_started_at.is_none_or(|started| {
-            started.elapsed() >= self.last_optimize_duration.saturating_mul(2)
-        });
+        let cooldown_elapsed = self.config.deterministic
+            || self.last_optimize_started_at.is_none_or(|started| {
+                started.elapsed().as_secs_f64()
+                    >= self.last_optimize_duration.as_secs_f64()
+                        * self.config.optimize_cooldown_factor
+            });
         let should_trigger = self.pending_optimizer.is_none()
             && !new_keys.is_empty()
             && self.keyframes_since_optimize >= self.config.optimize_every_k
@@ -906,8 +1100,20 @@ impl OnlineNfrMapper {
         frame_id: u64,
         features: MapperImageFeatures,
     ) {
+        if let Some(previous) = self.mapper.feature_corners.get(&key) {
+            for entry in &previous.bow_vector {
+                if let Some(postings) = self.hash_index.get_mut(&entry.hash) {
+                    postings.remove(&key);
+                }
+            }
+        }
         for entry in &features.bow_vector {
-            self.hash_index.entry(entry.hash).or_default().insert(key);
+            // `bow_vector` holds each hash once (`compute_hash_bow`), so this
+            // is the weight `query_bow_candidates`' `find` would return.
+            self.hash_index
+                .entry(entry.hash)
+                .or_default()
+                .insert(key, entry.weight);
         }
         self.mapper.feature_corners.insert(key, features);
         self.keyframe_rank.entry(frame_id).or_insert_with(|| {
@@ -930,7 +1136,7 @@ impl OnlineNfrMapper {
         // from temporal matches between keyframes alone, which
         // `match_new_keyframe` already provides; a stereo rig never takes
         // this branch.
-        if calibration.cameras.len() < 2 {
+        if calibration.cameras.len() < 2 || self.config.cam0_only {
             return Ok(());
         }
         let camera_0 = calibration
@@ -1030,31 +1236,62 @@ impl OnlineNfrMapper {
         query_features: &MapperImageFeatures,
         match_window: usize,
     ) -> Vec<BowQueryCandidate> {
-        let candidate_ids = query_features
-            .bow_vector
-            .iter()
-            .filter_map(|entry| self.hash_index.get(&entry.hash))
-            .flatten()
-            .copied()
-            .collect::<BTreeSet<TimeCamId>>();
-        let database = candidate_ids
-            .iter()
-            .filter_map(|&id| {
-                self.mapper
-                    .feature_corners
-                    .get(&id)
-                    .map(|features| (MapperImageId::from(id), features))
+        // `query_bow_candidates` scores a database image by walking the
+        // query's `bow_vector` in order and adding one term per hash the
+        // image shares. Walking the same query entries in the same order and
+        // adding each posting's term to that image's running sum performs
+        // the identical sequence of floating-point additions per image, so
+        // the scores are bit-identical, at a cost of the postings visited
+        // instead of (query hashes x candidate hashes) per candidate.
+        let mut scores = std::collections::BTreeMap::<TimeCamId, f64>::new();
+        for query_entry in &query_features.bow_vector {
+            let Some(postings) = self.hash_index.get(&query_entry.hash) else {
+                continue;
+            };
+            for (&id, &weight) in postings {
+                if id.frame_id >= query_id.frame_id
+                    || !self.mapper.feature_corners.contains_key(&id)
+                {
+                    continue;
+                }
+                *scores.entry(id).or_insert(0.0) +=
+                    (query_entry.weight - weight).abs() - query_entry.weight.abs() - weight.abs();
+            }
+        }
+        let mut candidates = scores
+            .into_iter()
+            .map(|(id, score)| BowQueryCandidate {
+                image: MapperImageId::from(id),
+                score: -score / 2.0,
             })
             .collect::<Vec<_>>();
-        query_bow_candidates(
-            MapperImageId::from(query_id),
-            query_features,
-            &database,
-            match_window,
-        )
+        // The same ordering and truncation as `query_bow_candidates`.
+        candidates.sort_by(|left, right| {
+            right
+                .score
+                .total_cmp(&left.score)
+                .then_with(|| left.image.cmp(&right.image))
+        });
+        candidates.truncate(match_window);
+        candidates.sort_by(|left, right| {
+            left.image
+                .cmp(&right.image)
+                .then_with(|| right.score.total_cmp(&left.score))
+        });
+        candidates
     }
 
     fn match_new_keyframe(&mut self, query_id: TimeCamId, seed: Option<u32>) -> (usize, usize) {
+        // A config seed (`ransac_seed`, or the deterministic default) gives
+        // each image pair its own seed; a caller seed is shared as before.
+        let pair_seed_base = if seed.is_none() {
+            self.config.ransac_seed.or(self
+                .config
+                .deterministic
+                .then_some(DETERMINISTIC_RANSAC_SEED))
+        } else {
+            None
+        };
         let config = self.mapper.feature_config;
         let mut match_config = config;
         match_config.max_hamming = 70;
@@ -1096,17 +1333,39 @@ impl OnlineNfrMapper {
         // consistent with rising host contention across the measurement
         // session rather than a real effect of pool choice, so the simpler
         // shared-pool version is what's kept.)
+        // With `rotation_prior_ransac`, each candidate's relative camera
+        // rotation in the current map (read here, before the parallel part).
+        let rotation_priors = candidates
+            .iter()
+            .map(|candidate| {
+                if !self.config.rotation_prior_ransac {
+                    return None;
+                }
+                let other = TimeCamId::from(candidate.image);
+                let query_pose = self.mapper.frame_poses.get(&query_id.frame_id)?;
+                let other_pose = self.mapper.frame_poses.get(&other.frame_id)?;
+                let relative =
+                    self.camera_relative_pose(query_id, query_pose, other, other_pose)?;
+                Some(relative.rotation.to_rotation_matrix().into_inner())
+            })
+            .collect::<Vec<_>>();
         let feature_corners = &self.mapper.feature_corners;
         let outcomes: Vec<Option<CandidateMatchOutcome>> = candidates
             .par_iter()
-            .map(|candidate| {
+            .zip(rotation_priors.par_iter())
+            .map(|(candidate, rotation_prior)| {
                 evaluate_match_candidate(
                     feature_corners,
                     query_id,
                     candidate,
                     config,
                     match_config,
-                    seed,
+                    pair_seed_base
+                        .map(|base| {
+                            pair_ransac_seed(base, query_id, TimeCamId::from(candidate.image))
+                        })
+                        .or(seed),
+                    *rotation_prior,
                 )
             })
             .collect();
@@ -1120,7 +1379,7 @@ impl OnlineNfrMapper {
                 right_id,
                 t_i_j,
                 raw_matches,
-                inliers,
+                mut inliers,
             } = outcome;
             // Compare keyframe *rank* (assignment order), not raw
             // frame_id: frame_id is the VIO's per-frame index and
@@ -1144,7 +1403,76 @@ impl OnlineNfrMapper {
             }
             if is_loop {
                 let rotation_error = self.loop_match_rotation_error_deg(left_id, right_id, &t_i_j);
-                let verdict = if self.config.loop_match_max_rotation_error_deg < 180.0
+                let distance_gate = self.config.loop_max_map_distance_m > 0.0
+                    || self.config.loop_max_map_distance_per_m > 0.0;
+                let metric_check = self.config.loop_metric_check_max_m > 0.0
+                    || self.config.loop_metric_check_per_m > 0.0;
+                let geometry = if self.config.loop_min_travelled_m > 0.0
+                    || distance_gate
+                    || metric_check
+                    || loop_log_enabled()
+                {
+                    self.loop_match_geometry(left_id, right_id)
+                } else {
+                    None
+                };
+                let too_short = self.config.loop_min_travelled_m > 0.0
+                    && geometry.is_some_and(|(_, travelled, _)| {
+                        travelled < self.config.loop_min_travelled_m
+                    });
+                let too_far = distance_gate
+                    && geometry.is_some_and(|(distance, travelled, _)| {
+                        distance
+                            > self.config.loop_max_map_distance_m
+                                + self.config.loop_max_map_distance_per_m * travelled
+                    });
+                // (metric offset from the map in metres, 3D-3D inliers)
+                let metric = if metric_check || loop_log_enabled() {
+                    self.loop_metric_offset(left_id, right_id, &inliers)
+                } else {
+                    None
+                };
+                let too_inconsistent = metric_check
+                    && metric.is_some_and(|(offset, _)| {
+                        let travelled = geometry.map_or(0.0, |(_, travelled, _)| travelled);
+                        offset
+                            > self.config.loop_metric_check_max_m
+                                + self.config.loop_metric_check_per_m * travelled
+                    });
+                let unverified =
+                    metric_check && self.config.loop_metric_check_strict && metric.is_none();
+                // (matches kept, matches checked) of the point-by-point check.
+                let mut pointwise_pose = None;
+                let pointwise = if self.config.loop_pointwise_check_deg > 0.0 {
+                    let before = inliers.len();
+                    match self.loop_pointwise_matches(left_id, right_id, &inliers) {
+                        Some((kept, checked, rotation, translation)) => {
+                            inliers = kept;
+                            pointwise_pose = Some((rotation, translation));
+                            Some((inliers.len(), checked, before))
+                        }
+                        None => {
+                            inliers.clear();
+                            Some((0, 0, before))
+                        }
+                    }
+                } else {
+                    None
+                };
+                let pointwise_failed = pointwise.is_some_and(|(kept, _, _)| {
+                    kept < self.config.loop_pointwise_min_matches.max(1)
+                });
+                let verdict = if too_short {
+                    "reject-short"
+                } else if too_far {
+                    "reject-far"
+                } else if too_inconsistent {
+                    "reject-metric"
+                } else if unverified {
+                    "reject-unverified"
+                } else if pointwise_failed {
+                    "reject-pointwise"
+                } else if self.config.loop_match_max_rotation_error_deg < 180.0
                     && rotation_error
                         .is_some_and(|angle| angle > self.config.loop_match_max_rotation_error_deg)
                 {
@@ -1153,9 +1481,8 @@ impl OnlineNfrMapper {
                     "accept"
                 };
                 if loop_log_enabled() {
-                    let (distance, travelled, seconds) = self
-                        .loop_match_geometry(left_id, right_id)
-                        .unwrap_or((f64::NAN, f64::NAN, f64::NAN));
+                    let (distance, travelled, seconds) =
+                        geometry.unwrap_or((f64::NAN, f64::NAN, f64::NAN));
                     let timestamp = |id: TimeCamId| {
                         self.mapper
                             .frame_timestamps
@@ -1164,7 +1491,7 @@ impl OnlineNfrMapper {
                             .unwrap_or(-1)
                     };
                     eprintln!(
-                        "[loop] {verdict} left={} right={} left_ts={} right_ts={} gap={gap} inliers={} raw={} rot_err_deg={:.2} dist_m={distance:.2} travelled_m={travelled:.1} dt_s={seconds:.1}",
+                        "[loop] {verdict} left={} right={} left_ts={} right_ts={} gap={gap} inliers={} raw={} rot_err_deg={:.2} dist_m={distance:.2} travelled_m={travelled:.1} dt_s={seconds:.1} metric_offset_m={:.2} metric_inliers={} pointwise_kept={} pointwise_checked={} pointwise_of={}",
                         left_id.frame_id,
                         right_id.frame_id,
                         timestamp(left_id),
@@ -1172,7 +1499,34 @@ impl OnlineNfrMapper {
                         inliers.len(),
                         raw_matches.len(),
                         rotation_error.unwrap_or(f64::NAN),
+                        metric.map_or(f64::NAN, |(offset, _)| offset),
+                        metric.map_or(0, |(_, count)| count),
+                        pointwise.map_or(0, |(kept, _, _)| kept),
+                        pointwise.map_or(0, |(_, checked, _)| checked),
+                        pointwise.map_or(0, |(_, _, of)| of),
                     );
+                    if let Some((rotation, translation)) = pointwise_pose {
+                        let q = nalgebra::UnitQuaternion::from_matrix(&rotation);
+                        eprintln!(
+                            "[loop-pointwise] left_ts={} right_ts={} left_cam={} right_cam={} t={:.4},{:.4},{:.4} q={:.6},{:.6},{:.6},{:.6}",
+                            timestamp(left_id),
+                            timestamp(right_id),
+                            left_id.cam_id,
+                            right_id.cam_id,
+                            translation.x, translation.y, translation.z,
+                            q.i, q.j, q.k, q.w,
+                        );
+                    }
+                    if let Some((_, _, fit, map)) =
+                        self.loop_metric_fit(left_id, right_id, &inliers)
+                    {
+                        eprintln!(
+                            "[loop-metric] left_ts={} right_ts={} t_fit={:.3},{:.3},{:.3} t_map={:.3},{:.3},{:.3}",
+                            timestamp(left_id),
+                            timestamp(right_id),
+                            fit.x, fit.y, fit.z, map.x, map.y, map.z,
+                        );
+                    }
                 }
                 if verdict != "accept" {
                     mapper_trace!("match_new_keyframe: {verdict} loop {left_id:?}/{right_id:?}");
@@ -1280,6 +1634,193 @@ impl OnlineNfrMapper {
     /// Current-map geometry of a loop pair: (distance between the two
     /// keyframes' positions, path length along the keyframes in between,
     /// seconds between them). `None` when either pose is unknown.
+    /// Points triangulated from the stereo pair of `image`'s frame, by
+    /// feature index of `image`, in `image`'s camera frame. Empty without a
+    /// stored stereo match for the frame.
+    fn stereo_points(&self, image: TimeCamId) -> std::collections::BTreeMap<u64, Vector3<f64>> {
+        self.stereo_points_within(image, STEREO_POINT_MAX_DEPTH_M)
+    }
+
+    /// [`Self::stereo_points`] up to `max_depth` metres.
+    fn stereo_points_within(
+        &self,
+        image: TimeCamId,
+        max_depth: f64,
+    ) -> std::collections::BTreeMap<u64, Vector3<f64>> {
+        let mut points = std::collections::BTreeMap::new();
+        let left_key = TimeCamId::new(image.frame_id, 0);
+        // The stereo pair is stored under (frame cam0, frame cam1).
+        let right_key = TimeCamId::new(image.frame_id, 1);
+        let Some(data) = self.mapper.feature_match_data.get(&(left_key, right_key)) else {
+            return points;
+        };
+        let (Some(left), Some(right)) = (
+            self.mapper.feature_corners.get(&left_key),
+            self.mapper.feature_corners.get(&right_key),
+        ) else {
+            return points;
+        };
+        // `t_i_j` of a stereo entry is T_c0_c1.
+        let rotation = data.t_i_j.rotation.to_rotation_matrix().into_inner();
+        let baseline = data.t_i_j.translation;
+        let ray = |features: &MapperImageFeatures, index: u64| {
+            features
+                .rays
+                .get(index as usize)
+                .map(|r| Vector3::new(r[0], r[1], r[2]))
+        };
+        for &(left_index, right_index) in &data.inliers {
+            let (Some(a), Some(b)) = (ray(left, left_index), ray(right, right_index)) else {
+                continue;
+            };
+            let b = rotation * b;
+            // a * s = baseline + b * u, least squares in (s, u).
+            let (aa, ab, bb) = (a.dot(&a), a.dot(&b), b.dot(&b));
+            let (ac, bc) = (a.dot(&baseline), b.dot(&baseline));
+            let det = aa * bb - ab * ab;
+            if det.abs() < 1e-9 {
+                continue;
+            }
+            let s = (ac * bb - ab * bc) / det;
+            let u = (ab * ac - aa * bc) / det;
+            let point_0 = (a * s + baseline + b * u) / 2.0;
+            // In front of both cameras, and near enough for its depth to be
+            // reliable: the stereo depth error grows with the square of the
+            // depth (about 0.3 m at 10 m for a 0.3 m baseline and a 0.5 px
+            // disparity error), and far points made the 3D-3D fit worse than
+            // the map it is meant to check.
+            if s <= 0.0 || u <= 0.0 || point_0.norm() > max_depth {
+                continue;
+            }
+            if image.cam_id == 0 {
+                points.insert(left_index, point_0);
+            } else {
+                points.insert(right_index, rotation.transpose() * (point_0 - baseline));
+            }
+        }
+        points
+    }
+
+    /// The loop inliers that pass the point-by-point stereo check
+    /// ([`OnlineMapperConfig::loop_pointwise_check_deg`]), and how many of
+    /// the inliers had a stereo point on either side. `None` when the
+    /// relative pose cannot be fitted (too few stereo points, or no map
+    /// poses for the rotation prior).
+    fn loop_pointwise_matches(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+    ) -> Option<(Vec<(u64, u64)>, usize, Matrix3<f64>, Vector3<f64>)> {
+        let left_features = self.mapper.feature_corners.get(&left_id)?;
+        let right_features = self.mapper.feature_corners.get(&right_id)?;
+        let left_points = self.stereo_points_within(left_id, POINTWISE_MAX_DEPTH_M);
+        let right_points = self.stereo_points_within(right_id, POINTWISE_MAX_DEPTH_M);
+        let left_pose = self.mapper.frame_poses.get(&left_id.frame_id)?;
+        let right_pose = self.mapper.frame_poses.get(&right_id.frame_id)?;
+        let prior = self
+            .camera_relative_pose(left_id, left_pose, right_id, right_pose)?
+            .rotation
+            .to_rotation_matrix()
+            .into_inner();
+        let ray = |features: &MapperImageFeatures, index: u64| {
+            features
+                .rays
+                .get(index as usize)
+                .map(|r| Vector3::new(r[0], r[1], r[2]).normalize())
+        };
+        let mut observations = Vec::new();
+        for (k, &(l, r)) in inliers.iter().enumerate() {
+            if let (Some(point), Some(bearing)) = (right_points.get(&r), ray(left_features, l)) {
+                observations.push(PointwiseObservation {
+                    match_index: k,
+                    point: *point,
+                    bearing,
+                    point_in_left: false,
+                });
+            }
+            if let (Some(point), Some(bearing)) = (left_points.get(&l), ray(right_features, r)) {
+                observations.push(PointwiseObservation {
+                    match_index: k,
+                    point: *point,
+                    bearing,
+                    point_in_left: true,
+                });
+            }
+        }
+        let checked = observations
+            .iter()
+            .map(|o| o.match_index)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let threshold = self.config.loop_pointwise_check_deg.to_radians();
+        let (rotation, translation) = fit_pose_pointwise(&observations, &prior, threshold)?;
+        // A match passes when every stereo point it has projects onto its
+        // observation.
+        let mut verdict = vec![None::<bool>; inliers.len()];
+        for o in &observations {
+            let ok = pointwise_residual(o, &rotation, &translation) <= threshold;
+            let entry = &mut verdict[o.match_index];
+            *entry = Some(entry.unwrap_or(true) && ok);
+        }
+        let kept = inliers
+            .iter()
+            .zip(&verdict)
+            .filter(|(_, v)| **v == Some(true))
+            .map(|(m, _)| *m)
+            .collect();
+        Some((kept, checked, rotation, translation))
+    }
+
+    /// The loop's metric disagreement with the map: the translation
+    /// difference (m) between the relative camera pose from a 3D-3D fit of
+    /// the loop inliers' stereo points and the map's relative camera pose,
+    /// and the fit's inlier count. `None` with fewer than 8 inliers with a
+    /// stereo point on both sides, or without the map poses.
+    fn loop_metric_offset(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+    ) -> Option<(f64, usize)> {
+        self.loop_metric_fit(left_id, right_id, inliers)
+            .map(|(offset, count, _, _)| (offset, count))
+    }
+
+    /// [`Self::loop_metric_offset`] with the two relative camera
+    /// translations it compares: `(offset, count, t_fit, t_map)`, both in
+    /// the left camera frame.
+    fn loop_metric_fit(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+    ) -> Option<(f64, usize, Vector3<f64>, Vector3<f64>)> {
+        const MIN_POINTS: usize = 8;
+        let left_points = self.stereo_points(left_id);
+        let right_points = self.stereo_points(right_id);
+        let pairs = inliers
+            .iter()
+            .filter_map(|(l, r)| Some((*left_points.get(l)?, *right_points.get(r)?)))
+            .collect::<Vec<_>>();
+        if pairs.len() < MIN_POINTS {
+            return None;
+        }
+        let (t_l_r, count) = fit_rigid_ransac(&pairs)?;
+        if count < MIN_POINTS {
+            return None;
+        }
+        let left_pose = self.mapper.frame_poses.get(&left_id.frame_id)?;
+        let right_pose = self.mapper.frame_poses.get(&right_id.frame_id)?;
+        let map = self.camera_relative_pose(left_id, left_pose, right_id, right_pose)?;
+        Some((
+            (t_l_r.translation - map.translation).norm(),
+            count,
+            t_l_r.translation,
+            map.translation,
+        ))
+    }
+
     fn loop_match_geometry(
         &self,
         left_id: TimeCamId,
@@ -1838,6 +2379,13 @@ impl OnlineNfrMapper {
         OnlineMapperError,
     > {
         let _ = self.mapper.build_tracks();
+        if self.config.track_check_max_residual_deg > 0.0 {
+            drop_tracks_inconsistent_with_poses(
+                &mut self.mapper,
+                &self.reference_poses,
+                self.config.track_check_max_residual_deg,
+            );
+        }
         let _ = self
             .mapper
             .setup_opt()
@@ -1942,7 +2490,7 @@ impl OnlineNfrMapper {
         let finished = self
             .pending_optimizer
             .as_ref()
-            .is_some_and(JoinHandle::is_finished);
+            .is_some_and(|handle| self.config.deterministic || handle.is_finished());
         if !finished {
             return None;
         }
@@ -1960,8 +2508,14 @@ impl OnlineNfrMapper {
     /// it. `optimizer_state` (lambda/lambda_vee) is always taken from the
     /// background result so the next job's warm start continues from it.
     fn merge_background_result(&mut self, result: BackgroundOptimizeResult) {
+        let newest_in_snapshot = result.poses.keys().next_back().copied();
         for (frame_id, pose) in result.poses {
             self.mapper.frame_poses.insert(frame_id, pose);
+        }
+        if self.config.propagate_merge_correction {
+            if let Some(newest) = newest_in_snapshot {
+                self.propagate_merge_correction(newest);
+            }
         }
         // Joint-VI-BA-refined state (a no-op merge when the joint solver did
         // not run this pass: `optimizer_snapshot` seeds these three maps
@@ -1994,6 +2548,30 @@ impl OnlineNfrMapper {
         self.total_optimize_passes += 1;
     }
 
+    /// Under [`OnlineMapperConfig::propagate_merge_correction`]: set
+    /// `T_map_vio` from the newest merged keyframe and move every keyframe
+    /// ingested after it from its raw VIO pose into the map frame.
+    fn propagate_merge_correction(&mut self, newest: u64) {
+        let (Some(merged), Some(raw)) = (
+            self.mapper.frame_poses.get(&newest),
+            self.reference_poses.get(&newest),
+        ) else {
+            return;
+        };
+        let correction = merged.compose(&raw.inverse());
+        let later = self
+            .reference_poses
+            .range(newest + 1..)
+            .map(|(&id, raw)| (id, correction.compose(raw)))
+            .collect::<Vec<_>>();
+        for (id, pose) in later {
+            if self.mapper.frame_poses.contains_key(&id) {
+                self.mapper.frame_poses.insert(id, pose);
+            }
+        }
+        self.map_from_vio = Some(correction);
+    }
+
     /// Rule 3: clone the current mapper state and run one periodic
     /// `optimize_pass`-equivalent sequence on the clone, on a dedicated
     /// thread, so ingestion (`detect`/`stereo`/`match_new_keyframe`, the
@@ -2008,6 +2586,12 @@ impl OnlineNfrMapper {
         let use_joint = !imu_factors.is_empty() || !bias_factors.is_empty();
         let gravity_world = crate::mapper::imu_factor::gravity_world();
         let mut snapshot = self.mapper.optimizer_snapshot();
+        let track_check = (self.config.track_check_max_residual_deg > 0.0).then(|| {
+            (
+                self.reference_poses.clone(),
+                self.config.track_check_max_residual_deg,
+            )
+        });
         let periodic_iterations = self.config.periodic_iterations;
         let outlier_threshold = self.config.headless.outlier_threshold;
         let min_num_obs = self.config.headless.min_num_obs;
@@ -2034,6 +2618,13 @@ impl OnlineNfrMapper {
                 let total_start = Instant::now();
                 let start = Instant::now();
                 let _ = snapshot.build_tracks();
+                if let Some((reference_poses, max_residual_deg)) = &track_check {
+                    drop_tracks_inconsistent_with_poses(
+                        &mut snapshot,
+                        reference_poses,
+                        *max_residual_deg,
+                    );
+                }
                 let build_tracks_seconds = start.elapsed().as_secs_f64();
 
                 let start = Instant::now();
@@ -2105,6 +2696,343 @@ impl OnlineNfrMapper {
     }
 }
 
+impl OnlineNfrMapper {
+    /// The BoW candidates matched per new keyframe
+    /// ([`OnlineMapperConfig::match_top_k`]).
+    pub fn match_top_k(&self) -> usize {
+        self.config.match_top_k
+    }
+
+    /// Changes [`OnlineMapperConfig::match_top_k`] for the packets ingested
+    /// from now on (used by [`run_mapper_thread_with_catch_up`]).
+    pub fn set_match_top_k(&mut self, match_top_k: usize) {
+        self.config.match_top_k = match_top_k;
+    }
+}
+
+/// Catch-up policy for [`run_mapper_thread_with_catch_up`]: while more than
+/// `backlog_threshold` packets wait, ingest with `match_top_k` lowered to
+/// `reduced_top_k`.
+///
+/// Every packet is still ingested (its poses and marginalization prior go
+/// into the map, so the pose graph stays connected); only the loop and
+/// temporal candidate matching, the mapper's dominant per-packet cost, is
+/// cut. A mapper that has fallen behind catches up instead of growing its
+/// queue until the VIO blocks on the full channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapperCatchUp {
+    pub backlog_threshold: usize,
+    pub reduced_top_k: usize,
+}
+
+/// Stereo points farther than this are left out of the loop metric check.
+const STEREO_POINT_MAX_DEPTH_M: f64 = 8.0;
+
+/// Stereo depth limit of the point-by-point loop check. The check compares
+/// angles, and a far point's depth error moves its projection only by the
+/// loop's translation over its depth, so it can use far points.
+pub const POINTWISE_MAX_DEPTH_M: f64 = 40.0;
+
+/// One stereo point of a loop match and the other keyframe's ray to it.
+#[derive(Clone, Copy, Debug)]
+struct PointwiseObservation {
+    match_index: usize,
+    /// In the frame of the camera that triangulated it.
+    point: Vector3<f64>,
+    /// Unit ray in the other camera.
+    bearing: Vector3<f64>,
+    /// `point` is in the left camera (its ray is in the right one).
+    point_in_left: bool,
+}
+
+/// The point in the observing camera's frame, under `T_l_r = (rotation,
+/// translation)` (`p_left = rotation * p_right + translation`).
+fn pointwise_predicted(
+    o: &PointwiseObservation,
+    rotation: &Matrix3<f64>,
+    translation: &Vector3<f64>,
+) -> Vector3<f64> {
+    if o.point_in_left {
+        rotation.transpose() * (o.point - translation)
+    } else {
+        rotation * o.point + translation
+    }
+}
+
+/// Angle (radians) between an observation's ray and its predicted point.
+fn pointwise_residual(
+    o: &PointwiseObservation,
+    rotation: &Matrix3<f64>,
+    translation: &Vector3<f64>,
+) -> f64 {
+    let predicted = pointwise_predicted(o, rotation, translation);
+    let norm = predicted.norm();
+    if norm < 1e-9 {
+        return std::f64::consts::PI;
+    }
+    (o.bearing.dot(&predicted) / norm).clamp(-1.0, 1.0).acos()
+}
+
+/// Least-squares translation for a fixed rotation from the linear
+/// constraints `bearing x predicted = 0`.
+fn pointwise_translation(
+    observations: &[&PointwiseObservation],
+    rotation: &Matrix3<f64>,
+) -> Option<Vector3<f64>> {
+    let mut a = Matrix3::zeros();
+    let mut b = Vector3::zeros();
+    for o in observations {
+        // bearing x (M t + c) = 0, with M, c from the point's direction.
+        let skew = skew_vector(&o.bearing);
+        let (m, c) = if o.point_in_left {
+            (-rotation.transpose(), rotation.transpose() * o.point)
+        } else {
+            (Matrix3::identity(), rotation * o.point)
+        };
+        let j = skew * m;
+        a += j.transpose() * j;
+        b -= j.transpose() * (skew * c);
+    }
+    a.try_inverse().map(|inverse| inverse * b)
+}
+
+/// `T_l_r` fitted to stereo-point observations: RANSAC over 2-point
+/// translations with the rotation prior, then Gauss-Newton over rotation
+/// and translation on the inliers (angle residuals within `threshold`).
+fn fit_pose_pointwise(
+    observations: &[PointwiseObservation],
+    prior: &Matrix3<f64>,
+    threshold: f64,
+) -> Option<(Matrix3<f64>, Vector3<f64>)> {
+    const MIN_OBSERVATIONS: usize = 8;
+    const ITERATIONS: usize = 200;
+    if observations.len() < MIN_OBSERVATIONS {
+        return None;
+    }
+    let inliers_of = |rotation: &Matrix3<f64>, translation: &Vector3<f64>| {
+        observations
+            .iter()
+            .filter(|o| pointwise_residual(o, rotation, translation) <= threshold)
+            .collect::<Vec<_>>()
+    };
+    // Deterministic xorshift, as in `fit_rigid_ransac`.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ observations.len() as u64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut best: Option<(usize, Vector3<f64>)> = None;
+    for _ in 0..ITERATIONS {
+        let (i, j) = (next(observations.len()), next(observations.len()));
+        if i == j {
+            continue;
+        }
+        let Some(translation) = pointwise_translation(&[&observations[i], &observations[j]], prior)
+        else {
+            continue;
+        };
+        let count = inliers_of(prior, &translation).len();
+        if best.is_none_or(|(best_count, _)| count > best_count) {
+            best = Some((count, translation));
+        }
+    }
+    let (_, mut translation) = best?;
+    let mut rotation = *prior;
+    // Gauss-Newton on the inliers: rotation update exp(w) * R, numeric
+    // Jacobian of the ray-minus-unit-prediction residual.
+    for _ in 0..5 {
+        let inliers = inliers_of(&rotation, &translation);
+        if inliers.len() < MIN_OBSERVATIONS {
+            return None;
+        }
+        let residual = |rotation: &Matrix3<f64>, translation: &Vector3<f64>| {
+            inliers
+                .iter()
+                .flat_map(|o| {
+                    let p = pointwise_predicted(o, rotation, translation);
+                    let r = p / p.norm().max(1e-9) - o.bearing;
+                    [r.x, r.y, r.z]
+                })
+                .collect::<Vec<_>>()
+        };
+        let apply = |delta: &[f64; 6]| {
+            let w = Vector3::new(delta[0], delta[1], delta[2]);
+            let update = nalgebra::Rotation3::new(w).into_inner();
+            (
+                update * rotation,
+                translation + Vector3::new(delta[3], delta[4], delta[5]),
+            )
+        };
+        let r0 = residual(&rotation, &translation);
+        let mut jacobian = nalgebra::DMatrix::<f64>::zeros(r0.len(), 6);
+        const H: f64 = 1e-6;
+        for k in 0..6 {
+            let mut delta = [0.0; 6];
+            delta[k] = H;
+            let (rk, tk) = apply(&delta);
+            for (row, (a, b)) in residual(&rk, &tk).iter().zip(&r0).enumerate() {
+                jacobian[(row, k)] = (a - b) / H;
+            }
+        }
+        let r0 = nalgebra::DVector::from_vec(r0);
+        let jt = jacobian.transpose();
+        let Some(step) = (&jt * &jacobian)
+            .try_inverse()
+            .map(|inverse| -(inverse * (jt * r0)))
+        else {
+            break;
+        };
+        let delta = [step[0], step[1], step[2], step[3], step[4], step[5]];
+        (rotation, translation) = apply(&delta);
+        if step.norm() < 1e-9 {
+            break;
+        }
+    }
+    (inliers_of(&rotation, &translation).len() >= MIN_OBSERVATIONS)
+        .then_some((rotation, translation))
+}
+
+/// `T_l_r` with `left ~ T_l_r * right` from 3D-3D point pairs: RANSAC over
+/// 3-point Kabsch fits (a pair is an inlier within 0.1 m + 5% of its depth),
+/// then Kabsch over the inliers. Deterministic. Returns the pose and the
+/// inlier count.
+fn fit_rigid_ransac(pairs: &[(Vector3<f64>, Vector3<f64>)]) -> Option<(SE3, usize)> {
+    fn kabsch(pairs: &[(Vector3<f64>, Vector3<f64>)], subset: &[usize]) -> Option<SE3> {
+        let n = subset.len() as f64;
+        let mean_l = subset.iter().map(|&i| pairs[i].0).sum::<Vector3<f64>>() / n;
+        let mean_r = subset.iter().map(|&i| pairs[i].1).sum::<Vector3<f64>>() / n;
+        let mut h = Matrix3::zeros();
+        for &i in subset {
+            h += (pairs[i].1 - mean_r) * (pairs[i].0 - mean_l).transpose();
+        }
+        let svd = h.svd(true, true);
+        let (u, v_t) = (svd.u?, svd.v_t?);
+        let mut rotation = v_t.transpose() * u.transpose();
+        if rotation.determinant() < 0.0 {
+            let mut v = v_t.transpose();
+            v.column_mut(2).neg_mut();
+            rotation = v * u.transpose();
+        }
+        let translation = mean_l - rotation * mean_r;
+        Some(SE3::new(
+            nalgebra::UnitQuaternion::from_matrix(&rotation),
+            translation,
+        ))
+    }
+    let inliers_of = |pose: &SE3| {
+        pairs
+            .iter()
+            .enumerate()
+            .filter(|(_, (l, r))| {
+                let predicted = pose.transform_point(&Point3::from(*r)).coords;
+                (predicted - l).norm() < 0.1 + 0.05 * l.norm()
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
+    let n = pairs.len();
+    if n < 3 {
+        return None;
+    }
+    let mut best: Vec<usize> = Vec::new();
+    // Deterministic sample triples spread over the set.
+    let mut state = 0x9e37_79b9_u64 ^ n as u64;
+    for _ in 0..200 {
+        let mut pick = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let sample = [pick(), pick(), pick()];
+        if sample[0] == sample[1] || sample[1] == sample[2] || sample[0] == sample[2] {
+            continue;
+        }
+        let Some(pose) = kabsch(pairs, &sample) else {
+            continue;
+        };
+        let inliers = inliers_of(&pose);
+        if inliers.len() > best.len() {
+            best = inliers;
+        }
+    }
+    if best.len() < 3 {
+        return None;
+    }
+    let pose = kabsch(pairs, &best)?;
+    let count = inliers_of(&pose).len();
+    Some((pose, count))
+}
+
+/// Drops the tracks in `mapper.feature_tracks` whose observations do not
+/// meet at one point under `reference_poses` (`T_w_i` by frame id): each
+/// track with at least two usable observations is triangulated (least
+/// squares over its world rays) and removed when any ray misses the point
+/// by more than `max_residual_deg`, a point behind a camera included.
+/// Observations without a reference pose, camera or valid ray are left out
+/// of the test. Returns `(tracks checked, tracks dropped)`.
+pub fn drop_tracks_inconsistent_with_poses(
+    mapper: &mut NfrMapper,
+    reference_poses: &std::collections::BTreeMap<u64, SE3>,
+    max_residual_deg: f64,
+) -> (usize, usize) {
+    let Some(calibration) = mapper.calibration.as_ref() else {
+        return (0, 0);
+    };
+    let min_cos = max_residual_deg.to_radians().cos();
+    let mut checked = 0;
+    let mut dropped = Vec::new();
+    for (&track_id, track) in &mapper.feature_tracks {
+        let mut rays = Vec::with_capacity(track.len());
+        for (&image, &feature) in track {
+            let (Some(pose), Some(camera), Some(t_i_c), Some(features)) = (
+                reference_poses.get(&image.frame_id),
+                calibration.camera(image.cam_id),
+                calibration.camera_to_imu(image.cam_id),
+                mapper.feature_corners.get(&image),
+            ) else {
+                continue;
+            };
+            let Some(corner) = features.corners.get(feature as usize) else {
+                continue;
+            };
+            let Some(ray) = camera.unproject(corner) else {
+                continue;
+            };
+            let t_w_c = pose.compose(t_i_c);
+            rays.push((t_w_c.translation, t_w_c.transform_vector(&ray).normalize()));
+        }
+        if rays.len() < 2 {
+            continue;
+        }
+        checked += 1;
+        let mut a = Matrix3::zeros();
+        let mut b = Vector3::zeros();
+        for (center, direction) in &rays {
+            let projector = Matrix3::identity() - direction * direction.transpose();
+            a += projector;
+            b += projector * center;
+        }
+        let Some(point) = a.try_inverse().map(|inverse| inverse * b) else {
+            continue;
+        };
+        let consistent = rays.iter().all(|(center, direction)| {
+            let to_point = point - center;
+            let norm = to_point.norm();
+            norm > 1e-9 && direction.dot(&(to_point / norm)) >= min_cos
+        });
+        if !consistent {
+            dropped.push(track_id);
+        }
+    }
+    for track_id in &dropped {
+        mapper.feature_tracks.remove(track_id);
+    }
+    (checked, dropped.len())
+}
+
 /// Reason a packet source stopped feeding [`run_mapper_thread`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapperThreadStopReason {
@@ -2135,9 +3063,29 @@ pub enum MapperThreadStopReason {
 /// unaffected by this. Purely a scheduler hint: it cannot change any
 /// packet's ingested result.
 pub fn run_mapper_thread(
+    mapper: OnlineNfrMapper,
+    receiver: Receiver<MargData>,
+    seed: Option<u32>,
+    on_packet: impl FnMut(&OnlineIngestReport),
+) -> (
+    OnlineNfrMapper,
+    MapperThreadStopReason,
+    Vec<OnlineMapperError>,
+) {
+    run_mapper_thread_with_catch_up(mapper, receiver, seed, None, on_packet)
+}
+
+/// [`run_mapper_thread`] with an optional [`MapperCatchUp`] policy. With
+/// `None` it ingests every packet as it arrives, exactly as before. With a
+/// policy it moves every packet already waiting in the channel into a local
+/// queue between packets, so it knows its backlog, and lowers
+/// `match_top_k` while the backlog is above the threshold. It prints how
+/// many packets were ingested in catch-up mode when the channel closes.
+pub fn run_mapper_thread_with_catch_up(
     mut mapper: OnlineNfrMapper,
     receiver: Receiver<MargData>,
     seed: Option<u32>,
+    catch_up: Option<MapperCatchUp>,
     mut on_packet: impl FnMut(&OnlineIngestReport),
 ) -> (
     OnlineNfrMapper,
@@ -2146,24 +3094,66 @@ pub fn run_mapper_thread(
 ) {
     crate::rt_priority::set_current_thread_priority_below_normal_best_effort();
     let mut errors = Vec::new();
+    let normal_top_k = mapper.match_top_k();
+    let mut pending = std::collections::VecDeque::new();
+    let mut closed = false;
+    let mut caught_up_packets = 0_usize;
+    let mut total_packets = 0_usize;
     loop {
-        match receiver.recv_timeout(Duration::from_secs(3600)) {
-            Ok(mut packet) => match mapper.ingest_packet(&mut packet, seed) {
-                Ok(report) => on_packet(&report),
-                Err(error) => errors.push(error),
-            },
-            Err(RecvTimeoutError::Disconnected) => {
-                return (mapper, MapperThreadStopReason::ChannelClosed, errors)
+        if pending.is_empty() {
+            if closed {
+                break;
             }
-            Err(RecvTimeoutError::Timeout) => {
+            match receiver.recv_timeout(Duration::from_secs(3600)) {
+                Ok(packet) => pending.push_back(packet),
                 // No packet in an hour: treat like a closed channel rather
                 // than spinning forever. A live VIO stream at EuRoC's ~20 Hz
                 // camera rate never approaches this.
-                return (mapper, MapperThreadStopReason::ChannelClosed, errors);
+                Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
             }
         }
+        if catch_up.is_some() {
+            loop {
+                match receiver.try_recv() {
+                    Ok(packet) => pending.push_back(packet),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(mut packet) = pending.pop_front() else {
+            continue;
+        };
+        if let Some(policy) = catch_up {
+            let behind = pending.len() > policy.backlog_threshold;
+            mapper.set_match_top_k(if behind {
+                policy.reduced_top_k.min(normal_top_k)
+            } else {
+                normal_top_k
+            });
+            caught_up_packets += usize::from(behind);
+        }
+        total_packets += 1;
+        match mapper.ingest_packet(&mut packet, seed) {
+            Ok(report) => on_packet(&report),
+            Err(error) => errors.push(error),
+        }
     }
+    if catch_up.is_some() {
+        mapper.set_match_top_k(normal_top_k);
+        eprintln!(
+            "mapper catch-up: {caught_up_packets} of {total_packets} packets ingested with match_top_k lowered"
+        );
+    }
+    (mapper, MapperThreadStopReason::ChannelClosed, errors)
 }
+
+/// RANSAC seed used under [`OnlineMapperConfig::deterministic`] when the
+/// caller passes none.
+pub const DETERMINISTIC_RANSAC_SEED: u32 = 0x5eed;
 
 /// Producer-side filter that drops raw images already sent to the mapper.
 ///
@@ -2307,6 +3297,25 @@ struct CandidateMatchOutcome {
 /// replaced exactly -- same gate order, same RANSAC entry point selection,
 /// same final `mutual_descriptor_matches` recomputation for the accepted
 /// pair's stored raw matches.
+/// A per-pair RANSAC seed from a base seed: a fixed seed shared by every
+/// pair would make every RANSAC draw the same index sequence, which on FoMo
+/// night_blue cost 0.1 m of ATE against the wall-clock seed.
+fn pair_ransac_seed(base: u32, query: TimeCamId, other: TimeCamId) -> u32 {
+    // SplitMix64 finalizer over the base seed and both image ids.
+    let mut x = u64::from(base)
+        ^ query.frame_id.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ other
+            .frame_id
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9)
+            .rotate_left(17)
+        ^ (u64::from(query.cam_id) << 48)
+        ^ (u64::from(other.cam_id) << 56);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    x as u32
+}
+
 fn evaluate_match_candidate(
     feature_corners: &std::collections::BTreeMap<TimeCamId, MapperImageFeatures>,
     query_id: TimeCamId,
@@ -2314,6 +3323,7 @@ fn evaluate_match_candidate(
     config: OfflineMapperConfig,
     match_config: OfflineMapperConfig,
     seed: Option<u32>,
+    rotation_prior: Option<Matrix3<f64>>,
 ) -> Option<CandidateMatchOutcome> {
     if candidate.image.frame_id == query_id.frame_id
         || candidate.score <= config.frames_to_match_threshold
@@ -2325,24 +3335,33 @@ fn evaluate_match_candidate(
     let left = feature_corners.get(&left_id)?;
     let right = feature_corners.get(&right_id)?;
 
-    let stage = match_temporal_stage(left, right, match_config);
-    if !stage.raw_match_gate_passed {
+    // The mutual matches are computed once and serve the gate
+    // (`match_temporal_stage`'s count), RANSAC (in the order
+    // `match_temporal_ransac_seeded` would compute them) and the output.
+    let mutual =
+        mutual_descriptor_matches_fused(&left.descriptors, &right.descriptors, match_config);
+    if mutual.len() <= match_config.min_matches {
         return None;
     }
-
-    let result = match seed {
-        Some(seed) => match_temporal_ransac_seeded(left, right, match_config, seed),
-        None => match_temporal_ransac(left, right, match_config),
-    };
+    // With a rotation prior, a 2-point translation-only RANSAC first; the
+    // 5-point solver when it does not find enough inliers (e.g. a loop the
+    // map has drifted on).
+    let result = rotation_prior
+        .map(|rotation| {
+            match_temporal_ransac_rotation_prior(left, right, &mutual, match_config, rotation, seed)
+        })
+        .filter(|result| result.accepted && !result.refined_inlier_ids.is_empty())
+        .unwrap_or_else(|| {
+            match_temporal_ransac_with_matches(left, right, &mutual, match_config, seed)
+        });
     if !result.accepted || result.refined_inlier_ids.is_empty() {
         return None;
     }
 
-    let raw_matches =
-        mutual_descriptor_matches(&left.descriptors, &right.descriptors, match_config)
-            .into_iter()
-            .map(|match_| (match_.left, match_.right))
-            .collect::<Vec<_>>();
+    let raw_matches = mutual
+        .into_iter()
+        .map(|match_| (match_.left, match_.right))
+        .collect::<Vec<_>>();
     Some(CandidateMatchOutcome {
         left_id,
         right_id,
@@ -3060,6 +4079,73 @@ mod tests {
     }
 
     #[test]
+    fn merge_correction_moves_keyframes_after_the_snapshot() {
+        let mut online = OnlineNfrMapper::new(
+            MapperConfig::default(),
+            feature_calibration(),
+            OfflineMapperConfig::default(),
+            GlobalBaConfig::default(),
+            OnlineMapperConfig {
+                propagate_merge_correction: true,
+                ..OnlineMapperConfig::default()
+            },
+        );
+        // Raw VIO poses: a straight line along x.
+        for id in 0..4_u64 {
+            let raw = se3([0.0, 0.0, 1.0], 0.0, [id as f64, 0.0, 0.0]);
+            online.reference_poses.insert(id, raw.clone());
+            online.mapper.frame_poses.insert(id, raw);
+        }
+        // The merge moved keyframe 1 (the newest in its snapshot) by +1 m in
+        // y and 10 degrees of yaw.
+        let correction = se3([0.0, 0.0, 1.0], 10.0, [0.0, 1.0, 0.0]);
+        let merged = correction.compose(&online.reference_poses[&1]);
+        online.mapper.frame_poses.insert(1, merged);
+        online.propagate_merge_correction(1);
+        for id in 2..4_u64 {
+            let expected = correction.compose(&online.reference_poses[&id]);
+            let got = &online.mapper.frame_poses[&id];
+            assert!((got.translation - expected.translation).norm() < 1e-12);
+        }
+        // Keyframe 0 (in the snapshot, not re-merged here) is left alone.
+        assert!(online.mapper.frame_poses[&0].translation.norm() < 1e-12);
+        assert!(online.map_from_vio.is_some());
+    }
+
+    /// Deterministic mode merges a background optimize at the next packet,
+    /// however long it runs, and two runs with no caller seed agree exactly.
+    #[test]
+    fn deterministic_mode_merges_at_next_packet_and_repeats_exactly() {
+        let run = || {
+            let (mut packet_one, mut packet_two) = overlapping_packets_with_images();
+            let mut online = OnlineNfrMapper::new(
+                MapperConfig::default(),
+                feature_calibration(),
+                OfflineMapperConfig::default(),
+                GlobalBaConfig::default(),
+                OnlineMapperConfig {
+                    optimize_every_k: 1,
+                    deterministic: true,
+                    ..OnlineMapperConfig::default()
+                },
+            );
+            let first = online
+                .ingest_packet(&mut packet_one, None)
+                .expect("ingest 1");
+            assert!(first.optimize_triggered, "packet 1 starts an optimize");
+            let second = online
+                .ingest_packet(&mut packet_two, None)
+                .expect("ingest 2");
+            assert!(
+                second.optimize_merge.is_some(),
+                "packet 2 must wait for and merge packet 1's optimize"
+            );
+            online.finalize().expect("finalize").trajectory_tum
+        };
+        assert_eq!(run(), run());
+    }
+
+    #[test]
     fn overlapping_packet_window_only_processes_new_images() {
         let (mut packet_one, mut packet_two) = overlapping_packets_with_images();
         let mut online = OnlineNfrMapper::new(
@@ -3399,7 +4485,7 @@ mod tests {
                 .iter()
                 .map(|(&id, features)| (MapperImageId::from(id), features))
                 .collect::<Vec<_>>();
-            let via_full_scan = query_bow_candidates(
+            let via_full_scan = crate::mapper::features::query_bow_candidates(
                 MapperImageId::from(query_id),
                 &query_features,
                 &full_database,
@@ -3466,6 +4552,123 @@ mod tests {
         // optimize_pass runs on an empty problem -- finalize must still not
         // panic.
         let _ = online.finalize();
+    }
+
+    /// With a backlog over the threshold, catch-up still ingests every
+    /// packet (poses and priors stay connected), lowers `match_top_k` only
+    /// for the packets behind, and restores it afterwards.
+    #[test]
+    fn mapper_thread_catch_up_ingests_every_packet_and_restores_top_k() {
+        let (packet_one, packet_two) = two_packets_with_images();
+        let config = OnlineMapperConfig {
+            optimize_every_k: usize::MAX,
+            ..OnlineMapperConfig::default()
+        };
+        let normal_top_k = config.match_top_k;
+        let online = OnlineNfrMapper::new(
+            MapperConfig::default(),
+            feature_calibration(),
+            OfflineMapperConfig::default(),
+            GlobalBaConfig::default(),
+            config,
+        );
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<MargData>(2);
+        sender.send(packet_one).expect("queue packet one");
+        sender.send(packet_two).expect("queue packet two");
+        drop(sender);
+        let mut reports = Vec::new();
+        let (online, reason, errors) = run_mapper_thread_with_catch_up(
+            online,
+            receiver,
+            Some(TEST_SEED),
+            Some(MapperCatchUp {
+                backlog_threshold: 0,
+                reduced_top_k: 0,
+            }),
+            |report| {
+                reports.push(report.accepted_temporal_pair_count + report.accepted_loop_pair_count)
+            },
+        );
+        assert_eq!(reason, MapperThreadStopReason::ChannelClosed);
+        assert!(errors.is_empty());
+        assert_eq!(reports.len(), 2, "both packets are ingested");
+        // The first packet had one more waiting (over threshold 0), so it
+        // matched no candidates; the second had none waiting.
+        assert_eq!(reports[0], 0);
+        assert_eq!(online.match_top_k(), normal_top_k);
+        assert!(!online.mapper.frame_poses.is_empty());
+    }
+
+    /// The 3D-3D loop fit recovers a known pose with a third of the pairs
+    /// replaced by outliers.
+    #[test]
+    fn pointwise_fit_rejects_matches_shifted_along_a_pattern() {
+        // T_l_r: a small yaw and a 1.5 m sideways offset.
+        let rotation = nalgebra::Rotation3::from_euler_angles(0.0, 0.03, 0.0).into_inner();
+        let translation = Vector3::new(1.5, 0.0, 0.2);
+        let mut observations = Vec::new();
+        for k in 0..60 {
+            let point_r = Vector3::new(
+                -4.0 + (k % 10) as f64 * 0.8,
+                -1.0 + (k / 10) as f64 * 0.4,
+                8.0 + (k % 7) as f64,
+            );
+            let mut in_left = rotation * point_r + translation;
+            // Every fifth match is one pattern period (0.4 m) off.
+            if k % 5 == 0 {
+                in_left.x += 0.4;
+            }
+            observations.push(PointwiseObservation {
+                match_index: k,
+                point: point_r,
+                bearing: in_left.normalize(),
+                point_in_left: false,
+            });
+        }
+        // The prior is off by 1 degree of yaw, as a drifted map would be.
+        let prior =
+            nalgebra::Rotation3::from_euler_angles(0.0, 0.03 + 1f64.to_radians(), 0.0).into_inner();
+        let threshold = 0.5f64.to_radians();
+        let (r, t) = fit_pose_pointwise(&observations, &prior, threshold).unwrap();
+        assert!((t - translation).norm() < 0.05, "t = {t}");
+        assert!((r - rotation).norm() < 1e-3);
+        for o in &observations {
+            let ok = pointwise_residual(o, &r, &t) <= threshold;
+            assert_eq!(ok, o.match_index % 5 != 0, "match {}", o.match_index);
+        }
+    }
+
+    #[test]
+    fn fit_rigid_ransac_recovers_pose_with_outliers() {
+        let truth = SE3::new(
+            UnitQuaternion::from_euler_angles(0.05, -0.3, 0.1),
+            Vector3::new(1.2, -0.4, 2.5),
+        );
+        let mut state = 11_u64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 10_000) as f64 / 10_000.0
+        };
+        let pairs = (0..60)
+            .map(|i| {
+                let right = Vector3::new(
+                    uniform() * 8.0 - 4.0,
+                    uniform() * 3.0 - 1.5,
+                    3.0 + uniform() * 15.0,
+                );
+                let mut left = truth.transform_point(&Point3::from(right)).coords;
+                if i % 3 == 0 {
+                    left += Vector3::new(2.5, 0.0, 0.0);
+                }
+                (left, right)
+            })
+            .collect::<Vec<_>>();
+        let (pose, count) = fit_rigid_ransac(&pairs).expect("fit");
+        assert!((38..=42).contains(&count), "{count} inliers");
+        assert!((pose.translation - truth.translation).norm() < 1e-6);
+        assert!(pose.rotation.angle_to(&truth.rotation) < 1e-6);
     }
 
     #[test]

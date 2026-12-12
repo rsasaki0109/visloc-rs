@@ -4694,6 +4694,7 @@ fn same_time_cam_id_has_exact_identity_and_stereo_keeps_extrinsic() {
         observation_stddev: 1.0,
         huber_delta: 0.0,
         outlier_threshold: f64::INFINITY,
+        ..FactorConfig::default()
     };
 
     let same_camera = anchored_visual_reprojection_factor_f32_with_time_cam(
@@ -4830,6 +4831,7 @@ fn fej_anchor_endpoint_regression_child() {
         observation_stddev: 1.0,
         huber_delta: 0.0,
         outlier_threshold: f64::INFINITY,
+        ..FactorConfig::default()
     };
     let baseline = anchored_visual_reprojection_factor_f32_with_time_cam_fej(
         &camera,
@@ -7112,6 +7114,7 @@ fn anchored_stereographic_factor_matches_upstream_finite_difference_contract() {
         observation_stddev: 1.0,
         huber_delta: 0.0,
         outlier_threshold: f64::INFINITY,
+        ..FactorConfig::default()
     };
     let linearized = anchored_visual_reprojection_factor(
         &camera,
@@ -7279,6 +7282,7 @@ fn cam1_hosted_factor_matches_finite_difference_on_divergent_rig() {
         observation_stddev: 1.0,
         huber_delta: 0.0,
         outlier_threshold: f64::INFINITY,
+        ..FactorConfig::default()
     };
     let point_world = anchor_pose
         .compose(&extrinsics[1])

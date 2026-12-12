@@ -28,6 +28,7 @@ pub mod equirect;
 #[cfg(feature = "euroc")]
 pub mod euroc;
 pub mod init;
+pub mod live_view;
 #[cfg(any(feature = "gpu", feature = "host-loss"))]
 pub mod loss;
 #[cfg(feature = "euroc")]

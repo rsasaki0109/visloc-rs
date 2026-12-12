@@ -109,22 +109,40 @@ bonsai `images_8`, 7,000 steps, cap 400k:
 | --- | --- | ---: |
 | `gsplat_train --strategy brush` | 25.28 / 28.51 / 29.82 / **31.40** | 1,775 s |
 | `gsplat_train --strategy brush --seed 7` | 25.41 / 28.47 / 29.70 / **31.43** | 1,709 s |
-| `gsplat-cpu --strategy brush` | 25.37 / 28.48 / 29.92 / **31.04** | **1,425 s (1.25x)** |
-| `gsplat-cpu --strategy brush --seed 7` | 25.35 / 28.34 / 29.44 / **31.10** | 1,479 s |
+| `gsplat-cpu --strategy brush` | 24.91 / 28.71 / 30.04 / **31.39** | **1,168 s (1.52x)** |
 
-- **The populations agree** (228,789 against 228,481 at step 1,000; both
-  at the cap by 6,000), and so do the curves up to step 5,000.
-- **0.3-0.4 dB lower at 7,000, and not run-to-run spread**: two seeds of
-  each land at 31.40 / 31.43 dB (`gsplat_train`, `--seed` added for this)
-  and 31.04 / 31.10 dB (`gsplat-cpu`). The gap opens after step 5,000, once
-  the population is at the cap. Every piece above reads the same as
-  `gsplat_train`'s on inspection (and the Inria path, sharing the
-  renderer, loss and Adam, matches to 0.02 dB), so the cause is in the
-  brush-only parts and is not found yet.
+- **Times are after the tight raster bounds** (below). Before them the same
+  run, bit-identical, took 1,416 s.
+- **garden holds up too** (`images_8`, 648x420, outdoors, same settings):
+  `gsplat_train` 23.80 / 26.16 / 27.46 / **27.75** dB in 1,983 s,
+  `gsplat-cpu` 23.77 / 25.92 / 27.47 / **27.82** dB in **1,568 s (1.26x)**.
+  The populations track each other (174,603 against 174,685 at step 1,000,
+  303,082 against 303,120 at 3,000, both at the cap by 5,000).
+- **A lower cap is not a speed lever.** Same run with `--max-gaussians
+  300000`: 31.12 dB (-0.27) in 1,196 s. Through step 3,000 it was identical
+  to the 400k run, yet 9% slower there, so this run's box was slower and the
+  cap bought no measurable time. With 200,000 the cap sits below the initial
+  206,613 points and nothing grows: 29.57 dB (-1.8) in 985 s (-16%). The
+  time is mostly per-pixel blending, and fewer, larger splats cover about
+  as many pixels.
+- **The populations agree** (228,751 against 228,481 at step 1,000; both
+  at the cap by 6,000), and so do the curves.
+- **Same quality, within 0.05 dB** of `gsplat_train`'s two seeds (31.40 /
+  31.43 dB, `--seed` added for this).
+- **A 0.35 dB gap was a dense-Adam bug.** Before the fix `gsplat-cpu`
+  landed at 31.04 / 31.10 dB. The dense Adam path never advanced each
+  gaussian's last-updated step, so every `sync` (each refine, every 200
+  steps, and each evaluation) replayed the sparse path's closed-form
+  catch-up over all the steps since the start or the last refine: about
+  ten phantom momentum steps on every gaussian, and m wiped to zero.
+  Found by elimination: turning off the mean noise (31.01 against 31.45 dB)
+  or the aux losses left the gap; a fixed population with no refine
+  matched (29.39 against 29.42 dB); refine at a cap equal to the initial
+  count, so only prune and replace, opened it again (29.29 against 29.54).
 - **A step costs more than with Inria's rule** (204 against 151 ms): Adam
   is dense and carries the aux losses and the noise (54 ms a step).
-- **brush trains 1.1 dB higher than Inria's rule here** (31.04 against
-  29.95 dB at 7,000 steps), at 1.35x its time.
+- **brush trains 1.4 dB higher than Inria's rule here** (31.39 against
+  29.95 dB at 7,000 steps), at 1.34x its time.
 
 ## Speedups from the survey, measured
 
@@ -132,7 +150,7 @@ Same protocol (bonsai `images_8`, 7,000 steps, cap 400k):
 
 | Change | Eval PSNR at 7k | Training time | Adopted |
 | --- | ---: | ---: | --- |
-| None (dense Adam) | 29.87 dB | 1,119 s | |
+| None (dense Adam; measured with the bug above, so its every densify and evaluation added phantom steps) | 29.87 dB | 1,119 s | |
 | Deferred sparse Adam (GS-Scale: only projected gaussians are updated, the others caught up in closed form when next projected, and before evaluating, saving and densifying) | 29.95 dB | 1,054 s (-6%) | yes, the default (`--dense-adam` turns it off) |
 | + 2x2 strided pixels, cycling offset, Turbo-GS's low-pass (`--stride 2`) | 24.52 dB at 2k (28.72 without) | -10% a step | no |
 | + exact ellipse-tile test (AccuTile) | | binning 21 -> 30 ms | no |
@@ -161,6 +179,11 @@ Same protocol (bonsai `images_8`, 7,000 steps, cap 400k):
 - **Four times the pixels cost 1.6x the time** (236 against 150 ms a step at
   390x260): intersections went from 293k to 564k a view. Backward 95 ms,
   forward 50, Adam 34, projection and binning 31, loss 18.
+- **Re-measured after the tight raster bounds**, back to back on one machine:
+  `gsplat_train` 999 s (28.86 dB), `gsplat-cpu` before the bounds 774 s,
+  after 765 s (both 29.03 dB), so 1.31x. At this resolution the bounds buy
+  only ~1% (forward and backward -6%): splats cover more pixels, so the
+  one-pixel pad was a smaller share of the walk than at 390x260.
 - **Strided pixels still lose at equal time**: 26.69 dB at 509 s, where the
   full-pixel run had 28.10 dB at 458 s (step 2,000).
 
@@ -243,3 +266,62 @@ Open, if the bet is pursued further:
   one rotation angle, 2D scales) instead of damping a rank-deficient 11x11.
 - Fewer pixels per Gauss-Newton view (strided, as LM-RS samples 32 per
   tile), which would cut the 534 ms backward.
+
+## Tight raster bounds
+
+A splat's rows and 8-lane half rows were padded by a full pixel. On bonsai
+`images_8` (brush), 28% of the half rows the rasterizer walked had no pixel
+at or above `alpha = 1/255`. With the bounds on the exact level, computed in
+f64 and widened only for the f32 `sigma` and polynomial `exp` of the pixel
+loops, the result is bit-identical. Time over 7,000 steps:
+
+| Strategy | Before | After |
+| --- | ---: | ---: |
+| brush | 1,413 s | 1,184 s (-16%) |
+| Inria | 1,156 s | 1,043 s (-10%) |
+
+The bounds must be conservative. An f32 version was 20% faster on Inria,
+but on brush it cut off one real hit of a large splat ~300 px off the tile,
+where the bound quadratic's terms nearly cancel, and the run drifted from
+step 3,000. A unit test draws random splats, far ones included, and checks
+that every hit stays inside the bounds. A regression case for that splat
+fails on the f32 bounds.
+
+## From photos, with no GPU
+
+This repository's SfM can make the model the trainer starts from, all on
+the CPU. Every 2nd photo of bonsai `images_4` (146 images, 780x520), with a
+rough focal length that SfM refines:
+
+```bash
+cargo build --release --example unordered_sfm_demo --features image-io
+unordered_sfm_demo --feature-extractor sift --images-dir images \
+  --image-suffix .JPG --width 780 --height 520 \
+  --fx 936 --fy 936 --cx 390 --cy 260 --refine-intrinsics \
+  --sift-max-keypoints 4096 --retrieval-topk 12 --min-matches 30 \
+  --match-ratio 0.8 --verification-mode full --mapper incremental \
+  --next-image-policy auto --post-refinement-registration \
+  --final-iterative-refinement --out-colmap sfm
+ln -s sfm sparse   # gsplat_cpu_train reads images/ and sparse/
+gsplat_cpu_train --data . --strategy brush --steps 7000 --max-gaussians 400000
+```
+
+SfM takes 322 s on 4 threads: 146 / 146 images registered, 72,288 points,
+mean reprojection error 0.337 px, `fx` 936 -> 810.2 (COLMAP's: 806.2).
+
+The SfM writes every point white. `gsplat_cpu_train` now colours such a
+model's points itself: the per-channel median of the pixels each point
+projects to in the training photos. Without it the start is a white image
+(eval PSNR 3.2 dB at step 0, 23.67 dB at step 7,000); with it, 13.8 dB at
+step 0.
+
+Eval PSNR at step 7,000, the same photos and train / eval split:
+
+| Poses and points | Points | PSNR |
+| --- | ---: | ---: |
+| this repo's SfM | 72,288 | 25.55 dB |
+| the dataset's COLMAP model | 206,613 | 30.03 dB |
+
+The run works end to end, but 4.5 dB short of COLMAP's poses. The SfM
+model starts from a third of the points, and its principal point moved
+from 260 to 252.3 in `cy`. Which of the two costs more is not measured yet.

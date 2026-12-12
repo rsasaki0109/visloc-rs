@@ -290,6 +290,9 @@ struct Scratch {
     intersect_counts: wgpu::Buffer,
     cum_tiles_hit: wgpu::Buffer,
     projected_splats: wgpu::Buffer,
+    /// Per compact id, the nine ray-depth coefficients the depth pass uses
+    /// with `set_planar_depth`.
+    depth_grads: wgpu::Buffer,
     /// Per-isect tile id (the tile sort's keys; `tile_pairs[0].keys`).
     tile_id_from_isect: wgpu::Buffer,
     /// Per-isect compact gaussian id: written by `map` in isect order, sorted
@@ -319,6 +322,7 @@ impl Scratch {
             cum_tiles_hit: new_storage(device, "cum_tiles_hit", (n * 4) as u64),
             // Indexed by compact (visible) id, not by intersection.
             projected_splats: new_storage(device, "projected_splats", (n * 9 * 4) as u64),
+            depth_grads: new_storage(device, "depth_grads", (n * 9 * 4) as u64),
             tile_id_from_isect: tile_pairs[0].keys.clone(),
             compact_sorted: tile_pairs[0].values.clone(),
             isect_id: tile_pairs[1].values.clone(),
@@ -601,6 +605,9 @@ pub struct Renderer {
     backward: Option<backward::BackwardState>,
     /// Depth pass and its output buffer, built on first `render_depth`.
     depth_stage: Option<(Stage, wgpu::Buffer)>,
+    /// `render_depth` takes the median splat's depth on its plane at the
+    /// pixel instead of its centre depth, see `set_planar_depth`.
+    planar_depth: bool,
     /// Geometry channels (normal, depth), see `set_geometry`.
     geo: Option<geo::GeoState>,
     geo_enabled: bool,
@@ -827,6 +834,11 @@ impl Renderer {
                     ty: rw,
                     buffer: counts_sorted.clone(),
                 },
+                Binding {
+                    binding: 9,
+                    ty: rw,
+                    buffer: scratch.depth_grads.clone(),
+                },
             ],
         );
 
@@ -893,6 +905,7 @@ impl Renderer {
             last_frame: FrameCounts::default(),
             backward: None,
             depth_stage: None,
+            planar_depth: false,
             geo: None,
             geo_enabled: false,
             cpu_raster,
@@ -1090,7 +1103,10 @@ impl Renderer {
             .active_sh_degree
             .map_or(self.sh_degree, |d| d.min(self.sh_degree));
         let num_tiles = u.num_tiles();
-        let raster_u = RasterUniforms::new(&u, bg);
+        let mut raster_u = RasterUniforms::new(&u, bg);
+        if self.planar_depth {
+            raster_u._pad = 1.0;
+        }
         self.last_bg = bg;
         let n = self.num_gaussians() as u32;
 
@@ -1395,6 +1411,14 @@ impl Renderer {
         });
     }
 
+    /// Ray depth for `render_depth` (pinhole cameras): the median splat's
+    /// depth is the camera z of its densest point on the pixel's ray (for a
+    /// flat splat, where the ray meets its plane) instead of its centre depth.
+    /// Off by default.
+    pub fn set_planar_depth(&mut self, on: bool) {
+        self.planar_depth = on;
+    }
+
     /// Render `view` and also return, per pixel, the median depth (camera z
     /// where the transmittance first drops to 0.5; 0 if it never does) and
     /// the accumulated opacity, as `(image, depth, opacity)`.
@@ -1426,6 +1450,11 @@ impl Renderer {
                 binding: 4,
                 ty: RO,
                 buffer: self.scratch.depths.clone(),
+            },
+            Binding {
+                binding: 6,
+                ty: RO,
+                buffer: self.scratch.depth_grads.clone(),
             },
         ];
         let dev = &self.ctx.device;
@@ -1554,12 +1583,15 @@ fn cpu_raster_default(info: &wgpu::AdapterInfo) -> bool {
     }
 }
 
-/// Read several buffer prefixes back with one copy submit and one map.
+/// Read several buffer prefixes (byte lengths, multiples of 4) back with
+/// one copy submit and one map, as 4-byte words: a `Vec<u8>` is only
+/// byte-aligned, so `bytemuck::cast_slice` of it to `u32` or `f32` panics
+/// whenever the allocator returns an odd address.
 fn read_many(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     parts: &[(&wgpu::Buffer, usize)],
-) -> Vec<Vec<u8>> {
+) -> Vec<Vec<u32>> {
     let mut offsets = Vec::with_capacity(parts.len());
     let mut size = 0u64;
     for &(_, len) in parts {
@@ -1596,19 +1628,23 @@ fn read_many(
         parts
             .iter()
             .zip(&offsets)
-            .map(|(&(_, len), &off)| view[off as usize..off as usize + len].to_vec())
+            .map(|(&(_, len), &off)| {
+                bytemuck::pod_collect_to_vec(&view[off as usize..off as usize + len])
+            })
             .collect()
     };
     staging.unmap();
     out
 }
 
+/// Read a buffer prefix (`len` bytes, a multiple of 4) back as 4-byte
+/// words (see [`read_many`]).
 fn read_bytes(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     buffer: &wgpu::Buffer,
     len: usize,
-) -> Vec<u8> {
+) -> Vec<u32> {
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("staging"),
         size: len as u64,
@@ -1627,7 +1663,7 @@ fn read_bytes(
     });
     device.poll(wgpu::PollType::wait_indefinitely()).ok();
     let _ = rx.recv();
-    let data = slice.get_mapped_range().expect("map range").to_vec();
+    let data = bytemuck::pod_collect_to_vec(&slice.get_mapped_range().expect("map range"));
     staging.unmap();
     data
 }

@@ -3,8 +3,35 @@
 //! ```text
 //! cargo run --release -p visloc-gsplat-train --features gpu --example gsplat_train -- \
 //!     --data <colmap_root> --steps 7000 --out scene.ply [--eval-every 1000] \
-//!     [--max-face-size 1600] [--min-face-points 15] [--faces-dir <dir>] [--alpha-mask]
+//!     [--max-face-size 1600] [--min-face-points 15] [--faces-dir <dir>] [--alpha-mask] \
+//!     [--depth-prior <dir> [--depth-weight 0.1] [--depth-every 1]] \
+//!     [--lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]] [--viewer [HOST:]PORT]
 //! ```
+//!
+//! `--viewer 8090` serves a page at `http://127.0.0.1:8090` that renders
+//! the splat as it trains, from a camera the page orbits
+//! (`visloc_gsplat_train::live_view`).
+//!
+//! `--depth-prior` trains the rendered depth against a prior depth per
+//! training view, `<dir>/<image name>.bin` (width, height `u32`, camera-z
+//! `f32` per pixel, 0 = none; e.g. a LiDAR scan projected into the view):
+//! `--depth-weight` x the mean relative L1 `|D - P| / P` over all pixels,
+//! on every `--depth-every`-th step (each such step takes the device
+//! rasterizer, slower than the host one on a CPU adapter).
+//!
+//! `--lidar-views` adds depth-only views at the LiDAR: `<dir>/views.txt`
+//! lists cameras (`name qw qx qy qz tx ty tz fx fy cx cy`, COLMAP's
+//! world-to-camera pose, pinhole intrinsics at the training image size) and
+//! `<dir>/<name>.bin` their prior depth in the `--depth-prior` format, e.g.
+//! the scan projected into pinhole faces around the sensor. Every
+//! `--lidar-every`-th step trains one of them, round robin, with
+//! `--lidar-weight` x the same relative L1 and no photometric term, in place
+//! of a photo step (`Trainer::load_lidar_views`). It trades image quality
+//! for geometry where the cameras do not look: on KITTI 0018 (613x185, LiDAR
+//! depth priors at weight 10), 696 faces from the training frames' scans at
+//! weight 10, every 4th step, took a simulated Velodyne's range error behind
+//! and beside the car from 7.7 % to 5.7 % and cost 0.85 dB of held-out PSNR;
+//! so a splat for a LiDAR simulator, not for the camera.
 //!
 //! `--alpha-mask` leaves out of the loss the pixels whose image alpha is
 //! below 128 (RGBA images: masked-out content such as blurred faces or the
@@ -32,6 +59,7 @@ use visloc_gsplat_train::dataset::{
     find_model_dir, load_colmap_dataset_with, load_view_rgb, EquirectOptions,
 };
 use visloc_gsplat_train::init::{read_points3d, seed_scene};
+use visloc_gsplat_train::live_view::{viewer_addr, LiveStatus, LiveView, LiveViewConfig};
 use visloc_gsplat_train::metrics::psnr;
 use visloc_gsplat_train::trainer::{TrainConfig, Trainer};
 
@@ -43,7 +71,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut eval_every = 1000usize;
     let mut export_steps: Vec<usize> = Vec::new();
     let mut init_ply: Option<PathBuf> = None;
+    let mut viewer: Option<String> = None;
+    let mut depth_prior: Option<PathBuf> = None;
+    let mut depth_weight = 0.1f32;
+    let mut lidar_views: Option<PathBuf> = None;
+    let mut lidar_weight = 10.0f32;
+    let mut lidar_every = 4usize;
     let mut brush_strategy = false;
+    let mut mean_noise: Option<f32> = None;
+    let mut aux_weights: Option<(f32, f32)> = None;
     let mut max_gaussians: Option<usize> = None;
     let mut equirect = EquirectOptions::default();
     while let Some(a) = args.next() {
@@ -60,6 +96,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--max-gaussians" => max_gaussians = Some(next()?.parse()?),
             // The view order, refine sampling and mean noise (default 42).
             "--seed" => cfg.seed = next()?.parse()?,
+            // brush strategy ablations: mean noise weight (brush: 40) and
+            // the opacity / scale aux-loss weights (brush: 1e-9, 1e-8).
+            "--mean-noise" => mean_noise = Some(next()?.parse::<f32>()?),
+            "--aux-weights" => {
+                let v: Vec<f32> = next()?
+                    .split(',')
+                    .map(|x| x.parse())
+                    .collect::<Result<_, _>>()?;
+                aux_weights = Some((v[0], v[1]));
+            }
             // brush 0.3's refine strategy, mean noise and learning rates.
             "--strategy" => match next()?.as_str() {
                 "brush" => brush_strategy = true,
@@ -73,6 +119,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Per-image affine colour correction (exposure / white balance).
             "--appearance" => cfg.appearance = true,
             "--alpha-mask" => cfg.alpha_mask = true,
+            "--depth-prior" => depth_prior = Some(PathBuf::from(next()?)),
+            "--depth-weight" => depth_weight = next()?.parse()?,
+            "--lidar-views" => lidar_views = Some(PathBuf::from(next()?)),
+            "--lidar-weight" => lidar_weight = next()?.parse()?,
+            "--lidar-every" => lidar_every = next()?.parse()?,
+            "--depth-every" => cfg.depth_every = next()?.parse()?,
             "--max-face-size" => equirect.max_face_size = next()?.parse()?,
             "--min-face-points" => equirect.min_face_points = next()?.parse()?,
             "--faces-dir" => equirect.faces_dir = Some(PathBuf::from(next()?)),
@@ -83,10 +135,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|s| s.trim().parse())
                     .collect::<Result<_, _>>()?
             }
+            "--viewer" => viewer = Some(next()?),
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
     let data = data.ok_or("--data <colmap root> is required")?;
+    if lidar_views.is_some() {
+        cfg.lidar_weight = lidar_weight;
+        cfg.lidar_every = lidar_every;
+    }
+    if depth_prior.is_some() {
+        cfg.depth_weight = depth_weight;
+    }
     if brush_strategy {
         let keep_densify_off = cfg.densify.is_none();
         cfg = TrainConfig {
@@ -98,6 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             background: cfg.background,
             normal_weight: cfg.normal_weight,
             normal_start: cfg.normal_start,
+            depth_every: cfg.depth_every,
             appearance: cfg.appearance,
             ..TrainConfig::brush_preset()
         };
@@ -105,6 +166,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // --no-densify: no refine either (fixed population).
             cfg.brush_refine = None;
         }
+    }
+    if let Some(w) = mean_noise {
+        if let Some(b) = cfg.brush_refine.as_mut() {
+            b.mean_noise_weight = w;
+        }
+    }
+    if let Some((o, sc)) = aux_weights {
+        cfg.opac_loss_weight = o;
+        cfg.scale_loss_weight = sc;
     }
     if let Some(cap) = max_gaussians {
         if let Some(d) = cfg.densify.as_mut() {
@@ -137,12 +207,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("adapter: {}", ctx.adapter_info.name);
     let t0 = Instant::now();
     let mut trainer = Trainer::new(ctx, &dataset, &init, cfg.clone())?;
+    if let Some(dir) = &depth_prior {
+        let found = trainer.load_depth_priors(dir);
+        println!(
+            "depth priors for {found} / {} training views (weight {}, every {} steps)",
+            dataset.train.len(),
+            cfg.depth_weight,
+            cfg.depth_every.max(1)
+        );
+    }
+    if let Some(dir) = &lidar_views {
+        let n = trainer.load_lidar_views(dir)?;
+        println!(
+            "{n} LiDAR views (weight {}, every {} steps)",
+            cfg.lidar_weight, cfg.lidar_every
+        );
+    }
     println!(
         "setup {:.1}s, scene extent {:.3}",
         t0.elapsed().as_secs_f64(),
         trainer.extent()
     );
 
+    let mut live = match &viewer {
+        Some(a) => {
+            let mut lv = LiveView::start(&viewer_addr(a), LiveViewConfig::default())?;
+            lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
+            println!("live view: http://{}", lv.addr());
+            Some(lv)
+        }
+        None => None,
+    };
+    let mut last_loss = None;
     let train_start = Instant::now();
     let eval = |trainer: &mut Trainer| {
         let mut sum = 0.0;
@@ -177,6 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if step % 100 == 0 {
             let loss = trainer.take_mean_loss();
+            last_loss = Some(loss);
             if let Some(p) = trainer.take_profile() {
                 let line: Vec<String> = p
                     .stages
@@ -188,6 +285,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if step % eval_every == 0 || step == cfg.steps {
                 let train_s = train_start.elapsed().as_secs_f64();
                 let p = eval(&mut trainer);
+                if let Some(lv) = live.as_ref().filter(|_| !dataset.eval.is_empty()) {
+                    lv.add_eval(step, p);
+                }
                 println!(
                     "step {step:6}  l1 {loss:.4}  eval psnr {p:.3}  gaussians {}  ({train_s:.0}s)",
                     trainer.num_gaussians()
@@ -199,6 +299,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        if let Some(lv) = live.as_mut() {
+            if step % 50 == 0 || step == cfg.steps {
+                lv.set_status(LiveStatus {
+                    stage: "training".into(),
+                    step,
+                    total_steps: cfg.steps,
+                    loss: last_loss,
+                    gaussians: trainer.num_gaussians(),
+                    elapsed_s: train_start.elapsed().as_secs_f64(),
+                    editable: false,
+                });
+            }
+            lv.poll(|v| trainer.render(v));
+        }
+    }
+    if let Some(lv) = live.as_mut() {
+        lv.stop_rendering();
+        lv.set_stage("done");
     }
     println!(
         "trained {} steps in {:.1}s",

@@ -17,12 +17,498 @@ All notable changes to `visloc-rs` will be documented here.
     0.17 m.
   - Steering a robot through the apartment (RNE 164, 130–145 s), they were
     3.8 cm off on average, 13 cm at most; the robot saw 94 % of it.
+- `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
+  `.splat` round trips rendered and compared (worst view 35.5 / 62.2 /
+  26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,
+  extreme opacities, non-unit quaternions) and damaged files (cut short:
+  an error; flipped bytes: never a panic). CI now runs the
+  `compressed-formats` tests, which the workspace test leaves off.
+- The live view (`gsplat_train --viewer`, `gsplat_photos`, `gsplat_studio`)
+  charts the training loss (log scale) and gaussian count by step, from a
+  new `/history` route that keeps at most 512 points, thinned evenly.
+  `gsplat_studio` now reads the loss every 100 steps for it.
+- The live view also charts the held-out PSNR given to
+  `LiveView::add_eval`: `gsplat_studio` measures it every 1000 steps (one
+  render per held-out view, the images read once), `gsplat_train --viewer`
+  at its `--eval-every` evaluations. `gsplat_photos --viewer` measures it
+  every 1000 steps too, with the loss every 100; without a viewer it runs
+  as before.
+- `gsplat_train_cuda --quality high` and
+  `TrainConfig::brush_high_quality_preset()`: brush's preset with growth
+  threshold 2e-5 and a 10M cap, the setting measured in
+  docs/gsplat_cuda.md (outdoor LPIPS 0.020 lower, 1.5-2x the time and twice
+  the gaussians). Flags such as `--max-gaussians` still apply on top.
+- `gsplat_train_cuda --growth-threshold / --growth-fraction / --growth-stop`
+  set brush's growth rule, and `bench_3dgs_paper.sh --train-args` passes
+  flags to the trainer. A threshold of 2e-5 with a 10M cap gives 0.020
+  lower LPIPS and +0.07 dB on the outdoor Mip-NeRF 360 scenes (+0.36 dB on
+  room) over three runs, at 1.5-2x the training time; the defaults are
+  unchanged (docs/gsplat_cuda.md).
+- `basalt_euroc_online_slam_demo --joint-relative-pose`
+  (`MapperConfig::joint_relative_pose`, `MapperFactors::joint_relative_pose`,
+  off by default): one joint factor per marginalized keyframe, the inverse
+  of the stacked covariance of all its relative-pose links, so the VIO prior
+  is counted once instead of once per link. Deterministic FoMo night_blue
+  2.12 -> 1.62 m with winter_blue 0.97 -> 1.00 m. On 27 real-time field runs
+  it helps the garage (2.41 -> 2.27 m) and the AQUALOC median (0.61 -> 0.45 m)
+  but breaks archaeo_10 (0.92 -> 3.90 m), so it is not in the recipe; see
+  `docs/field_vio_cross_environment.md`.
+- `config.vio_obs_std_dev_adaptive_max` (`EstimatorConfig::adaptive_stddev_max`,
+  off by default): per-camera visual standard deviation scaled by the
+  cameras' residual ratio. On RGB + thermal SubT-MRS it is worse than the
+  fixed 0.5 / 2.0 px (0.83-2.1 m against 0.43-0.55 m); kept for
+  experiments, see `docs/smoke_subt_mrs.md`.
+- `basalt_euroc_online_slam_demo --mapper-cooldown-factor F`,
+  `--mapper-propagate-correction` and `--mapper-seed N`
+  (`OnlineMapperConfig::{optimize_cooldown_factor, propagate_merge_correction,
+  ransac_seed}`). With cooldown 0, propagation and `--num-opt-iter 50`, real-time
+  online SLAM on AQUALOC improves from 0.809 to 0.714 m mean ATE (archaeo_10
+  2.65 -> 0.92 m) and FoMo winter_blue from 1.42 to 0.97 m. night_blue, which
+  has no accepted loop, gets worse (1.62 -> 2.12 m); a VIO fallback on
+  `loops=0` was checked and rejected (the mapper wins on 4 of 6 such runs).
+  Config/deterministic RANSAC seeds are derived per keyframe pair.
+- `basalt_euroc_online_slam_demo --mapper-deterministic`
+  (`OnlineMapperConfig::deterministic`): reproducible online SLAM for
+  evaluation. The background optimize is merged at the next packet, the
+  wall-clock cooldown is skipped, and loop RANSAC uses a fixed seed. Two
+  runs give byte-identical trajectories (EuRoC V1_02, FoMo winter_blue,
+  AQUALOC archaeo_10), where normal runs differed by up to 1.8 m.
+- Docs: the field SLAM recipe now includes `--loop-min-travelled-m 1`.
+  Re-measured on 27 field runs, it is neutral within the online run-to-run
+  spread (~0.4 m); see `docs/field_vio_cross_environment.md`.
+- `basalt_euroc_online_slam_demo --mapper-cam0-only`
+  (`OnlineMapperConfig::cam0_only`): the online mapper uses cam0 only, for
+  rigs whose cameras are not a stereo pair. RGB + thermal VI-SLAM gets
+  0.38 m on SmokeRoom (RGB only: 1.26 m) and 0.16 m on FlashLight. With
+  `--loop-min-travelled-m 1`, which drops the thousands of loops between
+  standing-still keyframes, SmokeRoom gets 0.22 m and its slowest global
+  optimization drops from 115 s to 28 s (EuRoC MH_03 / V1_02 unchanged).
+- RGB + thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#rgb--thermal`):
+  `config.optical_flow_matching_guess_type: "NONE"` turns off cam0-to-cam1
+  matching for cameras of different kinds,
+  `configs/basalt/variants/field/field_config_rgb_thermal.json`,
+  `scripts/pair_cameras_euroc.py`, and `thermal_flat_field.py --blur`.
+  With `config.vio_obs_std_dev_per_camera` (new, opt-in: a visual
+  standard deviation per camera; thermal at 2 px) the pair gets 0.43-0.55 m
+  ATE over four start times, against 0.9-3.1 m for RGB alone. On a second
+  recording without smoke (FlashLight) it matches RGB alone (0.47 m against
+  0.44 m).
+- Thermal VIO on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md#thermal`,
+  `scripts/thermal_flat_field.py`). The thermal camera's fixed pattern
+  makes the tracker think the robot is still in the low-contrast room;
+  flat-field + CLAHE cuts the ATE from 24 m to 9 m, but RGB with a speed
+  limit (2.1 m) is still better on this recording.
+- Smoke test on SubT-MRS SmokeRoom (`docs/smoke_subt_mrs.md`,
+  `scripts/subt_mrs_to_euroc.py`). Mono VIO tracks to about 6 cm in clear
+  air and holds in thin smoke. A 10 s white-out makes it diverge, and
+  `--speed-limit 0.7 --speed-limit-sigma 0.05` prevents that: 2.1 m ATE
+  over 107 m.
+- `basalt_euroc_online_slam_demo --loop-max-map-distance M[:PER_M]`
+  (`OnlineMapperConfig::loop_max_map_distance_m`, `_per_m`): reject loop
+  matches whose keyframes are far apart in the current map. It removes
+  most false loops between look-alike bays in the 4Seasons parking garage.
+  `--rotation-prior-ransac` (`match_temporal_ransac_rotation_prior`):
+  verify match candidates with a 2-point, translation-only RANSAC whose
+  rotation is the map's. This fixes the 5-point solver's yaw/sideways
+  ambiguity in forward motion (garage rotation error 5.3 -> 0 degrees,
+  other environments unchanged). The garage ATE does not improve yet
+  (`docs/field_vio_cross_environment.md`). `examples/mapper_ransac_probe.rs`
+  compares the mapper's two-view RANSAC with a trajectory on image pairs.
+  `--track-check-max-residual-deg D` (`drop_tracks_inconsistent_with_poses`)
+  drops feature tracks that do not meet at one point under the keyframes'
+  first VIO poses, and `scripts/check_map_track_consistency.py` measures
+  that on a saved map. In the garage, 40% of the loop-closed map's tracks
+  merged different points. The check removes the gross ones (parking_garage_1
+  2.80 -> 1.36 m) but hurts the AQUALOC harbor, so it stays off by default.
+  `--loop-metric-check M[:PER_M]` (+ `--loop-metric-check-strict`) checks
+  loops against the map with a stereo 3D-3D fit. On this rig the fit is
+  less accurate than the map itself, so it does not separate the garage's
+  aliases. It stays off by default.
+  Three repeated runs per setting on the three garages show that none of
+  these options makes garage loop closure safe. The online map's mean ATE is
+  0.88 m without loop matching (VIO 0.83 m), 2.13 m with loops, 1.72 m with
+  `--loop-max-map-distance 5`, and 2.11 m with `--track-check-max-residual-deg 10`.
+  Requiring consecutive keyframes to agree on a loop would not change the
+  share of false loops (replayed on loop logs: 42/44/36% -> 42/42/35%).
+  A 2 m map-distance gate removes them, but the ATE stays about 1.8 m:
+  true loops still merge points of the facade's repeating pattern into one
+  track.
+  `--loop-pointwise-check DEG[:MIN]` checks each loop match against the
+  stereo depth of both keyframes. Its fitted loop poses show that the
+  garages' ground truth drifts 1-5 degrees in yaw between passes, as much
+  as or more than the VIO, so the garage ATE cannot judge loop closure.
+  `scripts/fourseasons_to_euroc.py` now applies `transform_S_AS`, which
+  rotates the 4Seasons reference frame by up to 5.5 degrees.
+
+- `gsplat_studio --images <folder> --out-dir <dir>` goes from photos to an
+  edited splat in one page: the SfM's progress, the splat as it trains
+  (with a Finish now button that ends training at the current step), then
+  the editing panel on the trained `scene.ply`. `/status` now also says
+  whether the program takes commands (`commands`).
+- `scripts/bench_3dgs_paper.sh` runs the 3DGS paper's benchmark with the
+  CUDA trainer: Mip-NeRF 360, Tanks and Temples and Deep Blending, scored
+  with PSNR, SSIM and LPIPS (`scripts/score_renders.py`, both LPIPS input
+  conventions). On an RTX 4090: 27.84 / 24.55 / 30.01 dB against the
+  paper's 27.21 / 23.14 / 29.41, LPIPS lower on all three
+  (docs/gsplat_cuda.md). `scripts/colmap_scale_cameras.py` scales a binary
+  COLMAP model's cameras to downsampled images.
+- `gsplat_studio` (`visloc-gsplat-train`, feature `studio`) opens a splat
+  (PLY, `.splat`, SPZ or SOG) in the browser live view with an editing
+  panel. It has a crop box drawn over the image, floater thresholds over the
+  scene's opacity and scale histograms, and a preview of what the pending
+  edit removes (in red). Apply and Undo commit and revert edits, and Save
+  writes PLY, `.splat`, SPZ or SOG into `--out-dir`. The page lists the
+  applied edits as `gsplat_edit` flags, which reproduce the same scene.
+  `live_view` gains `POST /api/<name>` commands (`LiveView::enable_commands`,
+  `take_command`, `reply`). They need an `X-Visloc-Studio: 1` header and a
+  loopback `Host`, so another site cannot drive them. Without a GPU it
+  draws with the CPU renderer. See `docs/splat_editing.md`.
+
+- SPZ and SOG splat formats (`visloc_gsplat_core::{spz, sog}`, feature
+  `compressed-formats`, all pure-Rust MIT / Apache dependencies), read and
+  written by `gsplat_edit` by extension. SPZ: version 3 (gzip), converted
+  between RDF and SPZ's RUB frame with the SH rotated. SOG: version 2
+  (lossless WebP in a zip, Morton order, 1-D k-means codebooks, a k-means
+  SH palette of `--sog-sh-palette` entries). The courtyard crop goes from
+  9.9 MB of PLY to 2.4 MB of SPZ and 2.3 MB of SOG. Both are checked
+  against separate Python decoders written from the published specs.
+  See `docs/splat_editing.md#file-formats`.
+
+- `--viewer [HOST:]PORT` on `gsplat_photos` and `gsplat_train`: watch a
+  splat train from a browser (`visloc_gsplat_train::live_view`, standard
+  library HTTP). The page shows stage, step, loss and gaussian count. Between
+  training steps the trainer renders the view the page asks for, from an
+  orbit camera or a training camera, at most one frame per 100 ms. Over SSH,
+  forward the port. `--viewer-hold` keeps serving the trained splat. The
+  idea comes from spirula-studio (GPL-3.0); no code was taken. See
+  `docs/photos_to_splat.md#watching-training-live`.
+
+- Splat editing: `visloc_gsplat_core::edit` and the `gsplat_edit` example.
+  It crops to or cuts an oriented box or sphere, and removes floaters by
+  opacity, largest scale or aspect ratio. It applies similarity transforms,
+  rotating the spherical-harmonics colour with the scene (`ShRotation`,
+  least squares on the renderer's own basis), and merges scenes,
+  zero-padding SH degrees. It also prints statistics (1–99 % bounds,
+  opacity and scale histograms) for choosing the thresholds. The ideas come
+  from LichtFeld-Studio and spirula-studio. Both are GPL-3.0, so no code was
+  taken; the rule is in `docs/decisions.md`. See `docs/splat_editing.md`.
+
+- `basalt_euroc_online_slam_demo --mapper-threads N` runs the mapper's
+  parallel work in its own below-normal-priority pool. With
+  `configs/basalt/variants/field/field_edge_config.json` (70 px feature
+  grid), the field VI-SLAM runs in real time on two cores in all five
+  field environments. The online mapper computes each candidate's mutual
+  matches once, in one fused pass (`mutual_descriptor_matches_fused`). It
+  scores BoW candidates from the inverted index's postings
+  (bit-identical): mapper match time on the FoMo trail is 928 -> 168 s.
+  `--mapper-catch-up N` (`run_mapper_thread_with_catch_up`): while more
+  than N packets wait, the mapper ingests them with fewer match candidates
+  instead of letting its queue fill and block the VIO.
+  `--frame-stride N` processes every Nth camera frame. It decodes no images
+  for skipped frames and carries their IMU over to the next processed
+  frame (`EurocSensorDataset::frame_imu`; a frame's IMU interval is now
+  found by binary search). On two simulated half-speed cores it makes
+  EuRoC MH_03 and UZH-FPV real time at the same accuracy. See `docs/realtime_edge.md`, which
+  also covers the aarch64 cross-build.
+
+- Field VIO across five datasets (FoMo forest, UZH-FPV racing drone, EuRoC,
+  4Seasons parking garage, AQUALOC underwater). One config,
+  `configs/basalt/variants/field/field_config_loose_klt.json`, diverges on
+  none of 42 runs. Seven environment GIFs and a README montage
+  (`scripts/make_field_vio_gif.py`, `scripts/make_field_montage.py`).
+- `configs/basalt/variants/field/field_slam_config.json`: the field config
+  with loose loop thresholds, for `basalt_euroc_online_slam_demo`. Loop
+  closure improves every land and air run (EuRoC 0.067 -> 0.027 m), helps
+  in the AQUALOC harbor, and hurts in the 4Seasons parking garage (false
+  loops between look-alike floors). `make_field_vio_gif.py --slam-estimate`
+  draws the loop-closed trajectory.
+- `config.vio_filter_upstream_schedule`: run Basalt's outlier filter after
+  `vio_filter_iteration` iterations, as upstream does, instead of
+  re-solving after a full solve. The estimator is 7-16% faster, with
+  land/air accuracy unchanged. It is off by default because it is worse
+  on the AQUALOC mean.
+
+### Fixed
+
+- SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
+  largest gaussians' scales: the 256-entry codebooks were started at the
+  quantiles, so a sparse tail shared one entry and came back up to about 3x
+  too big or small. Half the starting entries are now spread evenly over
+  the range. On a trained courtyard splat (210k gaussians) the worst view
+  against the original render goes from 25.1 to 41.5 dB, and the cost
+  against the photos from -1.85 to -0.23 dB, at the same size. The new
+  `splat_format_fidelity` example measures this on any trained splat.
+
+- `gsplat_render_server --depth`, `gsplat_train` and every other user of the
+  host rasterizer (`Renderer::set_cpu_raster`, the default on a software
+  adapter) could panic in `bytemuck::cast_slice`
+  (`TargetAlignmentGreaterAndInputNotAligned`): the read-back helpers
+  returned `Vec<u8>`, which is only byte-aligned, and their callers viewed it
+  as `u32` / `f32`. They now return 4-byte words. The same reads in
+  `sift-gpu`'s matcher and `ba-gpu`'s solver copy instead of casting. Seen on
+  a 608k-gaussian KITTI splat, every render.
+- `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
+  `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
+  other equidistant models): the depth files hold camera z, but a fisheye
+  view's depth channel is the distance from the camera centre, so the prior
+  pulled the depth short by `cos θ` off the axis. A fisheye view's map is now
+  turned into distances when it is read
+  (`PinholeCamera::depth_z_to_render`); pinhole views are unchanged.
+- `basalt_euroc_localize_demo --fusion` now feeds its fusion as
+  `visloc_map_localize_node` does (gated on its own prediction, restarted
+  from fixes that move as one odometry, weak fixes left out, the
+  correction's pose until it has one). It used to take only the fixes the
+  correction accepted, so a runaway VIO kept it from every fix: RNE outdoors
+  with people ahead, 15.5 m -> 2.2 cm after the start. Office1-7 unchanged.
+  `visloc_localization::fixes_move_as_one_source` is shared by both.
+- `visloc_map_localize_node` with `fusion:=true`: three faults that kept a
+  runaway VIO in the map pose (RNE outdoors with people ahead, through the
+  nodes: 1756 m to 2.2 cm after the start):
+  - the fusion never started when the correction had started from weak
+    fixes and then rejected every full fix against the VIO; it now starts
+    from three fixes that agree under one odometry;
+  - `MapFusion`'s source check cleared a runaway source's verdict at the
+    first fix after a gap longer than its window, and at a fix that every
+    source disagreed with; such checks now leave the verdicts as they were.
+- The mapper drops detector corners that the Double Sphere model cannot
+  unproject instead of failing the map (OpenLORIS market's right fisheye).
+- `scripts/openloris_to_euroc.py`: the Double Sphere fit keeps only the
+  Kannala-Brandt rays that invert cleanly and holds alpha below 1 (market's
+  right lens: 159 px to 0.149 px RMS).
+- `visloc_map_localize_node` with `fusion:=true`: a fusion carried more
+  than 15 cm off (fixes missing while the VIO ran off) never took a fix
+  again. It now restarts from three consecutive rejected fixes that move as
+  one odometry did. RNE a4 with a lighter VIO config on one core: 7.6 m ->
+  4.4 cm.
+- `visloc_vio_node` with `mono:=true` now matches the offline demo. It reads
+  `config.vio_init_accel_average_s` and starts the stream as the EuRoC
+  reader does, levelled by the mean IMU sample over that span instead of
+  one sample. `max_iterations` now defaults to the config's with `mono`
+  (stereo stays at 3). On OpenLORIS office1-6 with a monocular map,
+  replayed over DDS, the error goes from 57.8 to 7.87 cm, and from 1.88 to
+  1.30 cm with `map_prior` and `wheel_velocity`. See the ROS 2 README.
+
+### Added
+
+- `scripts/aria_vrs_to_euroc.py --online-calibration`: take the IMU and SLAM cameras'
+  calibration from MPS's `online_calibration.jsonl` (middle record) instead of the factory one.
+  On InCrowd-VI's Zurich loop the SLAM map's error halves (2.97 -> 1.42 m; scale 1.05 -> 1.02).
+  The docs also show the loop's 527 false loop pairs between look-alike counters
+  (`--loop-min-travelled-m 50` drops them; the map barely changes).
+
+- `scripts/rebase_map_to_reference.py`: put a saved map's keyframes at reference poses (a dataset's
+  ground truth), landmarks carried with them. InCrowd-VI Zurich airport, across two days: the
+  loop's SLAM map is bent by 3.3 m, so the ramp localizes to 1.2 m in it; in the map on the ground
+  truth to 7-10 cm where the two sessions overlap (14-17 m, few people).
+
+- `OdomCorrectionConfig::reset_speed_m_s` / `speed_reset_after` (demo `--reset-speed`,
+  `--speed-reset-after`; node `reset_speed_m_s`, `speed_reset_after`, on in
+  `profile:=dynamic_indoor` at 1 m/s, 1): rejected full fixes consistent by their map positions
+  at the robot's speed reset the correction, where people walking ahead stalled the VIO and
+  the usual reset, judging agreement through that odometry, waited. Camera only: a4n 6.6 ->
+  3.0 cm (max 35.8 -> 24.6), a4 6.4 -> 4.6, a2 10.9 -> 4.2 (max 96.6 -> 43.0); other scenes
+  and the nodes with wheels unchanged.
+- `basalt_euroc_localize_demo --query-mask-boxes FILE [--query-mask-refill]`: query keypoints
+  inside people's boxes dropped before map matching. Negative on RNE's crowds and a4n: map
+  matching already rejects people (no people in the map); whole boxes lose the background
+  between people (localized 71% -> 40% indoors), the middle half is neutral. Off by default.
+- ROS 2 `visloc_people_node` (`--features people`): people tracked from camera 0 (YOLOX,
+  ByteTrack) and placed on the floor in the map with `map_pose` as it comes, published as
+  `people` (PointCloud2 x, y, z, id). Real time next to the VIO and map localization on
+  RNE's crowds (30 ms per image with YOLOX-nano on one core), localization unchanged.
+- People tracked in the map frame: `objects_metric_offline --keep-head-cut` (keeps boxes cut
+  only at the top), `scripts/evaluate_people_tracking.py` (feet vs RNE's walkers), and
+  `make_crowd_localization_gif.py --people-est` (crosses per track). First look: 100% / 77%
+  of placed people are real, 42% / 47% of walkers in view found, 17 / 26 cm median error
+  (32 indoors / 64 outdoors).
+- `visloc_people_node`: people's IDs in the map (`PeopleIds`, `reid_forget_s` 60 s, `reid_gate_m`
+  0.4 m) instead of ByteTrack's image tracks. Indoors on RNE's crowds 1.7-2.0 instead of 2.7-3.0
+  IDs per person and up to 40% fewer ID switches; outdoors, with spectators 0.5 m apart, 10-17%
+  fewer IDs per person but as many switches. `evaluate_people_tracking.py` adds `id_switches`,
+  `ids_per_person`, `id_purity`.
+- `visloc_people_node`: `body_radius_m` (0.15 m) puts each person beyond the box's bottom (the
+  front of the feet), where the middle of the body stands. On RNE's six crowds the median error
+  drops from 14-15 to 11-14 cm indoors and 28-29 to 21-22 cm outdoors, and 37-53% instead of
+  32-42% of walkers in view are found. `evaluate_people_tracking.py` adds `recall_unoccluded`
+  (walkers not hidden by nearer ones, the image's sides or an `--obstacle`): 73-87%.
+- docs: the crowds over two more seeded layouts each and the nodes replayed twice: 1.3-2.4 cm
+  without wheels, 1.1-1.8 cm (max 2.6-8.3) with them; people 78-100% real, 31-43% found.
+- docs: crowd GIFs with 32 people indoors and 64 outdoors (RNE generated crowds), and a
+  panel of the camera-only map fixes with the people's share of the image: without wheels
+  1.4 / 2.4 cm (max 7.4 / 9.7), the nodes with the wheels fused 1.1 / 1.9 cm (max 3.4 /
+  11.4); the VIO alone indoors 45 cm (max 2 m). The nodes before the fusion fixes do as
+  well on these scenes except for one start.
+- docs: outdoor crowd GIF now 32 spectators of a parade in groups (RNE `truck_parade_crowd`):
+  without wheels 2.2 cm (max 5.8), the nodes with the wheels fused 1.7 cm (max 4.0); the
+  party re-rendered with people standing feet together: 1.5 (5.6) and 1.1 (3.5) cm.
+- docs: crowd GIFs of a party (17 people, indoors) and a parade (20, outdoors) from RNE's
+  new `guest` and `marcher` roles: without wheels (map prior) 1.4 / 2.0 cm (max 6.1 /
+  6.2), the nodes with the wheels fused 1.1 / 1.8 cm (max 7.6 / 3.7).
+- docs: the crowd GIFs' no-wheels line is now the map-prior setting (2.1 / 1.1 cm, max
+  6.7 / 2.6, outdoors / indoors) instead of `--vio` alone.
+- VIO: box-free moving-track filter (`MovingTrackFilter`; demos `--moving-track-filter`,
+  `--moving-track-params`), off by default. Negative on RNE: people's errors against the
+  IMU prediction are as small as the background's once the VIO follows them.
+- docs: without wheels, `--vio-map-prior` + `--map-pose-needs-full` + the fusion's speed
+  cap gives 1.1-2.1 cm on the role and walker runs (was 2.1-4.3 cm with `--vio` alone)
+  and 6.4-6.6 cm (max 30-36) with four people just ahead (was 66-70 cm).
+- docs: crowd GIFs with walkers that have something to do (RNE `RNE_WALKER_SCENE`:
+  visitors standing at points of interest, a pair that chats, people crossing; all go
+  round the truck and step aside for the robot): VIO + map without wheels 4.0 / 2.1 cm
+  (max 31 / 7.9) outdoors / indoors, the nodes with the wheels fused 1.7 / 1.1 cm (max
+  3.4 / 2.6).
+- docs: crowd GIFs with walkers that stay all run (RNE `route` outdoors, `crowd` on an
+  area indoors): VIO + map without wheels 4.3 / 3.5 cm (max 31 / 14), the nodes with the
+  wheels fused 1.6 / 1.2 cm (max 3.8 / 3.3).
+- docs: indoor crowd GIF (RNE Dr Johnson, walkers on their own on the open floor): VIO +
+  map without wheels 6.8 cm (max 35), the nodes with the wheels fused 1.1 cm (max 2.7).
+- docs: with walkers that walk on their own outdoors (RNE `RNE_WALKER_MODE=crowd`) the
+  VIO holds (9.6 cm) and the nodes give 1.7 cm (1.8 cm before the fusion fixes); the
+  crowd GIF now shows that run.
+- docs: the outdoor VIO runaway with people ahead came from RNE's sliding `ahead`
+  walkers. With walkers that face their motion (RNE PR #602) the VIO holds outdoors,
+  and the nodes give 2.6 cm (7.7 cm before the fusion fixes, from a bad start).
+  Indoors (a4) the VIO still fails (60 cm) and fusing the wheels still holds 1.5 cm.
+- With `map_pose_needs_full`, a first full fix within 30 cm of the fusion's weak start
+  confirms it (map poses begin), and `profile:=dynamic_indoor` caps odometry speed at
+  1.5 m/s. RNE outdoors with people ahead, through the nodes: first map pose at
+  27.5 s instead of 33.1 s, 2.8 cm RMSE.
+- `scripts/aria_vrs_to_euroc.py`: Project Aria recordings (InCrowd-VI) to EuRoC, with
+  Double Sphere resampling and MPS ground truth at the IMU. The crowded InCrowd-VI
+  evaluation is not done: Google Drive's download quota and two non-overlapping
+  sequences stopped it (docs/dynamic_obstacle_localization.md).
+- docs: OpenLORIS market's ground truth is off in time by a different amount per
+  session (-1.06 s on market1-1, -0.34 s on market1-2; office about 0.1 s). Shifted,
+  the market map's ATE is 60 cm instead of 112 cm, and localization around each
+  pose about 43 cm instead of 95 cm (median): still not centimetres.
+- `visloc_map_localize_node`'s `map_pose_needs_full` (on in `profile:=dynamic_indoor`)
+  and `basalt_euroc_localize_demo --map-pose-needs-full`: no map pose until a full fix
+  has been used. A correction started from weak fixes still steers the search. RNE
+  outdoors through the nodes: 18.8 -> 1.7 cm without people, 12.2 -> 2.1 cm with
+  people ahead and no wheel velocity. Office1-7 and RNE indoors unchanged.
+- `gsplat_train --lidar-views <dir> [--lidar-weight 10] [--lidar-every 4]`
+  (`Trainer::load_lidar_views` / `add_lidar_views`, `TrainConfig::lidar_weight`
+  / `lidar_every`): depth-only views at the LiDAR, cameras with no photo whose
+  prior is the scan projected into them (`<dir>/views.txt`: `name qw qx qy qz
+  tx ty tz fx fy cx cy`, and `<name>.bin` in the `--depth-prior` format). Every
+  `--lidar-every`-th step trains one of them with the depth-prior loss in place
+  of a photo step, so the depth is supervised where the LiDAR sees and no
+  camera does. A trade: on KITTI 0018 segment c it took a Velodyne simulated
+  from the splat from 7.7 % to 5.7 % median range error outside the camera's
+  view (2.5 % to 2.2 % inside it) and cost 0.85 dB of held-out PSNR; training
+  longer to keep the photo steps cost more (1.3 dB).
+- `profile:=mono_no_wheels` for `visloc_vio_node` (`mono`, `map_prior`,
+  `static_hold`, `map_recover`) and `visloc_map_localize_node`
+  (`recover_after` 3, `weak_reset_after` 3, `settle_gate_per_m` 0.15): the
+  measured setup for a monocular VIO without wheels on a map in one
+  parameter per node. Over DDS: office1-1 15.1 to 10.6 cm, the other four
+  office pairs within replay variation, corridor1-1 271 to 6.2 cm median.
+- `OdomCorrectionConfig::settle_gate_per_m` (`basalt_euroc_localize_demo
+  --settle-gate-per-m`, `visloc_map_localize_node`'s `settle_gate_per_m`,
+  opt-in): right after the correction is set or replaced, until two fixes
+  are accepted, its gate widens by this much per metre of travel. A
+  monocular VIO back on the map after 50 s off it runs 30% long; through
+  ROS 2 its fixes were all rejected and the VIO ran away. OpenLORIS
+  corridor1-1 replayed over DDS with `weak_reset_after:=3`: 11.6 to 6.2 cm
+  median, VIO resets 11 to 0; offline runs unchanged.
+- `gsplat_render_server --camera "OPENCV_FISHEYE W H FX FY CX CY K1 K2 K3 K4"`:
+  a splat trained through a fisheye rendered through the same projection,
+  its `--depth` the distance from the camera centre (the trainer's depth
+  channel). A fisheye-trained splat rendered as a wide pinhole view gives a
+  much shorter depth near the image centre than through its own camera, so
+  its depth is measured through the fisheye.
+
+- docs: why the OpenLORIS market map keeps about a metre: market1-1's end does
+  not see its start (no fix from its last 35 s on a map of its first 40 s), so
+  no loop can close it; `--loop-closure-factors` gives 112 -> 108 cm.
+- `MapFusionConfig::max_speed_m_s` (`basalt_euroc_localize_demo
+  --fusion-max-speed`, `visloc_map_localize_node` `fusion_max_speed_m_s`, 2 in
+  `profile:=dynamic_indoor`): a source moving faster than the robot can is left
+  out at once while another moves slower, and no pose comes from it alone. A weak
+  fix that starts or resets the correction now starts the fusion too. RNE outdoors
+  with people ahead and no wheel velocity, through the nodes: the first seconds go
+  from 20.6 m to 32 cm, the run from 7.85 m to 12.2 cm. Indoors unchanged.
+- `OdomCorrectionConfig::weak_reset_after` (`basalt_euroc_localize_demo
+  --weak-reset-after N`, `visloc_map_localize_node`'s `weak_reset_after`,
+  opt-in): N consecutive fixes the correction rejects, weak ones among
+  them, replace its offset when they agree and the odometry moved farther
+  than they agree within. For a VIO that drifted beyond every gate while
+  only weak fixes came. OpenLORIS corridor1-1 against a corridor1-5 map,
+  monocular VIO without wheels: 20.1 to 7.0 cm median; the office matrix
+  is unchanged except office1-7 on the old mono map (32.3 to 20.0 cm). See
+  docs/odometry_fusion.md.
+- docs: the OpenLORIS market VIO's 6 % scale error comes from that session's
+  shipped stereo calibration (the ground truth and wheels agree). Corrected from
+  the wheels (baseline x 0.9185), the market map's ATE halves (222 to 112 cm),
+  and localization with the wheels fused goes from 244 to 152 cm.
+- docs: an outdoor run in RNE (Tanks and Temples truck street, people
+  walking just ahead). The walkers make the VIO run off (all fixes then
+  rejected); with `--vio-wheel-velocity` the recommended setting holds at
+  2.5 cm.
+- `visloc_map_localize_node`'s `recover_after` and `visloc_vio_node`'s
+  `map_recover` (opt-in): after that many full fixes in a row are rejected
+  without agreeing among themselves, the map node bumps `vio_recover` and
+  the VIO node resets its estimator. With `map_prior` and `static_hold` on a
+  monocular VIO without wheels, OpenLORIS-Scene office1-1 replayed over DDS
+  goes from 437 m to 15.1 cm and office1-3 from 145 cm to 9.17 cm; it does
+  not fire on the three replays that held. See `docs/odometry_fusion.md`.
+- `basalt_euroc_localize_demo --vio-recover N`: after N full fixes in a row
+  are rejected, without agreeing among themselves, the VIO is rebuilt and
+  the correction starts over. With `--vio-static-hold` and the map prior on
+  a monocular VIO without wheels, no run on five OpenLORIS-Scene query/map
+  pairs diverges (office1-1, every 10th image: 231 m to 14.2 cm), and it
+  fires on no other run. Not yet in the ROS 2 nodes. See
+  `docs/odometry_fusion.md`.
+- `visloc_map_localize_node -p profile:=dynamic_indoor`: the defaults measured with
+  people about (`init_warmup_s` 3 and, with `fusion:=true`, `fusion_source_check_s` 1 and
+  `fusion_seed_s` 3), each still overridable; the node logs the values it uses.
+- `gsplat_cpu_train` colours the points of a model whose points are all
+  white (as this repository's SfM writes them) from the training photos.
+  bonsai from `unordered_sfm_demo` poses, 7,000 steps: 23.67 -> 25.55 dB
+  (30.03 dB from the dataset's COLMAP model). See
+  `docs/gsplat_cpu_trainer.md`, "From photos, with no GPU".
+- `visloc_basalt::vio::StaticHold`, `basalt_euroc_localize_demo
+  --vio-static-hold` and `visloc_vio_node`'s `static_hold` (opt-in): from a
+  static start, a zero velocity in the VIO window on every frame until the
+  IMU first shows motion. With the map prior on a monocular VIO without
+  wheels it stops the run-away the prior can start while the robot stands
+  still: OpenLORIS-Scene office1-7, replayed through ROS 2, 14 m to 2.88 cm.
+  See `docs/odometry_fusion.md`.
+- `--fusion-seed-s S` (`basalt_euroc_localize_demo`) / `fusion_seed_s`
+  (`visloc_map_localize_node`), off by default: the fusion starts from the
+  warm-up's fixes that agree under one odometry, not one fix, so the source
+  check leaves a VIO that is wrong from the start out at once. RNE a2 / a4
+  (people ahead): worst pose 37 / 22 cm -> 4.5 / 14 cm, RMSE 2.4 / 2.8 ->
+  1.9 / 2.2 cm; neutral on OpenLORIS cafe.
+- `visloc_map_localize_node -p fusion:=true` (off by default) subscribes
+  `odom2`, a second odometry (e.g. the wheels next to the VIO on `odom`),
+  and fuses both with the fixes in `MapFusion`; `map_pose` and
+  `map -> odom` follow the fusion. Parameters `odom_noise`, `odom2_noise`,
+  `odom2_body_offset` and `fusion_source_check_s`; `/diagnostics` reports
+  the stretches the source check left out. Once set, the fusion takes the
+  fixes within 15 cm / 3 deg of its own prediction, so a runaway first
+  odometry cannot turn good fixes away.
+- `MapFusionConfig::source_check_window_s` (`basalt_euroc_localize_demo
+  --fusion-source-check-s S`, off by default): at every fix, an odometry
+  whose motion disagrees with the fixes' is left out of the fusion while it
+  does. On RNE with people walking just ahead of the robot, VIO + wheels +
+  map prior + warm-up goes from 5.2 / 3.7 cm to 2.4 / 2.8 cm and stays at
+  1.0-1.1 cm where the camera is clear; neutral on OpenLORIS cafe
+  (`docs/dynamic_obstacle_localization.md`).
+- The wgpu trainer takes a depth prior, as gsplat-cuda's: `gsplat_train
+  --depth-prior DIR --depth-weight W --depth-every N` trains the rendered
+  depth against `DIR/<image name>.bin`, e.g. `000000.jpg.bin` (a LiDAR scan projected into each
+  view) with a relative L1. On three KITTI street segments posed by LiDAR SLAM
+  (w = 10 chosen on one, every 4th step), the held-out median depth error
+  against the projected scans falls from 6.1 % to 2.3-2.7 % with eval PSNR
+  within -0.03..+0.35 dB; training takes ~1.6x as long on lavapipe.
 - `gsplat_cpu_train --strategy brush`: brush's refine strategy, rates, aux
   losses and mean noise on the CPU trainer, as `gsplat_train --strategy
   brush` (`docs/gsplat_cpu_trainer.md`). bonsai `images_8`, 7,000 steps:
-  31.04 / 31.10 dB in 1,425 / 1,479 s against `gsplat_train`'s 31.40 /
-  31.43 dB in 1,775 / 1,709 s (two seeds each; the 0.35 dB gap is open).
-- `gsplat_train --seed`.
+  31.39 dB in 1,168 s against `gsplat_train`'s 31.40 / 31.43 dB in
+  1,775 / 1,709 s.
+- `gsplat_train --seed`; `--mean-noise` and `--aux-weights` on both
+  trainers (brush ablations).
 - `visloc-gsplat-cpu`, a pure-CPU 3DGS trainer: no GPU, wgpu or lavapipe
   (`docs/gsplat_cpu_trainer.md`).
   - Projection, binning, both rasterizer passes, L1 + D-SSIM, Inria
@@ -75,6 +561,31 @@ All notable changes to `visloc-rs` will be documented here.
   testing; `ros2/visloc-ros2/examples/euroc_dds_replay.rs`, a DDS player
   and recorder for running the ROS 2 nodes on recorded data without ROS 2.
 - `configs/basalt/variants/official_euroc_ds/euroc_config_mono_static_start.json`.
+- **View diagnostics for map localization** (measurement only, for the
+  dynamic-obstacle work in `docs/dynamic_obstacle_localization_plan.md`).
+  `visloc_localization::{ExpectedVisibility, ImageGrid, view_diagnostics}`
+  count the image cells holding inliers and the landmarks the map's nearest
+  keyframes saw from the camera's pose that went unmatched.
+  `basalt_euroc_localize_demo --diagnostics FILE [--diag-grid N]
+  [--eval-mask-dir DIR]` writes them per attempt; every other output is
+  unchanged (checked byte for byte with and without). Scripts:
+  `tum_rgbd_to_euroc.py` (TUM RGB-D queries in the EuRoC layout),
+  `synth_drift_odometry.py` (a drifting odometry from a ground truth) and
+  `eval_dynamic_localization.py` (scores the runs). Results in
+  `docs/dynamic_obstacle_localization.md`.
+- `basalt_euroc_localize_demo`: opt-in fix-quality and correction-start
+  switches, all off by default: `--min-inlier-cells K`
+  (`visloc_localization::apply_inlier_spread_gate`), `--min-inlier-ratio R`,
+  `--init-fixes N`, `--reset-after N` and `--init-min-inliers N`. On TUM
+  walking_rpy, starting the correction only from fixes with 35 inliers or
+  more takes the map pose from 10.0 to 3.2 cm RMSE
+  (`docs/dynamic_obstacle_localization.md`).
+- `OdomCorrectionConfig::init_warmup_s` (`--init-warmup-s`): start the
+  correction from the strongest agreeing fixes after a warm-up, instead of
+  the first two that agree (TUM walking_rpy 10.0 → 2.9 cm, no threshold to
+  tune; not better on Bonn), and `init_min_travel_m` / `init_min_turn_deg`
+  (recorded as not recommended). `visloc_map_localize_node` takes
+  `min_inlier_cells` and `init_warmup_s`; all off by default.
 - `lamaria_batch_ba.py online --jump-gate`: a window whose initial cost per
   observation jumps past this many times the window before's drops
   observations over 3 px from its first iteration. The BA chain passes
@@ -89,6 +600,27 @@ All notable changes to `visloc-rs` will be documented here.
   monos with injected drift, the bent cases above the gate gain 31.6 CP
   points on average. No training mono reaches the gate on its own. See
   `docs/lamaria_mono.md`.
+
+### Changed
+
+- `visloc-gsplat-cpu` Adam skips SH bands past the active degree (their
+  gradient and moments are exactly zero until the band switches on) and
+  vectorizes the colour update. Results are bit-identical. bonsai
+  `images_8` brush, 7,000 steps: update stage 53.8 to 44.2 ms/step, total
+  1,433 to 1,413 s; most of the gain is in the first 3,000 steps.
+- `visloc-gsplat-cpu` rasterizer: a splat's rows and 8-lane half rows are
+  bounded by the exact `alpha = 1/255` ellipse (f64, widened for the
+  pixel loops' rounding) instead of a one-pixel pad, which left 28% of the
+  walked half rows empty. Results are bit-identical. bonsai `images_8`,
+  7,000 steps: brush 1,413 to 1,184 s, Inria 1,156 to 1,043 s.
+
+### Fixed
+
+- `visloc-gsplat-cpu`: the dense Adam path (brush, `--dense-adam`) left
+  each gaussian's last-updated step stale, so every refine and evaluation
+  replayed phantom momentum steps; this was the 0.35 dB gap to
+  `gsplat_train --strategy brush`. `--no-densify` now also turns off
+  brush's refine, as in `gsplat_train`.
 
 ## 0.5.0 - 2026-11-24
 

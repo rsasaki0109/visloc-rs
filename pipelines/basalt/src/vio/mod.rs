@@ -3,13 +3,17 @@
 #[allow(dead_code)]
 pub mod aom;
 pub mod estimator;
+pub mod field_priors;
 pub mod landmarks;
 pub mod margdata;
 pub mod scalar;
+pub mod static_hold;
 pub mod window;
 pub use aom::*;
 pub use estimator::*;
+pub use field_priors::*;
 pub use landmarks::*;
 pub use margdata::*;
 pub use scalar::*;
+pub use static_hold::*;
 pub use window::*;
