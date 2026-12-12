@@ -2159,6 +2159,8 @@ def cmd_solve(a):
                 corner[np.ix_(trans_idx, trans_idx)] += h_t
                 rhs[nb + trans_idx] += b_t
             ab[0] += lam * ab[0] + 1e-9
+            if getattr(a, "fix_poses", False):  # every keyframe pose held: the rest solved for this trajectory
+                ab[0][(np.arange(n)[:, None] * DOF + np.arange(6)).ravel()] += 1e12
             if ne:
                 corner[np.arange(ne), np.arange(ne)] += lam * np.diag(corner)[:ne] + 1e-9
             if ng:
@@ -2934,6 +2936,9 @@ def main():
         s.add_argument("--init-states", dest="init_states_file", default=None,
                        help="<out>_states.npz of a solve before: start from its velocities, biases, camera "
                             "rotations, focal lengths and IMU response")
+        s.add_argument("--fix-poses", action="store_true",
+                       help="hold every keyframe pose where --vio puts it and solve the rest (landmarks, velocities, "
+                            "biases, cameras): a diagnosis, the cost the objective gives that trajectory")
         s.add_argument("--fix-calib", action="store_true",
                        help="with --init-states, hold that calibration as it is (cameras per time segment, IMU "
                             "response) and estimate the trajectory only: SLAM Dunk's final refinement")
