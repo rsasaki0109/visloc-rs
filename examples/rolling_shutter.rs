@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! cargo run --release --example rolling_shutter -- \
-//!     --sparse georef/ --gcps gcps.txt --marks gcp_marks.txt [--out DIR] \
+//!     --sparse georef/ [--gcps gcps.txt --marks gcp_marks.txt] \
+//!     [--camera-priors priors.txt --camera-prior-std H V] [--out DIR] \
 //!     [--mode both|rs|gs] [--motion shared|per-image] [--refine-intrinsics] \
 //!     [--displacement-sigma 2] [--rotation-sigma 0.1] \
 //!     [--simulate-readout METRES --noise PX]
@@ -17,6 +18,10 @@
 //! The control points are held at their survey, as in `georeference`. The
 //! check points are triangulated after the solve with the same model and
 //! compared with their survey.
+//!
+//! Without GCPs, `--camera-priors` (`NAME X Y Z` per image, in the model's
+//! frame, e.g. the GNSS) with σ `H` horizontal and `V` vertical fix the
+//! gauge instead; no check points are scored then.
 //!
 //! `--mode both` (the default) runs both solvers from the same start and
 //! prints one table:
@@ -52,7 +57,9 @@ use std::time::Instant;
 use nalgebra::{Point2, Point3, Quaternion, UnitQuaternion, Vector3};
 use visloc_rs::io::colmap::parse_cameras_txt;
 use visloc_rs::io::gcp::{mark_image_matches, read_gcp_marks, read_gcps, GcpKind};
-use visloc_rs::slam::rolling_shutter::{adjust, triangulate, RsConfig, RsImage, RsObservation};
+use visloc_rs::slam::rolling_shutter::{
+    adjust, triangulate, CenterPrior, RsConfig, RsImage, RsObservation,
+};
 use visloc_rs::types::Camera;
 use visloc_rs::Pose;
 
@@ -62,14 +69,17 @@ type Model = (Camera, Vec<Image>, Vec<Point3<f64>>, Vec<RsObservation>);
 /// A check point: id, survey position, marks `(image, pixel)`.
 type CheckPoint = (String, Point3<f64>, Vec<(usize, Point2<f64>)>);
 
-const USAGE: &str = "usage: rolling_shutter --sparse DIR --gcps FILE --marks FILE [--out DIR] \
+const USAGE: &str = "usage: rolling_shutter --sparse DIR [--gcps FILE --marks FILE] \
+[--camera-priors FILE --camera-prior-std H V] [--out DIR] \
 [--mode both|rs|gs] [--motion shared|per-image] [--refine-intrinsics] [--displacement-sigma M] [--rotation-sigma RAD] \
 [--simulate-readout M [--noise PX]]";
 
 struct Args {
     sparse: PathBuf,
-    gcps: PathBuf,
-    marks: PathBuf,
+    gcps: Option<PathBuf>,
+    marks: Option<PathBuf>,
+    camera_priors: Option<PathBuf>,
+    prior_std: [f64; 2],
     out: Option<PathBuf>,
     modes: Vec<bool>,
     shared: bool,
@@ -83,6 +93,8 @@ struct Args {
 fn parse_args() -> Result<Args, Error> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let (mut sparse, mut gcps, mut marks, mut out) = (None, None, None, None);
+    let mut camera_priors = None;
+    let mut prior_std = [1.0, 2.0];
     let mut modes = vec![false, true];
     let mut refine_intrinsics = false;
     let mut shared = true;
@@ -104,6 +116,10 @@ fn parse_args() -> Result<Args, Error> {
             "--sparse" => sparse = Some(PathBuf::from(value()?)),
             "--gcps" => gcps = Some(PathBuf::from(value()?)),
             "--marks" => marks = Some(PathBuf::from(value()?)),
+            "--camera-priors" => camera_priors = Some(PathBuf::from(value()?)),
+            "--camera-prior-std" => {
+                prior_std = [value()?.parse()?, value()?.parse()?];
+            }
             "--out" => out = Some(PathBuf::from(value()?)),
             "--mode" => {
                 modes = match value()?.as_str() {
@@ -134,8 +150,10 @@ fn parse_args() -> Result<Args, Error> {
     }
     Ok(Args {
         sparse: sparse.ok_or_else(|| format!("--sparse is required\n{USAGE}"))?,
-        gcps: gcps.ok_or_else(|| format!("--gcps is required\n{USAGE}"))?,
-        marks: marks.ok_or_else(|| format!("--marks is required\n{USAGE}"))?,
+        gcps,
+        marks,
+        camera_priors,
+        prior_std,
         out,
         modes,
         shared,
@@ -275,8 +293,40 @@ struct Outcome {
 fn run() -> Result<(), Error> {
     let args = parse_args()?;
     let (camera0, images, model_points, mut tie_obs) = read_model(&args)?;
-    let survey = read_gcps(&args.gcps)?;
-    let marks = read_gcp_marks(&args.marks)?;
+    let (survey, marks) = match (&args.gcps, &args.marks) {
+        (Some(g), Some(m)) => (read_gcps(g)?, read_gcp_marks(m)?),
+        (None, None) => (Vec::new(), Vec::new()),
+        _ => return Err("--gcps and --marks go together".into()),
+    };
+    let priors: Option<Vec<Option<CenterPrior>>> = match &args.camera_priors {
+        Some(path) => {
+            let mut by_name = HashMap::new();
+            for line in std::fs::read_to_string(path)?.lines() {
+                let t: Vec<&str> = line.split_whitespace().collect();
+                if line.starts_with('#') || t.len() < 4 {
+                    continue;
+                }
+                let v: Vec<f64> = t[1..4]
+                    .iter()
+                    .map(|x| x.parse())
+                    .collect::<Result<_, _>>()?;
+                by_name.insert(t[0].to_string(), Point3::new(v[0], v[1], v[2]));
+            }
+            let [h, v] = args.prior_std;
+            Some(
+                images
+                    .iter()
+                    .map(|im| {
+                        by_name.get(&im.name).map(|c| CenterPrior {
+                            center: *c,
+                            std_dev: Vector3::new(h, h, v),
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        None => None,
+    };
     let start: Vec<RsImage> = images.iter().map(|r| RsImage::from_pose(&r.pose)).collect();
     let mut order: Vec<usize> = (0..images.len()).collect();
     order.sort_by(|a, b| images[*a].name.cmp(&images[*b].name));
@@ -424,7 +474,15 @@ fn run() -> Result<(), Error> {
             ..RsConfig::default()
         };
         let t = Instant::now();
-        let report = adjust(&mut camera, &mut ims, &mut pts, &obs, &fixed, None, &config)?;
+        let report = adjust(
+            &mut camera,
+            &mut ims,
+            &mut pts,
+            &obs,
+            &fixed,
+            priors.as_deref(),
+            &config,
+        )?;
         let seconds = t.elapsed().as_secs_f64();
         let (mut sxy, mut sz, mut n) = (0.0, 0.0, 0usize);
         for (_, p, m) in &checks {
