@@ -229,6 +229,7 @@ function post(v, u, frame, timing) {
     connected: u.connected,
     imuSamples: u.imuSamples,
     status: u.status,
+    held: u.held,
     resets: u.resets,
     width: frame.width,
     height: frame.height,
