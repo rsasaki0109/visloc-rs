@@ -121,6 +121,9 @@ def main(argv=None):
     p.add_argument("--contrast-threshold", type=float, default=0.01)
     p.add_argument("--edge-threshold", type=float, default=10.0)
     p.add_argument("--max-angle", type=float, default=80.0, help="largest angle off the axis kept (deg)")
+    p.add_argument("--sigma-norm", action="store_true",
+                   help="divide sigma_mult by its median: the images' weight against the IMU stays that of the pinhole "
+                        "keypoints on average, and only its spread across the view is kept")
     p.add_argument("--jobs", type=int, default=2)
     a = p.parse_args(argv)
 
@@ -166,12 +169,15 @@ def main(argv=None):
         ms.append(mag[keep].astype(np.float32))
         counts.append(int(keep.sum()))
     offsets = np.concatenate([[0], np.cumsum(counts)])
+    mags = np.concatenate(ms)
+    if a.sigma_norm:
+        mags = mags / np.median(mags)
     xy = np.concatenate(xs)
     kp = cams[0]["K"]
     inside = (np.abs(xy[:, 0] - kp[0, 2]) < kp[0, 2]) & (np.abs(xy[:, 1] - kp[1, 2]) < kp[1, 2])
     extra = {"rootsift": np.array(True)} if a.rootsift else {}
     np.savez(os.path.join(a.work, "features.npz"), kf_ns=kf_ns, offsets=offsets, xy=xy, desc=np.concatenate(ds),
-             size=np.concatenate(ss), sigma_mult=np.concatenate(ms), extractor=np.array("sift"),
+             size=np.concatenate(ss), sigma_mult=mags, extractor=np.array("sift"),
              raw_fisheye=np.array(True), **extra)
     print(f"features (sift, raw fisheye): {offsets[-1]} keypoints, {np.mean(counts):.0f}/image, {dropped} beyond "
           f"{a.max_angle} deg dropped, {100 * (1 - inside.mean()):.1f} % outside the pinhole image (approx.), "
