@@ -618,6 +618,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- `Renderer::render_async` returns `Result<(), GpuError>`: a readback the
+  GPU does not hand back (a lost device, a software adapter giving up) is
+  the new `GpuError::Readback` instead of a panic, and the renderer stays
+  usable. The web viewer skips that frame and says so, where it used to
+  abort the whole page.
 - `gsplat_studio`'s Save now suggests `edited.sog`: the smallest of the
   four formats and the closest to the original on a trained scene.
 
