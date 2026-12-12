@@ -74,6 +74,12 @@ pub struct TrainConfig {
     /// (masked-out content, e.g. people and cars a dataset blacked out).
     /// Images without alpha train every pixel. Off: alpha is ignored.
     pub alpha_mask: bool,
+    /// Refine the training views' camera poses with the scene (see
+    /// `pose_opt`): Adam on each view's pose, at most about this many
+    /// radians and this times the scene extent per step. 0 = off.
+    pub pose_lr: f32,
+    /// Start refining poses at this step.
+    pub pose_start: usize,
 }
 
 impl Default for TrainConfig {
@@ -108,6 +114,8 @@ impl Default for TrainConfig {
             appearance_lr: 2e-3,
             appearance_reg: 1e-2,
             alpha_mask: false,
+            pose_lr: 0.0,
+            pose_start: 0,
         }
     }
 }
