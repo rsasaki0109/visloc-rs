@@ -160,9 +160,9 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   monocular VIO): the spread measured below is the stereo VIO's on EuRoC.
 - The CUSUM against faults other than a sensor's clock or extrinsic: a
   map that has changed, a dropped camera, people in view.
-- A health signal that tells a moderate fault from a hard stretch of a
-  healthy flight. The NIS alone cannot
-  ([Against sensor faults](#against-sensor-faults-on-euroc-2026-12-12)).
+- The VIO health thresholds on another platform and on long runs (bias
+  drift with temperature), and an online monitor in the nodes
+  ([The VIO's own health](#the-vios-own-health-next-to-the-nis-2026-12-12)).
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -408,6 +408,82 @@ python3 scripts/make_euroc_faults.py extrinsic \
 # then the VIO command above with --euroc-dir $F/MH_03_medium_imu30ms_mid,
 # or with --calibration $F/calib_rot3deg.json; fix_nis.csv has the NIS and
 # the CUSUM, and the log a line per alarm.
+```
+
+## The VIO's own health next to the NIS (2026-12-12)
+
+The NIS compares the VIO with the map. A moderate fault and a hard but
+healthy flight both raise it, so the NIS cannot tell them apart. The VIO's
+own state can. `basalt_euroc_localize_demo --vio-health FILE` logs, per frame:
+
+- the tracks connected to the window and the new ones;
+- the window's landmarks;
+- how far the window optimization moved the newest frame's IMU-propagated
+  state (position, rotation, velocity);
+- the bias estimates.
+
+It is measurement only: with it on, the map poses are byte-identical to the
+same runs without it (checked on four).
+
+Medians over each run, past its first 5 s (the runs of
+[Against sensor faults](#against-sensor-faults-on-euroc-2026-12-12), with the
+recommended settings):
+
+| Run | Connected tracks | Rotation correction (mdeg) | Position correction (mm) | Accel. bias (m/s²) | NIS mean |
+| --- | --- | --- | --- | --- | --- |
+| healthy MH_02 / 03 / 04 / 05 | 160 / 134 / 127 / 137 | 9.4 / 10.7 / 11.4 / 10.2 | 0.75 / 1.22 / 1.41 / 1.30 | 0.025–0.029 | 1.6 / 1.8 / 2.9 / 4.2 |
+| clock 10 ms (MH_02 / 03) | 161 / 134 | 21.0 / 23.7 | 1.51 / 2.33 | 0.039 / 0.026 | 1.8 / 2.1 |
+| clock 30 ms | 159 / 134 | 57.6 / 64.9 | 3.59 / 6.18 | 0.044 / 0.051 | 3.8 / 5.1 |
+| clock 30 ms from the middle, before → after | | 9.5 → 59.3 / 11.6 → 63.9 | 0.57 → 4.18 / 1.18 → 5.92 | 0.03 | 1.0 → 4.4 / 1.0 → 5.2 |
+| extrinsic 1° | 160 / 134 | 11.4 / 13.2 | 0.79 / 1.34 | 0.091 / 0.087 | 2.9 / 2.5 |
+| extrinsic 3° | 160 / 134 | 17.4 / 23.0 | 1.06 / 1.81 | 0.302 / 0.222 | 8.5 / 7.3 |
+
+- **Each fault has its own signal.** A clock offset makes the IMU and the
+  images disagree on every turn, so the optimizer keeps turning the IMU's
+  prediction: 2× at 10 ms, 6× at 30 ms. A wrong extrinsic rotation tilts the
+  visual gravity against the IMU's, and the estimator absorbs the tilt into
+  the accelerometer bias: 3× at 1°, 10× at 3°. Each signal names its cause,
+  which the NIS does not.
+- **A hard flight is not a fault here.** MH_05's NIS (4.2) is as high as
+  MH_02's with a 30 ms clock offset (3.8), but its rotation correction and
+  bias are those of the easy flights. The tracked features do not move with
+  either fault: they follow the scene, not the calibration.
+
+**As a detector** (`scripts/evaluate_vio_health.py`): the rolling median of
+each signal is compared with a factor times its largest value on healthy
+MH_02 / MH_03, after a warm-up for the biases to settle. MH_04 / MH_05 are
+held-out healthy flights. The table gives the share of frames flagged by the
+rotation correction / accelerometer bias. A delay counts from the fault's
+onset; "at once" means flagged as soon as the warm-up ended.
+
+| Fault | 30 s window, 1.5×, 30 s warm-up | 5 s window, 2×, 10 s warm-up |
+| --- | --- | --- |
+| healthy MH_04, MH_05 (held out) | 0 / 0% | 0 / 0% |
+| clock 10 ms, MH_02 / MH_03 | 6 / 7%, 64 / 9%: at once | 0 / 7%, 1 / 2% |
+| clock 30 ms | 80 / 36%, 78 / 14%: at once | 40 / 20%, 63 / 15%: at once |
+| clock 30 ms from the middle | 15.3 s / 15.8 s after onset, nothing before | **4.1 s / 5.0 s** after onset, nothing before |
+| extrinsic 1° | bias 64% (from 55 s), 78% (at once) | missed |
+| extrinsic 3° | bias 80%, 78%: at once | bias 59%, 92%: at once |
+
+- **The slow detector flags every fault and no healthy flight.** The fast one
+  catches a gross fault in 4–5 s; the recommended CUSUM on the NIS took
+  22–55 s for the same one. Run both.
+- **The weakest case is a 10 ms clock offset on MH_02.** Only 6–7% of frames
+  are flagged, against 64% on MH_03.
+- **The thresholds belong to the platform.** They were set on two healthy
+  flights of the same drone. The rotation correction depends on the IMU's
+  noise and the motion, and the accelerometer bias drifts with temperature
+  on long runs, which these 2-minute flights do not show. Calibrate on
+  healthy runs of the platform, as for the χ² spread.
+- Not wired into the nodes: these are offline logs and a script, not an
+  online monitor.
+
+```bash
+target/release/examples/basalt_euroc_localize_demo ... --vio-health runs/mh04.health.csv
+python3 scripts/evaluate_vio_health.py \
+  --healthy runs/mh02.health.csv runs/mh03.health.csv \
+  --test runs/mh04.health.csv runs/mh03_clock_mid.health.csv \
+  --onset-ns - 1403637198015819008 --window-s 30 --factor 1.5
 ```
 
 ## Using it

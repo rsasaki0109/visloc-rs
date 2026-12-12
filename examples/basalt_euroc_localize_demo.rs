@@ -174,6 +174,10 @@
 //!   the last fix used, and the fix's covariance; the covariance also goes to
 //!   the correction (no change without `--fix-chi2-gate`). Measured in
 //!   docs/localization_integrity.md.
+//! - With `--vio-health FILE` (with `--vio`): per frame, the tracks connected
+//!   to the VIO window and new ones, its landmarks, how far the window
+//!   optimization moved the IMU-propagated state, and the bias estimates;
+//!   `scripts/evaluate_vio_health.py` flags faults from it.
 
 #[path = "basalt_map/map_files.rs"]
 mod map_files;

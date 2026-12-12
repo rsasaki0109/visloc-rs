@@ -66,6 +66,15 @@ All notable changes to `visloc-rs` will be documented here.
   hard but healthy flight (MH_05). The gate does not reduce the error of a wrong
   calibration (at most 0.3 cm RMSE).
 
+- `basalt_euroc_localize_demo --vio-health FILE` (measurement only) and
+  `scripts/evaluate_vio_health.py`: the VIO's own health per frame. On EuRoC the
+  optimizer's rotation correction to the IMU prediction rises 2x with a 10 ms clock offset
+  and 6x with 30 ms, and the accelerometer bias 3x with a 1 deg extrinsic error and 10x
+  with 3 deg, while a hard healthy flight (MH_05, NIS as high as a 30 ms fault) stays
+  normal. Rolling medians against 1.5x the healthy MH_02/03 maximum over 30 s flag every
+  fault and neither held-out healthy flight; 2x over 5 s flags a mid-run 30 ms offset in
+  4-5 s (the CUSUM: 22-55 s). Thresholds are per platform; not an online monitor yet.
+
 - `OdomCorrectionConfig::chi2_gate_probability` (`OdomCorrection::add_fix_with_covariance`,
   `visloc_map_localize_node -p fix_chi2_gate:=P` with `integrity:=true`): a fix with a
   covariance is gated against the odometry by a chi-square test of its position and yaw

@@ -124,8 +124,9 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   calibrate the spread for wheel odometry and monocular VIO. Against real
   sensor faults (clock offset, extrinsic) the NIS rises with every fault but
   a moderate one looks like a hard healthy flight, and the recommended CUSUM
-  takes 22-55 s: a health signal that separates the two (e.g. the VIO's own
-  residuals next to the NIS) is the next step
+  takes 22-55 s. The VIO's own health (rotation correction, accelerometer
+  bias) separates them and catches a gross fault in 4-5 s offline; next is
+  an online monitor in the VIO node, thresholds calibrated per platform
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)
