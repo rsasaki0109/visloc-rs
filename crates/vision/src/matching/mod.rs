@@ -147,9 +147,15 @@ impl BruteForceMatcher {
             reverse_best,
             reverse_second,
         } = match quantized::byte_scale(query, train, dim) {
-            Some(scale) => {
-                quantized::top2(query, train, dim, scale, &query_norm_sq, &train_norm_sq)
-            }
+            Some(scale) => quantized::top2(
+                query,
+                train,
+                dim,
+                scale,
+                &query_norm_sq,
+                &train_norm_sq,
+                true,
+            ),
             None => Self::top2_f32(query, train, dim, &query_norm_sq, &train_norm_sq),
         };
 
@@ -199,6 +205,129 @@ impl BruteForceMatcher {
                 confidence: None,
             });
         }
+        matches
+    }
+
+    /// The forward pass of [`Matcher::match_descriptors`] on the integer
+    /// kernel: the same matches as the f32 matrix-product path.
+    fn match_descriptors_quantized(
+        &self,
+        query: &[Vec<f32>],
+        train: &[Vec<f32>],
+        dim: usize,
+        scale: f32,
+    ) -> Vec<DescriptorMatch> {
+        let norm_sq = |rows: &[Vec<f32>]| -> Vec<f32> {
+            rows.iter()
+                .map(|descriptor| descriptor.iter().map(|value| value * value).sum())
+                .collect()
+        };
+        let (query_norm_sq, train_norm_sq) = (norm_sq(query), norm_sq(train));
+        let top = quantized::top2(
+            query,
+            train,
+            dim,
+            scale,
+            &query_norm_sq,
+            &train_norm_sq,
+            false,
+        );
+        let mut matches = Vec::new();
+        for (query_index, (best, second)) in top
+            .forward_best
+            .into_iter()
+            .zip(top.forward_second)
+            .enumerate()
+        {
+            let Some((train_index, best_score)) = best else {
+                continue;
+            };
+            let distance = (query_norm_sq[query_index] + best_score).max(0.0).sqrt();
+            let second_distance = second.map(|(_, second_score)| {
+                (query_norm_sq[query_index] + second_score).max(0.0).sqrt()
+            });
+            if self
+                .ratio
+                .zip(second_distance)
+                .is_some_and(|(ratio, second)| distance >= ratio * second)
+            {
+                continue;
+            }
+            matches.push(DescriptorMatch {
+                query_index,
+                train_index,
+                distance,
+                second_best_distance: second_distance,
+                ratio: second_distance.map(|second| distance / second),
+                confidence: None,
+            });
+        }
+        matches
+    }
+
+    /// The forward pass on one f32 matrix product (any uniform dimension).
+    fn match_descriptors_f32(
+        &self,
+        query: &[Vec<f32>],
+        train: &[Vec<f32>],
+        dim: usize,
+    ) -> Vec<DescriptorMatch> {
+        let (n_query, n_train) = (query.len(), train.len());
+        let q = nalgebra::DMatrix::from_fn(n_query, dim, |i, k| query[i][k]);
+        let t = nalgebra::DMatrix::from_fn(n_train, dim, |j, k| train[j][k]);
+        let dots = q * t.transpose(); // (n_query × n_train), dots[(i, j)] = qᵢ·tⱼ
+        let query_norm_sq: Vec<f32> = query
+            .iter()
+            .map(|q| q.iter().map(|x| x * x).sum())
+            .collect();
+        let train_norm_sq: Vec<f32> = train
+            .iter()
+            .map(|t| t.iter().map(|x| x * x).sum())
+            .collect();
+
+        let mut matches = Vec::new();
+        for query_index in 0..n_query {
+            // Rank by score_j = ‖t‖² − 2·q·t = ‖q−t‖² − ‖q‖²; ‖q‖² is constant
+            // across the row, so this preserves the argmin and the strict-`<`
+            // first-wins tie-break of the original loop.
+            let mut best: Option<(usize, f32)> = None;
+            let mut second_best: Option<(usize, f32)> = None;
+            for train_index in 0..n_train {
+                let score = train_norm_sq[train_index] - 2.0 * dots[(query_index, train_index)];
+                if best.is_none_or(|(_, best_score)| score < best_score) {
+                    second_best = best;
+                    best = Some((train_index, score));
+                } else if second_best.is_none_or(|(_, second_score)| score < second_score) {
+                    second_best = Some((train_index, score));
+                }
+            }
+
+            let Some((train_index, best_score)) = best else {
+                continue;
+            };
+            let distance = (query_norm_sq[query_index] + best_score).max(0.0).sqrt();
+            let second_distance = second_best.map(|(_, second_score)| {
+                (query_norm_sq[query_index] + second_score).max(0.0).sqrt()
+            });
+
+            if let Some(ratio) = self.ratio {
+                if let Some(second_distance) = second_distance {
+                    if distance >= ratio * second_distance {
+                        continue;
+                    }
+                }
+            }
+
+            matches.push(DescriptorMatch {
+                query_index,
+                train_index,
+                distance,
+                second_best_distance: second_distance,
+                ratio: second_distance.map(|second_distance| distance / second_distance),
+                confidence: None,
+            });
+        }
+
         matches
     }
 
@@ -298,63 +427,13 @@ impl Matcher for BruteForceMatcher {
         if !uniform {
             return self.match_descriptors_elementwise(query, train);
         }
-
-        let q = nalgebra::DMatrix::from_fn(n_query, dim, |i, k| query[i][k]);
-        let t = nalgebra::DMatrix::from_fn(n_train, dim, |j, k| train[j][k]);
-        let dots = q * t.transpose(); // (n_query × n_train), dots[(i, j)] = qᵢ·tⱼ
-        let query_norm_sq: Vec<f32> = query
-            .iter()
-            .map(|q| q.iter().map(|x| x * x).sum())
-            .collect();
-        let train_norm_sq: Vec<f32> = train
-            .iter()
-            .map(|t| t.iter().map(|x| x * x).sum())
-            .collect();
-
-        let mut matches = Vec::new();
-        for query_index in 0..n_query {
-            // Rank by score_j = ‖t‖² − 2·q·t = ‖q−t‖² − ‖q‖²; ‖q‖² is constant
-            // across the row, so this preserves the argmin and the strict-`<`
-            // first-wins tie-break of the original loop.
-            let mut best: Option<(usize, f32)> = None;
-            let mut second_best: Option<(usize, f32)> = None;
-            for train_index in 0..n_train {
-                let score = train_norm_sq[train_index] - 2.0 * dots[(query_index, train_index)];
-                if best.is_none_or(|(_, best_score)| score < best_score) {
-                    second_best = best;
-                    best = Some((train_index, score));
-                } else if second_best.is_none_or(|(_, second_score)| score < second_score) {
-                    second_best = Some((train_index, score));
-                }
-            }
-
-            let Some((train_index, best_score)) = best else {
-                continue;
-            };
-            let distance = (query_norm_sq[query_index] + best_score).max(0.0).sqrt();
-            let second_distance = second_best.map(|(_, second_score)| {
-                (query_norm_sq[query_index] + second_score).max(0.0).sqrt()
-            });
-
-            if let Some(ratio) = self.ratio {
-                if let Some(second_distance) = second_distance {
-                    if distance >= ratio * second_distance {
-                        continue;
-                    }
-                }
-            }
-
-            matches.push(DescriptorMatch {
-                query_index,
-                train_index,
-                distance,
-                second_best_distance: second_distance,
-                ratio: second_distance.map(|second_distance| distance / second_distance),
-                confidence: None,
-            });
+        // Byte-quantized descriptors (SIFT) take the integer kernel, which
+        // finds the same scores in the same order (see `quantized`), without
+        // storing the dot-product matrix.
+        if let Some(scale) = quantized::byte_scale(query, train, dim) {
+            return self.match_descriptors_quantized(query, train, dim, scale);
         }
-
-        matches
+        self.match_descriptors_f32(query, train, dim)
     }
 
     /// Clone-free indexed match: build the `(N_candidates x dim)` train matrix

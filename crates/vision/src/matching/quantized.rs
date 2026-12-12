@@ -39,7 +39,8 @@ pub(super) fn byte_scale(query: &[Vec<f32>], train: &[Vec<f32>], dim: usize) -> 
 /// Top-2 scores in both directions: forward `train_norm_sq[t] - 2 dot` per
 /// query row, reverse `query_norm_sq[q] - 2 dot` per train row, with the
 /// strict-`<` first-wins order of the f32 path (each query sees train rows in
-/// increasing order and vice versa).
+/// increasing order and vice versa). With `reverse` false the reverse fields
+/// stay empty and only the forward scan runs.
 pub(super) fn top2(
     query: &[Vec<f32>],
     train: &[Vec<f32>],
@@ -47,6 +48,7 @@ pub(super) fn top2(
     scale: f32,
     query_norm_sq: &[f32],
     train_norm_sq: &[f32],
+    reverse: bool,
 ) -> Top2 {
     let (n_query, n_train) = (query.len(), train.len());
     let pairs = dim / 2;
@@ -99,6 +101,9 @@ pub(super) fn top2(
                         }
                     }
 
+                    if !reverse {
+                        continue;
+                    }
                     // Reverse: scores of train rows tb..tb+8 against query q.
                     let reverse = f32x8::splat(query_norm_sq[q]) - twice;
                     let mut seconds = [f32::INFINITY; 8];
@@ -220,10 +225,35 @@ mod tests {
             assert_eq!(byte_scale(&query, &train, dim), Some(scale));
             let (qn, tn) = (norms(&query), norms(&train));
             assert_eq!(
-                top2(&query, &train, dim, scale, &qn, &tn),
+                top2(&query, &train, dim, scale, &qn, &tn, true),
                 BruteForceMatcher::top2_f32(&query, &train, dim, &qn, &tn),
                 "{n_query}x{n_train}, dim {dim}, range {range}"
             );
+        }
+    }
+
+    #[test]
+    fn forward_matches_equal_the_f32_path() {
+        use crate::matching::Matcher;
+        for (n_query, n_train, dim, range, scale) in [
+            (1, 1, 2, 256, 512.0),
+            (1, 2, 4, 256, 512.0),
+            (5, 3, 4, 3, 512.0),
+            (13, 37, 128, 256, 512.0),
+            (17, 16, 128, 4, 512.0),
+            (40, 33, 64, 256, 1.0),
+            (9, 70, 258, 256, 1.0),
+        ] {
+            let query = rows(n_query, dim, 3, range, scale);
+            let train = rows(n_train, dim, 7, range, scale);
+            for ratio in [None, Some(0.8), Some(1.0)] {
+                let matcher = BruteForceMatcher { ratio };
+                assert_eq!(
+                    matcher.match_descriptors(&query, &train),
+                    matcher.match_descriptors_f32(&query, &train, dim),
+                    "{n_query}x{n_train}, dim {dim}, range {range}, ratio {ratio:?}"
+                );
+            }
         }
     }
 
