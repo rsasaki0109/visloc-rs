@@ -63,7 +63,7 @@ const SPEED_RESET_MIN_ACCEPTED: usize = 1;
 /// back to the straight-line distance.
 const PATH_HISTORY_NS: i64 = 30_000_000_000;
 
-use nalgebra::{UnitQuaternion, Vector3};
+use nalgebra::{Matrix3, Matrix6, UnitQuaternion, Vector3};
 use visloc_core::geometry::SE3;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +148,27 @@ pub struct OdomCorrectionConfig {
     /// the offset was first set and the last used was full (at the very
     /// start a single fix reset outdoors onto a noisy fix).
     pub speed_reset_after: usize,
+    /// When in (0, 1): a full fix that comes with a covariance
+    /// ([`OdomCorrection::add_fix_with_covariance`], e.g. from
+    /// `pose_integrity`) is gated by a χ² test instead of `gate_m` /
+    /// `gate_yaw_deg`: the normalized innovation squared of its position and
+    /// yaw against where the offset puts the odometry pose, with the fix's own
+    /// covariance plus the prediction's (below), against the χ²(4) quantile at
+    /// this probability. A sharp fix is then held to a tight gate and a
+    /// poorly determined one gets a wide gate, instead of one gate for both.
+    /// Fixes without a covariance keep the metre / degree gate. 0, the
+    /// default: off.
+    pub chi2_gate_probability: f64,
+    /// One-sigma error of the offset itself (m), and its growth per metre of
+    /// odometry travel since the last accepted fix (m/m). The defaults are a
+    /// third of `gate_m` and `gate_per_m`, so a fix with no uncertainty of its
+    /// own meets about the metre gate at 3 sigma.
+    pub chi2_offset_stddev_m: f64,
+    pub chi2_drift_per_m: f64,
+    /// The same for yaw (degrees, degrees per metre): a third of
+    /// `gate_yaw_deg` and `gate_yaw_per_m_deg` by default.
+    pub chi2_offset_yaw_stddev_deg: f64,
+    pub chi2_yaw_drift_per_m_deg: f64,
 }
 
 impl Default for OdomCorrectionConfig {
@@ -172,6 +193,11 @@ impl Default for OdomCorrectionConfig {
             init_warmup_s: 0.0,
             reset_speed_m_s: 0.0,
             speed_reset_after: 2,
+            chi2_gate_probability: 0.0,
+            chi2_offset_stddev_m: 0.05,
+            chi2_drift_per_m: 0.05 / 3.0,
+            chi2_offset_yaw_stddev_deg: 1.0,
+            chi2_yaw_drift_per_m_deg: 1.0 / 3.0,
         }
     }
 }
@@ -224,6 +250,9 @@ struct Fix {
     weak: bool,
     /// Strength (e.g. inliers) for `init_warmup_s`; 0 when not given.
     score: f64,
+    /// Map-frame position covariance and yaw variance (rad²) of the fix,
+    /// when given.
+    covariance: Option<(Matrix3<f64>, f64)>,
 }
 
 pub(crate) fn yaw_of(rotation: &UnitQuaternion<f64>) -> f64 {
@@ -249,6 +278,45 @@ fn fit(fixes: &[&Fix]) -> Offset {
         .sum::<Vector3<f64>>()
         / fixes.len() as f64;
     Offset { yaw, translation }
+}
+
+/// With the χ² gate: the offset over `fixes` (non-empty) weighted by each
+/// fix's information, its covariance plus a floor of `floor_m` / `floor_yaw`
+/// (the offset's own spread over the window); a fix without a covariance
+/// counts as having the floor. A poorly determined fix the gate let in then
+/// moves the offset only along the directions it determines.
+fn weighted_fit(fixes: &[&Fix], floor_m: f64, floor_yaw: f64) -> Offset {
+    let floor_m2 = floor_m.powi(2).max(1e-12);
+    let floor_yaw2 = floor_yaw.powi(2).max(1e-12);
+    let (sin, cos) = fixes.iter().fold((0.0, 0.0), |(sin, cos), fix| {
+        let variance = fix.covariance.map_or(floor_yaw2, |(_, yaw)| yaw) + floor_yaw2;
+        (
+            sin + fix.yaw.sin() / variance,
+            cos + fix.yaw.cos() / variance,
+        )
+    });
+    let yaw = sin.atan2(cos);
+    let rotation = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw);
+    let mut information = Matrix3::zeros();
+    let mut weighted = Vector3::zeros();
+    for fix in fixes {
+        let covariance = fix
+            .covariance
+            .map_or(Matrix3::identity() * floor_m2, |(position, _)| position)
+            + Matrix3::identity() * floor_m2;
+        let Some(weight) = covariance.try_inverse() else {
+            continue;
+        };
+        information += weight;
+        weighted += weight * (fix.map_position - rotation * fix.odom_position);
+    }
+    match information.try_inverse() {
+        Some(inverse) => Offset {
+            yaw,
+            translation: inverse * weighted,
+        },
+        None => fit(fixes),
+    }
 }
 
 fn residuals(offset: &Offset, fix: &Fix) -> (f64, f64) {
@@ -284,6 +352,19 @@ pub struct OdomCorrection {
     path_at_accept_m: Option<f64>,
     /// Stamp of the first fix before the first offset (`init_warmup_s`).
     init_first_ns: Option<i64>,
+    /// The χ² test of the newest full fix it applied to.
+    last_nis: Option<FixNis>,
+}
+
+/// The χ² gate's verdict on one fix ([`OdomCorrectionConfig::chi2_gate_probability`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FixNis {
+    pub timestamp_ns: i64,
+    /// Normalized innovation squared of position and yaw (4 degrees of
+    /// freedom).
+    pub nis: f64,
+    /// The χ²(4) quantile it was held to.
+    pub threshold: f64,
 }
 
 impl OdomCorrection {
@@ -301,7 +382,41 @@ impl OdomCorrection {
             path_end: None,
             path_at_accept_m: None,
             init_first_ns: None,
+            last_nis: None,
         }
+    }
+
+    /// The χ² test of the newest full fix that came with a covariance, while
+    /// `chi2_gate_probability` is on and the offset was set.
+    pub const fn last_nis(&self) -> Option<FixNis> {
+        self.last_nis
+    }
+
+    /// [`Self::add_scored_fix`] with the fix's covariance: `[position;
+    /// rotation]` in the map frame, rotation about fixed map axes (as ROS
+    /// and `pose_integrity` give it); its z-rotation variance is the yaw's.
+    pub fn add_fix_with_covariance(
+        &mut self,
+        timestamp_ns: i64,
+        map_from_body: &SE3,
+        odom_from_body: &SE3,
+        score: f64,
+        covariance: &Matrix6<f64>,
+    ) -> FixOutcome {
+        let position = covariance.fixed_view::<3, 3>(0, 0).into_owned();
+        let yaw_variance = covariance[(5, 5)];
+        let covariance = (position.iter().all(|v| v.is_finite())
+            && yaw_variance.is_finite()
+            && yaw_variance >= 0.0)
+            .then_some((position, yaw_variance));
+        self.add_with(
+            timestamp_ns,
+            map_from_body,
+            odom_from_body,
+            false,
+            score,
+            covariance,
+        )
     }
 
     pub const fn config(&self) -> &OdomCorrectionConfig {
@@ -437,6 +552,25 @@ impl OdomCorrection {
         weak: bool,
         score: f64,
     ) -> FixOutcome {
+        self.add_with(
+            timestamp_ns,
+            map_from_body,
+            odom_from_body,
+            weak,
+            score,
+            None,
+        )
+    }
+
+    fn add_with(
+        &mut self,
+        timestamp_ns: i64,
+        map_from_body: &SE3,
+        odom_from_body: &SE3,
+        weak: bool,
+        score: f64,
+        covariance: Option<(Matrix3<f64>, f64)>,
+    ) -> FixOutcome {
         let fix = Fix {
             timestamp_ns,
             map_position: map_from_body.translation,
@@ -445,6 +579,7 @@ impl OdomCorrection {
             yaw: yaw_of(&(map_from_body.rotation * odom_from_body.rotation.inverse())),
             weak,
             score,
+            covariance,
         };
         if let Some(previous) = self.previous_odom_position {
             self.travel_since_accept_m += (fix.odom_position - previous).norm();
@@ -498,8 +633,18 @@ impl OdomCorrection {
         } else {
             self.config.gate_per_m
         };
-        let accepted = position_residual <= self.config.gate_m + gate_per_m * travel
-            && yaw_residual <= self.config.gate_yaw_deg + self.config.gate_yaw_per_m_deg * travel;
+        let chi2 = self.chi2_gate(&offset, &fix, travel);
+        let accepted = match chi2 {
+            Some(nis) => nis.nis <= nis.threshold,
+            None => {
+                position_residual <= self.config.gate_m + gate_per_m * travel
+                    && yaw_residual
+                        <= self.config.gate_yaw_deg + self.config.gate_yaw_per_m_deg * travel
+            }
+        };
+        if chi2.is_some() {
+            self.last_nis = chi2;
+        }
         if accepted {
             self.settling = self.settling.saturating_sub(1);
             self.candidates.clear();
@@ -518,6 +663,47 @@ impl OdomCorrection {
         } else {
             FixOutcome::Rejected
         }
+    }
+
+    /// The χ² test of a full fix with a covariance, when the gate is on:
+    /// the innovation of its position and yaw against `offset`, over the
+    /// fix's covariance plus the offset's, which grows with `travel`.
+    fn chi2_gate(&self, offset: &Offset, fix: &Fix, travel: f64) -> Option<FixNis> {
+        if !self.chi2_on() {
+            return None;
+        }
+        let probability = self.config.chi2_gate_probability;
+        let (position_covariance, yaw_variance) = fix.covariance?;
+        // While settling, the drift widens as `settle_gate_per_m` widens the
+        // metre gate (at a third, as the defaults relate the two).
+        let drift_per_m = if self.settling > 0 {
+            self.config
+                .chi2_drift_per_m
+                .max(self.config.settle_gate_per_m / 3.0)
+        } else {
+            self.config.chi2_drift_per_m
+        };
+        let position_stddev = self.config.chi2_offset_stddev_m + drift_per_m * travel;
+        let yaw_stddev = (self.config.chi2_offset_yaw_stddev_deg
+            + self.config.chi2_yaw_drift_per_m_deg * travel)
+            .to_radians();
+        let predicted = offset.rotation() * fix.odom_position + offset.translation;
+        let position_nis = crate::position_nis(
+            &fix.map_position,
+            &position_covariance,
+            &predicted,
+            &(Matrix3::identity() * position_stddev.powi(2)),
+        )?;
+        let yaw_innovation = wrap_angle(fix.yaw - offset.yaw);
+        let yaw_total = yaw_variance + yaw_stddev.powi(2);
+        if yaw_total.is_nan() || yaw_total <= 0.0 {
+            return None;
+        }
+        Some(FixNis {
+            timestamp_ns: fix.timestamp_ns,
+            nis: position_nis + yaw_innovation.powi(2) / yaw_total,
+            threshold: crate::chi_square_quantile(probability, 4.0),
+        })
     }
 
     /// With `settle_gate_per_m`: the next `init_fixes` accepted fixes get the
@@ -840,7 +1026,22 @@ impl OdomCorrection {
             self.window.pop_front();
         }
         let fixes = self.window.iter().collect::<Vec<_>>();
-        self.offset = Some(fit(&fixes));
+        self.offset = Some(
+            if self.chi2_on() && fixes.iter().any(|fix| fix.covariance.is_some()) {
+                weighted_fit(
+                    &fixes,
+                    self.config.chi2_offset_stddev_m,
+                    self.config.chi2_offset_yaw_stddev_deg.to_radians(),
+                )
+            } else {
+                fit(&fixes)
+            },
+        );
+    }
+
+    fn chi2_on(&self) -> bool {
+        let probability = self.config.chi2_gate_probability;
+        probability > 0.0 && probability < 1.0
     }
 }
 
@@ -887,6 +1088,150 @@ mod tests {
             lhs.rotation.angle_to(&rhs.rotation) < tolerance,
             "{lhs:?} vs {rhs:?}"
         );
+    }
+
+    /// Deterministic Gaussian numbers (xorshift, Box-Muller).
+    struct Rng(u64);
+    impl Rng {
+        fn uniform(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        }
+        fn gaussian(&mut self) -> f64 {
+            let (u, v) = (self.uniform(), self.uniform());
+            (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
+        }
+    }
+
+    /// 300 fixes along `odom`, each with an honest covariance: 60% sharp
+    /// (1 cm, 0.2 deg), 40% well determined across but poorly along one
+    /// random horizontal axis (25 cm), as from a corridor or a far wall,
+    /// errors drawn from those covariances. Returns the RMS error of the
+    /// offset's translation after each fix, once set.
+    fn mixed_quality_run(config: OdomCorrectionConfig, seed: u64) -> f64 {
+        let mut rng = Rng(seed);
+        let mut correction = OdomCorrection::new(config);
+        let map_from_odom = truth();
+        let (mut sum, mut count) = (0.0, 0);
+        for index in 0..300 {
+            let odom_from_body = odom(index);
+            let mut map_from_body = map_from_odom.compose(&odom_from_body);
+            let sharp: f64 = 0.01;
+            let (axis, long) = if rng.uniform() < 0.6 {
+                (Vector3::x(), sharp)
+            } else {
+                let angle = rng.uniform() * std::f64::consts::TAU;
+                (Vector3::new(angle.cos(), angle.sin(), 0.0), 0.25_f64)
+            };
+            let position = Matrix3::identity() * sharp.powi(2)
+                + axis * axis.transpose() * (long.powi(2) - sharp.powi(2));
+            let yaw_sigma = 0.2_f64.to_radians();
+            let error = position.cholesky().expect("spd").l()
+                * Vector3::new(rng.gaussian(), rng.gaussian(), rng.gaussian());
+            map_from_body.translation += error;
+            map_from_body.rotation =
+                UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw_sigma * rng.gaussian())
+                    * map_from_body.rotation;
+            let mut covariance = Matrix6::identity() * yaw_sigma.powi(2);
+            covariance.fixed_view_mut::<3, 3>(0, 0).copy_from(&position);
+            correction.add_fix_with_covariance(
+                index as i64 * SECOND / 10,
+                &map_from_body,
+                &odom_from_body,
+                0.0,
+                &covariance,
+            );
+            if let Some(estimate) = correction.map_from_odom() {
+                sum += (estimate.translation - map_from_odom.translation).norm_squared();
+                count += 1;
+            }
+        }
+        (sum / f64::from(count)).sqrt()
+    }
+
+    #[test]
+    fn the_chi2_gate_and_weighted_fit_follow_fix_quality() {
+        let chi2 = OdomCorrectionConfig {
+            chi2_gate_probability: 0.999,
+            ..OdomCorrectionConfig::default()
+        };
+        for seed in [1, 2, 3, 4, 5] {
+            let metric = mixed_quality_run(OdomCorrectionConfig::default(), seed);
+            let weighted = mixed_quality_run(chi2.clone(), seed);
+            eprintln!("seed {seed}: metric gate {metric:.4} m, chi2 + weighted {weighted:.4} m");
+            assert!(
+                weighted < 0.6 * metric,
+                "seed {seed}: chi2 {weighted:.4} m vs metric gate {metric:.4} m"
+            );
+        }
+    }
+
+    #[test]
+    fn the_chi2_gate_holds_a_sharp_fix_to_its_covariance() {
+        let config = OdomCorrectionConfig {
+            chi2_gate_probability: 0.999,
+            chi2_offset_stddev_m: 0.01,
+            ..OdomCorrectionConfig::default()
+        };
+        let sharp = Matrix6::identity() * 1e-4;
+        let mut loose = sharp;
+        loose[(1, 1)] = 0.3_f64.powi(2);
+        let mut correction = OdomCorrection::new(config);
+        let map_from_odom = truth();
+        let add = |correction: &mut OdomCorrection, index: usize, shift, covariance| {
+            let odom_from_body = SE3::new(
+                UnitQuaternion::identity(),
+                Vector3::new(index as f64 * 1e-3, 0.0, 0.0),
+            );
+            let mut map_from_body = map_from_odom.compose(&odom_from_body);
+            map_from_body.translation += shift;
+            correction.add_fix_with_covariance(
+                index as i64 * SECOND / 10,
+                &map_from_body,
+                &odom_from_body,
+                0.0,
+                &covariance,
+            )
+        };
+        assert_eq!(
+            add(&mut correction, 0, Vector3::zeros(), sharp),
+            FixOutcome::Pending
+        );
+        assert_eq!(
+            add(&mut correction, 1, Vector3::zeros(), sharp),
+            FixOutcome::Initialized
+        );
+        // 8 cm off: inside the 15 cm metre gate, but 5.7 sigma for a sharp fix.
+        let off = Vector3::new(0.0, 0.08, 0.0);
+        assert_eq!(add(&mut correction, 2, off, sharp), FixOutcome::Rejected);
+        let nis = correction.last_nis().expect("tested");
+        assert!(nis.nis > nis.threshold, "{nis:?}");
+        // The same fix, uncertain along y: consistent, accepted, and the
+        // weighted offset barely moves toward it.
+        assert_eq!(add(&mut correction, 3, off, loose), FixOutcome::Accepted);
+        let moved = correction.map_from_odom().unwrap().translation - map_from_odom.translation;
+        assert!(moved.norm() < 0.005, "{moved:?}");
+        // The metre gate accepts the sharp one and averages it in.
+        let mut metric = OdomCorrection::new(OdomCorrectionConfig::default());
+        add(&mut metric, 0, Vector3::zeros(), sharp);
+        add(&mut metric, 1, Vector3::zeros(), sharp);
+        assert_eq!(add(&mut metric, 2, off, sharp), FixOutcome::Accepted);
+        assert!(metric.last_nis().is_none());
+    }
+
+    #[test]
+    fn without_a_covariance_the_chi2_gate_keeps_the_metre_gate() {
+        let chi2 = OdomCorrectionConfig {
+            chi2_gate_probability: 0.999,
+            ..OdomCorrectionConfig::default()
+        };
+        let mut plain = OdomCorrection::new(OdomCorrectionConfig::default());
+        let mut gated = OdomCorrection::new(chi2);
+        assert_eq!(biased_start(&mut plain), biased_start(&mut gated));
+        assert_eq!(plain.map_from_odom(), gated.map_from_odom());
+        assert!(gated.last_nis().is_none());
     }
 
     /// Ten fixes from one viewpoint, all off by the same 20 cm, then the

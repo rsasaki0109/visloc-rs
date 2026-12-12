@@ -21,6 +21,16 @@ All notable changes to `visloc-rs` will be documented here.
   undetected single-inlier fault tried); not yet measured on real data. See
   docs/localization_integrity.md.
 
+- `OdomCorrectionConfig::chi2_gate_probability` (`OdomCorrection::add_fix_with_covariance`,
+  `visloc_map_localize_node -p fix_chi2_gate:=P` with `integrity:=true`): a fix with a
+  covariance is gated against the odometry by a chi-square test of its position and yaw
+  innovation (its covariance plus the correction's own, which grows with travel) instead
+  of the metre / degree gate, and the offset weighs each fix by its information. Opt-in;
+  without covariances the outputs are bit-identical. Synthetic, 40% of fixes poorly
+  determined along one axis: offset RMS 8-13 mm -> 2.7-3.9 mm, all of it from the
+  weighting (an ablation of the gate gives the same). See
+  docs/localization_integrity.md.
+
 - `splat_format_fidelity --spz-attributes` splits the `.spz` loss by
   attribute. On the 7,000-step courtyard it puts 0.71 of the 0.72 dB on the
   higher SH: SPZ's fixed 4-bit step (0.125) rounds most coefficients

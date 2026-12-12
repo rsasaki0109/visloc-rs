@@ -20,7 +20,7 @@ adjustment):
 | Fault detection | global test of least-squares RAIM: `T = Σ \|rᵢ\|² / σ²` against the `1 − P_fa` quantile of χ²(2n − 6) (Brown 1992; Walter & Enge 1995) | a pose its inliers do not support |
 | Fault identification | Baarda's data snooping: normalized residual `wᵢ² = rᵢᵀ Cᵢ⁻¹ rᵢ`, `Cᵢ = σ² I − Jᵢ Σ Jᵢᵀ` | the inlier most likely at fault |
 | Protection level | slope-based RAIM for 2-D measurements (Brown & Chin 1998): the largest horizontal error a fault on one inlier causes before the test detects it with probability `1 − P_md`, or the fault-free `K·σ` bound | an upper bound on the horizontal error of an accepted fix |
-| Innovation test | `position_nis`: normalized innovation squared of a fix against a predicted position (Bar-Shalom) | consistency with odometry, given both covariances |
+| Innovation test | `position_nis`: normalized innovation squared of a fix against a predicted position (Bar-Shalom) | the odometry correction's χ² gate ([below](#the-odometry-corrections-chi-square-gate)) |
 
 Everything is linearized at the estimated pose and assumes independent,
 isotropic Gaussian keypoint noise; map landmarks are taken as exact (their own
@@ -83,6 +83,40 @@ jittered by ±2 px (inside the 3 px RANSAC threshold, four times the modelled
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
 
+## The odometry correction's chi-square gate
+
+`OdomCorrection` keeps `map -> odom` from the fixes. By default it accepts a
+fix whose position lies within `gate_m + gate_per_m · travel` (0.15 m +
+0.05 m/m) and whose yaw lies within a degree gate of where the offset puts the
+odometry, then averages the accepted fixes of the last `window_s` with equal
+weights. With `chi2_gate_probability` set and a covariance given with each fix
+(`add_fix_with_covariance`, in the node the integrity covariance):
+
+- **Gate:** the normalized innovation squared of the fix's position and yaw,
+  over the fix's covariance plus the offset's own (`chi2_offset_stddev_m`
+  growing by `chi2_drift_per_m` per metre of travel, and the same for yaw),
+  against the χ²(4) quantile. The defaults are a third of the metre and
+  degree gates, so a fix with no uncertainty of its own meets about the old
+  gate at 3σ. Fixes without a covariance (weak ones) keep the metre gate.
+- **Weighted offset:** each accepted fix weighs by its information
+  (covariance plus the offset's floor), so a fix that is poorly determined
+  along a corridor moves the offset only across it.
+
+With no covariance given, outputs are bit-identical to the metre gate (tested).
+
+**What the synthetic runs show** (`odom_correction` tests; 300 fixes, 60% of
+them sharp at 1 cm, 40% determined to 1 cm across but 25 cm along a random
+horizontal axis, errors drawn from those covariances): the offset's RMS error
+falls from 8–13 mm with the metre gate to 2.7–3.9 mm on five seeds. Ablating
+the gate (probability 1 − 10⁻¹⁵, so every fix passes) gives the same numbers:
+**the gain is the weighted offset, not the gate.** The gate turns down a fix
+whose error is large *for its claimed covariance*, e.g. a sharp fix 8 cm off
+with a 1 cm offset σ (tested); with the default 5 cm offset σ and 0.4 m of
+travel per fix, 10 cm errors on 10% of sharp fixes were not turned down
+(NIS about 12 against a threshold of 18.5) and the gate did not improve on the
+weighted offset. How tight `chi2_offset_stddev_m` can be is a property of the
+odometry and must be measured on real data.
+
 ## Using it
 
 Rust:
@@ -105,6 +139,9 @@ visloc_map_localize_node --map runs/map --ros-args \
   -p integrity:=true -p integrity_pixel_sigma:=1.0 \
   -p integrity_residual_test:=true -p integrity_max_position_stddev_m:=0.1 \
   -p integrity_covariance:=true
+# and gate / weight the map -> odom correction by those covariances
+visloc_map_localize_node --map runs/map --ros-args \
+  -p integrity:=true -p fix_chi2_gate:=0.999 -p fix_chi2_offset_stddev_m:=0.05
 ```
 
 With `integrity:=true` alone every localization's integrity is reported on

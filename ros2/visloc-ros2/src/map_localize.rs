@@ -979,6 +979,9 @@ pub enum FixEvent {
     },
 }
 
+/// A queued fix: stamp, map pose, weak, score and covariance.
+type PendingFix = (i64, SE3, bool, f64, Option<nalgebra::Matrix6<f64>>);
+
 /// Pairs fixes with odometry by stamp and keeps the [`OdomCorrection`].
 #[derive(Clone, Debug)]
 pub struct OdomCorrector {
@@ -987,7 +990,8 @@ pub struct OdomCorrector {
     odom: OdomBuffer,
     /// Fixes waiting for their odometry: stamp, map pose, weak.
     /// Stamp, map pose, weak, and strength (inliers) of each queued fix.
-    pending: VecDeque<(i64, SE3, bool, f64)>,
+    /// Stamp, map pose, weak, score and covariance of each queued fix.
+    pending: VecDeque<PendingFix>,
     max_gap_ns: i64,
     latest_odom: Option<(i64, SE3)>,
     latest_fix_ns: Option<i64>,
@@ -1150,7 +1154,7 @@ impl OdomCorrector {
     /// Queues an accepted localization and applies every queued fix whose
     /// odometry is known.
     pub fn add_fix(&mut self, stamp_ns: i64, map_from_body: SE3) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, false, 0.0)
+        self.queue_fix(stamp_ns, map_from_body, false, 0.0, None)
     }
 
     /// [`Self::add_fix`] with the localization's inlier count, which the
@@ -1161,7 +1165,31 @@ impl OdomCorrector {
         map_from_body: SE3,
         inliers: usize,
     ) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, false, inliers as f64)
+        self.queue_fix(stamp_ns, map_from_body, false, inliers as f64, None)
+    }
+
+    /// [`Self::add_scored_fix`] with the fix's map-frame covariance (e.g. its
+    /// integrity covariance), for the correction's χ² gate
+    /// (`OdomCorrectionConfig::chi2_gate_probability`).
+    pub fn add_scored_fix_with_covariance(
+        &mut self,
+        stamp_ns: i64,
+        map_from_body: SE3,
+        inliers: usize,
+        covariance: nalgebra::Matrix6<f64>,
+    ) -> Vec<FixEvent> {
+        self.queue_fix(
+            stamp_ns,
+            map_from_body,
+            false,
+            inliers as f64,
+            Some(covariance),
+        )
+    }
+
+    /// The correction's χ² test of the newest full fix with a covariance.
+    pub const fn last_fix_nis(&self) -> Option<visloc_localization::FixNis> {
+        self.correction.last_nis()
     }
 
     /// [`Self::add_weak_fix`] with the localization's inlier count.
@@ -1171,13 +1199,13 @@ impl OdomCorrector {
         map_from_body: SE3,
         inliers: usize,
     ) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, true, inliers as f64)
+        self.queue_fix(stamp_ns, map_from_body, true, inliers as f64, None)
     }
 
     /// Queues a weak localization (`OdomCorrection::add_weak_fix`) like
     /// [`Self::add_fix`].
     pub fn add_weak_fix(&mut self, stamp_ns: i64, map_from_body: SE3) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, true, 0.0)
+        self.queue_fix(stamp_ns, map_from_body, true, 0.0, None)
     }
 
     fn queue_fix(
@@ -1186,10 +1214,11 @@ impl OdomCorrector {
         map_from_body: SE3,
         weak: bool,
         score: f64,
+        covariance: Option<nalgebra::Matrix6<f64>>,
     ) -> Vec<FixEvent> {
         self.latest_fix_ns = Some(self.latest_fix_ns.map_or(stamp_ns, |t| t.max(stamp_ns)));
         self.pending
-            .push_back((stamp_ns, map_from_body, weak, score));
+            .push_back((stamp_ns, map_from_body, weak, score, covariance));
         self.flush()
     }
 
@@ -1309,7 +1338,7 @@ impl OdomCorrector {
 
     fn flush(&mut self) -> Vec<FixEvent> {
         let mut events = Vec::new();
-        while let Some((stamp_ns, _, _, _)) = self.pending.front() {
+        while let Some((stamp_ns, _, _, _, _)) = self.pending.front() {
             let stamp_ns = *stamp_ns;
             match self.odom.lookup(stamp_ns, self.max_gap_ns) {
                 OdomLookup::NotYet => break,
@@ -1318,9 +1347,17 @@ impl OdomCorrector {
                     events.push(FixEvent::Dropped { stamp_ns });
                 }
                 OdomLookup::Pose(odom_from_body) => {
-                    let (_, map_from_body, weak, score) =
+                    let (_, map_from_body, weak, score, covariance) =
                         self.pending.pop_front().expect("front exists");
-                    let outcome = if weak {
+                    let outcome = if let (false, Some(covariance)) = (weak, &covariance) {
+                        self.correction.add_fix_with_covariance(
+                            stamp_ns,
+                            &map_from_body,
+                            &odom_from_body,
+                            score,
+                            covariance,
+                        )
+                    } else if weak {
                         self.correction.add_scored_weak_fix(
                             stamp_ns,
                             &map_from_body,
@@ -2141,6 +2178,46 @@ mod tests {
         core.add_second_odom(0, pose(1.0, 0.2));
         assert!(core.fusion_excluded_edges().is_none());
         assert_eq!(core.second.lookup(0, 1), OdomLookup::NotYet);
+    }
+
+    #[test]
+    fn fix_covariance_reaches_the_corrections_chi2_gate() {
+        let mut options = MapLocalizeOptions::default();
+        options.correction.chi2_gate_probability = 0.999;
+        options.correction.chi2_offset_stddev_m = 0.01;
+        let sharp = nalgebra::Matrix6::identity() * 1e-4;
+        let odom = |i: usize| pose(i as f64 * 0.001, 0.0);
+        let outcome = |events: Vec<FixEvent>| match events.as_slice() {
+            [FixEvent::Applied { outcome, .. }] => *outcome,
+            other => panic!("{other:?}"),
+        };
+        for with_covariance in [true, false] {
+            let mut core = OdomCorrector::new(&options);
+            for i in 0..3 {
+                core.add_odom(i as i64 * 50 * MS, odom(i));
+            }
+            for i in 0..2 {
+                let fix = offset().compose(&odom(i));
+                core.add_scored_fix_with_covariance(i as i64 * 50 * MS, fix, 100, sharp);
+            }
+            // 8 cm off: inside the metre gate, 5.7 sigma for a sharp fix.
+            let mut off = offset().compose(&odom(2));
+            off.translation.y += 0.08;
+            let result = if with_covariance {
+                outcome(core.add_scored_fix_with_covariance(100 * MS, off, 100, sharp))
+            } else {
+                outcome(core.add_scored_fix(100 * MS, off, 100))
+            };
+            if with_covariance {
+                assert_eq!(result, FixOutcome::Rejected);
+                let nis = core.last_fix_nis().expect("tested");
+                assert_eq!(nis.timestamp_ns, 100 * MS);
+                assert!(nis.nis > nis.threshold);
+            } else {
+                // Without its covariance the fix meets the metre gate.
+                assert_eq!(result, FixOutcome::Accepted);
+            }
+        }
     }
 
     /// Used fixes come back as odometry-frame body poses, once each; pending

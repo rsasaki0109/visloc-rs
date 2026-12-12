@@ -110,6 +110,14 @@ PARAMETERS (--name value  or  -p name:=value):
                          this                                                    [0: off]
   integrity_covariance   publish the integrity covariance on map_fix instead of the
                          fixed position / orientation stddevs                    [false]
+  fix_chi2_gate          with integrity: gate each localization against the odometry by a
+                         chi-square test at this probability (e.g. 0.999), with its
+                         integrity covariance plus the correction's own, instead of the
+                         metre / degree gate, and weight the correction by each fix's
+                         covariance                                              [0: off]
+  fix_chi2_offset_stddev_m, fix_chi2_drift_per_m  the correction's own 1-sigma (m) and its
+                         growth per metre of travel                       [0.05, 0.0167]
+  fix_chi2_offset_yaw_stddev_deg, fix_chi2_yaw_drift_per_m_deg  ... for yaw   [1, 0.333]
   fusion                 also subscribe odom2 (a second odometry, e.g. wheels next to a
                          VIO on odom) and fuse both with the fixes in a sliding-window
                          pose graph; the map pose follows the fusion             [false]
@@ -348,6 +356,36 @@ fn run() -> Result<(), String> {
         integrity.publish_covariance = args.flag("integrity_covariance", false)?;
         options.integrity = Some(integrity);
     }
+    let correction = &mut options.correction;
+    correction.chi2_gate_probability =
+        args.parsed_or("fix_chi2_gate", correction.chi2_gate_probability)?;
+    if !(0.0..1.0).contains(&correction.chi2_gate_probability) {
+        return Err("fix_chi2_gate must be at least 0 and below 1".into());
+    }
+    if correction.chi2_gate_probability > 0.0 && options.integrity.is_none() {
+        return Err("fix_chi2_gate needs integrity:=true (the fixes' covariance)".into());
+    }
+    for (name, value) in [
+        (
+            "fix_chi2_offset_stddev_m",
+            &mut correction.chi2_offset_stddev_m,
+        ),
+        ("fix_chi2_drift_per_m", &mut correction.chi2_drift_per_m),
+        (
+            "fix_chi2_offset_yaw_stddev_deg",
+            &mut correction.chi2_offset_yaw_stddev_deg,
+        ),
+        (
+            "fix_chi2_yaw_drift_per_m_deg",
+            &mut correction.chi2_yaw_drift_per_m_deg,
+        ),
+    ] {
+        *value = args.parsed_or(name, *value)?;
+        if !(*value >= 0.0 && value.is_finite()) {
+            return Err(format!("{name} must be a non-negative number"));
+        }
+    }
+    let chi2_gate = options.correction.chi2_gate_probability > 0.0;
     if args.flag("fusion", false)? {
         let mut fusion = FusionOptions::default();
         if dynamic_indoor {
@@ -739,9 +777,27 @@ fn run() -> Result<(), String> {
                     map_fix_msg_for(stamp.to_nanos(), &fix, map_from_body, &map_frame, &options),
                     "map_fix",
                 );
-                let events =
-                    core.add_scored_fix(stamp.to_nanos(), map_from_body.clone(), fix.inliers);
+                let events = match (&fix.integrity, chi2_gate) {
+                    (Some(integrity), true) => core.add_scored_fix_with_covariance(
+                        stamp.to_nanos(),
+                        map_from_body.clone(),
+                        fix.inliers,
+                        integrity.covariance,
+                    ),
+                    _ => core.add_scored_fix(stamp.to_nanos(), map_from_body.clone(), fix.inliers),
+                };
                 log_events(&events);
+                if chi2_gate {
+                    if let Some(nis) = core.last_fix_nis().filter(|nis| nis.nis > nis.threshold) {
+                        if nis.timestamp_ns == stamp.to_nanos() {
+                            eprintln!(
+                                "visloc_map_localize_node: fix at {} ns: chi2 {:.1} > {:.1} \
+                                 against the odometry",
+                                nis.timestamp_ns, nis.nis, nis.threshold
+                            );
+                        }
+                    }
+                }
                 if let Some(publisher) = &recover_pub {
                     let requests = core.recovery_requests();
                     if requests > recoveries_published {
