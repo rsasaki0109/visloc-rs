@@ -129,6 +129,12 @@ mappers:
 Details: [SfM results](docs/results.md#structure-from-motion),
 [EuRoC vs COLMAP](docs/euroc_gpu_sfm_vs_colmap.md).
 
+Drone survey outputs (experimental): [ground control points](docs/gcp_georeferencing.md)
+(8 GCPs: check points at 0.5 cm horizontal / 1 cm vertical on a 158-image block),
+[map CRSs and geoids](docs/crs.md) (UTM, Japan plane rectangular, MTM; matches PROJ),
+[DSM and true orthomosaic](docs/orthomosaic_dsm.md) GeoTIFFs (dense DSM within 3.7 cm RMSE
+of a laser scan), and [LAS / LAZ with a quality report](docs/quality_report.md).
+
 ## Visual-inertial SLAM
 
 A faithful Rust port of [Basalt](https://github.com/VladyslavUsenko/basalt)

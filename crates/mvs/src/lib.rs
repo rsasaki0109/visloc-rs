@@ -26,6 +26,7 @@ pub mod patch_match;
 pub mod pipeline;
 pub mod planar_prior;
 pub mod ply;
+pub mod report;
 pub mod workspace;
 
 #[cfg(feature = "cuda")]

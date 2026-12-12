@@ -6,6 +6,24 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Point clouds and quality report: `visloc_mvs::las` writes LAS 1.2
+  (point format 2, 1 mm, EPSG GeoKeys) and, with the opt-in `laz` feature
+  of `visloc-mvs`, LAZ (`laz` crate); the `las` example exports the dense
+  or sparse points with the model's `crs.txt`. The `quality_report`
+  example writes an HTML report (quality check, reprojection error, image
+  overlap map, calibration change, GCP and camera-position errors, DSM and
+  orthomosaic previews) and `report.json`; `visloc_mvs::report` computes
+  its figures. `visloc_mvs::geotiff::read_geotiff` reads the rasters back;
+  the model reader keeps keypoint positions, point colours and tracks and
+  projects through COLMAP's distortion models; `read_ply_points` keeps
+  colours ([notes](docs/quality_report.md)).
+  - The gravel-mine dense cloud (9.0 M points) reads back through laspy's
+    LASzip and lazrs back ends to 0.5 mm with exact colours and its CRS;
+    LAZ 37.7 MB vs 233 MB.
+  - The report's reprojection error, check-point RMSE (1.10 cm) and
+    solved-vs-GNSS error (3.43 m) agree with the SfM, `georeference` and
+    the earlier GNSS evaluation.
+
 - Coordinate reference systems and geoids: `visloc_io::crs` (transverse
   Mercator by Krüger's series, with EPSG presets for UTM, Japan's plane
   rectangular I–XIX in JGD2011 / JGD2000, NAD83 MTM and geographic CRSs),

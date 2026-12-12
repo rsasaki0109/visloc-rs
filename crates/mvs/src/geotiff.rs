@@ -6,7 +6,7 @@
 //! 8-bit grey / RGB image with alpha. Files are limited to classic TIFF's
 //! 4 GiB.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 
 /// Where the raster sits in the world: north-up, square-or-not pixels.
@@ -219,6 +219,135 @@ pub fn write_geotiff(
     out.flush()
 }
 
+/// Owned raster samples, as [`read_geotiff`] returns them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OwnedSamples {
+    F32(Vec<f32>),
+    U8 { data: Vec<u8>, channels: usize },
+}
+
+/// A raster read back by [`read_geotiff`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Raster {
+    pub width: usize,
+    pub height: usize,
+    pub samples: OwnedSamples,
+    pub geo: GeoReference,
+}
+
+/// Reads a GeoTIFF as [`write_geotiff`] writes it: classic little-endian,
+/// uncompressed strips, chunky `float32` or 8-bit samples.
+pub fn read_geotiff(path: &Path) -> io::Result<Raster> {
+    let b = std::fs::read(path)?;
+    let bad = |m: &str| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {m}", path.display()),
+        )
+    };
+    if b.len() < 8 || &b[0..4] != b"II*\0" {
+        return Err(bad("not a little-endian classic TIFF"));
+    }
+    let u16_at = |at: usize| -> io::Result<u16> {
+        b.get(at..at + 2)
+            .map(|s| u16::from_le_bytes([s[0], s[1]]))
+            .ok_or_else(|| bad("truncated"))
+    };
+    let u32_at = |at: usize| -> io::Result<u32> {
+        b.get(at..at + 4)
+            .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+            .ok_or_else(|| bad("truncated"))
+    };
+    let f64_at = |at: usize| -> io::Result<f64> {
+        b.get(at..at + 8)
+            .map(|s| f64::from_le_bytes(s.try_into().unwrap()))
+            .ok_or_else(|| bad("truncated"))
+    };
+    let ifd = u32_at(4)? as usize;
+    let n = usize::from(u16_at(ifd)?);
+    let mut tags: std::collections::HashMap<u16, Vec<f64>> = std::collections::HashMap::new();
+    for i in 0..n {
+        let e = ifd + 2 + 12 * i;
+        let (tag, ty, count) = (u16_at(e)?, u16_at(e + 2)?, u32_at(e + 4)? as usize);
+        let size = match ty {
+            3 => 2,
+            4 => 4,
+            12 => 8,
+            _ => continue,
+        };
+        let base = if size * count <= 4 {
+            e + 8
+        } else {
+            u32_at(e + 8)? as usize
+        };
+        let mut v = Vec::with_capacity(count);
+        for k in 0..count {
+            let at = base + size * k;
+            v.push(match ty {
+                3 => f64::from(u16_at(at)?),
+                4 => f64::from(u32_at(at)?),
+                _ => f64_at(at)?,
+            });
+        }
+        tags.insert(tag, v);
+    }
+    let one = |tag: u16| tags.get(&tag).and_then(|v| v.first().copied());
+    let width = one(256).ok_or_else(|| bad("no width"))? as usize;
+    let height = one(257).ok_or_else(|| bad("no height"))? as usize;
+    if one(259).unwrap_or(1.0) != 1.0 {
+        return Err(bad("compressed TIFF"));
+    }
+    let channels = one(277).unwrap_or(1.0) as usize;
+    let bits = one(258).unwrap_or(8.0) as usize;
+    let float = one(339) == Some(3.0);
+    let offsets = tags.get(&273).cloned().unwrap_or_default();
+    let counts = tags.get(&279).cloned().unwrap_or_default();
+    let mut raw = Vec::with_capacity(width * height * channels * bits / 8);
+    for (o, c) in offsets.iter().zip(&counts) {
+        let (o, c) = (*o as usize, *c as usize);
+        raw.extend_from_slice(b.get(o..o + c).ok_or_else(|| bad("strip past the end"))?);
+    }
+    let samples = match (float, bits) {
+        (true, 32) if channels == 1 => OwnedSamples::F32(
+            raw.chunks_exact(4)
+                .take(width * height)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect(),
+        ),
+        (false, 8) => {
+            raw.truncate(width * height * channels);
+            OwnedSamples::U8 {
+                data: raw,
+                channels,
+            }
+        }
+        _ => return Err(bad("only float32 single-band or 8-bit rasters are read")),
+    };
+    let scale = tags.get(&33550).cloned().unwrap_or_default();
+    let tie = tags.get(&33922).cloned().unwrap_or_default();
+    if scale.len() < 2 || tie.len() < 6 {
+        return Err(bad("no pixel scale / tie point"));
+    }
+    let keys = tags.get(&34735).cloned().unwrap_or_default();
+    let epsg = keys
+        .chunks(4)
+        .skip(1)
+        .find(|k| k.len() == 4 && k[0] == 3072.0)
+        .map(|k| k[3] as u16);
+    Ok(Raster {
+        width,
+        height,
+        samples,
+        geo: GeoReference {
+            min_x: tie[3] - tie[0] * scale[0],
+            max_y: tie[4] + tie[1] * scale[1],
+            pixel_size_x: scale[0],
+            pixel_size_y: scale[1],
+            epsg,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +367,48 @@ mod tests {
             let e = ifd + 2 + 12 * i;
             (u16_at(b, e) == wanted).then(|| (u16_at(b, e + 2), u32_at(b, e + 4), u32_at(b, e + 8)))
         })
+    }
+
+    #[test]
+    fn reads_back_what_it_writes() {
+        let dir = std::env::temp_dir().join(format!("visloc_geotiff_rt_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let geo = GeoReference {
+            min_x: -6000.0,
+            max_y: -35000.0,
+            pixel_size_x: 0.1,
+            pixel_size_y: 0.2,
+            epsg: Some(6677),
+        };
+        let heights: Vec<f32> = (0..35 * 20).map(|i| i as f32 * 0.25).collect();
+        let p = dir.join("dsm.tif");
+        write_geotiff(&p, 35, 20, Samples::F32(&heights), &geo, Some(f64::NAN)).unwrap();
+        let r = read_geotiff(&p).unwrap();
+        assert_eq!((r.width, r.height, r.geo), (35, 20, geo));
+        assert_eq!(r.samples, OwnedSamples::F32(heights));
+        let rgba: Vec<u8> = (0..9 * 4 * 3).map(|i| i as u8).collect();
+        let p = dir.join("ortho.tif");
+        write_geotiff(
+            &p,
+            9,
+            3,
+            Samples::U8 {
+                data: &rgba,
+                channels: 4,
+            },
+            &geo,
+            None,
+        )
+        .unwrap();
+        let r = read_geotiff(&p).unwrap();
+        assert_eq!(
+            r.samples,
+            OwnedSamples::U8 {
+                data: rgba,
+                channels: 4
+            }
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

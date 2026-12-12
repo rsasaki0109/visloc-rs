@@ -211,6 +211,15 @@ pub fn read_crs_info(dir: &Path) -> Result<Option<CrsInfo>, ModelError> {
     Ok(Some(info))
 }
 
+/// Reads a `cameras.txt` on its own.
+pub fn read_cameras_txt(path: &Path) -> Result<HashMap<u32, Camera>, ModelError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ModelError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    parse_cameras(&text)
+}
+
 /// Reads `cameras.txt`, `images.txt` and `points3D.txt` from `dir`.
 pub fn read_text_model(dir: &Path) -> Result<SparseModel, ModelError> {
     let read = |name: &str| {
