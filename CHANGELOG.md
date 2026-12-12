@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server`: stereo + IMU VIO and the online mapper fed
+  one frame at a time over stdin, answering each frame with its pose, so a
+  simulated robot can steer on visual SLAM (RobotNativeEngine example 164
+  `--visloc`). The answer is the VIO pose corrected by the mapper's last
+  merged optimization (every 20 keyframes, `--optimize-every`); on `Q` it
+  writes the demo's trajectories and, with `--save-map`, the map.
+  - Fed example 113's ReplicaCAD export (250 s, 5,000 frames), the poses
+    it answered were 0.14 m off the truth on average, against VIO alone's
+    0.17 m.
+  - Steering a robot through the apartment (RNE 164, 130–145 s), they were
+    3.8 cm off on average, 13 cm at most; the robot saw 94 % of it.
 - `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
   `.splat` round trips rendered and compared (worst view 35.5 / 62.2 /
   26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,
