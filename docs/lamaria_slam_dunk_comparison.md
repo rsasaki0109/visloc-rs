@@ -1027,3 +1027,5 @@ mapped keypoints seem to carry an error of their own that more weight only sprea
 calibration the pinhole images were made with, a guess not checked). Kept for the Low light track only
 (`--ba-raw-fisheye-tracks`, default 4), with the default and the low-light options as before, the test's
 recordings' `.vrs` being on the same server (`raw_data/test/`).
+With the default so (training-eval run 49019032953, the two recordings only): sequence_4_10 73.08 (the same as in
+run 48949039359), sequence_4_11 78.79 (79.89 there; 76.06 for the chain before).
