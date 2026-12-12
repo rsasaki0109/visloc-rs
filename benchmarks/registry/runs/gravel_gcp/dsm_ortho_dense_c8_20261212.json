@@ -1,0 +1,145 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/orthomosaic_dsm.md"
+    ],
+    "id": "gravel-dsm-ortho",
+    "name": "Gravel-mine UAV block: DSM vs laser scan and orthomosaic check-point accuracy",
+    "protocol": null,
+    "script": "scripts/gps_prior/gravel_dsm_eval.py"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "ortho",
+      "--sparse",
+      "geo_gps_c8_ba",
+      "--images",
+      "prep/images",
+      "--points",
+      "mvs_c8/fused.ply",
+      "--out",
+      "ortho_dense",
+      "--offset",
+      "193000,5025000,0",
+      "--epsg",
+      "32187"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "ortho --sparse geo_gps_c8_ba --images prep/images --points mvs_c8/fused.ply --out ortho_dense --offset 193000,5025000,0 --epsg 32187"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "blend": "weighted",
+      "control_points": 8,
+      "dsm_gsd_m": 0.1119,
+      "mvs": "--max-image-size 609 --scales 1 --geom-passes 1 --sources 8"
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T08:40:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "158 images, 1/4 scale; gcps_c8 (8 control, 101 check); LaserScan.xyz",
+    "version": "mmc2.zip + mmc3.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "cee67f8b81366d653f163ba23fa8247cae024c5f",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": null,
+      "name": "dsm_vs_tls_nmad_m",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0275
+    },
+    {
+      "implementation": null,
+      "name": "dsm_vs_tls_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0373
+    },
+    {
+      "implementation": null,
+      "name": "dsm_vs_tls_median_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": -0.01
+    },
+    {
+      "implementation": null,
+      "name": "check_dsm_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.1453
+    },
+    {
+      "implementation": null,
+      "name": "ortho_check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0809
+    },
+    {
+      "implementation": null,
+      "name": "ortho_check_rmse_xy_excl_gcp99947_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0065
+    },
+    {
+      "implementation": null,
+      "name": "check_count",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "points",
+      "value": 101
+    },
+    {
+      "implementation": null,
+      "name": "ortho_gsd_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.056
+    }
+  ],
+  "models": [],
+  "notes": "Dense MVS at half resolution; one check point on a 3 m step (gcp99947) is 0.8 m off in the orthomosaic. EPSG 32187 written, not verified.",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-dsm-ortho-dense-c8-20261212T084000Z",
+  "schema_version": 1,
+  "status": "success"
+}

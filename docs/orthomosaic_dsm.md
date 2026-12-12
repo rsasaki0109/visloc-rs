@@ -60,4 +60,50 @@ an orthomosaic already good enough to check a flight.
 
 ## Measured: gravel-mine UAV block
 
-Measurements in progress.
+The gravel-mine block of the [GCP notes](gcp_georeferencing.md) (158
+images at 1/4 scale, 1218×812), georeferenced with 8 control points
+(bundle adjustment, no self-calibration), coordinates in NAD83 / MTM
+zone 7 with ellipsoidal heights. The set comes with a terrestrial laser
+scan (8.3 M points) and 101 check points; the scan is compared cell by
+cell with the DSM (median of the scan points in a cell, cells with at
+least three), and each check point's marks are cast onto the DSM to see
+where the orthomosaic puts it.
+
+| Points | DSM | DSM − laser scan: median / NMAD / RMSE | DSM at check points: RMSE (n) | Ortho position of check points: XY RMSE / max | Time |
+|---|---|---|---|---|---|
+| Sparse (SfM tracks) | 0.107 m, 92 % with data | −1.1 / 3.9 / 7.1 cm | 5.2 cm (101) | 0.75 / 3.6 cm (101) | 68 s |
+| Dense (`mvs`, 609 px, 1 scale) | 0.112 m, 94 % with data | −1.0 / **2.8** / **3.7** cm | 14.5 cm (101); 5.8 cm (100) | 8.1 / 81 cm (101); **0.65** / 2.5 cm (100) | 32 s (+ 68 min MVS) |
+
+- The dense surface halves the scatter against the laser scan; the
+  sparse one is already within a few centimetres on open ground and is
+  produced in about a minute.
+- One check point (`gcp99947`) sits on the crest of a ~3 m step. The
+  half-resolution MVS (about 11 cm per pixel) puts the edge a few tens of
+  centimetres off, so the DSM there is 1.34 m low and the point's rays
+  land 0.8 m away. It is not spike removal (`--spike 100` gives the
+  same). Without it, the dense DSM and orthomosaic are on a par with or
+  better than the sparse ones. Full-resolution MVS may resolve such
+  edges, but on this CPU it was too slow to finish here: a run at
+  1218 px with two scales spent 23 min on its coarse photometric pass
+  alone and was stopped.
+- The orthomosaic's planimetric error is below the GSD (5.4–5.6 cm) and
+  close to the georeferencing's own 0.5 cm check-point RMSE.
+- `--blend best` is visibly sharper than the default weighted blend on
+  the sparse DSM, where small height errors misalign overlapping images;
+  on the dense DSM the two are hard to tell apart. Weighted stays the
+  default for its smoother seams.
+- 7 % of the dense DSM's cells (on steep faces) are seen occluded by
+  every image and filled from the most central one.
+- `EPSG:32187` (NAD83 / MTM zone 7) was given for the GIS; the
+  `--epsg` code is only written, not checked against the data.
+
+Commands (in the data directory; the evaluation script needs Pillow and NumPy):
+
+```bash
+mvs --sparse geo_gps_c8_ba --images prep/images --out mvs_c8 \
+  --max-image-size 609 --scales 1 --geom-passes 1 --sources 8
+ortho --sparse geo_gps_c8_ba --images prep/images --points mvs_c8/fused.ply \
+  --out ortho_dense --offset 193000,5025000,0 --epsg 32187
+python3 scripts/gps_prior/gravel_dsm_eval.py ortho_dense geo_gps_c8_ba \
+  prep/gcps_c8.txt prep/gcp_marks.txt tls/LaserScan.xyz
+```

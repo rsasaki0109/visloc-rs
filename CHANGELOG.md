@@ -6,6 +6,23 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- DSM and orthomosaic GeoTIFFs: `visloc_mvs::ortho` grids a georeferenced
+  model's points (dense or sparse) into a digital surface model (median
+  or max per cell, spike removal, pull-push gap filling) and drapes the
+  images over it as a true orthomosaic (z-buffer occlusion with walls,
+  `(1 − r²)^4` or best-image blending). `visloc_mvs::geotiff` writes
+  them as GeoTIFFs (pixel scale, tie point, optional EPSG, nodata), and
+  `read_ply_positions` reads any binary point cloud. The `ortho` example
+  is the CLI.
+  - On the gravel-mine block georeferenced with 8 GCPs, the dense DSM is
+    within 2.8 cm NMAD / 3.7 cm RMSE of a terrestrial laser scan (sparse
+    points: 3.9 / 7.1 cm), and 100 of 101 check points land within 0.65
+    cm RMSE in the orthomosaic (GSD 5.6 cm). One check point on a 3 m
+    step is 0.8 m off where the half-resolution MVS blurs the edge
+    ([notes](docs/orthomosaic_dsm.md)).
+  - `scripts/gps_prior/gravel_dsm_eval.py` scores a DSM and orthomosaic
+    against the scan and check points.
+
 - Ground control points: `visloc_slam::georef` and the `georeference`
   example georeference a COLMAP text model with surveyed points marked in
   the images. The GCPs are triangulated (inconsistent marks dropped), the
