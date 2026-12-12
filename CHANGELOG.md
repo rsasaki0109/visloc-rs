@@ -22,6 +22,13 @@ All notable changes to `visloc-rs` will be documented here.
     The per-image model overfits (4.9 cm), a negative result.
   - The same block with a simulated 0.3 m readout: global-shutter BA 44.6
     cm at the check points, shared model 2.5 cm, with k recovered to 0.3 %.
+  - A real rolling-shutter block (DJI Phantom 3, ODM `sheffield_cross`,
+    172 images, 1.35 m/s): no readout motion is detectable (k = 0.0003,
+    2 mm; reprojection unchanged). A simulated 5 cm readout on the same
+    model is recovered to 1 % of k. `--camera-priors` / `--camera-prior-std`
+    fix the gauge from GNSS when no 3D control points exist
+    (`scripts/rolling_shutter/exif_enu_priors.py`). The per-image model
+    again overfits (0.31 m, mostly vertical).
 
 - Oblique imagery in the orthomosaic. A new
   `OrthoOptions::resolution_weight` (`ortho --resolution-weight Q`, default

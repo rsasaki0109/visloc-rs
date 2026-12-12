@@ -1,0 +1,132 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/rolling_shutter.md"
+    ],
+    "id": "sheffield-rolling-shutter",
+    "name": "ODM sheffield_cross (DJI Phantom 3): rolling-shutter vs global-shutter BA with GNSS camera priors",
+    "protocol": null,
+    "script": "examples/rolling_shutter.rs"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "rolling_shutter",
+      "--sparse",
+      "sfm",
+      "--camera-priors",
+      "priors_model.txt",
+      "--camera-prior-std",
+      "1",
+      "2",
+      "--out",
+      "rs_both"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "rolling_shutter --sparse sfm --camera-priors priors_model.txt --camera-prior-std 1 2 --out rs_both"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "image_scale": "half (2000x1500)",
+      "motion": "shared (plus per-image run and a 0.05 m simulated-readout run)"
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T15:30:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "OpenDroneMap odm_data sheffield_cross",
+    "path": "sheff/",
+    "sequence": "172 images, DJI FC300S, half scale, EXIF GNSS",
+    "version": "odm_data sheffield_cross"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "5ba370317ae78e42066c1d4deaa5e9a56dae0c9b",
+    "dirty": true
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "rs_shared_k",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "ratio",
+      "value": 0.00031
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "gs_reprojection_rms_px",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "px",
+      "value": 0.741
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "rs_shared_reprojection_rms_px",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "px",
+      "value": 0.741
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "rs_per_image_median_displacement_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.31
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "sim5cm_k_estimated",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "ratio",
+      "value": 0.0062
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "sim5cm_k_true",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "ratio",
+      "value": 0.00615
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "sfm_wall_time_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 2370
+    }
+  ],
+  "models": [],
+  "notes": "Real rolling-shutter camera, slow survey: no readout motion detected; sensitivity confirmed with a 5 cm simulated readout. Per-image model overfits (negative result). No 3D check points (GCP heights are dummies).",
+  "result_kind": "visloc_run",
+  "run_id": "sheffield-rolling-shutter-20261212T153000Z",
+  "schema_version": 1,
+  "status": "success"
+}

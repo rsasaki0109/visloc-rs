@@ -74,4 +74,7 @@ weights 1 and 2 for the oblique-only set too, is the example's output.)
 - Façade texturing (true 3D texturing of walls) is not part of this; the
   mosaic is 2.5D.
 - No real oblique dataset has been run yet. The gravel-mine block is
-  nadir only.
+  nadir only. Of the OpenDroneMap test sets searched (`odm_data`), none
+  combines oblique views with surveyed check points; a mixed
+  nadir/oblique block with an independent orthophoto or check points is
+  still needed.

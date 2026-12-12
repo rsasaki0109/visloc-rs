@@ -121,10 +121,64 @@ rolling_shutter --sparse geo_gps_c8_ba --gcps prep/gcps_c8.txt \
 (`rolling_shutter` is `cargo run --release --example rolling_shutter --`;
 add `--motion per-image` for the per-image model.)
 
+### Real rolling-shutter block: DJI Phantom 3 (`sheffield_cross`)
+
+The `sheffield_cross` set of the OpenDroneMap test data has 172 images
+from a DJI Phantom 3 (FC300S, a rolling-shutter CMOS camera), flown
+56 m above the ground in a cross pattern. The images were taken every
+6 s, 8.1 m apart (median), so the drone averaged 1.35 m/s. They were
+run here at half size, 2000 × 1500 px (GSD 5.3 cm).
+`unordered_sfm_demo` (EXIF GNSS priors, refined intrinsics and
+distortion) registers all 172 images in 40 min on 4 cores, at 0.55 px.
+The 5 control points have no real heights (every Z is 3 m), so they
+cannot score a 3D check. The gauge comes instead from the EXIF positions
+(`--camera-priors`, 1 m horizontal and 2 m vertical σ). The SfM model's
+height sits 12.2 m below the PIL-read EXIF altitude, a constant offset
+that was removed from the priors.
+
+| BA model | Reprojection RMS | Estimate |
+|---|---:|---|
+| Global shutter | 0.741 px | |
+| Rolling shutter, shared | 0.741 px | `k` = 0.00031: mean \|d\| 2 mm |
+| Rolling shutter, per image | 0.717 px | median \|d\| 0.31 m, 54 % of it vertical |
+| Sensitivity: simulated 5 cm readout, GS | 0.613 px | |
+| Sensitivity: simulated 5 cm readout, shared | 0.598 px | `k` = 0.00620 (true 0.00615), mean \|d\| 4.8 cm |
+
+- **No rolling-shutter motion is detectable in this block.** The shared
+  model's `k` of 0.0003 means 2–3 mm of motion during the readout, far
+  below the 5.3 cm GSD, and the reprojection error does not move.
+- The same pipeline on the same geometry recovers a simulated 5 cm
+  readout displacement (1 GSD) to within 1 % of `k`. So a displacement of
+  that size would have been found. The likely reason it is absent: the
+  drone slows down or hovers for each shot of this 6-s-interval survey.
+  This could not be checked against a flight log.
+- **The per-image model overfits again (negative result).** It finds
+  0.31 m per image, mostly vertical. A drone flying level at 1.35 m/s
+  cannot move that far in one readout, and the shared model sees nothing.
+  The 0.024 px it gains is absorbed model error, as on the gravel block.
+
+Commands (in the data directory; `scripts/rolling_shutter/exif_enu_priors.py IMAGES sfm/enu_origin.txt OUT` writes `NAME X Y Z`
+from EXIF in the frame of `sfm/enu_origin.txt`):
+
+```bash
+unordered_sfm_demo --feature-extractor sift --images-dir images \
+  --image-suffix .JPG --width 2000 --height 1500 --fx 1170 --fy 1170 \
+  --cx 1000 --cy 750 --pair-source spatial --sift-max-keypoints 8192 \
+  --verification-mode full --min-matches 15 --min-pnp-inliers 10 \
+  --gps-priors-from-exif --gps-prior-std 3 --gps-prior-std-vertical 5 \
+  --refine-intrinsics --refine-distortion --out-colmap sfm/
+rolling_shutter --sparse sfm --camera-priors priors_model.txt \
+  --camera-prior-std 1 2 --out rs_both
+rolling_shutter --sparse sfm --camera-priors priors_model.txt \
+  --camera-prior-std 1 2 --simulate-readout 0.05 --noise 0.5 --out rs_sim5
+```
+
 ## Limits
 
-- No real rolling-shutter dataset has been run. The real-data evidence is
-  the null test, plus a simulation on real geometry.
+- One real rolling-shutter block has been run (Phantom 3, slow survey).
+  It showed no measurable readout motion, so the correction itself is
+  shown only on simulations on real geometry. A fast flight
+  (≥ 5 m/s, no stop for each shot) with 3D check points is still to do.
 - The model runs after SfM and georeferencing, not inside them. A strong
   rolling shutter can also hurt the incremental SfM before this step
   runs.
