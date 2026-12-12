@@ -228,6 +228,74 @@ five time offsets), it cut the resets from 15 to 9, and the frames tracking
 from 91% to 75% (the waits count as not tracking); ADVIO stayed within its
 runs' spread (2.97 to 2.65 m).
 
+### Holding still among people
+
+With the phone held still, a monocular-inertial window barely observes its
+velocity: the accelerometer measures gravity alone and the landmarks give
+no parallax. Tracks on people walking through the view then pull the
+window, and the displayed position creeps while the phone stays put
+(issue #614, in a shopping mall). So while the phone is held still, each
+frame gets a zero-velocity factor of 0.02 m/s per axis (`StillHold` in
+`src/vio.rs`; ⚙ → "Hold the position while the phone is held still", on
+by default; the status line then reads "held still").
+
+Still means, judged as for the still start (at least every 25 ms):
+
+- the median motion of the tracked points left after the gyroscope's
+  rotation is under 0.8 px. A median, so points on people crossing less
+  than half of the view do not count;
+- the angular rate stays under 0.3 rad/s;
+- the specific force, turned to one frame by the gyroscope, varies by at
+  most 0.4 m/s² RMS over the last 0.3 s. This catches what the camera
+  misses, such as a walk past a far wall: walking on advio-02 it never went
+  under 0.51 m/s² (1% of the windows under 0.67), where the sequence's
+  first, slow seconds read 0.18–0.3.
+
+The hold starts after 0.5 s of stillness and ends at the first judgement
+that is not still. It waits until the window has tracked for 1 s: on a
+synthetic scene, holding through a slow first move right after the first
+landmarks collapsed the scale.
+
+No phone recording with people walking past a still phone is at hand, so it
+was measured on synthetic recordings (360 x 480, 30 fps, IMU at 60 Hz with
+noise and biases). A hand-held phone moves side to side for 6 s, then is
+held still with about 1 mm and 0.2° of tremor for 17 s, while 4 to 8
+textured people (boards 0.56 m wide) walk to and fro across the view at
+1.0–1.4 m/s, 1.3–7 m from the camera. The drift is the farthest the
+estimate moves from its position 1 s into the still stretch; the path is
+how far it wanders in all.
+
+| Scene | Drift, hold | Drift, no hold | Path, hold | Path, no hold | Resets (hold / none) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nobody | 0.8 cm | 1.3 cm | 16 cm | 17 cm | 0 / 2 |
+| 4 people, 2–5 m | 0.3 cm | 1.1 cm | 16 cm | 33 cm | 0 / 0 |
+| 8 people, 2–7 m | 0.8 cm | 1.4 cm | 16 cm | 25 cm | 0 / 0 |
+| 6 people, 1.8–4.3 m | 0.6 cm | 1.5 cm | 19 cm | 35 cm | 0 / 0 |
+| 6 people, 1.3–3.1 m | 1.1 cm | 2.5 cm | 16 cm | 31 cm | 0 / 0 |
+| 6 people, 1.3–3.1 m (another seed) | 0.4 cm | 0.7 cm | 11 cm | 14 cm | 0 / 0 |
+
+The hold halves the drift and the wandering. On these scenes the people
+did not drag the estimate far even without it, so the scenes are milder
+than the mall in the issue. With an earlier, rougher tremor (2 mm up to
+4 Hz), the window without the hold diverged under 4 people (5 resets,
+4 m off) and held within 1.1 cm with it.
+
+What it costs:
+
+- **A slow move after a still stretch is held at first:** when the phone
+  slowly starts moving again (0.1–0.3 m/s past a wall 7 m away), the hold
+  lasted 1.8 s into the move. Against ground truth (SE(3)-aligned) the
+  error during the 6 s move was 2.8 cm RMSE (max 6.6) against 2.0 (5.5)
+  without the hold. While still, it was 0.3 cm against 0.8. The estimate
+  catches up as soon as the hold ends.
+- **Walking:** never held. On the demo's 60 s of advio-02 no frame was
+  held, and the trajectory is identical.
+
+The estimator's box-free moving-track filter (`MovingTrackFilter`) is not
+used. On a moving robot it did not help, because the VIO had already moved
+with the people
+(`docs/dynamic_obstacle_localization.md`, "Without wheels").
+
 ### What drops tracks
 
 `replay` reports why the frontend dropped tracks. On the iPhone recordings
@@ -608,7 +676,8 @@ Besides resets and timing, the replay reports how many landmarks stayed in
 view, how often tracking held and why the frontend dropped tracks: with no
 ground truth, those are what to tune a phone recording by. `--skip-s` and
 `--max-s` replay a slice (a fresh start at any point),
-`--no-still-start` starts without waiting for a still phone, `--gpu`
+`--no-still-start` starts without waiting for a still phone,
+`--no-still-hold` replays without the still hold, `--gpu`
 tracks on the GPU, `--every 2` replays every other frame (a 60 fps
 recording at 30 Hz) and `--estimate-every 2` runs the estimator on every
 other frame.

@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser VIO (`bindings/wasm`): a still hold (`StillHold`). While the phone
+  is held still (the tracked points' median motion after the gyroscope's
+  rotation, the angular rate and the accelerometer's spread all small), each
+  frame gets a zero-velocity factor, so people walking through the view no
+  longer drag the displayed position (#614). On synthetic recordings of a
+  still phone with 4 to 8 people walking past, the drift goes from 0.7–2.5 cm
+  to 0.3–1.1 cm and the wandering halves. Walking is never held (advio-02
+  unchanged). ⚙ → "Hold the position while the phone is held still" (on by
+  default), `Vio.setWatchdog({ stillHold })`, `replay --no-still-hold`. See
+  `bindings/wasm/README.md` ("Holding still among people").
+
 - `gsplat_train --pose-lr <lr> [--pose-start <step>]`
   (`visloc_gsplat_train::pose_opt`) refines the training views' poses
   during training, through the gradient of the projected means, and writes

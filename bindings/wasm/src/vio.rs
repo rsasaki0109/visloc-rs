@@ -26,6 +26,7 @@ use std::collections::VecDeque;
 
 use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
 use visloc_basalt::config::BasaltConfig;
+use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement};
 use visloc_basalt::{
     BasaltAdapterOutput, BasaltCalibration, BasaltFrame, BasaltNavState, BasaltVioEstimatorAdapter,
     DoubleSphereCamera, ImuSample, RawU16Image, StereoFrame, TrackFrameOutput,
@@ -261,6 +262,91 @@ impl Default for StillStart {
     }
 }
 
+/// Zero velocity while the phone is held still, once tracking runs.
+///
+/// A monocular-inertial window barely observes its velocity when the phone
+/// does not move: the accelerometer then measures gravity alone and the
+/// landmarks give no parallax. Tracks on things that move in the scene
+/// (people walking past) then pull the window, and the displayed position
+/// creeps although the phone stays put. While the phone is judged still,
+/// each frame gets a zero-velocity factor (`velocity_sigma_m_s` per axis),
+/// which a few drifting tracks cannot outweigh.
+///
+/// Still means, over the frames since the last judgement (at least 25 ms,
+/// as for [`StillStart`]): the median motion of the tracked points after
+/// the gyroscope's rotation is under `max_flow_px` (a median, so the
+/// points on people passing through a minority of the view do not count),
+/// the angular rate stays under `max_gyro_rad_s`, and the specific force,
+/// turned to one frame by the gyroscope, varies by at most
+/// `max_accel_rms_m_s2` (RMS about its mean) over the last
+/// `accel_window_s`. The camera alone could take a walk past a far wall for
+/// stillness; the steps cannot hide from the accelerometer: walking on
+/// ADVIO's advio-02 it never went under 0.51 m/s² over 0.3 s (1 % of the
+/// windows under 0.67), where its first, slow seconds read 0.18-0.3. The
+/// hold starts after `hold_after_s` of stillness and ends at the first
+/// judgement that is not. It waits for `settle_s` of tracking: before its
+/// first landmarks the window needs the phone's motion to triangulate, and
+/// a slow first move past a far wall can look still (on a synthetic scene,
+/// holding through such a move right after the first landmarks collapsed
+/// the scale).
+#[derive(Debug, Clone)]
+pub struct StillHold {
+    pub enabled: bool,
+    /// Median motion of the tracked points after the gyroscope's rotation,
+    /// pixels over the judged interval (one frame at 30 Hz). Stricter than
+    /// [`StillStart::max_flow_px`]: on iPhone recordings the median was
+    /// 0.5-0.7 px below 0.05 m/s and 1 px at 0.1-0.2 m/s.
+    pub max_flow_px: f64,
+    /// Largest angular rate, rad/s.
+    pub max_gyro_rad_s: f64,
+    /// RMS of the specific force about its mean, m/s², over the last
+    /// `accel_window_s` seconds.
+    pub max_accel_rms_m_s2: f64,
+    pub accel_window_s: f64,
+    /// Points in both frames needed to judge.
+    pub min_points: usize,
+    /// Seconds of stillness before the hold starts.
+    pub hold_after_s: f64,
+    /// Seconds of tracking (since the window's first landmarks) before any
+    /// hold: a young window's scale rests on little motion, and holding it
+    /// through a slow first move collapses it.
+    pub settle_s: f64,
+    /// 1-sigma of the zero velocity, m/s per axis: loose enough for a hand's
+    /// sway of a few cm/s.
+    pub velocity_sigma_m_s: f64,
+}
+
+impl Default for StillHold {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_flow_px: 0.8,
+            max_gyro_rad_s: 0.3,
+            max_accel_rms_m_s2: 0.4,
+            accel_window_s: 0.3,
+            min_points: 20,
+            hold_after_s: 0.5,
+            settle_s: 1.0,
+            velocity_sigma_m_s: 0.02,
+        }
+    }
+}
+
+/// The [`StillHold`] judgement's running state.
+#[derive(Default)]
+struct HoldState {
+    /// The reference frame's tracks and time.
+    tracks: std::collections::HashMap<u64, (f32, f32)>,
+    tracks_ns: Option<i64>,
+    /// Rotation and largest angular rate since the reference frame.
+    turn: UnitQuaternion<f64>,
+    max_gyro: f64,
+    /// Since when the phone has been judged still.
+    still_since_ns: Option<i64>,
+    /// The last judgement held.
+    holding: bool,
+}
+
 /// Where the session stands after a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -300,6 +386,50 @@ impl ResetReason {
     }
 }
 
+/// How far each point of `reference` moved to its place in `tracks`
+/// (pixels), beyond what `turn` (IMU at the newer frame in IMU at the
+/// reference frame) explains: only moving through space, or a point that
+/// moves itself, leaves any.
+fn residual_flow(
+    rig: &PhoneRig,
+    reference: &std::collections::HashMap<u64, (f32, f32)>,
+    tracks: &[(u64, f32, f32)],
+    turn: &UnitQuaternion<f64>,
+) -> Vec<f32> {
+    // Where each point of the reference frame would be after the rotation
+    // alone (points at infinity), against where it was tracked.
+    let imu_from_camera = rig.imu_from_camera.rotation;
+    let this_from_last = (imu_from_camera.inverse() * turn * imu_from_camera).inverse();
+    tracks
+        .iter()
+        .filter_map(|(id, x, y)| {
+            let &(px, py) = reference.get(id)?;
+            let bearing = Vector3::new(
+                (f64::from(px) - rig.cx) / rig.fx,
+                (f64::from(py) - rig.cy) / rig.fy,
+                1.0,
+            );
+            let b = this_from_last * bearing;
+            if b.z <= 0.0 {
+                return None;
+            }
+            let (qx, qy) = (rig.fx * b.x / b.z + rig.cx, rig.fy * b.y / b.z + rig.cy);
+            Some((f64::from(*x) - qx).hypot(f64::from(*y) - qy) as f32)
+        })
+        .collect()
+}
+
+/// The median of `values` (the upper one of an even count).
+fn median(mut values: Vec<f32>) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    let mid = values.len() / 2;
+    Some(f64::from(
+        *values.select_nth_unstable_by(mid, f32::total_cmp).1,
+    ))
+}
+
 /// The rotation about +z closest to `r`. Both worlds are gravity-aligned,
 /// so a re-anchored estimate only turns about the vertical and keeps its own
 /// roll and pitch.
@@ -319,6 +449,7 @@ struct Prepared {
     imu_samples: usize,
     max_gyro: f64,
     turn: UnitQuaternion<f64>,
+    held: bool,
 }
 
 /// What one processed frame produced.
@@ -339,6 +470,8 @@ pub struct FrameUpdate {
     pub track_rejects: Vec<(String, usize)>,
     pub imu_samples: usize,
     pub status: Status,
+    /// The frame got a zero-velocity factor ([`StillHold`]).
+    pub held: bool,
     /// Watchdog restarts so far.
     pub resets: u32,
 }
@@ -479,8 +612,9 @@ pub struct Session {
     gpu_submitted: Option<i64>,
     gpu_ready: Option<(i64, visloc_basalt::TrackFrameOutput)>,
     gpu_seq: u64,
-    /// The current estimator has connected landmarks.
+    /// The current estimator has connected landmarks, since this frame.
     connected_once: bool,
+    connected_since_ns: Option<i64>,
     pub still_start: StillStart,
     /// The current estimator passed the still-start gate (or gave up
     /// waiting).
@@ -498,6 +632,8 @@ pub struct Session {
     last_tracks_ns: i64,
     /// Start of the motion samples the next estimator's attitude averages.
     gravity_since_ns: Option<i64>,
+    pub still_hold: StillHold,
+    hold: HoldState,
     resets: u32,
     sync: TimeSync,
 }
@@ -535,6 +671,7 @@ impl Session {
             gpu_ready: None,
             gpu_seq: 0,
             connected_once: false,
+            connected_since_ns: None,
             still_start: StillStart::default(),
             committed: false,
             waiting_since_ns: None,
@@ -544,6 +681,8 @@ impl Session {
             last_tracks: std::collections::HashMap::new(),
             last_tracks_ns: 0,
             gravity_since_ns: None,
+            still_hold: StillHold::default(),
+            hold: HoldState::default(),
             resets: 0,
         })
     }
@@ -641,12 +780,14 @@ impl Session {
         self.front_seq = 0;
         self.front_count = 0;
         self.connected_once = false;
+        self.connected_since_ns = None;
         self.committed = false;
         self.still_since_ns = None;
         self.gate_turn = UnitQuaternion::identity();
         self.gate_max_gyro = 0.0;
         self.last_tracks.clear();
         self.gravity_since_ns = None;
+        self.hold = HoldState::default();
         Ok(())
     }
 
@@ -679,36 +820,13 @@ impl Session {
         let (turn, max_gyro) = (self.gate_turn, self.gate_max_gyro);
         self.gate_turn = UnitQuaternion::identity();
         self.gate_max_gyro = 0.0;
-        // Where each point of the reference frame would be after the
-        // rotation alone (points at infinity), against where it was tracked.
-        let r = &self.rig;
-        let imu_from_camera = r.imu_from_camera.rotation;
-        let last_from_this = imu_from_camera.inverse() * turn * imu_from_camera;
-        let this_from_last = last_from_this.inverse();
-        let mut flow: Vec<f32> = tracks
-            .iter()
-            .filter_map(|(id, x, y)| {
-                let &(px, py) = self.last_tracks.get(id)?;
-                let bearing = Vector3::new(
-                    (f64::from(px) - r.cx) / r.fx,
-                    (f64::from(py) - r.cy) / r.fy,
-                    1.0,
-                );
-                let b = this_from_last * bearing;
-                if b.z <= 0.0 {
-                    return None;
-                }
-                let (qx, qy) = (r.fx * b.x / b.z + r.cx, r.fy * b.y / b.z + r.cy);
-                Some((f64::from(*x) - qx).hypot(f64::from(*y) - qy) as f32)
-            })
-            .collect();
+        let flow = residual_flow(&self.rig, &self.last_tracks, tracks, &turn);
         let previous_ns = self.last_tracks_ns;
         self.last_tracks = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
         self.last_tracks_ns = timestamp_ns;
-        let still = flow.len() >= gate.min_points && max_gyro <= gate.max_gyro_rad_s && {
-            let mid = flow.len() / 2;
-            f64::from(*flow.select_nth_unstable_by(mid, f32::total_cmp).1) <= gate.max_flow_px
-        };
+        let still = flow.len() >= gate.min_points
+            && max_gyro <= gate.max_gyro_rad_s
+            && median(flow).is_some_and(|m| m <= gate.max_flow_px);
         if still {
             let since_ns = *self.still_since_ns.get_or_insert(previous_ns);
             if (timestamp_ns - since_ns) as f64 * 1e-9 >= gate.still_s {
@@ -728,6 +846,80 @@ impl Session {
         }
         self.restart()?;
         Ok(true)
+    }
+
+    /// The still hold ([`StillHold`]) for a frame of a running estimator,
+    /// from its tracks before the estimator sees them: whether the frame gets
+    /// a zero-velocity factor.
+    fn judge_hold(
+        &mut self,
+        timestamp_ns: i64,
+        tracks: &[(u64, f32, f32)],
+        max_gyro: f64,
+        turn: &UnitQuaternion<f64>,
+    ) -> bool {
+        let hold = self.still_hold.clone();
+        let Some(reference_ns) = self.hold.tracks_ns else {
+            self.hold = HoldState {
+                tracks: tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect(),
+                tracks_ns: Some(timestamp_ns),
+                ..HoldState::default()
+            };
+            return false;
+        };
+        self.hold.turn *= turn;
+        self.hold.max_gyro = self.hold.max_gyro.max(max_gyro);
+        if timestamp_ns - reference_ns < MIN_GATE_INTERVAL_NS {
+            // Between judgements the last one stands, unless the phone turns.
+            self.hold.holding &= self.hold.max_gyro <= hold.max_gyro_rad_s;
+            return self.hold.holding;
+        }
+        let (turn, max_gyro) = (self.hold.turn, self.hold.max_gyro);
+        let flow = residual_flow(&self.rig, &self.hold.tracks, tracks, &turn);
+        self.hold.tracks = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
+        self.hold.tracks_ns = Some(timestamp_ns);
+        self.hold.turn = UnitQuaternion::identity();
+        self.hold.max_gyro = 0.0;
+        let still = flow.len() >= hold.min_points
+            && max_gyro <= hold.max_gyro_rad_s
+            && median(flow).is_some_and(|m| m <= hold.max_flow_px)
+            && self
+                .accel_rms(timestamp_ns, hold.accel_window_s)
+                .is_some_and(|rms| rms <= hold.max_accel_rms_m_s2);
+        if still {
+            let since_ns = *self.hold.still_since_ns.get_or_insert(reference_ns);
+            self.hold.holding = (timestamp_ns - since_ns) as f64 * 1e-9 >= hold.hold_after_s;
+        } else {
+            self.hold.still_since_ns = None;
+            self.hold.holding = false;
+        }
+        self.hold.holding
+    }
+
+    /// The RMS (m/s²) of the specific force about its mean over the
+    /// `window_s` seconds up to `timestamp_ns`, each sample turned into the
+    /// first one's frame by the gyroscope. None with fewer than five
+    /// samples.
+    fn accel_rms(&self, timestamp_ns: i64, window_s: f64) -> Option<f64> {
+        let start = timestamp_ns - (window_s * 1e9) as i64;
+        let window: Vec<&ImuSample> = self
+            .recent_imu
+            .iter()
+            .filter(|s| s.timestamp_ns >= start && s.timestamp_ns <= timestamp_ns)
+            .collect();
+        if window.len() < 5 {
+            return None;
+        }
+        let mut attitude = UnitQuaternion::identity();
+        let mut turned = vec![window[0].accel_m_s2];
+        for pair in window.windows(2) {
+            let dt = (pair[1].timestamp_ns - pair[0].timestamp_ns) as f64 * 1e-9;
+            attitude *= UnitQuaternion::from_scaled_axis(pair[1].gyro_rad_s * dt);
+            turned.push(attitude * pair[1].accel_m_s2);
+        }
+        let mean = turned.iter().sum::<Vector3<f64>>() / turned.len() as f64;
+        let sum: f64 = turned.iter().map(|a| (a - mean).norm_squared()).sum();
+        Some((sum / turned.len() as f64).sqrt())
     }
 
     /// Seconds without a connected landmark, as of `timestamp_ns`.
@@ -873,11 +1065,37 @@ impl Session {
         if skip {
             return Ok(self.propagated(timestamp_ns, &tracks));
         }
-        let p = self.prepare(timestamp_ns)?;
+        let mut p = self.prepare(timestamp_ns)?;
         // The frontend numbers every frame; the estimator only its own.
         tracks.frame = BasaltFrame::new(p.frame_id, timestamp_ns, 0);
         for observation in &mut tracks.observations {
             observation.frame_id = p.frame_id;
+        }
+        // Only once the window has settled ([`StillHold::settle_s`]).
+        let running = (self.committed || !self.still_start.enabled)
+            && self.connected_since_ns.is_some_and(|since| {
+                (timestamp_ns - since) as f64 * 1e-9 >= self.still_hold.settle_s
+            });
+        if self.still_hold.enabled && running && p.frame_id > 0 {
+            let points: Vec<(u64, f32, f32)> = tracks
+                .observations
+                .iter()
+                .filter(|o| o.camera_id == 0)
+                .map(|o| (o.track_id, o.pixel.x as f32, o.pixel.y as f32))
+                .collect();
+            p.held = self.judge_hold(timestamp_ns, &points, p.max_gyro, &p.turn);
+            if p.held {
+                let sigma = self.still_hold.velocity_sigma_m_s;
+                self.adapter.estimator.add_external_factor(ExternalFactor {
+                    frame_id: p.frame_id,
+                    measurement: ExternalMeasurement::BodyVelocity {
+                        imu_from_body: SE3::identity(),
+                        imu_angular_velocity: Vector3::zeros(),
+                        body_velocity: Vector3::zeros(),
+                        sqrt_information: Vector3::repeat(1.0 / sigma),
+                    },
+                });
+            }
         }
         let output = self
             .adapter
@@ -952,6 +1170,7 @@ impl Session {
                 Status::Reset(_) => Status::Initializing,
                 status => status,
             },
+            held: last.held,
             resets: self.resets,
         }
     }
@@ -1161,6 +1380,7 @@ impl Session {
             imu_samples,
             max_gyro,
             turn,
+            held: false,
         })
     }
 
@@ -1173,6 +1393,7 @@ impl Session {
             imu_samples,
             max_gyro,
             turn,
+            held,
             ..
         } = p;
         self.next_frame_id += 1;
@@ -1244,6 +1465,9 @@ impl Session {
                     self.recent.pop_front();
                 }
                 self.connected_once |= connected > 0;
+                if self.connected_once {
+                    self.connected_since_ns.get_or_insert(timestamp_ns);
+                }
                 if connected > 0
                     || (self.connected_once && self.unconnected_s(timestamp_ns) < COAST_AFTER_S)
                 {
@@ -1267,6 +1491,7 @@ impl Session {
             imu_samples,
             state,
             status,
+            held,
             resets: self.resets,
         })
     }
@@ -1282,5 +1507,194 @@ impl Session {
                 [p.x as f32, p.y as f32, p.z as f32]
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rig() -> PhoneRig {
+        PhoneRig {
+            width: 360,
+            height: 480,
+            fx: 330.0,
+            fy: 330.0,
+            cx: 179.5,
+            cy: 239.5,
+            distortion: [0.0; 4],
+            imu_from_camera: PhoneRig::rear_portrait_camera_to_imu(Vector3::zeros()),
+            imu_rate_hz: 60.0,
+            accel_noise: 0.0144,
+            gyro_noise: 0.0072,
+            accel_bias_walk: 2.1e-5,
+            gyro_bias_walk: 5.1e-6,
+            frame_rate_hz: 30.0,
+        }
+    }
+
+    /// 40 points on a grid, `shift` px to the right.
+    fn grid(shift: f32) -> Vec<(u64, f32, f32)> {
+        (0..40u64)
+            .map(|k| {
+                let (i, j) = (k % 8, k / 8);
+                (k, 40.0 + 40.0 * i as f32 + shift, 60.0 + 80.0 * j as f32)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn residual_flow_removes_the_rotation() {
+        let rig = rig();
+        let reference: std::collections::HashMap<u64, (f32, f32)> = grid(0.0)
+            .into_iter()
+            .map(|(id, x, y)| (id, (x, y)))
+            .collect();
+        // A turn about the device's y axis (up the screen) moves every point
+        // sideways; the same points tracked there leave no residual.
+        let turn = UnitQuaternion::from_scaled_axis(Vector3::new(0.0, 0.02, 0.0));
+        let this_from_last =
+            (rig.imu_from_camera.rotation.inverse() * turn * rig.imu_from_camera.rotation)
+                .inverse();
+        let turned: Vec<(u64, f32, f32)> = grid(0.0)
+            .into_iter()
+            .map(|(id, x, y)| {
+                let b = this_from_last
+                    * Vector3::new(
+                        (f64::from(x) - rig.cx) / rig.fx,
+                        (f64::from(y) - rig.cy) / rig.fy,
+                        1.0,
+                    );
+                (
+                    id,
+                    (rig.fx * b.x / b.z + rig.cx) as f32,
+                    (rig.fy * b.y / b.z + rig.cy) as f32,
+                )
+            })
+            .collect();
+        let flow = residual_flow(&rig, &reference, &turned, &turn);
+        assert_eq!(flow.len(), 40);
+        assert!(median(flow).unwrap() < 0.01);
+        // Without the rotation, the same points moved by several pixels.
+        let flow = residual_flow(&rig, &reference, &turned, &UnitQuaternion::identity());
+        assert!(median(flow).unwrap() > 5.0);
+    }
+
+    #[test]
+    fn median_is_robust_to_a_minority() {
+        let mut values = vec![0.2f32; 30];
+        values.extend([25.0f32; 20]);
+        assert_eq!(median(values), Some(f64::from(0.2f32)));
+        assert_eq!(median(Vec::new()), None);
+    }
+
+    /// 60 Hz samples whose specific force swings by `swing` m/s² at 2 Hz
+    /// (gravity along device +y, portrait), fed as they would arrive.
+    struct Imu {
+        next: i64,
+        swing: f64,
+    }
+
+    impl Imu {
+        /// Pushes the samples up to `t_ns`.
+        fn feed(&mut self, session: &mut Session, t_ns: i64) {
+            while self.next * 1_000_000_000 / 60 <= t_ns {
+                let t = self.next as f64 / 60.0;
+                let accel = Vector3::new(
+                    self.swing * (2.0 * std::f64::consts::PI * 2.0 * t).sin(),
+                    9.81,
+                    0.0,
+                );
+                let t_ns = self.next * 1_000_000_000 / 60;
+                assert!(session.push_imu(ImuSample::new(t_ns, Vector3::zeros(), accel)));
+                self.next += 1;
+            }
+        }
+    }
+
+    fn session_with_imu(seconds: f64, swing: f64) -> Session {
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        Imu { next: 0, swing }.feed(&mut session, (seconds * 1e9) as i64);
+        session
+    }
+
+    /// Judges frames at 30 Hz from 0.3 s on, feeding the IMU first; returns
+    /// each verdict.
+    fn judge(
+        session: &mut Session,
+        imu: &mut Imu,
+        frames: std::ops::Range<i64>,
+        tracks: &[(u64, f32, f32)],
+        max_gyro: f64,
+    ) -> Vec<(i64, bool)> {
+        frames
+            .map(|k| {
+                let t = 300_000_000 + k * 33_333_333;
+                imu.feed(session, t);
+                let held = session.judge_hold(t, tracks, max_gyro, &UnitQuaternion::identity());
+                (t, held)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn accel_rms_tells_a_hand_from_steps() {
+        let still = session_with_imu(1.0, 0.0);
+        let t = 900_000_000;
+        assert!(still.accel_rms(t, 0.3).unwrap() < 1e-9);
+        // A walk's 1.5 m/s² swing: RMS about 1.
+        let walk = session_with_imu(1.0, 1.5);
+        let rms = walk.accel_rms(t, 0.3).unwrap();
+        assert!(rms > 0.4 && rms < 1.2, "rms {rms}");
+        // Too few samples to judge.
+        assert!(still.accel_rms(t, 0.05).is_none());
+    }
+
+    #[test]
+    fn hold_starts_after_stillness_and_ends_with_motion() {
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        let mut imu = Imu {
+            next: 0,
+            swing: 0.0,
+        };
+        let hold = session.still_hold.clone();
+        let verdicts = judge(&mut session, &mut imu, 0..40, &grid(0.0), 0.0);
+        // The first frame is only a reference; then `hold_after_s` of
+        // stillness.
+        let held_at = verdicts.iter().find(|v| v.1).expect("held").0;
+        let after = (held_at - verdicts[0].0) as f64 * 1e-9;
+        assert!(
+            after >= hold.hold_after_s && after < hold.hold_after_s + 0.05,
+            "held after {after} s"
+        );
+        assert!(verdicts.iter().skip_while(|v| !v.1).all(|v| v.1));
+        // Most points still, a third on someone walking by: still held.
+        let mut crowd = grid(0.0);
+        for point in crowd.iter_mut().take(13) {
+            point.1 += 6.0;
+        }
+        assert!(judge(&mut session, &mut imu, 40..41, &crowd, 0.0)[0].1);
+        // The whole view slides: the phone moves, the hold ends at once.
+        let moved: Vec<_> = crowd.iter().map(|&(id, x, y)| (id, x + 2.0, y)).collect();
+        assert!(!judge(&mut session, &mut imu, 41..42, &moved, 0.0)[0].1);
+        // A fast turn ends it too.
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        let mut imu = Imu {
+            next: 0,
+            swing: 0.0,
+        };
+        assert!(judge(&mut session, &mut imu, 0..40, &grid(0.0), 0.0)[39].1);
+        assert!(!judge(&mut session, &mut imu, 40..41, &grid(0.0), 1.0)[0].1);
+    }
+
+    #[test]
+    fn walking_steps_block_the_hold() {
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        let mut imu = Imu {
+            next: 0,
+            swing: 1.5,
+        };
+        let verdicts = judge(&mut session, &mut imu, 0..60, &grid(0.0), 0.0);
+        assert!(verdicts.iter().all(|v| !v.1));
     }
 }
