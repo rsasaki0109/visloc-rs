@@ -24,7 +24,8 @@
 //! `--offset` is
 //! added to every coordinate written, for models kept near the origin
 //! (dense points are stored as `f32`). `--epsg` names the CRS in the files.
-//! See `docs/orthomosaic_dsm.md`.
+//! Both default to the model's `crs.txt` when it has one (`geo_export`
+//! writes it). See `docs/orthomosaic_dsm.md`.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -89,6 +90,7 @@ fn parse_args() -> Result<Args, Error> {
         bounds: None,
     };
     let (mut sparse, mut images, mut out) = (None, None, None);
+    let (mut epsg_given, mut offset_given) = (false, false);
     let mut power = 4.0;
     let mut best = false;
     while !a.is_empty() {
@@ -107,8 +109,14 @@ fn parse_args() -> Result<Args, Error> {
             "--points" => args.points = Some(PathBuf::from(value()?)),
             "--gsd" => args.gsd = Some(value()?.parse()?),
             "--dsm-gsd" => args.dsm_gsd = Some(value()?.parse()?),
-            "--epsg" => args.epsg = Some(value()?.parse()?),
-            "--offset" => args.offset = parse_list::<3>(&value()?)?,
+            "--epsg" => {
+                args.epsg = Some(value()?.parse()?);
+                epsg_given = true;
+            }
+            "--offset" => {
+                args.offset = parse_list::<3>(&value()?)?;
+                offset_given = true;
+            }
             "--statistic" => {
                 args.statistic = match value()?.as_str() {
                     "median" => CellStatistic::Median,
@@ -145,7 +153,54 @@ fn parse_args() -> Result<Args, Error> {
     args.sparse = need(sparse, "--sparse")?;
     args.images = need(images, "--images")?;
     args.out = need(out, "--out")?;
+    if let Some((epsg, offset)) = read_model_frame(&args.sparse)? {
+        if !epsg_given {
+            args.epsg = epsg;
+        }
+        if !offset_given {
+            args.offset = offset;
+        }
+        eprintln!(
+            "ortho: {}: EPSG {}, offset {:?}",
+            args.sparse.join("crs.txt").display(),
+            args.epsg.map_or("none".to_string(), |c| c.to_string()),
+            args.offset
+        );
+    }
     Ok(args)
+}
+
+/// The `CRS EPSG:<code>` and `OFFSET X Y Z` of a model's `crs.txt`
+/// (`visloc_io::geo_frame::ModelFrame`, written by `geo_export`), if any.
+type ModelFrame = (Option<u16>, [f64; 3]);
+
+fn read_model_frame(dir: &std::path::Path) -> Result<Option<ModelFrame>, Error> {
+    let path = dir.join("crs.txt");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let mut epsg = None;
+    let mut offset = [0.0; 3];
+    for line in text.lines() {
+        let mut f = line.split_whitespace();
+        match f.next() {
+            Some("CRS") => {
+                let spec = f.next().unwrap_or("");
+                epsg = spec
+                    .strip_prefix("EPSG:")
+                    .and_then(|c| c.parse::<u16>().ok());
+            }
+            Some("OFFSET") => {
+                let v: Vec<f64> = f.map(str::parse).collect::<Result<_, _>>()?;
+                if v.len() != 3 {
+                    return Err(format!("{}: OFFSET needs 3 values", path.display()).into());
+                }
+                offset = [v[0], v[1], v[2]];
+            }
+            _ => {}
+        }
+    }
+    Ok(Some((epsg, offset)))
 }
 
 /// Value at quantile `q` of `v` (reorders it).

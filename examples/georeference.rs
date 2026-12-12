@@ -6,7 +6,8 @@
 //!     [--control ID,ID,...] [--check ID,ID,...] \
 //!     [--alignment-max-error 1.0] [--max-mark-error-px 4] [--no-ba] \
 //!     [--refine-intrinsics] [--refine-distortion] [--least-squares] \
-//!     [--camera-priors priors.txt --camera-prior-std 0.05 0.1]
+//!     [--camera-priors priors.txt --camera-prior-std 0.05 0.1] \
+//!     [--crs EPSG:6677 --heights orthometric [--offset auto|X,Y,Z]]
 //! ```
 //!
 //! Inputs: a COLMAP **text** model (`cameras.txt`, `images.txt`,
@@ -20,6 +21,14 @@
 //! Output in `--out`: the georeferenced model (the input's files with the
 //! poses, points and, with `--refine-intrinsics`, the camera rewritten; image
 //! names, colours and tracks kept), `gcp_report.md` and `gcp_residuals.csv`.
+//!
+//! `--crs` names the GCPs' projected CRS and `--heights` what their heights
+//! are measured from. The model is then written in CRS coordinates minus
+//! `--offset` (`auto`: the control points' centroid rounded to 1 km,
+//! height 0; camera priors are shifted the same) with a `crs.txt` that the
+//! `ortho` example reads (`visloc_io::geo_frame::ModelFrame`); the CSV
+//! positions stay in full CRS coordinates. GCPs in latitude / longitude
+//! convert with the `crs` example first.
 //! See `docs/gcp_georeferencing.md`.
 
 use std::collections::HashMap;
@@ -28,7 +37,9 @@ use std::path::{Path, PathBuf};
 
 use nalgebra::{Point2, Point3, Quaternion, UnitQuaternion, Vector3};
 use visloc_rs::io::colmap::{colmap_camera_record, parse_cameras_txt};
+use visloc_rs::io::crs::Crs;
 use visloc_rs::io::gcp::{mark_image_matches, read_gcp_marks, read_gcps, GcpKind};
+use visloc_rs::io::geo_frame::{HeightReference, ModelFrame};
 use visloc_rs::io::gps_prior::{GpsPriorSet, PriorCoordinates};
 use visloc_rs::slam::georef::{
     georeference, GcpErrorStats, GcpObservation, GcpResidual, GeorefConfig, GeorefGcp,
@@ -50,13 +61,16 @@ struct Args {
     camera_priors: Option<PathBuf>,
     camera_prior_std: (f64, f64),
     config: GeorefConfig,
+    /// `--crs`: the GCPs' CRS, their heights, and the offset (`None`: auto).
+    frame: Option<(Crs, HeightReference, Option<Vector3<f64>>)>,
 }
 
 fn usage() -> &'static str {
     "usage: georeference --sparse DIR --gcps FILE --marks FILE --out DIR \
      [--control IDS] [--check IDS] [--alignment-max-error M] [--max-mark-error-px PX] \
      [--no-ba] [--refine-intrinsics] [--refine-distortion] [--least-squares] \
-     [--ba-iterations N] [--camera-priors FILE] [--camera-prior-std H V]"
+     [--ba-iterations N] [--camera-priors FILE] [--camera-prior-std H V] \
+     [--crs CRS --heights orthometric|ellipsoidal [--offset auto|X,Y,Z]]"
 }
 
 fn parse_args() -> Result<Args, Error> {
@@ -70,6 +84,9 @@ fn parse_args() -> Result<Args, Error> {
     let mut camera_priors = None;
     let mut camera_prior_std = (0.05, 0.1);
     let mut config = GeorefConfig::default();
+    let mut crs = None;
+    let mut heights = None;
+    let mut offset = None;
     let list = |s: String| -> Vec<String> {
         s.split(',')
             .map(str::trim)
@@ -108,6 +125,21 @@ fn parse_args() -> Result<Args, Error> {
             }
             "--least-squares" => config.ba_config.robust_kernel = RobustKernel::None,
             "--camera-priors" => camera_priors = Some(PathBuf::from(value()?)),
+            "--crs" => crs = Some(Crs::parse(&value()?)?),
+            "--heights" => heights = Some(value()?.parse::<HeightReference>()?),
+            "--offset" => {
+                let v = value()?;
+                if v != "auto" {
+                    let p: Vec<f64> = v
+                        .split(',')
+                        .map(|t| t.trim().parse())
+                        .collect::<Result<_, _>>()?;
+                    if p.len() != 3 {
+                        return Err("--offset takes auto or X,Y,Z".into());
+                    }
+                    offset = Some(Vector3::new(p[0], p[1], p[2]));
+                }
+            }
             "--camera-prior-std" => {
                 let h = value()?.parse()?;
                 let v = value()?.parse()?;
@@ -123,6 +155,25 @@ fn parse_args() -> Result<Args, Error> {
     let need = |v: Option<PathBuf>, name: &str| -> Result<PathBuf, Error> {
         v.ok_or_else(|| format!("{name} is required\n{}", usage()).into())
     };
+    let frame = match (crs, heights) {
+        (Some(c), Some(h)) => {
+            if c.is_geographic() {
+                return Err(
+                    "--crs must be projected: convert the GCPs with the crs example".into(),
+                );
+            }
+            Some((c, h, offset))
+        }
+        (Some(_), None) => {
+            return Err(
+                "--crs needs --heights: are the GCP heights orthometric or ellipsoidal?".into(),
+            )
+        }
+        (None, _) if heights.is_some() || offset.is_some() => {
+            return Err("--heights and --offset go with --crs".into())
+        }
+        (None, _) => None,
+    };
     Ok(Args {
         sparse: need(sparse, "--sparse")?,
         gcps: need(gcps, "--gcps")?,
@@ -133,6 +184,7 @@ fn parse_args() -> Result<Args, Error> {
         camera_priors,
         camera_prior_std,
         config,
+        frame,
     })
 }
 
@@ -386,13 +438,13 @@ fn format_report(report: &GeorefReport, args: &Args, num_images: usize) -> Strin
     md
 }
 
-fn residuals_csv(rows: &[GcpResidual]) -> String {
+fn residuals_csv(rows: &[GcpResidual], offset: Vector3<f64>) -> String {
     let mut csv = String::from("id,kind,used,marks,marks_used,x,y,z,dx,dy,dz,reproj_rms_px\n");
     for r in rows {
         let kind = if r.control { "control" } else { "check" };
         let (p, e) = match (r.estimated, r.error) {
             (Some(p), Some(e)) => (
-                format!("{},{},{}", p.x, p.y, p.z),
+                format!("{},{},{}", p.x + offset.x, p.y + offset.y, p.z + offset.z),
                 format!("{},{},{}", e.x, e.y, e.z),
             ),
             _ => (",,".into(), ",,".into()),
@@ -441,7 +493,35 @@ fn run() -> Result<(), Error> {
         }
     }
 
-    let survey = read_gcps(&args.gcps)?;
+    let mut survey = read_gcps(&args.gcps)?;
+    // With --crs, work in CRS coordinates minus an offset (crs.txt).
+    let model_frame = args.frame.as_ref().map(|(crs, heights, offset)| {
+        let offset = offset.unwrap_or_else(|| {
+            let control: Vec<_> = survey
+                .iter()
+                .filter(|g| g.kind == GcpKind::Control)
+                .map(|g| g.position.coords)
+                .collect();
+            let all: Vec<_> = survey.iter().map(|g| g.position.coords).collect();
+            let pts = if control.is_empty() { &all } else { &control };
+            let c = pts.iter().sum::<Vector3<f64>>() / pts.len().max(1) as f64;
+            Vector3::new(
+                (c.x / 1000.0).round() * 1000.0,
+                (c.y / 1000.0).round() * 1000.0,
+                0.0,
+            )
+        });
+        ModelFrame {
+            crs: crs.clone(),
+            heights: *heights,
+            geoid: None,
+            offset,
+        }
+    });
+    let offset = model_frame.as_ref().map_or(Vector3::zeros(), |f| f.offset);
+    for g in &mut survey {
+        g.position -= offset;
+    }
     let marks = read_gcp_marks(&args.marks)?;
     let mut gcps: Vec<GeorefGcp> = survey
         .iter()
@@ -492,7 +572,7 @@ fn run() -> Result<(), Error> {
             .iter()
             .map(|r| {
                 set.lookup(&r.name).map(|p| ImagePositionPrior {
-                    position: Point3::from(p.coords),
+                    position: Point3::from(p.coords) - offset,
                     std_dev: Vector3::new(
                         p.std_horizontal_m.unwrap_or(h),
                         p.std_horizontal_m.unwrap_or(h),
@@ -529,8 +609,19 @@ fn run() -> Result<(), Error> {
     std::fs::write(args.out.join("gcp_report.md"), &md)?;
     std::fs::write(
         args.out.join("gcp_residuals.csv"),
-        residuals_csv(&report.residuals),
+        residuals_csv(&report.residuals, offset),
     )?;
+    if let Some(frame) = &model_frame {
+        frame.write(&args.out.join(ModelFrame::FILE_NAME))?;
+        eprintln!(
+            "georeference: model in {} ({} heights) minus offset {} {} {}; wrote crs.txt",
+            frame.crs,
+            frame.heights.as_str(),
+            offset.x,
+            offset.y,
+            offset.z
+        );
+    }
     let check = report.check();
     let control = report.control();
     println!(

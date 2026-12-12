@@ -110,6 +110,13 @@ impl LocalEnuFrame {
         self.enu_from_ecef * (geodetic_to_ecef(lat_deg, lon_deg, alt_m) - self.origin_ecef)
     }
 
+    /// ENU metres in this frame to geodetic (degrees, degrees, metres above
+    /// the ellipsoid).
+    pub fn enu_to_geodetic(&self, enu: Vector3<f64>) -> [f64; 3] {
+        let ecef = self.enu_from_ecef.inverse() * enu + self.origin_ecef;
+        crate::crs::Ellipsoid::WGS84.ecef_to_geodetic([ecef.x, ecef.y, ecef.z])
+    }
+
     /// Position of an OXTS sample (the INS reference point) in this frame.
     pub fn oxts_position(&self, sample: &KittiOxtsSample) -> Vector3<f64> {
         self.geodetic_to_enu(sample.lat_deg, sample.lon_deg, sample.alt_m)

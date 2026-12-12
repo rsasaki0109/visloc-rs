@@ -1672,6 +1672,7 @@ dependencies = [
 name = "visloc-io"
 version = "0.5.0"
 dependencies = [
+ "flate2",
  "image",
  "nalgebra",
  "thiserror",

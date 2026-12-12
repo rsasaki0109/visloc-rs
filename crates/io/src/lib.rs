@@ -7,10 +7,13 @@
 
 pub mod calibration;
 pub mod colmap;
+pub mod crs;
 pub mod descriptors;
 pub mod euroc;
 pub mod external_deep;
 pub mod gcp;
+pub mod geo_frame;
+pub mod geoid;
 pub mod gps_prior;
 pub mod images;
 pub mod imu_csv;
