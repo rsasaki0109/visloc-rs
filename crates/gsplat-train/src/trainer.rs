@@ -203,6 +203,9 @@ pub struct Trainer {
     lidar_views: Vec<(CameraView, Vec<f32>)>,
     /// The next LiDAR view to train (round robin).
     lidar_next: usize,
+    /// Per training view, the Adam state of its pose refinement
+    /// (`TrainConfig::pose_lr`).
+    pose_adam: Vec<crate::pose_opt::PoseAdam>,
     appearance: Option<Appearance>,
     sh_degree: u32,
     /// Ground truth of the current view (the host keeps every view packed
@@ -683,6 +686,7 @@ impl Trainer {
             depth_host: Vec::new(),
             lidar_views: Vec::new(),
             lidar_next: 0,
+            pose_adam: Vec::new(),
             depth_prior: None,
             appearance,
             sh_degree: init.sh_degree,
@@ -713,6 +717,7 @@ impl Trainer {
         trainer.order = (0..trainer.views.len()).collect();
         let renderer = Renderer::from_packed(ctx, PackedScene::from_scene(init), width, height)?;
         trainer.build_state(renderer, None)?;
+        trainer.pose_adam = vec![Default::default(); trainer.views.len()];
         Ok(trainer)
     }
 
@@ -1211,6 +1216,22 @@ impl Trainer {
             p.mark(&dev, "backward");
         }
 
+        // Pose refinement from this step's mean gradients (see `pose_opt`).
+        if !lidar && self.cfg.pose_lr > 0.0 && self.step >= self.cfg.pose_start {
+            let (t, g) = st.renderer.read_transform_grads()?;
+            let view = &mut self.views[vi].camera;
+            let (g_rho, g_phi) = crate::pose_opt::pose_gradient(
+                view,
+                &t,
+                &g,
+                visloc_gsplat_render::TRANSFORM_FLOATS,
+            );
+            let lr_r = self.cfg.pose_lr as f64;
+            let lr_t = lr_r * self.extent as f64;
+            let (rho, phi) = self.pose_adam[vi].step(g_rho, g_phi, lr_t, lr_r);
+            *view = crate::pose_opt::apply_delta(view, rho, phi);
+        }
+
         // Densification statistics, then Adam (bias-corrected, mean-LR decay).
         let t = (self.step + 1) as f32;
         let (beta1, beta2) = (0.9f32, 0.999f32);
@@ -1679,6 +1700,12 @@ impl Trainer {
     }
 
     /// Mean L1 loss over the steps since the last call (reads the device).
+    /// The training views with their current poses (refined when
+    /// `TrainConfig::pose_lr` is on).
+    pub fn train_views(&self) -> &[View] {
+        &self.views
+    }
+
     pub fn take_mean_loss(&mut self) -> f32 {
         let host = std::mem::take(&mut self.host_loss_acc);
         let st = self.st();

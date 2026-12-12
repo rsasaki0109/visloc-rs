@@ -453,6 +453,22 @@ impl Renderer {
         &self.scratch.intersect_counts
     }
 
+    /// Read the transforms and their gradients of the last backward pass
+    /// (`TRANSFORM_FLOATS` per gaussian, the mean first), for host-side
+    /// work on the mean gradients such as camera-pose refinement.
+    pub fn read_transform_grads(&mut self) -> Result<(Vec<f32>, Vec<f32>), GpuError> {
+        self.ensure_backward()?;
+        let dev = &self.ctx.device;
+        let queue = &self.ctx.queue;
+        let len = self.scene.packed.num_gaussians * crate::packing::TRANSFORM_FLOATS * 4;
+        let st = self.backward.as_ref().expect("ensured above");
+        let g: Vec<f32> =
+            bytemuck::cast_slice(&read_bytes(dev, queue, &st.grad_transforms, len)).to_vec();
+        let t: Vec<f32> =
+            bytemuck::cast_slice(&read_bytes(dev, queue, &self.scene.transforms, len)).to_vec();
+        Ok((t, g))
+    }
+
     /// Read the current parameters back into a [`crate::packing::PackedScene`]
     /// layout: `(transforms, opacity, sh)`.
     pub fn read_params(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>) {

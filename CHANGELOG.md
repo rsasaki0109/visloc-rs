@@ -17,6 +17,14 @@ All notable changes to `visloc-rs` will be documented here.
   default), `Vio.setWatchdog({ stillHold })`, `replay --no-still-hold`. See
   `bindings/wasm/README.md` ("Holding still among people").
 
+- `gsplat_train --pose-lr <lr> [--pose-start <step>]`
+  (`visloc_gsplat_train::pose_opt`) refines the training views' poses
+  during training, through the gradient of the projected means, and writes
+  them to `<out>.images.txt`. It removes part of an added 0.3 m / 1 degree
+  noise. It does not fix the SfM scale jumps on KITTI raw 0018: at the
+  GPS/INS poses those splats still score 8.4 and 11.6 dB. See
+  docs/splat_reference_poses.md.
+
 - `gsplat_eval --ref-data <colmap_root>` (`visloc_gsplat_train::reference`)
   also scores each held-out view at a reference pose (GNSS/INS, motion
   capture; any frame and scale). One similarity is fitted on the training
