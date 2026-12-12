@@ -1,0 +1,332 @@
+//! Basalt stereo-inertial VIO and the online mapper, fed one frame at a time
+//! over stdin, answering each frame with its pose on stdout: the visual SLAM
+//! a simulated robot steers on (RobotNativeEngine example 164 `--visloc`).
+//!
+//! ```text
+//! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
+//!     [--optimize-every K]
+//! ```
+//!
+//! `--optimize-every K` (20): a background optimization every K keyframes
+//! (the online demo's 100 corrects a robot's pose too seldom).
+//!
+//! stdin, one message a line:
+//!
+//! - `I t_ns gx gy gz ax ay az`: an IMU sample (rad/s, m/s^2, IMU frame).
+//! - `F t_ns cam0.png cam1.png`: a stereo frame. Every IMU sample up to and
+//!   including `t_ns` must have been sent before it.
+//! - `Q`: finish: run the mapper's final optimization, write the
+//!   trajectories (and the map) and exit.
+//!
+//! stdout, one line per frame:
+//! `P t_ns tx ty tz qx qy qz qw rx ry rz rqx rqy rqz rqw observations corrections`:
+//! the IMU-to-world pose with the mapper's latest correction applied, then the
+//! raw VIO pose, the frame's tracked observations and how many corrections
+//! the mapper has made. The VIO world is gravity-aligned (z up) at the first
+//! frame's IMU position, with its yaw.
+//!
+//! The correction: when a background optimization of the mapper is merged,
+//! the newest keyframe it optimized gives `C = T_mapper(k) * T_vio(k)^-1`,
+//! and every later VIO pose is reported as `C * T_vio`. Keyframes added
+//! while the optimization ran keep their VIO pose in the mapper, so only the
+//! optimized ones are used.
+//!
+//! On `Q`, like `basalt_euroc_online_slam_demo`: `trajectory_online.tum` (every
+//! frame, the final keyframe corrections interpolated), `trajectory_vio.tum`,
+//! `trajectory_online_kf.tum`, `trajectory_causal.tum` (what was answered) and
+//! with `--save-map` the localization map.
+
+#[path = "basalt_map/map_files.rs"]
+mod map_files;
+
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::{self, BufRead, BufWriter, Write},
+    path::PathBuf,
+    sync::{mpsc, Arc, Mutex},
+    thread,
+};
+
+use nalgebra::Vector3;
+use serde_json::json;
+use visloc_basalt::{
+    config::BasaltConfig,
+    euroc::read_camera_image,
+    mapper_correction::{propagate_interpolated, tum_string},
+    mapper_online::{OnlineMapperConfig, OnlineNfrMapper, SentImageFilter},
+    vio::MargData,
+    BasaltCalibration, BasaltVioEstimatorAdapter, EurocSensorFrame, ImuSample,
+};
+use visloc_core::geometry::SE3;
+
+/// The newest keyframe of the last merged optimization and its pose.
+type Anchor = Arc<Mutex<Option<(u64, SE3, usize)>>>;
+
+struct Args {
+    calibration: PathBuf,
+    config: PathBuf,
+    out_dir: PathBuf,
+    save_map: Option<PathBuf>,
+    optimize_every_k: usize,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut calibration = None;
+    let mut config = None;
+    let mut out_dir = None;
+    let mut save_map = None;
+    let mut optimize_every_k = 20;
+    let mut arguments = env::args().skip(1);
+    while let Some(option) = arguments.next() {
+        let mut value = || {
+            arguments
+                .next()
+                .ok_or_else(|| format!("{option} needs a value"))
+        };
+        match option.as_str() {
+            "--calibration" => calibration = Some(PathBuf::from(value()?)),
+            "--config" => config = Some(PathBuf::from(value()?)),
+            "--out-dir" => out_dir = Some(PathBuf::from(value()?)),
+            "--save-map" => save_map = Some(PathBuf::from(value()?)),
+            "--optimize-every" => {
+                optimize_every_k = value()?
+                    .parse()
+                    .map_err(|_| "--optimize-every takes a keyframe count")?;
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(Args {
+        calibration: calibration.ok_or("--calibration is required")?,
+        config: config.ok_or("--config is required")?,
+        out_dir: out_dir.ok_or("--out-dir is required")?,
+        save_map,
+        optimize_every_k,
+    })
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("basalt_vio_stream_server: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn numbers(fields: &[&str]) -> Result<Vec<f64>, String> {
+    fields
+        .iter()
+        .map(|f| f.parse::<f64>().map_err(|_| format!("bad number {f:?}")))
+        .collect()
+}
+
+fn pose_fields(pose: &SE3) -> String {
+    let t = pose.translation;
+    let q = pose.rotation.quaternion();
+    format!(
+        "{:.6} {:.6} {:.6} {:.8} {:.8} {:.8} {:.8}",
+        t.x, t.y, t.z, q.i, q.j, q.k, q.w
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args = parse_args()?;
+    fs::create_dir_all(&args.out_dir)?;
+    let calibration = BasaltCalibration::from_path(&args.calibration)?;
+    let mut config = BasaltConfig::from_json(&fs::read_to_string(&args.config)?)?;
+    // As in basalt_euroc_online_slam_demo: urgent keyframes on.
+    for (key, value) in [
+        ("config.vio_urgent_kf_keypoints_thresh", json!(0.5)),
+        ("config.vio_urgent_min_frames_after_kf", json!(2)),
+    ] {
+        config.values.entry(key.to_string()).or_insert(value);
+    }
+    let mut adapter = BasaltVioEstimatorAdapter::from_config(&calibration, &config)?;
+    adapter.estimator.set_lean_marg_data(true);
+
+    let online_mapper = OnlineNfrMapper::new(
+        config.mapper_config()?,
+        calibration.clone(),
+        config.offline_mapper_config()?,
+        config.mapper_global_ba_config()?,
+        OnlineMapperConfig {
+            imu_samples: Arc::from([]),
+            optimize_every_k: args.optimize_every_k,
+            ..OnlineMapperConfig::default()
+        },
+    );
+
+    let (sender, receiver) = mpsc::sync_channel::<MargData>(64);
+    let anchor: Anchor = Arc::new(Mutex::new(None));
+    let anchor_for_mapper = Arc::clone(&anchor);
+    let mapper_handle = thread::spawn(move || {
+        let mut mapper = online_mapper;
+        let mut pending: Option<u64> = None;
+        let mut merges = 0usize;
+        let mut errors = Vec::new();
+        while let Ok(mut packet) = receiver.recv() {
+            match mapper.ingest_packet(&mut packet, None) {
+                Ok(report) => {
+                    if report.optimize_merge.is_some() {
+                        if let Some(key) = pending.take() {
+                            if let Some(pose) = mapper.inner().frame_poses.get(&key) {
+                                merges += 1;
+                                *anchor_for_mapper.lock().expect("lock") =
+                                    Some((key, pose.clone(), merges));
+                            }
+                        }
+                    }
+                    if report.optimize_triggered {
+                        pending = mapper.inner().frame_poses.keys().next_back().copied();
+                    }
+                    if report.accepted_loop_pair_count > 0 {
+                        eprintln!(
+                            "mapper: {} loop pairs accepted",
+                            report.accepted_loop_pair_count
+                        );
+                    }
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        (mapper, errors)
+    });
+
+    let mut imu: Vec<ImuSample> = Vec::new();
+    let mut frame_id: u64 = 0;
+    let mut last_frame_ns: Option<i64> = None;
+    let mut sent_images = SentImageFilter::new();
+    let mut vio_trajectory: BTreeMap<u64, (i64, SE3)> = BTreeMap::new();
+    let mut causal: Vec<(i64, SE3)> = Vec::new();
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+
+    for line in io::stdin().lock().lines() {
+        let line = line?;
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        match fields.first().copied() {
+            Some("I") if fields.len() == 8 => {
+                let v = numbers(&fields[2..])?;
+                imu.push(ImuSample::new(
+                    fields[1].parse()?,
+                    Vector3::new(v[0], v[1], v[2]),
+                    Vector3::new(v[3], v[4], v[5]),
+                ));
+            }
+            Some("F") if fields.len() == 4 => {
+                let t_ns: i64 = fields[1].parse()?;
+                let cam0 = read_camera_image(fields[2])?;
+                let cam1 = read_camera_image(fields[3])?;
+                // As EurocSensorDataset::frame: the samples after the last
+                // frame through this one; frame zero also levels its pose
+                // with the first sample at or after it.
+                let interval: Vec<ImuSample> = imu
+                    .iter()
+                    .filter(|s| last_frame_ns.is_none_or(|p| s.timestamp_ns > p))
+                    .filter(|s| s.timestamp_ns <= t_ns)
+                    .copied()
+                    .collect();
+                let initialization_imu = (frame_id == 0)
+                    .then(|| imu.iter().rev().find(|s| s.timestamp_ns <= t_ns).copied())
+                    .flatten();
+                imu.retain(|s| s.timestamp_ns > t_ns);
+                let frame = EurocSensorFrame {
+                    frame_id,
+                    timestamp_ns: t_ns,
+                    cam0,
+                    cam1: Some(cam1),
+                    cam0_path: PathBuf::from(fields[2]),
+                    cam1_path: Some(PathBuf::from(fields[3])),
+                    imu: interval,
+                    initialization_imu,
+                };
+                let output = adapter.process(frame)?;
+                let vio = output.estimator.state.imu_to_world.clone();
+                vio_trajectory.insert(frame_id, (t_ns, vio.clone()));
+                if output.estimator.marg_data.is_mapper_packet() {
+                    let mut marg = output.estimator.marg_data;
+                    sent_images.strip_sent(&mut marg);
+                    sender.send(marg).map_err(|_| "the mapper thread ended")?;
+                }
+                let (corrected, corrections) = match &*anchor.lock().expect("lock") {
+                    Some((key, mapper_pose, count)) => match vio_trajectory.get(key) {
+                        Some((_, vio_at_key)) => (
+                            mapper_pose.compose(&vio_at_key.inverse()).compose(&vio),
+                            *count,
+                        ),
+                        None => (vio.clone(), 0),
+                    },
+                    None => (vio.clone(), 0),
+                };
+                writeln!(
+                    out,
+                    "P {t_ns} {} {} {} {corrections}",
+                    pose_fields(&corrected),
+                    pose_fields(&vio),
+                    output.tracks.observations.len(),
+                )?;
+                out.flush()?;
+                causal.push((t_ns, corrected));
+                last_frame_ns = Some(t_ns);
+                frame_id += 1;
+            }
+            Some("Q") => break,
+            Some(_) => return Err(format!("bad line {line:?}").into()),
+            None => {}
+        }
+    }
+    drop(sender);
+    let (mut mapper, errors) = mapper_handle.join().map_err(|_| "mapper thread panicked")?;
+    if let Some(error) = errors.first() {
+        return Err(format!("mapper: {error}").into());
+    }
+    if vio_trajectory.is_empty() {
+        return Ok(());
+    }
+    let report = mapper.finalize()?;
+    let mapper_poses = visloc_basalt::mapper_correction::result_keyframe_poses(&report.result);
+    let interpolated = propagate_interpolated(&vio_trajectory, &mapper_poses)?;
+    fs::write(
+        args.out_dir.join("trajectory_online.tum"),
+        tum_string(&interpolated),
+    )?;
+    let vio: Vec<(i64, SE3)> = vio_trajectory.values().cloned().collect();
+    fs::write(args.out_dir.join("trajectory_vio.tum"), tum_string(&vio))?;
+    fs::write(
+        args.out_dir.join("trajectory_causal.tum"),
+        tum_string(&causal),
+    )?;
+    fs::write(
+        args.out_dir.join("trajectory_online_kf.tum"),
+        &report.trajectory_tum,
+    )?;
+    if let Some(map_dir) = &args.save_map {
+        let inner = mapper.inner();
+        let export = inner.localization_map()?;
+        let saved = map_files::save(
+            map_dir,
+            &export,
+            &calibration,
+            inner.feature_config.max_points,
+            &map_files::Frontend {
+                local_contrast: None,
+                smoothing: None,
+                quality_level: None,
+            },
+            false,
+        )?;
+        eprintln!(
+            "saved map: images={} landmarks={} -> {}",
+            saved["images"],
+            saved["landmarks"],
+            map_dir.display()
+        );
+    }
+    eprintln!(
+        "frames={} out={}",
+        vio_trajectory.len(),
+        args.out_dir.display()
+    );
+    Ok(())
+}
