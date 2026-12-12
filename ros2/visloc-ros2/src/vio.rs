@@ -83,6 +83,10 @@ pub struct VioEstimate {
     pub angular_velocity_body: Option<Vector3<f64>>,
     pub is_keyframe: bool,
     pub observation_count: usize,
+    /// How far the window optimization turned this frame's IMU-propagated
+    /// attitude (degrees; 0 when not known): a health signal
+    /// (`visloc_localization::VioHealthMonitor`).
+    pub rotation_correction_deg: f64,
 }
 
 /// Error from the VIO core. `recoverable` errors leave the estimator
@@ -399,6 +403,21 @@ impl FrameHeader {
                 .map(|gyro| gyro - state.gyro_bias_rad_s),
             is_keyframe: output.estimator.is_keyframe,
             observation_count: output.tracks.observations.len(),
+            rotation_correction_deg: output
+                .estimator
+                .state_trace
+                .predicted_state
+                .imu_to_world
+                .rotation
+                .angle_to(
+                    &output
+                        .estimator
+                        .state_trace
+                        .post_opt_state
+                        .imu_to_world
+                        .rotation,
+                )
+                .to_degrees(),
         }
     }
 }
@@ -686,6 +705,7 @@ mod tests {
             angular_velocity_body: Some(Vector3::new(0.0, 0.0, 0.5)),
             is_keyframe: true,
             observation_count: 10,
+            rotation_correction_deg: 0.01,
         }
     }
 

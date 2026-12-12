@@ -46,6 +46,7 @@ use nalgebra::Vector3;
 use visloc_basalt::mapper_correction::tum_string;
 use visloc_basalt::vio::StaticHold;
 use visloc_basalt::RawU16Image;
+use visloc_localization::VioHealthMonitor;
 use visloc_ros2::dds::latched_qos;
 use visloc_ros2::dds::{
     output_qos, publish_logged, sensor_qos, spawn_receiver, RosNode, StaticTfListener,
@@ -53,7 +54,8 @@ use visloc_ros2::dds::{
 use visloc_ros2::image::decode_luma;
 use visloc_ros2::map_localize::se3_from_ros;
 use visloc_ros2::msgs::{
-    Image, Imu, Int32, Odometry, Path, PoseStamped, PoseWithCovarianceStamped, TfMessage,
+    DiagnosticArray, Image, Imu, Int32, Odometry, Path, PoseStamped, PoseWithCovarianceStamped,
+    TfMessage, Time,
 };
 use visloc_ros2::odom_bridge::{BridgeState, OdomBridge};
 use visloc_ros2::params::NodeArgs;
@@ -67,6 +69,7 @@ use visloc_ros2::vio::{
 use visloc_ros2::vio_external::{
     map_prior_factor, wheel_velocity_factor, ExternalNoise, FrameStamps,
 };
+use visloc_ros2::vio_health::{check_name, vio_health_msg, VioHealthParams};
 use visloc_ros2::vio_mapper::{
     map_pose_msg, map_to_odom_transform, new_online_mapper, MapperParams, MapperSession,
 };
@@ -143,6 +146,20 @@ PARAMETERS (--name value  or  -p name:=value):
   static_hold            from a static start, a zero velocity on every frame until
                          the IMU first shows motion; stops a monocular VIO's
                          start-up run-away under map_prior                      [false]
+  vio_health             watch the VIO's own health: rolling medians of the rotation
+                         correction the optimization applies to the IMU prediction
+                         (a camera-IMU clock offset raises it) and of the accelerometer
+                         bias (a wrong camera-IMU rotation raises it), on /diagnostics;
+                         needs a bound below, set from healthy runs of the platform
+                         (docs/localization_integrity.md)                       [false]
+  vio_health_window_s    the slow check's window (s)                             [30]
+  vio_health_warmup_s    ... and its warm-up after a start or reset (s)          [30]
+  vio_health_max_rotation_correction_deg  ... its bound on the median (0: off)   [0]
+  vio_health_max_accel_bias  ... its bound on the median, m/s^2 (0: off)         [0]
+  vio_health_fast_window_s, vio_health_fast_warmup_s,
+  vio_health_fast_max_rotation_correction_deg, vio_health_fast_max_accel_bias
+                         a second, fast check for gross faults (on when a bound is
+                         set)                                                [5, 10, 0, 0]
   domain_id              DDS domain (default: $ROS_DOMAIN_ID or 0)
   node_name              node name                                              [visloc_vio]
 
@@ -153,6 +170,7 @@ TOPICS (remap with --remap from=to or -r from:=to):
   out: odom (nav_msgs/Odometry), pose (geometry_msgs/PoseStamped),
        path (nav_msgs/Path), /tf (tf2_msgs/TFMessage),
        odom_reset (std_msgs/Int32, estimator resets so far; transient-local)
+       with vio_health: /diagnostics (diagnostic_msgs/DiagnosticArray)
        with mapper: map_pose (geometry_msgs/PoseStamped), map_path (nav_msgs/Path),
        map_frame -> odom_frame on /tf
 ";
@@ -450,6 +468,8 @@ fn run() -> Result<(), String> {
     let odom_reset_topic = args.topic("odom_reset");
     let odom_fix_topic = args.topic("odom_fix");
     let vio_recover_topic = args.topic("vio_recover");
+    let vio_health = VioHealthParams::from_args(&args)?;
+    let diagnostics_topic = args.topic("/diagnostics");
     args.finish()?;
 
     let read = |path: &str| {
@@ -536,6 +556,32 @@ fn run() -> Result<(), String> {
     let map_path_pub = (mapper_params.is_some() && publish_path)
         .then(|| ros.publisher::<Path>(&map_path_topic, output_qos(1)))
         .transpose()?;
+    let diagnostics_pub = vio_health
+        .is_some()
+        .then(|| ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10)))
+        .transpose()?;
+    let mut health = vio_health
+        .as_ref()
+        .and_then(|params| VioHealthMonitor::new(params.checks.clone()));
+    let mut health_flagging = vec![false; health.as_ref().map_or(0, |h| h.checks().len())];
+    if let Some(health) = &health {
+        eprintln!(
+            "visloc_vio_node: VIO health on {diagnostics_topic}: {}",
+            health
+                .checks()
+                .iter()
+                .enumerate()
+                .map(|(index, check)| format!(
+                    "{} {} s window, rotation correction <= {} deg, accel bias <= {} m/s^2",
+                    check_name(index),
+                    check.window_s,
+                    check.max_rotation_correction_deg,
+                    check.max_accel_bias_m_s2
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
     // Only with the mapper: the first SIGINT/SIGTERM ends the loop below so
     // the mapper can run its final optimization; a second one exits at once.
     // Without it the default signal handling is left alone.
@@ -803,6 +849,7 @@ fn run() -> Result<(), String> {
             angular_velocity_body: Some(out_from_wheel * sample.angular_body),
             is_keyframe: false,
             observation_count: 0,
+            rotation_correction_deg: 0.0,
         };
         publish_logged(&odom_pub, odometry_msg(&estimate, &output_frames), "odom");
         let pose_msg = pose_stamped_msg(&estimate, &output_frames);
@@ -910,6 +957,46 @@ fn run() -> Result<(), String> {
                     eprintln!("visloc_vio_node: first pose published");
                 }
                 frame_stamps.record(estimate.header_stamp_ns, estimate.frame_id);
+                if let Some(health) = health.as_mut() {
+                    let statuses = health.update(
+                        estimate.stamp_ns,
+                        estimate.rotation_correction_deg,
+                        estimate.accel_bias.norm(),
+                    );
+                    for (index, status) in statuses.iter().enumerate() {
+                        let flagging = !status.faults.is_empty();
+                        if flagging != health_flagging[index] {
+                            eprintln!(
+                                "visloc_vio_node: VIO health ({} check): {}",
+                                check_name(index),
+                                if flagging {
+                                    status
+                                        .faults
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join("; ")
+                                } else {
+                                    "back within bounds".to_owned()
+                                }
+                            );
+                            health_flagging[index] = flagging;
+                        }
+                    }
+                    if let Some(diagnostics_pub) = &diagnostics_pub {
+                        publish_logged(
+                            diagnostics_pub,
+                            vio_health_msg(
+                                Time::from_nanos(estimate.header_stamp_ns),
+                                health.checks(),
+                                &statuses,
+                                health.flagged_frames(),
+                                &node_name,
+                            ),
+                            "diagnostics",
+                        );
+                    }
+                }
                 if still {
                     backend.add_external_factor(StaticHold::default().factor(estimate.frame_id));
                 }
@@ -1075,6 +1162,10 @@ fn run() -> Result<(), String> {
                     // Fixes of the old VIO frame no longer apply.
                     priors_missed += fix_rx.try_iter().count() as u64;
                     monitor.restart();
+                    if let Some(health) = health.as_mut() {
+                        health.reset();
+                        health_flagging.iter_mut().for_each(|flag| *flag = false);
+                    }
                     resets += 1;
                     let wheel_pose = wheel_odom_topic.as_ref().and_then(|_| {
                         wheel_latest
