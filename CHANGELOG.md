@@ -12,6 +12,22 @@ All notable changes to `visloc-rs` will be documented here.
   the check points falls from 19.5 to 6.2 cm RMSE (ODM: 5.2 cm), with the
   laser-scan fit unchanged. Opt-in ([notes](docs/orthomosaic_dsm.md)).
 
+- Faster sparse reconstruction on large blocks, all opt-in
+  ([notes](docs/odm_baseline.md#speeding-up-the-sparse-reconstruction)):
+  - `--periodic-ba-growth-ratio R`
+    (`IncrementalSfmConfig::periodic_ba_growth_ratio`) spreads the periodic
+    global BA geometrically. On the gravel block, 1.5 cuts mapping from 6.5
+    to 1.8 min with the same check points.
+  - `--features simd-avx512`: new crate `visloc-simd-kernels` with a
+    run-time-dispatched AVX-512 VNNI kernel for the exact integer SIFT
+    matcher (Rust ≥ 1.89). Matches and reconstructions are bit-identical.
+  - Both integer-kernel paths now walk the train descriptors in cache-sized
+    blocks; the forward-only `BruteForceMatcher::match_descriptors` uses the
+    integer kernel for byte descriptors too (identical matches).
+  - Gravel block (158 images, 4 cores): 16.2 → 4.8 min with
+    `--spatial-max-neighbors 20`, ratio 1.5 and AVX-512. OpenSfM in ODM
+    takes 7.3 min. Check points: 0.52 / 0.95 cm (XY / Z) vs 0.51 / 1.26 cm.
+
 - Rolling-shutter bundle adjustment: `visloc_slam::rolling_shutter`
   (linear motion during readout, per image or one shared readout scale;
   Schur-complement LM with control points held) and the `rolling_shutter`

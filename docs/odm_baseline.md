@@ -51,7 +51,7 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 | DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; **3.2 / 6.2 cm** with `--max-normal-tilt 60` | 3.3 / **5.2 cm** |
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
 | Dense matching time (4 CPU cores, depth maps at 609 px) | 68 min (`mvs`) | 56 min (OpenMVS) |
-| Sparse reconstruction (4 CPU cores) | 16.2 min (`unordered_sfm_demo`; pair verification 8.2 min) | 7.3 min (OpenSfM) |
+| Sparse reconstruction (4 CPU cores) | **4.8 min** with the speed flags below (16.2 min with the defaults) | 7.3 min (OpenSfM) |
 | Whole run | not timed end to end | 73 min |
 
 - **Geometry.** visloc-rs's cameras place the check points three times
@@ -72,15 +72,55 @@ ODM with the same methods as the visloc-rs evaluation scripts.
   cells more than 0.5 m low, against 6.2 %. Its gap interpolation differs.
   With `--slope 0.4`, visloc-rs's DTM is the closer of the two to the scan.
 - **Time.** Dense matching takes the same order of time on this CPU.
-  The visloc-rs SfM is the slower stage: 16.2 min for 158 images
-  against 7.3 min for OpenSfM. Half of it is the full geometric
-  verification of 4 632 GPS-neighbour pairs (50 neighbours within 100 m);
-  OpenSfM matches fewer neighbours per image. Other jobs shared the CPU in
-  the first minutes of the timed run, so 16.2 min is an upper bound.
+  With its defaults the visloc-rs SfM takes 16.2 min against OpenSfM's
+  7.3 min. With three opt-in levers (next section) it takes 4.8 min and
+  the check points stay the same or better.
 
 Not compared: orthomosaic planimetry (visloc-rs: 0.65 cm XY at the check
 points, see [orthomosaic_dsm.md](orthomosaic_dsm.md)), and ODM with its own
 GNSS-only georeferencing.
+
+## Speeding up the sparse reconstruction
+
+The default run spends its time in three stages (4 cores, 158 images):
+SIFT about 0.8 min, matching 8.2 min (4 632 GPS-neighbour pairs; 97 % of
+it is descriptor matching, not the geometric checks), and incremental
+mapping about 7 min. In the 20-neighbour run, 5.6 of the 6.5 min of mapping
+are the global BA that runs after every 5 registered images (31 solves, up
+to 19 s each).
+
+| Run | Pairs | Matching | Mapping | Total | Check points XY / Z / 3D |
+|---|---:|---:|---:|---:|---:|
+| Defaults (50 neighbours) | 4 632 | 8.2 min | ≈ 7 min | 16.2 min | 0.51 / 1.26 / 1.36 cm |
+| `--spatial-max-neighbors 20` | 1 827 | 3.6 min | 6.5 min | 11.2 min | 0.52 / 0.95 / 1.09 cm |
+| + `--periodic-ba-growth-ratio 1.5` | 1 827 | 3.3 min | 1.8 min | 6.1 min | 0.52 / 0.95 / 1.08 cm |
+| + `--features simd-avx512` | 1 827 | 2.1 min | 1.8 min | **4.8 min** | 0.52 / 0.95 / 1.08 cm |
+| OpenSfM (ODM) | 1 779 | | | 7.3 min | 1.58 / 1.51 / 2.19 cm |
+
+Check points are scored after the same `georeference` BA with the 8
+control points. Mapping is the `sfm-timing` total (`VISLOC_SFM_TIMING=1`).
+
+- **Fewer pairs.** 20 GPS neighbours instead of 50 give about as many
+  pairs as OpenSfM matched, and lose no accuracy here (Z even improves).
+  It is an existing flag; the right count depends on the overlap.
+- **Geometric BA schedule.** `--periodic-ba-growth-ratio R`
+  (`IncrementalSfmConfig::periodic_ba_growth_ratio`, new, default off) also
+  requires the model to have grown by `R` since the last periodic BA. With
+  1.5 the growth runs 11 global solves instead of 31; 1.25 runs 15 (mapping
+  2.6 min). The final BA and the check points are unchanged. The existing
+  `--colmap-style` schedule (local BA after every image) is slower here
+  (16.2 min of mapping) for the same check points.
+- **AVX-512 VNNI matching.** The cross-checked SIFT matcher already used
+  an exact integer kernel. `--features simd-avx512` (new crate
+  `visloc-simd-kernels`, Rust ≥ 1.89) adds a run-time-dispatched AVX-512
+  VNNI version of it, and both versions now work through the train
+  descriptors in cache-sized blocks. The reconstruction is bit-identical
+  with and without the feature (same `images.txt` and `points3D.txt`).
+  On CPUs without VNNI the portable kernel runs.
+
+These levers are opt-in; the defaults and their outputs are unchanged.
+Timings are from one run each on a shared 4-core VM (Xeon, 2.1 GHz) and
+vary by about 5 %.
 
 ## Commands
 
@@ -90,4 +130,18 @@ docker run --rm -v $PWD/odm_project:/datasets/gravel opendronemap/odm:latest \
   --project-path /datasets gravel --feature-quality ultra --pc-quality high \
   --dsm --dtm --orthophoto-resolution 5.6 --dem-resolution 11.2 --max-concurrency 4
 python3 scripts/odm/gravel_odm_eval.py odm_project prep tls/LaserScan.xyz  # numpy, Pillow, pyproj
+```
+
+The fast visloc-rs sparse run (then `georeference` as in
+[gcp_georeferencing.md](gcp_georeferencing.md)):
+
+```bash
+cargo run --release --features image-io,simd-avx512 --example unordered_sfm_demo -- \
+  --feature-extractor sift --images-dir prep/images --image-suffix .jpg \
+  --width 1218 --height 812 --fx 1216.5643 --fy 1216.5643 --cx 609 --cy 406 \
+  --pair-source spatial --spatial-max-neighbors 20 --sift-max-keypoints 8192 \
+  --verification-mode full --min-matches 15 --min-pnp-inliers 10 \
+  --gps-priors prep/gps_priors_wgs84_msl.txt --gps-priors-format wgs84 \
+  --gps-prior-std 1 --gps-prior-std-vertical 2 \
+  --periodic-ba-growth-ratio 1.5 --out-colmap out_fast/
 ```

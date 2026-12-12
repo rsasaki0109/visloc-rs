@@ -1,0 +1,176 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/odm_baseline.md"
+    ],
+    "id": "gravel-sfm-timing-fast",
+    "name": "Gravel-mine UAV block: visloc-rs sparse reconstruction with opt-in speed flags (vs OpenSfM in ODM)",
+    "protocol": null,
+    "script": "examples/unordered_sfm_demo"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [
+      "image-io",
+      "simd-avx512"
+    ],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "unordered_sfm_demo",
+      "--feature-extractor",
+      "sift",
+      "--images-dir",
+      "prep/images",
+      "--image-suffix",
+      ".jpg",
+      "--width",
+      "1218",
+      "--height",
+      "812",
+      "--fx",
+      "1216.5643",
+      "--fy",
+      "1216.5643",
+      "--cx",
+      "609",
+      "--cy",
+      "406",
+      "--pair-source",
+      "spatial",
+      "--sift-max-keypoints",
+      "8192",
+      "--verification-mode",
+      "full",
+      "--min-matches",
+      "15",
+      "--min-pnp-inliers",
+      "10",
+      "--gps-priors",
+      "prep/gps_priors_wgs84_msl.txt",
+      "--gps-priors-format",
+      "wgs84",
+      "--gps-prior-std",
+      "1",
+      "--gps-prior-std-vertical",
+      "2",
+      "--spatial-max-neighbors",
+      "20",
+      "--periodic-ba-growth-ratio",
+      "1.5",
+      "--out-colmap",
+      "out_fast/"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "unordered_sfm_demo --feature-extractor sift --images-dir prep/images --image-suffix .jpg --width 1218 --height 812 --fx 1216.5643 --fy 1216.5643 --cx 609 --cy 406 --pair-source spatial --sift-max-keypoints 8192 --verification-mode full --min-matches 15 --min-pnp-inliers 10 --gps-priors prep/gps_priors_wgs84_msl.txt --gps-priors-format wgs84 --gps-prior-std 1 --gps-prior-std-vertical 2 --spatial-max-neighbors 20 --periodic-ba-growth-ratio 1.5 --out-colmap out_fast/"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cpu": "Xeon 2.1 GHz with AVX-512 VNNI",
+      "cpu_cores": 4
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T18:30:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "158 images, 1/4 scale, GNSS priors",
+    "version": "mmc2.zip + mmc3.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "b99207583181023a4ee2914c356c41297d223197",
+    "dirty": true
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "sparse_wall_time_s",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 290.7
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "pair_verification_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 124.67
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "mapping_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 109.0
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0052
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_rmse_z_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0095
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_rmse_3d_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0108
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "registered_images",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "count",
+      "value": 158
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "opensfm_wall_time_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 438.0
+    }
+  ],
+  "models": [],
+  "notes": "Model bit-identical with and without simd-avx512. Mapping time from the ratio-1.5 run on the same pair snapshot (VISLOC_SFM_TIMING). Defaults (50 neighbours, every-5 BA) took 969 s.",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-sfm-timing-fast-20261212T183000Z",
+  "schema_version": 1,
+  "status": "success"
+}
