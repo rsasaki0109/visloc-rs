@@ -37,6 +37,14 @@
 //! below 128 (RGBA images: masked-out content such as blurred faces or the
 //! camera's holder).
 //!
+//! `--pose-lr 5e-4` refines the training views' camera poses with the scene
+//! from step `--pose-start` on (`visloc_gsplat_train::pose_opt`: the pose
+//! gradient through the gaussians' means, Adam per view; at most about that
+//! many radians, and that times the scene extent, per step). The refined
+//! poses are written beside `--out` as `<out>.images.txt` (COLMAP
+//! `images.txt` lines, training views only). The held-out views keep their
+//! poses.
+//!
 //! Initialises from `sparse/0/points3D.txt` (or `points3D.bin`; the model may
 //! be text or binary), holds out every 8th view (the brush / Inria split),
 //! trains on the rest and reports eval PSNR with the same renderer and
@@ -119,6 +127,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Per-image affine colour correction (exposure / white balance).
             "--appearance" => cfg.appearance = true,
             "--alpha-mask" => cfg.alpha_mask = true,
+            "--pose-lr" => cfg.pose_lr = next()?.parse()?,
+            "--pose-start" => cfg.pose_start = next()?.parse()?,
             "--depth-prior" => depth_prior = Some(PathBuf::from(next()?)),
             "--depth-weight" => depth_weight = next()?.parse()?,
             "--lidar-views" => lidar_views = Some(PathBuf::from(next()?)),
@@ -160,6 +170,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             normal_start: cfg.normal_start,
             depth_every: cfg.depth_every,
             appearance: cfg.appearance,
+            pose_lr: cfg.pose_lr,
+            pose_start: cfg.pose_start,
             ..TrainConfig::brush_preset()
         };
         if keep_densify_off {
@@ -325,5 +337,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     save_ply(&trainer.scene(), &out)?;
     println!("wrote {}", out.display());
+    if cfg.pose_lr > 0.0 {
+        let path = PathBuf::from(format!("{}.images.txt", out.display()));
+        let mut text = String::from(
+            "# Refined training-view poses: IMAGE_ID QW QX QY QZ TX TY TZ CAMERA_ID NAME\n",
+        );
+        for (i, v) in trainer.train_views().iter().enumerate() {
+            let r = v.camera.rotation.cast::<f64>();
+            let q = nalgebra::UnitQuaternion::from_matrix(&r);
+            let t = v.camera.translation;
+            text.push_str(&format!(
+                "{} {} {} {} {} {} {} {} 1 {}\n\n",
+                i + 1,
+                q.w,
+                q.i,
+                q.j,
+                q.k,
+                t.x,
+                t.y,
+                t.z,
+                v.name
+            ));
+        }
+        std::fs::write(&path, text)?;
+        println!("wrote {}", path.display());
+    }
     Ok(())
 }

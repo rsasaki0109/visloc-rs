@@ -38,6 +38,7 @@ pub mod mesh;
 pub mod metrics;
 #[cfg(feature = "euroc")]
 pub mod photos;
+pub mod pose_opt;
 pub mod reference;
 #[cfg(feature = "gpu")]
 pub mod trainer;
