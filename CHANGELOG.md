@@ -6,6 +6,23 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_localize_demo --object-masks DIR` (`BasaltVioEstimator::set_object_masks`,
+  `visloc_basalt::dynamic_objects::PixelMask`): every VIO track on a masked camera-0 pixel
+  (a person's silhouette) is left out of its frame. `--fusion-blind-masks DIR` /
+  `--fusion-drop-vio-after-gap-s S` leave the VIO out of the fusion (with `--odometry`)
+  while people fill the view or no fix has come for S s. In the Dr Johnson party packed to
+  64 people (view up to 98% people, no fix for 6 s) the camera-only pose is 18.0 cm off
+  (max 1.0 m) and 11.9 (67) cm with the wheels fused; with the VIO out of the fusion while
+  blind, 2.1 cm (max 5-9 cm). 32 and 48 people, the outdoor parade, a4, a4n and c4s are
+  unchanged. Masking people's tracks takes the VIO alone from 47 to 9 cm at 32 people
+  but does not save the map pose when they fill the view. See
+  `docs/dynamic_obstacle_localization.md` (Denser crowds).
+
+- `visloc_map_localize_node -p fusion_drop_vio_after_gap_s:=S` (`FusionOptions::drop_first_after_gap_s`):
+  leaves `odom` (the VIO) out of the fusion while the newest fix is older than S s, so
+  `odom2` (wheels) carries the pose. `profile:=dynamic_indoor` sets 2 s with `fusion:=true`.
+  Replayed over DDS with 64 people: 9.5 (55) cm -> 2.0 (5.2) cm; 32 and 48 people unchanged.
+
 - The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
   `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
   bytes, with their spherical harmonics (dropping the highest bands only

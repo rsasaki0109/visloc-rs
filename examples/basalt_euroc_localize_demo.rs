@@ -118,6 +118,14 @@
 //!   both odometries are fused (`--odometry-noise wheel|legged` picks the
 //!   second one's drift model), so the other carries the pose where one
 //!   fails; `--drop-vio-s START:END` drops the VIO for a stretch to test it.
+//!   With `--fusion-blind-masks DIR` (people's masks, as `--object-masks`),
+//!   the VIO is dropped from the fusion on every frame whose mask covers at
+//!   least `--fusion-blind-coverage` (0.9) of the image (people filling the
+//!   view: the VIO has nothing static to track and is dragged along) and for
+//!   `--fusion-blind-hold-s` (1) after it, once the fusion has a map pose.
+//!   `--fusion-drop-vio-after-gap-s S` does the same without masks while the
+//!   newest fix the fusion took is more than S s old: no fix for that long
+//!   means the camera sees little of the map, people filling the view or not.
 //!
 //! With `--min-inlier-cells K`, a localization whose inliers occupy fewer
 //! than K cells of the `--diag-grid` (4) x 4 image grid is turned down as if
@@ -252,6 +260,16 @@ struct Args {
     /// Drop the VIO's poses between these two times (s from the first
     /// frame), to test a VIO outage: `START:END`.
     drop_vio_s: Option<(f64, f64)>,
+    /// With `--fusion --odometry`: camera-0 masks of people, by which the VIO
+    /// is dropped from the fusion on frames that they fill ...
+    fusion_blind_masks: Option<PathBuf>,
+    /// ... at least this share of the image (0.9) ...
+    fusion_blind_coverage: f64,
+    /// ... and for this long (s) after the last such frame.
+    fusion_blind_hold_s: f64,
+    /// With `--vio --fusion --odometry`: leave the VIO out of the fusion
+    /// while the newest fix the fusion took is older than this (s; 0: off).
+    fusion_drop_vio_after_gap_s: f64,
     /// Feed each fix the correction accepts back into the VIO window as a
     /// pose prior (tight coupling of the map into the VIO).
     vio_map_prior: bool,
@@ -350,6 +368,12 @@ struct Args {
     /// (`visloc_basalt::dynamic_objects::read_object_boxes_csv`), for the
     /// VIO's moving-object filter. Off by default.
     object_boxes: Option<PathBuf>,
+    /// With `--vio`: a directory of camera-0 masks, `<timestamp_ns>.png` (any
+    /// non-zero pixel is an object, e.g. a person's silhouette): every VIO
+    /// track on a masked pixel is left out of that frame. Off by default.
+    object_masks: Option<PathBuf>,
+    /// `--object-mask-dilate PX`: grow each mask by this many pixels (3).
+    object_mask_dilate_px: usize,
     /// `--query-mask-boxes FILE`: boxes of people (or other moving things),
     /// in the `--object-boxes` CSV format, every box used: query keypoints
     /// inside them are dropped before matching against the map.
@@ -393,7 +417,7 @@ impl Args {
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] [--settle-gate-per-m M] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
             .into()
     }
 
@@ -443,6 +467,10 @@ impl Args {
             fusion: false,
             odometry_noise: OdometryNoise::WHEEL,
             drop_vio_s: None,
+            fusion_blind_masks: None,
+            fusion_blind_coverage: 0.9,
+            fusion_blind_hold_s: 1.0,
+            fusion_drop_vio_after_gap_s: 0.0,
             vio_map_prior: false,
             vio_wheel_velocity: false,
             vio_static_hold: false,
@@ -476,6 +504,8 @@ impl Args {
             init_warmup_s: 0.0,
             map_pose_needs_full: false,
             object_boxes: None,
+            object_masks: None,
+            object_mask_dilate_px: 3,
             query_mask_boxes: None,
             query_mask_refill: false,
             moving_tracks: None,
@@ -595,6 +625,14 @@ impl Args {
                         number(&option, end.to_owned())?,
                     ));
                 }
+                "--fusion-blind-masks" => args.fusion_blind_masks = Some(PathBuf::from(value()?)),
+                "--fusion-blind-coverage" => {
+                    args.fusion_blind_coverage = number(&option, value()?)?;
+                }
+                "--fusion-drop-vio-after-gap-s" => {
+                    args.fusion_drop_vio_after_gap_s = number(&option, value()?)?
+                }
+                "--fusion-blind-hold-s" => args.fusion_blind_hold_s = number(&option, value()?)?,
                 "--localize-every" => args.localize_every = number(&option, value()?)?,
                 "--initial-localize-every" => {
                     args.initial_localize_every = number(&option, value()?)?;
@@ -634,6 +672,10 @@ impl Args {
                 "--init-warmup-s" => args.init_warmup_s = number(&option, value()?)?,
                 "--map-pose-needs-full" => args.map_pose_needs_full = true,
                 "--object-boxes" => args.object_boxes = Some(PathBuf::from(value()?)),
+                "--object-masks" => args.object_masks = Some(PathBuf::from(value()?)),
+                "--object-mask-dilate" => {
+                    args.object_mask_dilate_px = number(&option, value()?)?;
+                }
                 "--query-mask-boxes" => args.query_mask_boxes = Some(PathBuf::from(value()?)),
                 "--query-mask-refill" => args.query_mask_refill = true,
                 "--moving-track-filter" => args.moving_tracks = Some(Default::default()),
@@ -703,6 +745,18 @@ impl Args {
         }
         if args.object_boxes.is_some() && !args.vio {
             return Err("--object-boxes needs --vio".into());
+        }
+        if args.object_masks.is_some() && !args.vio {
+            return Err("--object-masks needs --vio".into());
+        }
+        if (args.fusion_blind_masks.is_some() || args.fusion_drop_vio_after_gap_s > 0.0)
+            && !(args.vio && args.fusion && args.odometry.is_some())
+        {
+            return Err(
+                "--fusion-blind-masks and --fusion-drop-vio-after-gap-s need \
+                 --vio --fusion --odometry FILE"
+                    .into(),
+            );
         }
         if args.fusion_source_check_s != 0.0 && !args.fusion {
             return Err("--fusion-source-check-s needs --fusion".into());
@@ -1520,6 +1574,9 @@ struct CorrectedRun {
     /// poses); `fusion_restart_after` of them that move as one odometry did
     /// restart it. Fixes agree within `fusion_agreement_m`.
     fusion_rejected: Vec<(i64, SE3, Vec<Option<SE3>>)>,
+    /// `--fusion-blind-masks`: the primary odometry (the VIO) is left out of
+    /// the fusion on this frame; the correction still follows it.
+    fusion_without_primary: bool,
     fusion_restart_after: usize,
     fusion_agreement_m: f64,
     /// With `--fusion-seed-s`: that span, and the full fixes within it of the
@@ -1596,6 +1653,7 @@ impl CorrectedRun {
             map_pose_needs_full: args.map_pose_needs_full,
             last_used_fix: None,
             fusion_rejected: Vec::new(),
+            fusion_without_primary: false,
             fusion_restart_after: args
                 .reset_after
                 .unwrap_or(OdomCorrectionConfig::default().reset_after)
@@ -1700,10 +1758,20 @@ impl CorrectedRun {
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.frames += 1;
         self.first_ns.get_or_insert(timestamp_ns);
+        let primary = sources.first().cloned().flatten();
+        // From here on `sources` is what the fusion sees.
+        let gated: Vec<Option<SE3>>;
+        let sources = if self.fusion_without_primary && sources.len() > 1 {
+            gated = std::iter::once(None)
+                .chain(sources[1..].iter().cloned())
+                .collect();
+            &gated[..]
+        } else {
+            sources
+        };
         if let Some(fusion) = &mut self.fusion {
             fusion.observe(timestamp_ns, sources);
         }
-        let primary = sources.first().cloned().flatten();
         let Some(odom_from_imu) = primary.as_ref() else {
             return self.frame_without_primary(localizer, timestamp_ns, sources, image);
         };
@@ -2050,6 +2118,27 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
             .estimator
             .set_object_boxes(boxes, Default::default());
     }
+    // --fusion-blind-masks: each masked frame's coverage, by timestamp.
+    let mut mask_coverage = std::collections::BTreeMap::new();
+    if let Some(dir) = &args.fusion_blind_masks {
+        mask_coverage =
+            visloc_basalt::dynamic_objects::read_object_masks_dir(dir, args.object_mask_dilate_px)?
+                .iter()
+                .map(|(t, mask)| (*t, mask.coverage()))
+                .collect();
+    }
+    if let Some(dir) = &args.object_masks {
+        let masks =
+            visloc_basalt::dynamic_objects::read_object_masks_dir(dir, args.object_mask_dilate_px)?;
+        eprintln!(
+            "object masks: {} frames from {}",
+            masks.len(),
+            dir.display()
+        );
+        adapter.estimator.set_object_masks(masks);
+    }
+    let mut blind_until_ns = i64::MIN;
+    let mut blind_frames = 0_usize;
     if let Some(params) = args.moving_tracks {
         adapter.estimator.set_moving_track_filter(params);
     }
@@ -2128,6 +2217,22 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
             )
         };
         let since_s = (timestamp_ns - *first_ns.get_or_insert(timestamp_ns)) as f64 * 1e-9;
+        if mask_coverage
+            .get(&timestamp_ns)
+            .is_some_and(|&coverage| coverage >= args.fusion_blind_coverage)
+        {
+            blind_until_ns = timestamp_ns + (args.fusion_blind_hold_s * 1e9) as i64;
+        }
+        // Only once the fusion runs: dropping the VIO before the first map
+        // pose would hold the start back.
+        let fix_gap = args.fusion_drop_vio_after_gap_s > 0.0
+            && run.last_used_fix.as_ref().is_some_and(|(fix_ns, _)| {
+                (timestamp_ns - fix_ns) as f64 * 1e-9 > args.fusion_drop_vio_after_gap_s
+            });
+        let blind = (timestamp_ns <= blind_until_ns || fix_gap)
+            && run.fusion.as_ref().is_some_and(MapFusion::is_set);
+        blind_frames += usize::from(blind);
+        run.fusion_without_primary = blind;
         let vio = match args.drop_vio_s {
             Some((start, end)) if (start..end).contains(&since_s) => None,
             _ => Some(odom_from_imu),
@@ -2223,6 +2328,17 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
             stats.boxes,
             stats.moving_boxes,
             stats.undecided_boxes,
+            stats.dropped_observations
+        );
+    }
+    if args.fusion_blind_masks.is_some() || args.fusion_drop_vio_after_gap_s > 0.0 {
+        eprintln!("fusion blind: VIO left out of the fusion on {blind_frames} frames");
+    }
+    if let Some(stats) = adapter.estimator.object_mask_stats() {
+        eprintln!(
+            "object masks: {} frames with a mask, mean coverage {:.0}%, {} observations dropped",
+            stats.frames_with_mask,
+            100.0 * stats.coverage_sum / stats.frames_with_mask.max(1) as f64,
             stats.dropped_observations
         );
     }
@@ -2526,6 +2642,44 @@ mod tests {
         assert!(with(&["--odometry", "o.tum", "--stride", "2"]).is_err());
         let vio = ["--vio", "--calibration", "c.json", "--config", "k.json"];
         assert!(with(&[&vio[..], &["--odometry", "o.tum"]].concat()).is_err());
+    }
+
+    #[test]
+    fn parser_checks_the_people_mask_options() {
+        let vio = [
+            "--map",
+            "m",
+            "--euroc-dir",
+            "d",
+            "--vio",
+            "--calibration",
+            "c.json",
+            "--config",
+            "k.json",
+        ];
+        let with = |extra: &[&str]| parse(&vio.iter().chain(extra).copied().collect::<Vec<_>>());
+        let args = with(&["--object-masks", "masks", "--object-mask-dilate", "5"]).expect("parses");
+        assert_eq!(args.object_masks, Some(PathBuf::from("masks")));
+        assert_eq!(args.object_mask_dilate_px, 5);
+        let fused = [
+            "--fusion",
+            "--odometry",
+            "o.tum",
+            "--imu-from-body",
+            "0,0,0,0,0,0,1",
+        ];
+        let args =
+            with(&[&fused[..], &["--fusion-blind-masks", "masks"]].concat()).expect("parses");
+        assert_eq!(args.fusion_blind_coverage, 0.9);
+        assert_eq!(args.fusion_blind_hold_s, 1.0);
+        let args =
+            with(&[&fused[..], &["--fusion-drop-vio-after-gap-s", "2"]].concat()).expect("parses");
+        assert_eq!(args.fusion_drop_vio_after_gap_s, 2.0);
+        // Both need a second odometry in the fusion to carry the pose.
+        assert!(with(&["--fusion", "--fusion-blind-masks", "masks"]).is_err());
+        assert!(with(&["--fusion", "--fusion-drop-vio-after-gap-s", "2"]).is_err());
+        let base = ["--map", "m", "--euroc-dir", "d", "--object-masks", "masks"];
+        assert!(parse(&base).is_err());
     }
 
     #[test]
