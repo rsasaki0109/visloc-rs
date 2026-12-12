@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `splat_format_fidelity --spz-attributes` splits the `.spz` loss by
+  attribute. On the 7,000-step courtyard it puts 0.71 of the 0.72 dB on the
+  higher SH: SPZ's fixed 4-bit step (0.125) rounds most coefficients
+  (standard deviation 0.033) to zero. See docs/splat_editing.md.
 - `basalt_euroc_localize_demo --object-masks DIR` (`BasaltVioEstimator::set_object_masks`,
   `visloc_basalt::dynamic_objects::PixelMask`): every VIO track on a masked camera-0 pixel
   (a person's silhouette) is left out of its frame. `--fusion-blind-masks DIR` /
