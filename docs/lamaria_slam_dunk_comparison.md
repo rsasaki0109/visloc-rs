@@ -977,3 +977,24 @@ rematch (ratio 0.85 instead of 0.78, the band to 20 and 30 px) adds 11–16 % ma
 against 76.05. The wider view of the raw fisheye was tried once
 ([The raw fisheye images](lamaria_batch_ba.md#the-raw-fisheye-images)): +10.2 on sequence_4_11 against the same
 pixels on the fisheye path, but that path loses 4.2 on the mean of nine on its own, for a reason not found.
+
+#### The raw fisheye images, keypoints mapped instead of images resampled
+
+`scripts/lamaria_raw_fisheye_features.py`: SIFT on the raw fisheye SLAM images of the same keyframes (a sparse
+copy of the `.vrs` with only those records: 0.26 GB for sequence_4_11's 2,255 keyframes, 4,510 images), each
+keypoint unprojected with the device's factory model (Fisheye624, projectaria_tools) and projected with the pinhole
+K, so that every later step reads it as a pinhole keypoint; its sigma is scaled by the mapping's local
+magnification (`sigma_mult`, median 1.47). Keypoints more than 80° off the axis are dropped (1.3 %). No image is
+resampled, unlike the earlier fisheye path ([The raw fisheye images](lamaria_batch_ba.md#the-raw-fisheye-images)).
+The low-light pass of sequence_4_11, locally from the chain's online windows (CLAHE and denoising as for the
+pinhole images; 755 keypoints an image, 22.7 % of them outside the pinhole image):
+
+| sequence_4_11 | Matches | Revisit pairs | ba1 | ba2 | ba3 |
+|---|---:|---:|---:|---:|---:|
+| The chain (pinhole images, run 48867651610) | 2,713,438 | 63 | 75.19 | 75.71 | 76.05 |
+| Raw fisheye keypoints inside the pinhole image only | 2,528,460 | 78 | 77.69 | 77.90 | **77.90** |
+| Raw fisheye keypoints, the whole view | 3,194,244 | 84 | 78.45 | 79.08 | **78.80** |
+
+The path costs nothing here (+1.85 with the pinhole image's view), the wider view adds +0.90. Wired into the
+chain as `--ba-experiment-raw-fisheye` (the pass's keypoints only; by day RootSIFT with the pass's options) for the
+thirteen training recordings.
