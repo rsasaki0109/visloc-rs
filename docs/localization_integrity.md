@@ -158,7 +158,11 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
 - The stddev gate and the calibrated χ² spread on the people sequences of
   `docs/dynamic_obstacle_localization.md`, and on other odometries (wheels,
   monocular VIO): the spread measured below is the stereo VIO's on EuRoC.
-- The CUSUM against a real fault, not one injected into logged innovations.
+- The CUSUM against faults other than a sensor's clock or extrinsic: a
+  map that has changed, a dropped camera, people in view.
+- A health signal that tells a moderate fault from a hard stretch of a
+  healthy flight. The NIS alone cannot
+  ([Against sensor faults](#against-sensor-faults-on-euroc-2026-12-12)).
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -336,6 +340,74 @@ target/release/examples/basalt_euroc_localize_demo \
   --localize-every 5 --initial-localize-every 5 --projection-radius-px 0 \
   --integrity-map-stddev-m 0.01 --fix-chi2-gate 0.999 \
   --fix-chi2-sigma 0.005,0.03,0.1,0.25 --consistency
+```
+
+## Against sensor faults on EuRoC (2026-12-12)
+
+The injected faults above are open loop. Here the sensors themselves are
+broken and the whole pipeline runs on them (`scripts/make_euroc_faults.py`),
+with two kinds of fault a deployed system meets:
+
+- **Camera-IMU clock offset:** the IMU timestamps are shifted by 10 or 30 ms,
+  either for the whole run or from the middle of it (`imu30ms_mid`: a fault
+  with an onset).
+- **Wrong camera-IMU extrinsic:** the stereo rig is rotated by 1° or 3° in
+  the calibration. The same wrong calibration serves the VIO and the fixes'
+  camera-to-IMU transform, as it would in a deployment.
+
+Each fault runs once with the defaults and once with the recommended
+`--integrity-map-stddev-m 0.01 --fix-chi2-gate 0.999 --fix-chi2-sigma
+0.005,0.03,0.1,0.25 --consistency`. Same map and settings as above, MH_02 and
+MH_03. The table gives map pose RMSE / max (cm) with the defaults, then with
+the recommended settings, plus the fixes' mean NIS and the CUSUM alarms:
+
+| Fault | MH_02 default → recommended | NIS mean | Alarms | MH_03 default → recommended | NIS mean | Alarms |
+| --- | --- | --- | --- | --- | --- | --- |
+| none | 2.12 / 6.0 → 2.10 / 6.0 | 1.6 | 0 | 5.20 / 11.9 → 5.10 / 11.9 | 1.8 | 0 |
+| clock 10 ms | 2.38 / 6.8 → 2.35 / 6.8 | 1.8 | 0 | 7.79 / 28.2 → 7.74 / 28.3 | 2.1 | 1 |
+| clock 30 ms | 3.15 / 23.4 → 3.14 / 23.4 | 3.8 | 2 | 19.25 / 72.7 → 19.18 / 72.6 | 5.1 | 3 |
+| clock 30 ms from the middle | 2.42 / 8.5 → 2.40 / 8.5 | 1.0 → 4.4 | 1, 22.5 s after onset | 11.84 / 47.4 → 11.80 / 47.4 | 1.0 → 5.2 | 2, first 55 s after onset |
+| extrinsic 1° | 2.81 / 7.4 → 2.78 / 7.0 | 2.9 | 1 | 6.98 / 16.0 → 6.86 / 16.0 | 2.5 | 1 |
+| extrinsic 3° | 6.07 / 16.6 → 5.84 / 14.8 | 8.5 | 42 | 15.29 / 41.2 → 14.99 / 41.2 | 7.3 | 14 |
+
+- **The NIS sees every fault.** Its mean rises with the size of the fault on
+  both flights. With a fault from the middle, it goes from 1.0 before the
+  onset to 4.4–5.2 after.
+- **The CUSUM, as recommended, catches gross faults, and late.** A 3°
+  extrinsic error raises 14–42 alarms and a 30 ms clock offset 2–3. But on
+  MH_03 with the fault from the middle, the map pose was off by more than
+  10 cm 0.4 s after the onset, while the first alarm came 55 s later. The
+  10 ms and 1° faults raise at most one alarm per flight, although they add
+  up to 16 cm to the worst error on MH_03.
+- **The gate does not fix the error.** The recommended settings change the
+  RMSE by at most 0.3 cm. A wrong calibration or clock is not something to
+  gate around: the alarm is the useful output.
+- **A more sensitive CUSUM is quicker but raises false alarms.** The alarm
+  does not feed back into a run, so the CUSUM was replayed exactly on the
+  logged NIS with other settings. Scaling the NIS by 2, about what a spread √2
+  tighter does, catches the mid-run fault 4.3 s (MH_02) and 4.5 s
+  (MH_03) after the onset. It also raises 6 alarms on the four healthy flights
+  (8.4 min in all; 4 of them on MH_03).
+- **A moderate fault looks like a hard flight.** With the recommended spread,
+  healthy MH_04 and MH_05 have a mean NIS of 2.9 and 4.2. That is the same
+  level as MH_02 with a 30 ms clock offset (3.8). A threshold on the NIS
+  alone cannot tell the two apart, whether it is a gate, a CUSUM or a mean.
+  The difference shows over time: a fault keeps the NIS up for the rest of
+  the flight, while a hard stretch passes. That is what the CUSUM's `h`
+  trades off.
+
+Reproduce:
+
+```bash
+F=runs/faults
+python3 scripts/make_euroc_faults.py imu-shift --sequence $D/MH_03_medium \
+  --out $F/MH_03_medium_imu30ms_mid --shift-ms 30 --from-fraction 0.5
+python3 scripts/make_euroc_faults.py extrinsic \
+  --calibration configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json \
+  --out $F/calib_rot3deg.json --rotate-deg 3
+# then the VIO command above with --euroc-dir $F/MH_03_medium_imu30ms_mid,
+# or with --calibration $F/calib_rot3deg.json; fix_nis.csv has the NIS and
+# the CUSUM, and the log a line per alarm.
 ```
 
 ## Using it

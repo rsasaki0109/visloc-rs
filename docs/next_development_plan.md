@@ -121,8 +121,11 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   measured with stereo VIO: the spread must be calibrated per odometry (the
   default is ~6× too wide); calibrated, the gate gains little because the
   remaining error on MH_04 / MH_05 is a bias the NIS cannot see. Next:
-  calibrate the spread for wheel odometry and monocular VIO, and test the
-  CUSUM against a real fault (people sequences, a dropped camera)
+  calibrate the spread for wheel odometry and monocular VIO. Against real
+  sensor faults (clock offset, extrinsic) the NIS rises with every fault but
+  a moderate one looks like a hard healthy flight, and the recommended CUSUM
+  takes 22-55 s: a health signal that separates the two (e.g. the VIO's own
+  residuals next to the NIS) is the next step
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)

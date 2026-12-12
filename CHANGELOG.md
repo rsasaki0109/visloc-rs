@@ -56,6 +56,16 @@ All notable changes to `visloc-rs` will be documented here.
   The 2.5 cm stddev gate hurts with VIO (MH_03 5.20 -> 5.63 cm): fewer fixes. Defaults
   unchanged. See docs/localization_integrity.md.
 
+- `scripts/make_euroc_faults.py`: EuRoC sequences with a camera-IMU clock offset (whole
+  run or from a given point) and calibrations with a rotated camera-IMU extrinsic. Run
+  through the VIO and the map on MH_02 / MH_03, the fixes' NIS rises with every fault
+  (mean 1.6-1.8 healthy, 3.8-5.1 at 30 ms, 7.3-8.5 at 3 deg; 1.0 -> 4.4-5.2 at a mid-run
+  onset); the recommended CUSUM alarms on the gross ones (3 deg: 14-42 alarms) but 22-55 s
+  after a mid-run 30 ms onset, and a CUSUM twice as sensitive takes 4.3-4.5 s at 6 false
+  alarms in 8.4 min of healthy flight. A moderate fault (10 ms, 1 deg) gives the NIS of a
+  hard but healthy flight (MH_05). The gate does not reduce the error of a wrong
+  calibration (at most 0.3 cm RMSE).
+
 - `OdomCorrectionConfig::chi2_gate_probability` (`OdomCorrection::add_fix_with_covariance`,
   `visloc_map_localize_node -p fix_chi2_gate:=P` with `integrity:=true`): a fix with a
   covariance is gated against the odometry by a chi-square test of its position and yaw
