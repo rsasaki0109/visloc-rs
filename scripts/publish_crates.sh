@@ -34,6 +34,7 @@ fi
 packages="
 visloc-core
 visloc-dpvo-cuda-runtime
+visloc-simd-kernels
 visloc-vision
 visloc-localization
 visloc-fusion

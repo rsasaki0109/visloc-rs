@@ -1,0 +1,25 @@
+[package]
+name = "visloc-simd-kernels"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Runtime-dispatched SIMD kernels (AVX-512 VNNI) for visloc-rs descriptor matching."
+readme.workspace = true
+documentation = "https://docs.rs/visloc-simd-kernels"
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+# AVX-512 VNNI kernels, chosen at run time on CPUs that have them. Needs
+# Rust >= 1.89 (AVX-512 intrinsics), above the workspace's 1.88 MSRV, so it
+# is off by default; without it every entry point reports "not available".
+avx512 = []
+
+[dependencies]

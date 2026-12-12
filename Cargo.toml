@@ -29,6 +29,7 @@ all-features = true
 [workspace]
 members = [
     "crates/core",
+    "crates/simd-kernels",
     "crates/vision",
     "crates/io",
     "crates/gsplat-core",
@@ -107,6 +108,9 @@ wide = "0.7"
 [features]
 default = []
 image-io = ["visloc-io/image-io"]
+# AVX-512 VNNI SIFT matching kernel (run-time dispatched, identical matches);
+# needs Rust >= 1.89. See docs/odm_baseline.md.
+simd-avx512 = ["visloc-vision/simd-avx512"]
 # Compile-time opt-in for the Basalt timing sidecar and instrumentation.
 # The environment variable is intentionally ignored by the canonical/default
 # build; use `--features basalt-timing-breakdown` to enable it.

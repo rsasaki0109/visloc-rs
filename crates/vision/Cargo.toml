@@ -17,6 +17,10 @@ all-features = true
 
 [features]
 default = []
+# Run-time-dispatched AVX-512 VNNI kernel for byte-quantized (SIFT) brute-force
+# matching; identical matches, faster on CPUs with AVX-512 VNNI. Needs Rust
+# >= 1.89.
+simd-avx512 = ["visloc-simd-kernels/avx512"]
 # Phase-27: in-Rust SuperPoint ONNX inference. Off by default; pulls in
 # the `ort` crate (~50 MB of ONNX Runtime native libraries via the
 # `download-binaries` sub-feature) plus `ndarray`. The empirical signal
@@ -48,6 +52,7 @@ gpu-matcher = ["dep:visloc-dpvo-cuda-runtime"]
 nalgebra = { workspace = true }
 wide = { workspace = true }
 bytemuck = { workspace = true }
+visloc-simd-kernels = { path = "../simd-kernels", version = "0.5.0" }
 rand = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

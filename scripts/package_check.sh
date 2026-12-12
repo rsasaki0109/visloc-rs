@@ -16,6 +16,7 @@ grep_normalized() {
 packages="
 visloc-core
 visloc-dpvo-cuda-runtime
+visloc-simd-kernels
 visloc-vision
 visloc-localization
 visloc-fusion
@@ -39,6 +40,7 @@ manifests="
 Cargo.toml
 crates/core/Cargo.toml
 crates/dpvo-cuda-runtime/Cargo.toml
+crates/simd-kernels/Cargo.toml
 crates/vision/Cargo.toml
 crates/io/Cargo.toml
 crates/gsplat-core/Cargo.toml

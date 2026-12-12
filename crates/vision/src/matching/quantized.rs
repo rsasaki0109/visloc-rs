@@ -19,6 +19,9 @@ use super::Top2;
 /// Query rows and train rows per kernel tile.
 const QUERY_TILE: usize = 4;
 const TRAIN_TILE: usize = 16;
+/// Train rows per cache block (a multiple of [`TRAIN_TILE`] and of the VNNI
+/// kernel's 16-row blocks): 256 rows of 128 `i16` are 64 KiB.
+const TRAIN_CHUNK: usize = 256;
 
 /// The scale that maps every value to an integer in `[0, 255]`, if one of
 /// the supported ones does and the dimension keeps dot products exact.
@@ -50,11 +53,36 @@ pub(super) fn top2(
     train_norm_sq: &[f32],
     reverse: bool,
 ) -> Top2 {
+    let vnni = visloc_simd_kernels::vnni_available();
+    top2_with(
+        query,
+        train,
+        dim,
+        scale,
+        query_norm_sq,
+        train_norm_sq,
+        reverse,
+        vnni,
+    )
+}
+
+/// [`top2`] with the dot-product kernel chosen: the AVX-512 VNNI one from
+/// `visloc-simd-kernels` (`vnni`, only where available) or the portable AVX2
+/// one. Both feed the same scan in the same order, so the result is the same.
+#[allow(clippy::too_many_arguments)]
+fn top2_with(
+    query: &[Vec<f32>],
+    train: &[Vec<f32>],
+    dim: usize,
+    scale: f32,
+    query_norm_sq: &[f32],
+    train_norm_sq: &[f32],
+    reverse: bool,
+    vnni: bool,
+) -> Top2 {
     let (n_query, n_train) = (query.len(), train.len());
     let pairs = dim / 2;
     let query_rows = quantize_rows(query, dim, scale, n_query.next_multiple_of(QUERY_TILE));
-    let packed_train = pack_train(train, dim, scale, n_train.next_multiple_of(TRAIN_TILE));
-    let block_len = pairs * TRAIN_TILE;
     let inv_scale_sq = 1.0 / (scale * scale);
 
     let mut forward_best = vec![(usize::MAX, f32::INFINITY); n_query];
@@ -65,59 +93,113 @@ pub(super) fn top2(
         .map(|t| train_norm_sq.get(t).copied().unwrap_or(f32::INFINITY))
         .collect();
 
-    for q0 in (0..n_query).step_by(QUERY_TILE) {
-        let rows: [&[i32]; QUERY_TILE] =
-            std::array::from_fn(|i| &query_rows[(q0 + i) * pairs..(q0 + i + 1) * pairs]);
-        for (tile, t0) in (0..n_train).step_by(TRAIN_TILE).enumerate() {
-            let block = &packed_train[tile * 2 * block_len..(tile + 1) * 2 * block_len];
-            let dots = kernel(rows, &block[..block_len], &block[block_len..], pairs);
-            for (i, halves) in dots.iter().enumerate() {
-                let q = q0 + i;
-                if q >= n_query {
-                    break;
-                }
-                for (h, dot) in halves.iter().enumerate() {
-                    let tb = t0 + 8 * h;
-                    if tb >= n_train {
-                        break;
-                    }
-                    let dot = dot.round_float() * inv_scale_sq;
-                    let twice = dot * 2.0;
-                    let lanes = (n_train - tb).min(8);
+    // Scores of query row `q` against train rows `tb..tb + 8` from their
+    // integer dot products, folded into both directions' top-2.
+    let mut scan = |q: usize, tb: usize, dot: i32x8| {
+        let dot = dot.round_float() * inv_scale_sq;
+        let twice = dot * 2.0;
+        let lanes = (n_train - tb).min(8);
 
-                    // Forward: scores of query q against train rows tb..tb+8.
-                    let norms: [f32; 8] = train_norm_padded[tb..tb + 8].try_into().unwrap();
-                    let forward = f32x8::new(norms) - twice;
-                    if forward.cmp_lt(f32x8::splat(forward_second[q].1)).any() {
-                        let scores = forward.to_array();
-                        for (l, &score) in scores.iter().enumerate().take(lanes) {
-                            let (best, second) = (&mut forward_best[q], &mut forward_second[q]);
-                            if score < best.1 {
-                                *second = *best;
-                                *best = (tb + l, score);
-                            } else if score < second.1 {
-                                *second = (tb + l, score);
+        // Forward: scores of query q against train rows tb..tb+8.
+        let norms: [f32; 8] = train_norm_padded[tb..tb + 8].try_into().unwrap();
+        let forward = f32x8::new(norms) - twice;
+        if forward.cmp_lt(f32x8::splat(forward_second[q].1)).any() {
+            let scores = forward.to_array();
+            for (l, &score) in scores.iter().enumerate().take(lanes) {
+                let (best, second) = (&mut forward_best[q], &mut forward_second[q]);
+                if score < best.1 {
+                    *second = *best;
+                    *best = (tb + l, score);
+                } else if score < second.1 {
+                    *second = (tb + l, score);
+                }
+            }
+        }
+
+        if !reverse {
+            return;
+        }
+        // Reverse: scores of train rows tb..tb+8 against query q.
+        let reverse = f32x8::splat(query_norm_sq[q]) - twice;
+        let mut seconds = [f32::INFINITY; 8];
+        seconds[..lanes].copy_from_slice(&reverse_second[tb..tb + lanes]);
+        if reverse.cmp_lt(f32x8::new(seconds)).any() {
+            let scores = reverse.to_array();
+            for (l, &score) in scores.iter().enumerate().take(lanes) {
+                let t = tb + l;
+                if score < reverse_best[t].1 {
+                    reverse_second[t] = reverse_best[t].1;
+                    reverse_best[t] = (q, score);
+                } else if score < reverse_second[t] {
+                    reverse_second[t] = score;
+                }
+            }
+        }
+    };
+
+    // Train rows are processed in cache-sized chunks, query tiles inside.
+    // Each query still meets the train rows in increasing order and each
+    // train row the queries in increasing order, which is all the strict-`<`
+    // top-2 order depends on.
+    if vnni {
+        let n_padded = n_train.next_multiple_of(TRAIN_CHUNK);
+        let flat: Vec<i16> = train
+            .iter()
+            .flat_map(|row| row.iter().map(|value| (value * scale) as i16))
+            .collect();
+        let packed = visloc_simd_kernels::pack_i16_pairs_x16(&flat, dim, n_padded);
+        let mut dots = vec![0i32; QUERY_TILE * TRAIN_CHUNK];
+        for c0 in (0..n_train).step_by(TRAIN_CHUNK) {
+            let chunk = &packed[c0 * dim..(c0 + TRAIN_CHUNK) * dim];
+            for q0 in (0..n_query).step_by(QUERY_TILE) {
+                let rows: [&[i32]; QUERY_TILE] =
+                    std::array::from_fn(|i| &query_rows[(q0 + i) * pairs..(q0 + i + 1) * pairs]);
+                let ran = visloc_simd_kernels::dots_x16(rows, chunk, pairs, &mut dots);
+                assert!(ran, "the VNNI kernel was selected but is not available");
+                for t0 in (c0..(c0 + TRAIN_CHUNK).min(n_train)).step_by(TRAIN_TILE) {
+                    for i in 0..QUERY_TILE {
+                        let q = q0 + i;
+                        if q >= n_query {
+                            break;
+                        }
+                        for h in 0..2 {
+                            let tb = t0 + 8 * h;
+                            if tb >= n_train {
+                                break;
                             }
+                            let at = i * TRAIN_CHUNK + tb - c0;
+                            let lane: [i32; 8] = dots[at..at + 8].try_into().unwrap();
+                            scan(q, tb, i32x8::new(lane));
                         }
                     }
-
-                    if !reverse {
-                        continue;
-                    }
-                    // Reverse: scores of train rows tb..tb+8 against query q.
-                    let reverse = f32x8::splat(query_norm_sq[q]) - twice;
-                    let mut seconds = [f32::INFINITY; 8];
-                    seconds[..lanes].copy_from_slice(&reverse_second[tb..tb + lanes]);
-                    if reverse.cmp_lt(f32x8::new(seconds)).any() {
-                        let scores = reverse.to_array();
-                        for (l, &score) in scores.iter().enumerate().take(lanes) {
-                            let t = tb + l;
-                            if score < reverse_best[t].1 {
-                                reverse_second[t] = reverse_best[t].1;
-                                reverse_best[t] = (q, score);
-                            } else if score < reverse_second[t] {
-                                reverse_second[t] = score;
+                }
+            }
+        }
+    } else {
+        let packed_train = pack_train(train, dim, scale, n_train.next_multiple_of(TRAIN_TILE));
+        let block_len = pairs * TRAIN_TILE;
+        let tiles = n_train.div_ceil(TRAIN_TILE);
+        let tiles_per_chunk = TRAIN_CHUNK / TRAIN_TILE;
+        for chunk_start in (0..tiles).step_by(tiles_per_chunk) {
+            let chunk_end = (chunk_start + tiles_per_chunk).min(tiles);
+            for q0 in (0..n_query).step_by(QUERY_TILE) {
+                let rows: [&[i32]; QUERY_TILE] =
+                    std::array::from_fn(|i| &query_rows[(q0 + i) * pairs..(q0 + i + 1) * pairs]);
+                for tile in chunk_start..chunk_end {
+                    let t0 = tile * TRAIN_TILE;
+                    let block = &packed_train[tile * 2 * block_len..(tile + 1) * 2 * block_len];
+                    let dots = kernel(rows, &block[..block_len], &block[block_len..], pairs);
+                    for (i, halves) in dots.iter().enumerate() {
+                        let q = q0 + i;
+                        if q >= n_query {
+                            break;
+                        }
+                        for (h, dot) in halves.iter().enumerate() {
+                            let tb = t0 + 8 * h;
+                            if tb >= n_train {
+                                break;
                             }
+                            scan(q, tb, *dot);
                         }
                     }
                 }
@@ -195,7 +277,7 @@ fn kernel(
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_scale, top2};
+    use super::{byte_scale, top2_with};
     use crate::matching::BruteForceMatcher;
 
     /// Byte descriptors over `scale`; a small `range` forces score ties.
@@ -224,16 +306,26 @@ mod tests {
             (17, 16, 128, 4, 512.0),
             (40, 33, 64, 256, 1.0),
             (9, 70, 258, 256, 1.0),
+            // Several train chunks (ties with range 4), ragged last chunk.
+            (37, 600, 128, 4, 512.0),
+            (301, 530, 64, 256, 1.0),
         ] {
             let query = rows(n_query, dim, 3, range, scale);
             let train = rows(n_train, dim, 7, range, scale);
             assert_eq!(byte_scale(&query, &train, dim), Some(scale));
             let (qn, tn) = (norms(&query), norms(&train));
-            assert_eq!(
-                top2(&query, &train, dim, scale, &qn, &tn, true),
-                BruteForceMatcher::top2_f32(&query, &train, dim, &qn, &tn),
-                "{n_query}x{n_train}, dim {dim}, range {range}"
-            );
+            let expected = BruteForceMatcher::top2_f32(&query, &train, dim, &qn, &tn);
+            let kernels = [false, visloc_simd_kernels::vnni_available()];
+            for vnni in kernels
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                assert_eq!(
+                    top2_with(&query, &train, dim, scale, &qn, &tn, true, vnni),
+                    expected,
+                    "{n_query}x{n_train}, dim {dim}, range {range}, vnni {vnni}"
+                );
+            }
         }
     }
 
