@@ -1,4 +1,3 @@
-from pathlib import Path
 import io
 import json
 import math
@@ -6,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from make_euroc_faults import quaternion_multiply, rotate_extrinsic, shift_imu
