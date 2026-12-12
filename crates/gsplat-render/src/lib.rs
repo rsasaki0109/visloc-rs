@@ -415,7 +415,7 @@ mod gpu_tests {
         let mut other = view;
         other.translation.x += 0.3;
         renderer.render(&other, bg);
-        pollster::block_on(renderer.render_async(&view, bg));
+        pollster::block_on(renderer.render_async(&view, bg)).expect("render_async");
         let out = renderer.output().clone();
         let ctx = renderer.into_context();
         let rgb: Vec<f32> = read_back_u32(&ctx, &out, 64 * 64 * 3)

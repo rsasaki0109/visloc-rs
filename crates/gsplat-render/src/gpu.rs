@@ -13,6 +13,11 @@ pub enum GpuError {
     MissingFeature(&'static str),
     #[error("not supported: {0}")]
     Unsupported(&'static str),
+    /// A buffer the GPU should have handed back could not be mapped: in a
+    /// browser, typically a lost device (a reset driver, a backgrounded tab,
+    /// a software adapter giving up).
+    #[error("the GPU did not hand back a buffer: {0}")]
+    Readback(String),
 }
 
 /// A ready-to-use wgpu device and queue.

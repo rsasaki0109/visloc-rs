@@ -368,13 +368,14 @@ fn read_counters(
 }
 
 /// [`read_counters`] without blocking: awaits the readback buffer's mapping.
+/// A failed mapping (a lost device) is an error, not a panic.
 async fn read_counters_async(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     num_visible: &wgpu::Buffer,
     num_intersections: &wgpu::Buffer,
     readback: &wgpu::Buffer,
-) -> (u32, u32) {
+) -> Result<(u32, u32), GpuError> {
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("readback"),
     });
@@ -384,26 +385,35 @@ async fn read_counters_async(
     let slice = readback.slice(..);
     let mapped = MapFuture::default();
     let done = mapped.clone();
-    slice.map_async(wgpu::MapMode::Read, move |_| done.complete());
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        done.complete(r.map_err(|e| e.to_string()))
+    });
     // Natively the callback runs inside this poll; in a browser the event
     // loop runs it later and the poll returns at once.
     device.poll(wgpu::PollType::wait_indefinitely()).ok();
-    mapped.await;
-    let data = slice.get_mapped_range().expect("map range");
-    let values: [u32; 2] = bytemuck::pod_read_unaligned(&data[..8]);
-    drop(data);
+    mapped.await.map_err(GpuError::Readback)?;
+    let values = slice.get_mapped_range().map(|data| {
+        let values: [u32; 2] = bytemuck::pod_read_unaligned(&data[..8]);
+        values
+    });
+    // Unmap either way, so the next frame can map the buffer again.
     readback.unmap();
-    (values[0], values[1])
+    let values = values.map_err(|e| GpuError::Readback(format!("{e:?}")))?;
+    Ok((values[0], values[1]))
 }
 
-/// Resolves once a `map_async` callback has called [`MapFuture::complete`].
+/// Resolves, with the mapping's outcome, once a `map_async` callback has
+/// called [`MapFuture::complete`].
 #[derive(Clone, Default)]
-struct MapFuture(std::sync::Arc<std::sync::Mutex<(bool, Option<std::task::Waker>)>>);
+#[allow(clippy::type_complexity)]
+struct MapFuture(
+    std::sync::Arc<std::sync::Mutex<(Option<Result<(), String>>, Option<std::task::Waker>)>>,
+);
 
 impl MapFuture {
-    fn complete(&self) {
+    fn complete(&self, result: Result<(), String>) {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        state.0 = true;
+        state.0 = Some(result);
         if let Some(waker) = state.1.take() {
             waker.wake();
         }
@@ -411,15 +421,15 @@ impl MapFuture {
 }
 
 impl std::future::Future for MapFuture {
-    type Output = ();
+    type Output = Result<(), String>;
 
     fn poll(
         self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
+    ) -> std::task::Poll<Self::Output> {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if state.0 {
-            std::task::Poll::Ready(())
+        if let Some(result) = state.0.take() {
+            std::task::Poll::Ready(result)
         } else {
             state.1 = Some(cx.waker().clone());
             std::task::Poll::Pending
@@ -1066,7 +1076,11 @@ impl Renderer {
     /// [`Self::render`] for a host that must not block on the GPU (a
     /// browser): it awaits the compaction counts, and leaves the image in
     /// [`Self::output`] instead of reading it back.
-    pub async fn render_async(&mut self, view: &CameraView, bg: [f32; 3]) {
+    ///
+    /// If the counts cannot be read back (in a browser, typically a lost
+    /// device) it returns [`GpuError::Readback`] and draws nothing: the
+    /// renderer stays usable, so the host can skip the frame or rebuild.
+    pub async fn render_async(&mut self, view: &CameraView, bg: [f32; 3]) -> Result<(), GpuError> {
         let (u, mut prof) = self.render_project(view, bg);
         let counts = read_counters_async(
             &self.ctx.device,
@@ -1075,8 +1089,9 @@ impl Renderer {
             &self.scratch.num_intersections,
             &self.scratch.readback,
         )
-        .await;
+        .await?;
         self.render_rasterize(u, counts, &mut prof);
+        Ok(())
     }
 
     /// The image the last render wrote, on the GPU: linear RGB, three `f32`

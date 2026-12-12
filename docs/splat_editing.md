@@ -62,7 +62,8 @@ step through cameras as there, and a panel beside the view edits the scene:
   can repeat them.
 - **Save** writes the edited scene as `.ply`, `.splat`, `.spz` or `.sog`
   into `--out-dir` (default: the input's folder). The page names only the
-  file; it cannot choose another folder.
+  file; it cannot choose another folder. The name starts as `edited.sog`,
+  the smallest of the four and the closest to the original (see below).
 
 Frames are drawn with the wgpu renderer. Without a GPU, or with `--cpu`,
 the CPU reference renderer draws the scene's 200,000 most important

@@ -23,6 +23,25 @@ All notable changes to `visloc-rs` will be documented here.
   `odom2` (wheels) carries the pose. `profile:=dynamic_indoor` sets 2 s with `fusion:=true`.
   Replayed over DDS with 64 people: 9.5 (55) cm -> 2.0 (5.2) cm; 32 and 48 people unchanged.
 
+- The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
+  `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
+  bytes, with their spherical harmonics (dropping the highest bands only
+  when the device's buffers are too small). **Open a file…** or dropping
+  one on the page views a scene of your own without uploading it; `U`
+  turns its up axis.
+- `crates/gsplat-core/tests/damaged_ply_splat.rs`: the `.ply` and `.splat`
+  readers on cut, flipped, random and lying input.
+- `basalt_vio_stream_server`: stereo + IMU VIO and the online mapper fed
+  one frame at a time over stdin, answering each frame with its pose, so a
+  simulated robot can steer on visual SLAM (RobotNativeEngine example 164
+  `--visloc`). The answer is the VIO pose corrected by the mapper's last
+  merged optimization (every 20 keyframes, `--optimize-every`); on `Q` it
+  writes the demo's trajectories and, with `--save-map`, the map.
+  - Fed example 113's ReplicaCAD export (250 s, 5,000 frames), the poses
+    it answered were 0.14 m off the truth on average, against VIO alone's
+    0.17 m.
+  - Steering a robot through the apartment (RNE 164, 130–145 s), they were
+    3.8 cm off on average, 13 cm at most; the robot saw 94 % of it.
 - `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
   `.splat` round trips rendered and compared (worst view 35.5 / 62.2 /
   26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,
@@ -235,6 +254,13 @@ All notable changes to `visloc-rs` will be documented here.
   on the AQUALOC mean.
 
 ### Fixed
+
+- `.ply` reading: a header whose vertex count overflows (`element vertex
+  99999999999999999999` or 2^64-1 times the row size) is an error, not an
+  overflow panic in debug or a wrapped size check in release; a count that
+  is not a number is an error instead of an empty scene; and a vertex
+  property that is not `float` is refused instead of shifting every column
+  after it.
 
 - SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
   largest gaussians' scales: the 256-entry codebooks were started at the
@@ -608,6 +634,14 @@ All notable changes to `visloc-rs` will be documented here.
   `docs/lamaria_mono.md`.
 
 ### Changed
+
+- `Renderer::render_async` returns `Result<(), GpuError>`: a readback the
+  GPU does not hand back (a lost device, a software adapter giving up) is
+  the new `GpuError::Readback` instead of a panic, and the renderer stays
+  usable. The web viewer skips that frame and says so, where it used to
+  abort the whole page.
+- `gsplat_studio`'s Save now suggests `edited.sog`: the smallest of the
+  four formats and the closest to the original on a trained scene.
 
 - `visloc-gsplat-cpu` Adam skips SH bands past the active degree (their
   gradient and moments are exactly zero until the band switches on) and

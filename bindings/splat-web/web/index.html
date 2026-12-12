@@ -31,6 +31,11 @@
   #progress { position:fixed; top:0; left:0; height:3px; width:0; background:var(--accent); transition:width .1s; }
   #message { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; padding:24px;
              text-align:center; color:var(--muted); font-size:15px; line-height:1.6; pointer-events:none; }
+  #openrow { margin-top:8px; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
+  #openrow button { background:#161b22; color:var(--fg); border:1px solid var(--line); border-radius:6px;
+                    padding:3px 9px; cursor:pointer; font-size:12px; }
+  #openrow button:hover { border-color:var(--accent); }
+  body.dropping canvas { outline:3px dashed var(--accent); outline-offset:-12px; }
   @media (max-width: 600px) { #hint { display:none; } }
 </style>
 </head>
@@ -47,10 +52,15 @@
     <span id="view-name">capture view</span>
     <button id="next" title="next capture viewpoint">▶</button>
   </div>
+  <div id="openrow">
+    <button id="open" title="show a .ply, .spz, .sog or .splat file from your disk">Open a file…</button>
+    <span>or drop one here · stays in your browser</span>
+    <input id="file" type="file" accept=".ply,.spz,.sog,.splat" hidden>
+  </div>
   <p id="credit"></p>
 </div>
 <div id="stats" class="panel">starting…</div>
-<div id="hint" class="panel">drag to orbit · right-drag or shift to pan · scroll or pinch to zoom</div>
+<div id="hint" class="panel">drag to orbit · right-drag or shift to pan · scroll or pinch to zoom · U: which way is up</div>
 <script type="module" src="viewer.js"></script>
 </body>
 </html>
