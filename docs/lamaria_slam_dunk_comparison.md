@@ -960,3 +960,10 @@ objective points the right way; the solver does not follow a slope that shallow 
 cost). From the chain's ba2 with a relative tolerance of 1e-8 and 100 iterations it creeps: 76.20 at a cost of
 64,202, the damping staying at 1e-5–1e-4 instead of falling. The gap to SLAM Dunk on this recording is a
 convergence problem along the slow, low-frequency directions of the trajectory, not the objective's minimum.
+
+Undamped low-frequency modes along that slope (`--modes`, now combined with `--est-gyro-m`; sequence_4_11's ba3
+from the chain's ba2): the whole recording's heading and scale 64.25 (cost 64,508), four pieces of each 63.76
+(64,485), eight 61.86 (64,517), against 76.05 (64,460). The modes move the trajectory by 12–14 points at no
+change of cost: the objective is flat along many slow directions, and the one toward SLAM Dunk's solution is not a
+generic heading or scale deformation. Per 120 s window SLAM Dunk's trajectory differs from visloc-rs's by −0.9 to
++1.8 % in scale and up to 1.1° in heading. Not kept (the option combination stays).
