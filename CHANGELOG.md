@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Rolling-shutter bundle adjustment: `visloc_slam::rolling_shutter`
+  (linear motion during readout, per image or one shared readout scale;
+  Schur-complement LM with control points held) and the `rolling_shutter`
+  example, which compares it with a global-shutter BA on a georeferenced
+  model ([notes](docs/rolling_shutter.md)).
+  - Gravel-mine block (a global-shutter camera, so a null test): the
+    shared model finds k = 0.0002 and keeps the check points at 1.3 cm.
+    The per-image model overfits (4.9 cm), a negative result.
+  - The same block with a simulated 0.3 m readout: global-shutter BA 44.6
+    cm at the check points, shared model 2.5 cm, with k recovered to 0.3 %.
+
 - Oblique imagery in the orthomosaic. A new
   `OrthoOptions::resolution_weight` (`ortho --resolution-weight Q`, default
   0, which keeps the existing behaviour) weights each image by its pixels

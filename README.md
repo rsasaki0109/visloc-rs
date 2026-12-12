@@ -136,7 +136,8 @@ Drone survey outputs (experimental): [ground control points](docs/gcp_georeferen
 of a laser scan), [LAS / LAZ with a quality report](docs/quality_report.md), and
 [ground classification and DTM](docs/ground_dtm.md) (stockpile DTM within 3.9 cm RMSE of the scan);
 compared with [OpenDroneMap](docs/odm_baseline.md) on the same block (check points 3× closer horizontally, DSM less robust on steps);
-[oblique imagery](docs/oblique.md) in the orthomosaic (synthetic).
+[oblique imagery](docs/oblique.md) in the orthomosaic (synthetic), and
+[rolling-shutter BA](docs/rolling_shutter.md) (a simulated 0.3 m readout: 45 cm → 2.5 cm at the check points).
 
 ## Visual-inertial SLAM
 

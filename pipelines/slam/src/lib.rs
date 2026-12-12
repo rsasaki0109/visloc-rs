@@ -77,6 +77,7 @@ pub use covisibility_ba::{
 
 pub mod georef;
 pub mod incremental_sfm;
+pub mod rolling_shutter;
 pub use incremental_sfm::{
     incremental_sfm, incremental_sfm_with_initial_poses,
     incremental_sfm_with_sequence_fallback_overrides, incremental_sfm_with_track_membership,

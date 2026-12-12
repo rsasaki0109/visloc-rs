@@ -1,0 +1,114 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/rolling_shutter.md"
+    ],
+    "id": "gravel-rolling-shutter",
+    "name": "Gravel-mine UAV block: rolling-shutter vs global-shutter BA with 8 control points",
+    "protocol": null,
+    "script": "examples/rolling_shutter.rs"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "rolling_shutter",
+      "--sparse",
+      "geo_gps_c8_ba",
+      "--gcps",
+      "prep/gcps_c8.txt",
+      "--marks",
+      "prep/gcp_marks.txt",
+      "--out",
+      "rs_null"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "rolling_shutter --sparse geo_gps_c8_ba --gcps prep/gcps_c8.txt --marks prep/gcp_marks.txt --out rs_null"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "motion": "shared (and per-image run)"
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T12:10:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "158 images, 1/4 scale; gcps_c8 (8 control, 101 check); geo_gps_c8_ba model",
+    "version": "mmc2.zip + mmc3.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "4b4a479b387fd146aae0addcc75d79839408587f",
+    "dirty": true
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "rs_shared_check_rmse_3d_m",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0131
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "gs_check_rmse_3d_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0135
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "rs_per_image_check_rmse_3d_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0489
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "rs_shared_k",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "ratio",
+      "value": 0.00021
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "reprojection_rms_px",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "px",
+      "value": 0.314
+    }
+  ],
+  "models": [],
+  "notes": "Global-shutter CCD camera: null test. Per-image model overfits (negative result).",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-rolling-shutter-null-20261212T121000Z",
+  "schema_version": 1,
+  "status": "success"
+}
