@@ -1821,6 +1821,13 @@ def cmd_solve(a):
         obs_sigma *= np.maximum(size / a.sigma_size, 1.0) ** a.sigma_size_pow
         print(f"  pixel sigma by keypoint size: median {np.median(obs_sigma):.2f}, "
               f"90th percentile {np.percentile(obs_sigma, 90):.2f}", flush=True)
+    feats_npz = np.load(os.path.join(a.work, "features.npz"))
+    if "sigma_mult" in feats_npz.files:  # raw fisheye keypoints: a fisheye pixel is m pinhole pixels there
+        if getattr(a, "fisheye_model", ""):
+            sys.exit("raw fisheye keypoints (sigma_mult) and --fisheye-model would scale the sigma twice")
+        obs_sigma *= feats_npz["sigma_mult"][np.concatenate(obs_f)]
+        print(f"  raw fisheye keypoints: sigma median {np.median(obs_sigma):.2f} px, 90th percentile "
+              f"{np.percentile(obs_sigma, 90):.2f}", flush=True)
     used = np.unique(obs_lm)
     remap = np.full(len(kept), -1)
     remap[used] = np.arange(len(used))
