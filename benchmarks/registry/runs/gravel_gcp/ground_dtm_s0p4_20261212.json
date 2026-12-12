@@ -1,0 +1,174 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/ground_dtm.md"
+    ],
+    "id": "gravel-ground-dtm",
+    "name": "Gravel-mine UAV block: SMRF ground classification, DTM vs stockpile laser scan",
+    "protocol": null,
+    "script": "scripts/ground/gravel_ground_eval.py"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [
+      "laz"
+    ],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "ground",
+      "--sparse",
+      "geo_gps_c8_ba",
+      "--points",
+      "mvs_c8/fused.ply",
+      "--out",
+      "ground_s0.4",
+      "--slope",
+      "0.4",
+      "--offset",
+      "193000,5025000,0",
+      "--epsg",
+      "32187"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "ground --sparse geo_gps_c8_ba --points mvs_c8/fused.ply --out ground_s0.4 --slope 0.4 --offset 193000,5025000,0 --epsg 32187"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cell_m": 1,
+      "dtm_resolution_m": 0.25,
+      "elevation_scalar": 1.25,
+      "elevation_threshold_m": 0.5,
+      "points": 8977971,
+      "slope": 0.4,
+      "window_m": 18
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T09:50:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "dense cloud of the 8-GCP model (8.98 M points); LaserScan.xyz (stockpile); 109 surveyed points",
+    "version": "mmc2.zip + mmc3.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "4b4a479b387fd146aae0addcc75d79839408587f",
+    "dirty": true
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": null,
+      "name": "dtm_vs_tls_nmad_m",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0271
+    },
+    {
+      "implementation": null,
+      "name": "dtm_vs_tls_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0389
+    },
+    {
+      "implementation": null,
+      "name": "tls_cells_kept_as_ground_pct",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "%",
+      "value": 99.9
+    },
+    {
+      "implementation": null,
+      "name": "tls_cells_dtm_below_0p5m_pct",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "%",
+      "value": 0.03
+    },
+    {
+      "implementation": null,
+      "name": "ground_points_pct",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "%",
+      "value": 97.9
+    },
+    {
+      "implementation": null,
+      "name": "area_removed_pct",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "%",
+      "value": 7.12
+    },
+    {
+      "implementation": null,
+      "name": "gcp_dtm_median_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0064
+    },
+    {
+      "implementation": null,
+      "name": "gcp_dtm_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0372
+    },
+    {
+      "implementation": null,
+      "name": "default_slope_dtm_vs_tls_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.3191
+    },
+    {
+      "implementation": null,
+      "name": "default_slope_tls_cells_below_0p5m_pct",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "%",
+      "value": 6.19
+    },
+    {
+      "implementation": null,
+      "name": "classify_seconds",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 1.2
+    }
+  ],
+  "models": [],
+  "notes": "Default slope 0.15 cuts the stockpile (RMSE 0.32 m); 0.4-1.2 keep it. Removed: conveyors, crushing plant, trees, block-edge band. Three surveyed points in the plant area are outliers (one on a removed structure, one on a 3 m step, one where the DSM is also 3.9 m off).",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-ground-dtm-s0p4-20261212T095000Z",
+  "schema_version": 1,
+  "status": "success"
+}

@@ -4,7 +4,8 @@
 //! [`write_las`] writes point data record format 2 (position, colour):
 //! coordinates as 32-bit integers with a scale (default 1 mm) and an offset
 //! chosen from the data, every point a single return, classification 0
-//! ("created, never classified"). With an EPSG code the file carries the
+//! ("created, never classified") unless [`write_las_classified`] gives
+//! ASPRS classes (1 unclassified, 2 ground, ...). With an EPSG code the file carries the
 //! GeoTIFF key directory VLR (`LASF_Projection` / 34735), which LAS 1.2
 //! readers use for the CRS. LAZ is the same file compressed with LASzip
 //! (`laz` crate, Apache-2.0).
@@ -80,8 +81,30 @@ pub fn write_las(
     colours: Option<&[[u8; 3]]>,
     options: &LasOptions,
 ) -> std::io::Result<()> {
+    write_las_classified(path, positions, colours, None, options)
+}
+
+/// ASPRS class "unclassified" (processed, not ground).
+pub const CLASS_UNCLASSIFIED: u8 = 1;
+/// ASPRS class "ground".
+pub const CLASS_GROUND: u8 = 2;
+
+/// [`write_las`] with an ASPRS classification per point (0–31).
+pub fn write_las_classified(
+    path: &Path,
+    positions: &[[f64; 3]],
+    colours: Option<&[[u8; 3]]>,
+    classes: Option<&[u8]>,
+    options: &LasOptions,
+) -> std::io::Result<()> {
     if colours.is_some_and(|c| c.len() != positions.len()) {
         return Err(invalid("one colour per point is needed"));
+    }
+    if classes.is_some_and(|c| c.len() != positions.len()) {
+        return Err(invalid("one class per point is needed"));
+    }
+    if classes.is_some_and(|c| c.iter().any(|&v| v > 31)) {
+        return Err(invalid("LAS 1.2 classes are 0-31"));
     }
     if positions.len() > u32::MAX as usize {
         return Err(invalid("LAS 1.2 holds at most 2^32 - 1 points"));
@@ -193,6 +216,9 @@ pub fn write_las(
         // intensity 0; return 1 of 1; classification 0; scan angle 0;
         // user data 0; point source 0.
         r[14] = 0b0000_1001;
+        if let Some(c) = classes {
+            r[15] = c[i];
+        }
         if let Some(c) = colours {
             for (k, v) in c[i].iter().enumerate() {
                 let v16 = u16::from(*v) * 257;
@@ -317,6 +343,34 @@ mod tests {
         assert_eq!(&out[..], &plain[plain_offset..]);
         std::fs::remove_file(&las).ok();
         std::fs::remove_file(&lz).ok();
+    }
+
+    #[test]
+    fn writes_classes() {
+        let path = std::env::temp_dir().join(format!("visloc_las_cls_{}.las", std::process::id()));
+        let positions = vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
+        let classes = [CLASS_GROUND, CLASS_UNCLASSIFIED];
+        write_las_classified(
+            &path,
+            &positions,
+            None,
+            Some(&classes),
+            &LasOptions::default(),
+        )
+        .unwrap();
+        let b = std::fs::read(&path).unwrap();
+        let at = u32::from_le_bytes(b[96..100].try_into().unwrap()) as usize;
+        assert_eq!(b[at + 15], 2);
+        assert_eq!(b[at + 26 + 15], 1);
+        let bad = write_las_classified(
+            &path,
+            &positions,
+            None,
+            Some(&[40, 1]),
+            &LasOptions::default(),
+        );
+        assert!(bad.is_err());
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

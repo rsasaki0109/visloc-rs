@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Ground classification and DTM: `visloc_mvs::ground::classify_ground`
+  (SMRF with square windows) and the `ground` example, which writes
+  `dtm.tif` from the ground points and a classified LAS / LAZ
+  (`visloc_mvs::las::write_las_classified`, ASPRS classes)
+  ([notes](docs/ground_dtm.md)).
+  - On the gravel-mine block, with `--slope 0.4`, the conveyors, plant and
+    trees are removed, and the DTM matches the stockpile's laser scan to
+    2.7 cm NMAD / 3.9 cm RMSE.
+  - With the default slope (0.15), the stockpile's faces are cut: 6.2 % of
+    the scanned cells end up more than 0.5 m low, and the RMSE is 32 cm.
+
 - Point clouds and quality report: `visloc_mvs::las` writes LAS 1.2
   (point format 2, 1 mm, EPSG GeoKeys) and, with the opt-in `laz` feature
   of `visloc-mvs`, LAZ (`laz` crate); the `las` example exports the dense

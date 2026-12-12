@@ -133,7 +133,8 @@ Drone survey outputs (experimental): [ground control points](docs/gcp_georeferen
 (8 GCPs: check points at 0.5 cm horizontal / 1 cm vertical on a 158-image block),
 [map CRSs and geoids](docs/crs.md) (UTM, Japan plane rectangular, MTM; matches PROJ),
 [DSM and true orthomosaic](docs/orthomosaic_dsm.md) GeoTIFFs (dense DSM within 3.7 cm RMSE
-of a laser scan), and [LAS / LAZ with a quality report](docs/quality_report.md).
+of a laser scan), [LAS / LAZ with a quality report](docs/quality_report.md), and
+[ground classification and DTM](docs/ground_dtm.md) (stockpile DTM within 3.9 cm RMSE of the scan).
 
 ## Visual-inertial SLAM
 
