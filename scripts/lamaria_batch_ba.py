@@ -3000,4 +3000,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "raw-features":  # lamaria_raw_fisheye_features.py, for the chain
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import lamaria_raw_fisheye_features
+        lamaria_raw_fisheye_features.main(sys.argv[2:])
+    else:
+        main()

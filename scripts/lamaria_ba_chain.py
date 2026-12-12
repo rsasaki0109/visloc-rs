@@ -59,6 +59,7 @@ def feature_options(features, num_features=None):
 
 
 PASS_MATCH = ("vio", "online", "essential")
+RAW_FISHEYE = "rawfe"  # pass_features: SIFT on the raw fisheye images (lamaria_raw_fisheye_features.py)
 
 
 def keypoints(mav0, vio, calib, work, jobs, feats, name="", match=(), match_args=(), loop_args=()):
@@ -82,7 +83,7 @@ def pass_work(work, pass_features=None):
 def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=False, features="sift",
           num_features=None, pass_features=None, pass_match="vio", pass_args=(), low_light_pass=True, match_args=(), flow=False,
           final=False, temperature=None, pass_feature_args=(), pass_match_args=(), pass_loop_args=(),
-          online_args=(), kf_phase=0, pass_from_vio=False, pass_init=None):
+          online_args=(), kf_phase=0, pass_from_vio=False, pass_init=None, raw_vrs=None):
     """(name, lamaria_batch_ba.py arguments, output that marks it done, threaded) per step, in order.
 
     `low_light` overrides the track's choice of the low-light options (a Low light sequence shot in daylight);
@@ -121,9 +122,21 @@ def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=Fals
     out.append(("online", ["online", "--work", work, "--vio", vio, "--out", work / "online.tum", "--loops", *solve,
                            *([] if low else WARMUP), *online_args], work / "online.done", True))
     if not low or low_light_pass:  # the batch pass after the recording, its random walk ten times looser
-        pass_features = None if low else pass_features
+        pass_features = None if low and pass_features != RAW_FISHEYE else pass_features
         pw = pass_work(work, pass_features)
-        if pass_features:
+        if pass_features == RAW_FISHEYE:  # SIFT on the raw fisheye images, in the pinhole images' pixels
+            if not raw_vrs:
+                raise ValueError("raw fisheye keypoints need the recording's VRS (raw_vrs)")
+            vrs = ["--vrs", pw / "keyframes.vrs", "--vrs-url", raw_vrs] if "://" in str(raw_vrs) else ["--vrs", raw_vrs]
+            opts = ["--clahe", "--denoise", "7"] if low else ["--rootsift"]
+            out += [("pass raw fisheye features", ["raw-features", *vrs, "--like", work / "features.npz", "--calib",
+                                                  calib, "--work", pw, "--jobs", jobs, *opts,
+                                                  *(() if low else pass_feature_args)],
+                     pw / "features.npz", False)]
+            kp = keypoints(mav0, vio, calib, pw, jobs, [], name="pass ",
+                           match_args=match_args if low else pass_match_args, loop_args=pass_loop_args)
+            out += kp[1:]
+        elif pass_features:
             guide = {"vio": (), "online": ("--vio", work / "online.tum"),
                      "essential": ("--vio", vio, "--verify", "essential")}[pass_match]
             phase = ["--kf-phase", str(kf_phase)] if kf_phase else []  # the online windows' keyframes or a subset
@@ -154,7 +167,7 @@ def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=Fals
             last_work, last = again, "ba3"
             out += [
                 ("rematch", ["match", "--work", again, "--vio", work / "ba2.tum", "--calib", calib, "--jobs", jobs,
-                             "--tau-slope", "0.3", "--tau-max", "20", *(pass_match_args if pass_features else match_args)],
+                             "--tau-slope", "0.3", "--tau-max", "20", *(match_args if low or not pass_features else pass_match_args)],
                  again / "match.done", False),
                 ("rematch loops", ["loops", "--work", again, "--vio", work / "ba2.tum", "--calib", calib, "--jobs",
                                    jobs, "--step", "4", *(pass_loop_args if pass_features else ())],
@@ -183,9 +196,9 @@ def run_chain(mav0, vio, imu, calib, track, work, out, jobs=4, threads=2, python
               low_light=None, rematch=False, features="sift", num_features=None, pass_features=None,
               pass_match="vio", pass_args=(), low_light_pass=True, match_args=(), flow=False, final=False,
               temperature=None, keep_matches=False, pass_feature_args=(), pass_match_args=(), pass_loop_args=(),
-              online_args=(), kf_phase=0, pass_from_vio=False, pass_init=None):
+              online_args=(), kf_phase=0, pass_from_vio=False, pass_init=None, raw_vrs=None):
     work = Path(work)
-    if (track == LOW_LIGHT if low_light is None else low_light):
+    if (track == LOW_LIGHT if low_light is None else low_light) and pass_features != RAW_FISHEYE:
         pass_features = None  # in low light the pass reads the low-light keypoints, as steps() plans it
     pw = pass_work(work, pass_features)
     pw.mkdir(parents=True, exist_ok=True)
@@ -197,7 +210,7 @@ def run_chain(mav0, vio, imu, calib, track, work, out, jobs=4, threads=2, python
                                            num_features, pass_features, pass_match, pass_args, low_light_pass,
                                            match_args, flow, final, temperature, pass_feature_args,
                                            pass_match_args, pass_loop_args, online_args, kf_phase,
-                                           pass_from_vio, pass_init):
+                                           pass_from_vio, pass_init, raw_vrs):
         if done.exists():
             log(f"{name}: done before, skipped")
             continue

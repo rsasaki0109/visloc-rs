@@ -54,9 +54,62 @@ def to_pinhole(calib, kmat, xy, max_angle):
     return uv, mag, keep
 
 
-def main():
+def fetch_keyframes(url, out, kf_ns):
+    """A sparse copy of the recording at url with the SLAM cameras' records at kf_ns (and what a reader needs to
+    open it: lamaria_vrs_fetch.keep), unless out already holds one."""
+    import struct
+    import lamaria_vrs_fetch as F
+    if os.path.exists(out + ".done"):
+        return
+    get = lambda r: F.http_get(url, r)  # noqa: E731
+    hdr, total = get([(0, 79)])
+    first_user = F.first_user_offset(hdr[0])
+    head = get([(0, first_user - 1)])[0][0]
+    index_off = struct.unpack(F.FILE_HEADER, head[:struct.calcsize(F.FILE_HEADER)])[5]
+    rec_size = struct.unpack(F.RECORD_HEADER, head[index_off:index_off + 32])[0]
+    body = head[index_off + 32:index_off + rec_size]
+    pos = 4 + 6 * struct.unpack("<I", body[:4])[0]
+    n = struct.unpack("<I", body[pos:pos + 4])[0]
+    raw, size = F.decompress(body[pos + 4:]), struct.calcsize(F.DISK_RECORD)
+    recs, off = [], first_user
+    for i in range(n):
+        ts, rec, rtype, tid, iid = struct.unpack(F.DISK_RECORD, raw[size * i:size * (i + 1)])
+        recs.append((off, rec, rtype, (tid, iid), ts))
+        off += rec
+    want = set(F.keep([r[:4] for r in recs], set())[0])
+    for sid in ((1201, 1), (1201, 2)):
+        d = [(o, sz, ts) for o, sz, rt, si, ts in recs if si == sid and rt == F.DATA]
+        t = np.array([x[2] for x in d])
+        j = np.clip(np.searchsorted(t, kf_ns * 1e-9), 1, len(t) - 1)
+        j = np.where(np.abs(t[j - 1] - kf_ns * 1e-9) < np.abs(t[j] - kf_ns * 1e-9), j - 1, j)
+        want |= {(d[k][0], d[k][1]) for k in j}
+    merged = F.merge(sorted(want), 4096)
+    print(f"{url}: {len(want)} records, {sum(e - s + 1 for s, e in merged) / 1e9:.2f} GB", flush=True)
+    with open(out, "wb") as f:
+        f.truncate(total)
+        f.seek(0)
+        f.write(head)
+        for k in range(0, len(merged), 150):
+            chunk = merged[k:k + 150]
+            for attempt in range(5):
+                try:
+                    parts, _ = get([tuple(r) for r in chunk])
+                    break
+                except OSError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(30 * (attempt + 1))
+            for s, e in chunk:
+                src = max(q for q in parts if q <= s)
+                f.seek(s)
+                f.write(parts[src][s - src:e - src + 1])
+    open(out + ".done", "w").close()
+
+
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--vrs", required=True, help="the recording's VRS (a sparse copy with the keyframes' records)")
+    p.add_argument("--vrs-url", default="", help="fetch --vrs first: the records of the keyframes from this URL")
     p.add_argument("--like", required=True, help="a features.npz whose keyframes (kf_ns) to take")
     p.add_argument("--calib", required=True, help="Basalt calibration of the pinhole images (their K)")
     p.add_argument("--work", required=True)
@@ -69,7 +122,7 @@ def main():
     p.add_argument("--edge-threshold", type=float, default=10.0)
     p.add_argument("--max-angle", type=float, default=80.0, help="largest angle off the axis kept (deg)")
     p.add_argument("--jobs", type=int, default=2)
-    a = p.parse_args()
+    a = p.parse_args(argv)
 
     import cv2
     from projectaria_tools.core import data_provider
@@ -78,6 +131,8 @@ def main():
 
     os.makedirs(a.work, exist_ok=True)
     kf_ns = np.load(a.like)["kf_ns"]
+    if a.vrs_url:
+        fetch_keyframes(a.vrs_url, a.vrs, kf_ns)
     cams, _ = L.load_calib(a.calib)
     prov = data_provider.create_vrs_data_provider(a.vrs)
     dev = prov.get_device_calibration()

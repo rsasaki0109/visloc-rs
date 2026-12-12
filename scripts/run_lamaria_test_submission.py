@@ -157,7 +157,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from aria_factory_imu_rectify import VRS_HEAD_BYTES, extract_record, rectify_csv  # noqa: E402
 from aria_device_refinement import lookup as device_refinement, rotate_rig  # noqa: E402
-from lamaria_ba_chain import PASS_MATCH, pass_work, run_chain  # noqa: E402
+from lamaria_ba_chain import PASS_MATCH, RAW_FISHEYE, pass_work, run_chain  # noqa: E402
 import http_zip  # noqa: E402
 
 LOOP_MATCH_MAX_ROT_ERROR_DEG = 5
@@ -652,6 +652,10 @@ def main() -> int:
                              "(e.g. \"--gyro-rw-warmup,1\")")
     parser.add_argument("--ba-experiment-pass-from-vio", action="store_true",
                         help="the submitted chain only: its pass starts from the VIO, not the online windows")
+    parser.add_argument("--ba-experiment-raw-fisheye", action="store_true",
+                        help="with --ba-chain: the experimental pass's keypoints from the raw fisheye SLAM images "
+                             "(lamaria_raw_fisheye_features.py; fetches the keyframes' records of the recording's "
+                             ".vrs), in the pinhole images' pixels, by day as RootSIFT with the pass's options")
     parser.add_argument("--ba-experiment-pass-init", default="",
                         help="the submitted chain only: its pass starts from DIR/<sequence>.txt (another system's "
                              "trajectory, for a diagnosis), rigidly aligned onto the online windows' result")
@@ -752,7 +756,7 @@ def main() -> int:
                                      or args.ba_fuse_accelerometers or args.ba_experiment_pass_features
                                      or args.ba_experiment_pass_match or args.ba_experiment_pass_loop_args
                                      or args.ba_experiment_online_args or args.ba_experiment_pass_from_vio
-                                     or args.ba_experiment_pass_init)):
+                                     or args.ba_experiment_pass_init or args.ba_experiment_raw_fisheye)):
         parser.error("--ba-compare requires --ba-chain, --log-dir and an experimental batch option")
     if args.ba_compare_camera_gyro and not (
             args.ba_compare and args.ba_stereo_reference is not None and args.ba_est_gyro_m
@@ -963,7 +967,7 @@ def main() -> int:
                                  "--out-estimate", log_dir / name], check=True)
                         # an experiment's own pass keypoints are made afresh, not the default chain's reused
                         own = args.ba_experiment_pass_features or args.ba_experiment_pass_match \
-                            or args.ba_experiment_pass_loop_args
+                            or args.ba_experiment_pass_loop_args or args.ba_experiment_raw_fisheye
                         share_ba_inputs(baseline_work, ba_work, None if low_light or own else learned,
                                         online=not args.ba_experiment_online_args)
                     main_options = dict(chain_options)
@@ -986,6 +990,12 @@ def main() -> int:
                         main_options = dict(main_options, pass_features=args.ba_experiment_pass_features,
                                             pass_feature_args=words(args.ba_experiment_pass_feature_args),
                                             pass_match_args=words(args.ba_experiment_pass_match_args))
+                    if args.ba_experiment_raw_fisheye:
+                        log(f"{seq}: the pass's keypoints from the raw fisheye images")
+                        main_options = dict(main_options, pass_features=RAW_FISHEYE,
+                                            raw_vrs=f"{BASE_URL}/raw_data/{args.split}/{seq}.vrs",
+                                            pass_feature_args=words(args.ba_pass_keypoint_args),
+                                            pass_match_args=words(args.ba_pass_keypoint_match_args))
                     trajectory = run_chain(*chain_args, ba_work, work / "ba_chain.tum",
                                            **main_options, pass_args=sequence_pass_args)
                     variants = []
