@@ -967,3 +967,13 @@ from the chain's ba2): the whole recording's heading and scale 64.25 (cost 64,50
 change of cost: the objective is flat along many slow directions, and the one toward SLAM Dunk's solution is not a
 generic heading or scale deformation. Per 120 s window SLAM Dunk's trajectory differs from visloc-rs's by −0.9 to
 +1.8 % in scale and up to 1.1° in heading. Not kept (the option combination stays).
+
+How much the data ties distant times together, on sequence_4_11's pass (ba1's active observations): a landmark is
+seen in 2 keyframes (median, 2.76 mean; keyframes 0.5 s apart), 13.9 % of them over 5 s or more, 1.7 % over 20 s,
+none over 60 s; a keyframe sees 109 landmarks (median). The matching already pairs keyframes up to 256 apart
+(128 s): the tracks are short because few matches hold, not because few pairs are tried. Looser matching for the
+rematch (ratio 0.85 instead of 0.78, the band to 20 and 30 px) adds 11–16 % matches and merges some tracks
+(121,435 and 112,784 landmarks against 131,588) but not the score: ba3 from the chain's ba2 75.89 and 75.85
+against 76.05. The wider view of the raw fisheye was tried once
+([The raw fisheye images](lamaria_batch_ba.md#the-raw-fisheye-images)): +10.2 on sequence_4_11 against the same
+pixels on the fisheye path, but that path loses 4.2 on the mean of nine on its own, for a reason not found.
