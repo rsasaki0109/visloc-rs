@@ -21,14 +21,16 @@ All notable changes to `visloc-rs` will be documented here.
   undetected single-inlier fault tried); not yet measured on real data. See
   docs/localization_integrity.md.
 
-- Localization integrity measured on EuRoC (MH_02 and MH_03 in an MH_01 map, CPU):
+- Localization integrity measured on EuRoC (MH_02-MH_05 in an MH_01 map, CPU):
   the keypoint-only covariance is ~3x too optimistic (NEES mean 51), so
   `PoseIntegrityConfig::map_position_stddev_m` (`-p integrity_map_stddev_m`) adds the
   map's own error; 1 cm gives 79 / 94 / 97% coverage at 68 / 95 / 99% on MH_02. The
   residual test does not catch wrong fixes there (passes 99.9%, 2 m errors included); the
-  predicted stddev does: at >= 12 inliers with stddev <= 2 cm, MH_03 has no fix over
-  10 cm (default >= 30 inliers: 5, max 19 cm) and MH_02 keeps 12% more fixes. Threshold
-  scanned on these two sequences; stays opt-in. `map_fix_integrity_eval` and
+  predicted stddev ranks the error better than the inlier count. On top of the default
+  30 inliers, `integrity_max_position_stddev_m 0.025` never worsens the worst case on
+  MH_02-05 and halves it on MH_03 (19.0 -> 10.3 cm) and MH_05 (21.6 -> 10.6 cm), for
+  0-24% of the fixes; a stddev gate in place of the inlier count (2 cm, scanned on
+  MH_02/03) drops a third of the fixes on the held-out MH_04/05. Opt-in. `map_fix_integrity_eval` and
   `scripts/evaluate_fix_integrity.py` reproduce it.
 
 - Sequential consistency check (`visloc_localization::ChiSquareCusum`, Page's CUSUM on a

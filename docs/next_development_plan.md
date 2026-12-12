@@ -115,8 +115,9 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
 - **OpenLORIS 10k rig SfM RMSE parity.** 0.3890 m vs COLMAP's 0.3843 m.
 - **GNSS fusion on real data** (for example KITTI raw OXTS as the GNSS source).
 - **Localization integrity on more data.** Measured on MH_02 / MH_03 in the
-  MH_01 map (map term 1 cm; stddev gate 2 cm beats the 30-inlier default);
-  confirm the threshold on a third sequence and the people sequences, and
+  MH_01 map, MH_04 / MH_05 held out (map term 1 cm; a 2.5 cm stddev gate on
+  top of the 30-inlier default halves the worst fix on MH_03 / MH_05);
+  confirm it in the Vicon rooms and the people sequences, with `--vio`, and
   run the odometry correction's χ² gate and CUSUM on real VIO
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 

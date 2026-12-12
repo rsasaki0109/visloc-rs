@@ -110,22 +110,29 @@ Keep `integrity_residual_test` off for these maps.
 
 **The predicted stddev is the useful signal.** It ranks the error better
 than the inlier count (Spearman 0.50 vs 0.48 on MH_02, 0.77 vs 0.65 on
-MH_03), and as a gate (with the 1 cm map term) it beats the 30-inlier
-default:
+MH_03). As a gate (with the 1 cm map term), on all four Machine Hall queries
+in the MH_01 map (MH_04 and MH_05 fetched afterwards as held-out checks):
 
-| Gate | MH_02: fixes, > 10 cm, RMSE, max | MH_03: fixes, > 10 cm, RMSE, max |
-| --- | --- | --- |
-| ≥ 12 inliers | 2815, 1, 2.04 cm, 10.0 cm | 1430, 131, 15.6 cm, 207 cm |
-| ≥ 30 inliers (default) | 2417, 0, 1.78 cm, 9.7 cm | 1212, 5, 2.10 cm, 19.0 cm |
-| ≥ 12 inliers, stddev ≤ 2.0 cm | **2699**, 0, 1.89 cm, 9.7 cm | 1188, **0**, **1.80 cm**, **8.8 cm** |
-| ≥ 30 inliers, stddev ≤ 2.0 cm | 2393, 0, 1.77 cm, 9.7 cm | 1181, 0, 1.79 cm, 8.8 cm |
-| ≥ 12 inliers, stddev ≤ 3.0 cm | 2781, 0, 1.98 cm, 9.9 cm | 1231, 6, 2.14 cm, 19.0 cm |
+| Gate: fixes, > 10 cm, RMSE, max | MH_02 | MH_03 | MH_04 | MH_05 |
+| --- | --- | --- | --- | --- |
+| ≥ 12 inliers | 2815, 1, 2.04, 10.0 cm | 1430, 131, 15.6, 207 cm | 212, 16, 6.62, 47.6 cm | 266, 17, 6.83, 42.8 cm |
+| ≥ 30 inliers (default) | 2417, 0, 1.78, 9.7 cm | 1212, 5, 2.10, 19.0 cm | 90, 0, 3.78, 9.0 cm | 171, 2, 5.13, 21.6 cm |
+| ≥ 12, stddev ≤ 2.0 cm | 2699, 0, 1.89, 9.7 cm | 1188, 0, 1.80, 8.8 cm | **59**, 0, 3.43, 7.7 cm | **111**, 1, 5.00, 10.6 cm |
+| ≥ 12, stddev ≤ 2.5 cm | 2760, 0, 1.94, 9.7 cm | 1213, 2, 1.91, 11.5 cm | 99, 0, 3.99, 9.3 cm | 183, 2, 4.88, 10.6 cm |
+| **≥ 30, stddev ≤ 2.5 cm** | 2417, 0, 1.78, 9.7 cm | 1192, 1, 1.86, 10.3 cm | 68, 0, 3.46, 7.7 cm | 146, 1, 4.80, 10.6 cm |
 
-With `min_inliers 12` and `integrity_max_position_stddev_m 0.02` MH_02
-keeps 12% more fixes than the default at the same worst case, and MH_03
-loses all five fixes over 10 cm for 2% fewer fixes. **The 2.0 cm threshold
-was chosen by scanning these two sequences**; it stays opt-in until a third
-(MH_04/05, the Vicon rooms, the people sequences) confirms it.
+- **A stddev gate in place of the inlier count does not generalize.** 2.0 cm,
+  picked by scanning MH_02 and MH_03, beats the default there but drops
+  a third of the fixes on MH_04 and MH_05, the flights farther from the
+  map's viewpoints, whose fixes are less certain even when right.
+- **A stddev gate on top of the default does.** `min_inliers 30` with
+  `integrity_max_position_stddev_m 0.025` is never worse in its worst case
+  on any of the four and halves it on two (MH_03 19.0 → 10.3 cm, MH_05
+  21.6 → 10.6 cm), with equal or lower RMSE, for 0%, 1.7%, 24% and 15% of
+  the fixes. With VIO between fixes, fewer but surer fixes are the better
+  trade where the flight leaves the map; this is untested with `--vio`.
+- 2.5 cm was also chosen after seeing all four; it stays opt-in until other
+  environments (the Vicon rooms, the people sequences) confirm it.
 
 Reproduce (CPU only):
 
