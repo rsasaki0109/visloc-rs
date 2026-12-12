@@ -850,6 +850,11 @@ pub struct FusionOptions {
     /// `MapFusionConfig::max_speed_m_s`: leave out an odometry moving faster
     /// than this (m/s) while the other moves slower (0: off).
     pub max_speed_m_s: f64,
+    /// Leave the first odometry (the VIO) out of the fusion while the newest
+    /// fix the correction used is more than this old (s; 0: off), once the
+    /// fusion has a map pose: people filling the view leave no fix and drag
+    /// the VIO, and the second (wheels) carries the pose.
+    pub drop_first_after_gap_s: f64,
 }
 
 impl Default for FusionOptions {
@@ -861,6 +866,7 @@ impl Default for FusionOptions {
             source_check_window_s: 0.0,
             seed_s: 0.0,
             max_speed_m_s: 0.0,
+            drop_first_after_gap_s: 0.0,
         }
     }
 }
@@ -1016,13 +1022,26 @@ impl OdomCorrector {
     }
 
     /// Both odometries' poses of the first one's body at `stamp_ns`, as the
-    /// fusion takes them; the second is `None` where it has no pose yet.
+    /// fusion takes them; the second is `None` where it has no pose yet, the
+    /// first while [`FusionOptions::drop_first_after_gap_s`] leaves it out.
     fn fusion_sources(&self, stamp_ns: i64, first: &SE3) -> [Option<SE3>; 2] {
         let second = match self.second.lookup(stamp_ns, self.max_gap_ns) {
             OdomLookup::Pose(pose) => Some(pose),
             _ => None,
         };
-        [Some(first.clone()), second]
+        let gap_s = self
+            .options
+            .fusion
+            .as_ref()
+            .map_or(0.0, |fusion| fusion.drop_first_after_gap_s);
+        let blind = gap_s > 0.0
+            && second.is_some()
+            && self.fusion.as_ref().is_some_and(MapFusion::is_set)
+            && self
+                .correction
+                .last_fix()
+                .is_some_and(|(fix_ns, _)| (stamp_ns - fix_ns) as f64 * 1e-9 > gap_s);
+        [(!blind).then(|| first.clone()), second]
     }
 
     /// The fixes the correction used (initialized from, accepted, or reset
@@ -1725,6 +1744,43 @@ mod tests {
             }
         }
         worst
+    }
+
+    #[test]
+    fn the_vio_is_left_out_of_the_fusion_while_no_fix_comes() {
+        // The VIO runs off at 6 s (0.1 m too far each frame) while the fixes
+        // stop until 10 s (people fill the view). Measured from 6.5 s, once
+        // a 0.5 s gap has left the VIO out: the wheels hold the pose where it
+        // was then, while the fused VIO drags it on.
+        let worst = |gap_s| {
+            runaway(
+                Some(FusionOptions {
+                    drop_first_after_gap_s: gap_s,
+                    ..FusionOptions::default()
+                }),
+                6.0,
+                10.0,
+                0.0,
+                6.5,
+            )
+        };
+        let (dragged, carried) = (worst(0.0), worst(0.5));
+        assert!(dragged > 0.5, "the VIO fused through the gap: {dragged}");
+        assert!(carried < 0.2, "left out after 0.5 s: {carried}");
+        // With fixes all along it never fires: the same as without it.
+        let steady = |gap_s| {
+            runaway(
+                Some(FusionOptions {
+                    drop_first_after_gap_s: gap_s,
+                    ..FusionOptions::default()
+                }),
+                20.0,
+                0.0,
+                0.0,
+                1.0,
+            )
+        };
+        assert_eq!(steady(0.5), steady(0.0));
     }
 
     #[test]

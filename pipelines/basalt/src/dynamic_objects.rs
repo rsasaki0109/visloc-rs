@@ -19,6 +19,10 @@
 //!
 //! The estimator runs this only once boxes are supplied (`set_object_boxes`).
 //! Without boxes, it does exactly what it did before.
+//!
+//! Masks (`set_object_masks`) are the blunt alternative: every track observed
+//! in camera 0 on a masked pixel (a person's silhouette, say, from a
+//! segmentation) is left out of that frame, moving or not.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -336,6 +340,148 @@ fn median(mut values: Vec<f64>, min_count: usize) -> Option<f64> {
     })
 }
 
+/// The pixels of objects (people, say) in one camera-0 image, packed as bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PixelMask {
+    width: usize,
+    height: usize,
+    bits: Vec<u64>,
+}
+
+impl PixelMask {
+    /// `masked(x, y)` for every pixel of a `width` x `height` image.
+    pub fn from_fn(width: usize, height: usize, masked: impl Fn(usize, usize) -> bool) -> Self {
+        let mut bits = vec![0_u64; (width * height).div_ceil(64)];
+        for y in 0..height {
+            for x in 0..width {
+                if masked(x, y) {
+                    let i = y * width + x;
+                    bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            bits,
+        }
+    }
+
+    fn get(&self, x: usize, y: usize) -> bool {
+        let i = y * self.width + x;
+        self.bits[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    /// Whether the pixel holding `pixel` is masked (outside the image: no).
+    pub fn contains(&self, pixel: &Point2<f64>) -> bool {
+        if !(pixel.x >= 0.0 && pixel.y >= 0.0) {
+            return false;
+        }
+        let (x, y) = (pixel.x.round() as usize, pixel.y.round() as usize);
+        x < self.width && y < self.height && self.get(x, y)
+    }
+
+    /// The share of masked pixels.
+    pub fn coverage(&self) -> f64 {
+        let set: u32 = self.bits.iter().map(|word| word.count_ones()).sum();
+        f64::from(set) / (self.width * self.height).max(1) as f64
+    }
+
+    /// Grown by `radius_px` in every direction (a square), which also closes
+    /// small holes in a silhouette.
+    pub fn dilated(&self, radius_px: usize) -> Self {
+        if radius_px == 0 {
+            return self.clone();
+        }
+        let r = radius_px;
+        // Rows first, then columns: a square of side 2r+1.
+        let rows = Self::from_fn(self.width, self.height, |x, y| {
+            (x.saturating_sub(r)..=(x + r).min(self.width - 1)).any(|u| self.get(u, y))
+        });
+        Self::from_fn(self.width, self.height, |x, y| {
+            (y.saturating_sub(r)..=(y + r).min(self.height - 1)).any(|v| rows.get(x, v))
+        })
+    }
+}
+
+/// Counts since the masks were set.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ObjectMaskStats {
+    /// Frames that had a mask.
+    pub frames_with_mask: u64,
+    /// Sum of the masks' coverage, for the mean.
+    pub coverage_sum: f64,
+    /// Observations left out (all cameras).
+    pub dropped_observations: u64,
+}
+
+/// Per-sequence masks and statistics (`set_object_masks`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ObjectMaskFilter {
+    masks: BTreeMap<i64, PixelMask>,
+    pub stats: ObjectMaskStats,
+}
+
+impl ObjectMaskFilter {
+    pub fn new(masks: BTreeMap<i64, PixelMask>) -> Self {
+        Self {
+            masks,
+            stats: ObjectMaskStats::default(),
+        }
+    }
+
+    pub fn mask_at(&self, timestamp_ns: i64) -> Option<&PixelMask> {
+        self.masks.get(&timestamp_ns)
+    }
+
+    /// The tracks observed in camera 0 on a masked pixel at `timestamp_ns`.
+    pub fn masked_tracks(
+        &mut self,
+        timestamp_ns: i64,
+        observations: &[ScoredObservation],
+    ) -> BTreeSet<TrackId> {
+        let Some(mask) = self.masks.get(&timestamp_ns) else {
+            return BTreeSet::new();
+        };
+        self.stats.frames_with_mask += 1;
+        self.stats.coverage_sum += mask.coverage();
+        observations
+            .iter()
+            .filter(|o| mask.contains(&o.pixel))
+            .map(|o| o.track_id)
+            .collect()
+    }
+}
+
+/// Read camera-0 masks from a directory of `<timestamp_ns>.png` images (any
+/// non-zero pixel is masked), each grown by `dilate_px`.
+pub fn read_object_masks_dir(
+    dir: &Path,
+    dilate_px: usize,
+) -> Result<BTreeMap<i64, PixelMask>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let mut masks = BTreeMap::new();
+    for entry in entries {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let Some(timestamp_ns) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let image = image::open(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?
+            .into_luma8();
+        let (width, height) = (image.width() as usize, image.height() as usize);
+        let mask = PixelMask::from_fn(width, height, |x, y| {
+            image.get_pixel(x as u32, y as u32).0[0] > 0
+        });
+        masks.insert(timestamp_ns, mask.dilated(dilate_px));
+    }
+    Ok(masks)
+}
+
 /// Read boxes from CSV with the header
 /// `timestamp_ns,object_id,class_id,score,x_min,y_min,x_max,y_max`, one box
 /// per line (as `yolox_track_demo --boxes-csv` writes). The class and score
@@ -420,6 +566,32 @@ mod tests {
             residual_px: None,
         });
         observations
+    }
+
+    #[test]
+    fn a_mask_drops_the_tracks_on_its_pixels_and_dilation_closes_holes() {
+        // A 2-pixel-wide person at x = 4..=5 with a hole at (4, 3).
+        let mask = PixelMask::from_fn(10, 8, |x, y| (4..=5).contains(&x) && (x, y) != (4, 3));
+        assert!(mask.contains(&Point2::new(5.2, 3.0)));
+        assert!(!mask.contains(&Point2::new(4.0, 3.0)));
+        assert!(!mask.contains(&Point2::new(-1.0, 3.0)));
+        assert!(!mask.contains(&Point2::new(20.0, 3.0)));
+        let grown = mask.dilated(1);
+        assert!(grown.contains(&Point2::new(4.0, 3.0)));
+        assert!(grown.contains(&Point2::new(3.0, 0.0)));
+        assert!(!grown.contains(&Point2::new(2.0, 0.0)));
+        assert!((mask.coverage() - 15.0 / 80.0).abs() < 1e-12);
+
+        let mut filter = ObjectMaskFilter::new(BTreeMap::from([(7, mask)]));
+        let observation = |track_id, x| ScoredObservation {
+            track_id,
+            pixel: Point2::new(x, 2.0),
+            residual_px: None,
+        };
+        let observations = [observation(1, 4.0), observation(2, 8.0)];
+        assert_eq!(filter.masked_tracks(7, &observations), BTreeSet::from([1]));
+        assert!(filter.masked_tracks(8, &observations).is_empty());
+        assert_eq!(filter.stats.frames_with_mask, 1);
     }
 
     #[test]

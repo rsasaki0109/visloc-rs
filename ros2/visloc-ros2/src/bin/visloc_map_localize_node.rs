@@ -47,8 +47,9 @@ PARAMETERS (--name value  or  -p name:=value):
                          defaults measured with people about
                          (docs/dynamic_obstacle_localization.md): init_warmup_s 3,
                          map_pose_needs_full true, reset_speed_m_s 1 (speed_reset_after 1)
-                         and, with fusion, fusion_source_check_s 1, fusion_seed_s 3 and
-                         fusion_max_speed_m_s 1.5. mono_no_wheels: for a monocular VIO
+                         and, with fusion, fusion_source_check_s 1, fusion_seed_s 3,
+                         fusion_max_speed_m_s 1.5 and fusion_drop_vio_after_gap_s 2.
+                         mono_no_wheels: for a monocular VIO
                          without wheels (visloc_vio_node profile mono_no_wheels):
                          recover_after 3, weak_reset_after 3, settle_gate_per_m 0.15
                          (docs/odometry_fusion.md);
@@ -111,6 +112,10 @@ PARAMETERS (--name value  or  -p name:=value):
   fusion_max_speed_m_s   leave out an odometry moving faster than this (m/s) while
                          the other moves slower: a runaway VIO before a second fix
                          can show it                                             [0: off]
+  fusion_drop_vio_after_gap_s  leave odom (the VIO) out of the fusion while the newest
+                         fix is older than this (s), so odom2 (wheels) carries the pose
+                         where people fill the view: no fix, and the VIO tracks only
+                         them; 2 was measured in RNE with 64 people           [0: off]
   max_hamming            largest ORB Hamming distance of a match                      [70]
   ratio                  nearest / second-nearest ratio (<= 0 disables)               [0.8]
   ransac_iterations      P3P RANSAC iterations                                        [1000]
@@ -286,6 +291,7 @@ fn run() -> Result<(), String> {
             fusion.source_check_window_s = 1.0;
             fusion.seed_s = 3.0;
             fusion.max_speed_m_s = 1.5;
+            fusion.drop_first_after_gap_s = 2.0;
         }
         if let Some(name) = args.string("odom_noise") {
             fusion.noise = odometry_noise_by_name(&name).map_err(|e| format!("odom_noise: {e}"))?;
@@ -311,6 +317,11 @@ fn run() -> Result<(), String> {
         if !(fusion.max_speed_m_s >= 0.0 && fusion.max_speed_m_s.is_finite()) {
             return Err("fusion_max_speed_m_s must be a non-negative number".into());
         }
+        fusion.drop_first_after_gap_s =
+            args.parsed_or("fusion_drop_vio_after_gap_s", fusion.drop_first_after_gap_s)?;
+        if !(fusion.drop_first_after_gap_s >= 0.0 && fusion.drop_first_after_gap_s.is_finite()) {
+            return Err("fusion_drop_vio_after_gap_s must be a non-negative number".into());
+        }
         options.fusion = Some(fusion);
     } else {
         for key in [
@@ -320,6 +331,7 @@ fn run() -> Result<(), String> {
             "fusion_source_check_s",
             "fusion_seed_s",
             "fusion_max_speed_m_s",
+            "fusion_drop_vio_after_gap_s",
         ] {
             if args.string(key).is_some() {
                 return Err(format!("{key} needs fusion:=true"));
@@ -337,8 +349,9 @@ fn run() -> Result<(), String> {
             options.fusion.as_ref().map_or_else(
                 || ", no fusion (set fusion:=true with a wheel odometry on odom2)".to_owned(),
                 |f| format!(
-                    ", fusion_source_check_s {}, fusion_seed_s {}, fusion_max_speed_m_s {}",
-                    f.source_check_window_s, f.seed_s, f.max_speed_m_s
+                    ", fusion_source_check_s {}, fusion_seed_s {}, fusion_max_speed_m_s {}, \
+                     fusion_drop_vio_after_gap_s {}",
+                    f.source_check_window_s, f.seed_s, f.max_speed_m_s, f.drop_first_after_gap_s
                 ),
             ),
         );
