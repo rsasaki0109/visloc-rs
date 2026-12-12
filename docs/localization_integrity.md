@@ -129,8 +129,8 @@ in the MH_01 map (MH_04 and MH_05 fetched afterwards as held-out checks):
   `integrity_max_position_stddev_m 0.025` is never worse in its worst case
   on any of the four and halves it on two (MH_03 19.0 → 10.3 cm, MH_05
   21.6 → 10.6 cm), with equal or lower RMSE, for 0%, 1.7%, 24% and 15% of
-  the fixes. With VIO between fixes, fewer but surer fixes are the better
-  trade where the flight leaves the map; this is untested with `--vio`.
+  the fixes. This is for fixes on their own: with the VIO between fixes it
+  does not help (see [With VIO on EuRoC](#with-vio-on-euroc-2026-12-12)).
 - 2.5 cm was also chosen after seeing all four; it stays opt-in until other
   environments (the Vicon rooms, the people sequences) confirm it.
 
@@ -155,11 +155,10 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
 
 ## Not measured yet
 
-- The stddev gate on a third sequence and on the people sequences of
-  `docs/dynamic_obstacle_localization.md`.
-- The χ² gate, weighted offset and CUSUM of the odometry correction on real
-  VIO (they need `--vio` runs with these covariances; the offline demo's
-  correction does not take them yet).
+- The stddev gate and the calibrated χ² spread on the people sequences of
+  `docs/dynamic_obstacle_localization.md`, and on other odometries (wheels,
+  monocular VIO): the spread measured below is the stereo VIO's on EuRoC.
+- The CUSUM against a real fault, not one injected into logged innovations.
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -196,7 +195,9 @@ with a 1 cm offset σ (tested); with the default 5 cm offset σ and 0.4 m of
 travel per fix, 10 cm errors on 10% of sharp fixes were not turned down
 (NIS about 12 against a threshold of 18.5) and the gate did not improve on the
 weighted offset. How tight `chi2_offset_stddev_m` can be is a property of the
-odometry and must be measured on real data.
+odometry and must be measured on real data: for the stereo VIO on EuRoC
+the default is about 6× too wide (see
+[With VIO on EuRoC](#with-vio-on-euroc-2026-12-12)).
 
 ## Sequential consistency check (CUSUM)
 
@@ -229,7 +230,113 @@ still accepts more than 140 of them. `OdomCorrection::last_nis` is reported
 for any fix with a covariance, whether or not the χ² gate is on; its spread
 for the prediction comes from the `chi2_*` fields either way, so the
 alarm's sensitivity depends on `chi2_offset_stddev_m` as the gate's does, and
-must be measured on real data.
+must be measured on real data (done for the stereo VIO on EuRoC below).
+
+## With VIO on EuRoC (2026-12-12)
+
+`basalt_euroc_localize_demo --vio --integrity-map-stddev-m 0.01` passes each
+full fix's covariance to the correction and logs one row per fix in
+`fix_nis.csv`: its NIS, the innovation (fix minus the correction's
+prediction: position, and yaw of `map -> odom`) and the odometry travel since
+the last fix used. `--fix-chi2-gate P`, `--fix-chi2-sigma` and `--consistency`
+turn on the gate, set the correction's spread, and run the CUSUM.
+
+Runs: MH_02 to MH_05 in the MH_01 map, stereo VIO, every 5th image
+localized, matching map-wide (`--localize-every 5 --initial-localize-every 5
+--projection-radius-px 0`, the command in
+[basalt_map_localization.md](basalt_map_localization.md)). The map pose of
+every frame is scored against ground truth as above. About 100 s per sequence
+on 4 cores.
+
+**Passing the covariance without a gate changes nothing.** The map poses are
+byte-identical to the run without it on all four (checked).
+
+**The default spread is about 6× too wide in stddev.** With
+`chi2_offset_stddev_m` 5 cm + 1.7 cm/m and 1° + 0.33°/m, the fixes' NIS
+averages 0.11 / 0.19 / 0.36 / 0.49 on MH_02–05, where χ²(4) averages 4. The
+0.999 gate never fires (0 of 799 fixes). The CUSUM looks for a variance
+*above* the model's, so it could only see a fault of about 36× the variance.
+The innovations themselves: median 1.0–1.4 cm on MH_02 / MH_03 with 0.1 m of
+travel between fixes, and 0.02–0.04° in yaw.
+
+**Calibrated spread.** A maximum-likelihood fit of `a + b · travel` (position)
+and the same for yaw, to the innovations of MH_02 + MH_03 with each fix's own
+covariance included, gives 0 cm + 2.7 cm/m and 0.016° + 0.24°/m. The
+innovations are heavy-tailed: the fit leaves 1.2–2% of fixes over the 0.999
+quantile, against 0.1% expected. So the spread is rounded up to
+`--fix-chi2-sigma 0.005,0.03,0.1,0.25` (0.5 cm + 3 cm/m, 0.1° + 0.25°/m).
+With it, NIS averages 1.6 / 1.8 on MH_02 / MH_03 and, held out, 2.9 / 3.8 on
+MH_04 / MH_05.
+
+Map pose of every frame, RMSE / p95 / max (cm), and the number of fixes the
+gate turned down:
+
+| Run | MH_02 | MH_03 | MH_04 | MH_05 |
+| --- | --- | --- | --- | --- |
+| Metre gate (default) | 2.12 / 4.27 / 6.0 | 5.20 / 9.62 / 11.9 | 23.37 / 44.88 / 48.5 | 14.17 / 24.31 / 28.5 |
+| χ² gate 0.999, default spread | 2.12 / 4.28 / 6.0, 0 | 5.21 / 9.63 / 11.9, 0 | 23.37 / 44.86 / 48.4, 0 | 14.16 / 24.27 / 28.5, 0 |
+| χ² gate 0.999, calibrated spread | 2.10 / 4.26 / 6.0, 2 | **5.10 / 9.20** / 11.9, 2 | 23.41 / 44.79 / 48.4, 0 | 14.23 / 24.17 / 28.3, 0 |
+| χ² gate 0.999, ML spread | 2.09 / 4.24 / 6.0, 7 | 5.11 / 9.19 / 11.9, 4 | 23.31 / 44.55 / 48.1, 0 | 14.32 / 24.46 / 28.6, 3 |
+| Fixes with stddev > 2.5 cm dropped | 2.12 / 4.27 / 6.0, 0 | 5.63 / 10.16 / 14.7, 3 | 23.33 / 44.52 / 48.1, 4 | 14.35 / 24.12 / 28.1, 5 |
+
+- **The calibrated gate turns down the right fixes, but there are few to turn
+  down.** Applied open loop to the default run's accepted fixes, it turns down
+  5. Their median error against ground truth is 7.4 cm on MH_02 and 11.3 cm on
+  MH_03, against 1.1–1.3 cm for the fixes it keeps, and 4 of the 5 are among
+  the 10 fixes over 5 cm. In the runs themselves, MH_03 improves by 0.1 cm
+  RMSE (p95 9.6 → 9.2 cm); elsewhere the change is within ±0.06 cm.
+- **The error on MH_04 / MH_05 is not of a kind the NIS sees.** There the VIO
+  goes long stretches without a fix (18 and 37 full fixes in the whole
+  flight). On MH_05, 17 of the 37 fixes are more than 5 cm off yet agree with
+  the VIO's prediction to within their spread. That is a bias shared by the
+  map region and the correction, not an inconsistent fix.
+- **The stddev gate hurts with the VIO.** Dropping fixes over 2.5 cm halved
+  the worst error of fixes on their own, but here it lengthens the VIO's
+  stretches without a fix: MH_03 goes from 5.20 to 5.63 cm RMSE (max 11.9 →
+  14.7 cm). Use it for fixes on their own, not in front of the correction.
+- The weighted offset (on whenever the gate is) changes nothing visible here:
+  the stereo VIO's fixes are all similarly sharp (median stddev 1.1 cm on
+  MH_02 / MH_03).
+
+**CUSUM.** With the calibrated spread, there was no alarm in the 799 fixes of
+the four runs; the ML spread gave 3 (on MH_03 and MH_05). To test detection,
+faults were injected into the logged innovations of MH_02 / MH_03 from the
+middle of the run on, 100 draws each. This is open loop: the correction does
+not react to the faults.
+
+| Fault from the midpoint | Detected (MH_02 / MH_03) | Delay, median fixes (MH_02 / MH_03) |
+| --- | --- | --- |
+| fix noise 2× its covariance (variance ×4) | 100 / 100% | 59 / 39 |
+| fix noise 3× | 100 / 100% | 6 / 4 |
+| 0.5° yaw step | 100 / 100% | 6 / 5 |
+| 5 cm position step | 100 / 100% | 7 / 6 |
+| 2 cm position step | 29 / 69% | 228 / 43 |
+
+At 4 fixes per second, 6 fixes is 1.5 s. Variance ×4 is caught after 6 fixes
+on synthetic χ²(4) but after 40–60 here. With the spread rounded up, the
+nominal NIS averages 1.6–1.8 rather than 4, so the fault first has to bring
+the NIS up to what the model already expects. The steps in position and yaw
+are an upper bound: in a real run the correction would absorb a step into
+its offset over its 5 s window.
+
+**What to use:** with stereo VIO, `--fix-chi2-gate 0.999 --fix-chi2-sigma
+0.005,0.03,0.1,0.25 --consistency` (node: `fix_chi2_gate 0.999`,
+`fix_chi2_offset_stddev_m 0.005`, `fix_chi2_drift_per_m 0.03`,
+`fix_chi2_offset_yaw_stddev_deg 0.1`, `fix_chi2_yaw_drift_per_m_deg 0.25`,
+`consistency true`). It is cheap and turns down the few bad fixes. Its CUSUM
+was quiet on all four flights and caught fixes 3× noisier than they claim in
+about 1.5 s. The defaults stay as they are: the spread belongs to the
+odometry and has to be measured for each one.
+
+```bash
+target/release/examples/basalt_euroc_localize_demo \
+  --map runs/mh01_map --euroc-dir $D/MH_03_medium --out-dir runs/mh03_vio_chi2 \
+  --vio --calibration configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+  --localize-every 5 --initial-localize-every 5 --projection-radius-px 0 \
+  --integrity-map-stddev-m 0.01 --fix-chi2-gate 0.999 \
+  --fix-chi2-sigma 0.005,0.03,0.1,0.25 --consistency
+```
 
 ## Using it
 

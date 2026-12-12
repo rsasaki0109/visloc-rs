@@ -41,7 +41,20 @@ All notable changes to `visloc-rs` will be documented here.
   reset. Monte Carlo: no alarm in 400,000 consistent fixes; innovations twice their
   covariance alarm after 5.8 fixes, 1.4 times after 32, where 3 rejections in a row
   fired 3 times in 20,000. `OdomCorrection::last_nis` is now reported for every fix with
-  a covariance, gate on or off. Opt-in; not measured on real data.
+  a covariance, gate on or off. Opt-in.
+
+- `basalt_euroc_localize_demo --integrity-map-stddev-m M`: each full fix's integrity
+  covariance goes to the correction (map poses byte-identical without a gate) and its NIS,
+  innovation and travel to `fix_nis.csv`; `--fix-chi2-gate P`, `--fix-chi2-sigma
+  M,PER_M,YAW_DEG,YAW_PER_M_DEG`, `--consistency` and `--integrity-max-stddev-cm` turn on
+  the correction's chi-square gate, its spread, the CUSUM and a stddev gate. Measured with
+  stereo VIO on EuRoC MH_02-05: the default spread is ~6x too wide in stddev (NIS mean
+  0.1-0.5, the gate never fires); fitted to MH_02/03 innovations and rounded up to
+  0.005,0.03,0.1,0.25 the fixes the gate turns down are 7-11 cm off (median; kept ones 1.1-1.3 cm), MH_03
+  map-pose RMSE 5.20 -> 5.10 cm, others within 0.06 cm; the CUSUM gives no alarm in 799
+  fixes and catches fixes 3x noisier than they claim in 4-6 fixes (injected, open loop).
+  The 2.5 cm stddev gate hurts with VIO (MH_03 5.20 -> 5.63 cm): fewer fixes. Defaults
+  unchanged. See docs/localization_integrity.md.
 
 - `OdomCorrectionConfig::chi2_gate_probability` (`OdomCorrection::add_fix_with_covariance`,
   `visloc_map_localize_node -p fix_chi2_gate:=P` with `integrity:=true`): a fix with a

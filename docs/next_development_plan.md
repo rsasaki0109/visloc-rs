@@ -116,9 +116,13 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
 - **GNSS fusion on real data** (for example KITTI raw OXTS as the GNSS source).
 - **Localization integrity on more data.** Measured on MH_02 / MH_03 in the
   MH_01 map, MH_04 / MH_05 held out (map term 1 cm; a 2.5 cm stddev gate on
-  top of the 30-inlier default halves the worst fix on MH_03 / MH_05);
-  confirm it in the Vicon rooms and the people sequences, with `--vio`, and
-  run the odometry correction's χ² gate and CUSUM on real VIO
+  top of the 30-inlier default halves the worst fix on MH_03 / MH_05, but
+  hurts in front of the VIO correction). The correction's χ² gate and CUSUM
+  measured with stereo VIO: the spread must be calibrated per odometry (the
+  default is ~6× too wide); calibrated, the gate gains little because the
+  remaining error on MH_04 / MH_05 is a bias the NIS cannot see. Next:
+  calibrate the spread for wheel odometry and monocular VIO, and test the
+  CUSUM against a real fault (people sequences, a dropped camera)
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)
