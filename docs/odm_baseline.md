@@ -51,7 +51,8 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 | DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; **3.2 / 6.2 cm** with `--max-normal-tilt 60` | 3.3 / **5.2 cm** |
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
 | Dense matching time (4 CPU cores, depth maps at 609 px) | 68 min (`mvs`) | 56 min (OpenMVS) |
-| Whole run | not timed end to end | 73 min (OpenSfM 7.3 min) |
+| Sparse reconstruction (4 CPU cores) | 16.2 min (`unordered_sfm_demo`; pair verification 8.2 min) | 7.3 min (OpenSfM) |
+| Whole run | not timed end to end | 73 min |
 
 - **Geometry.** visloc-rs's cameras place the check points three times
   closer horizontally. Both rest on the same control points. ODM holds its
@@ -71,7 +72,11 @@ ODM with the same methods as the visloc-rs evaluation scripts.
   cells more than 0.5 m low, against 6.2 %. Its gap interpolation differs.
   With `--slope 0.4`, visloc-rs's DTM is the closer of the two to the scan.
 - **Time.** Dense matching takes the same order of time on this CPU.
-  The visloc-rs SfM was not timed for this run.
+  The visloc-rs SfM is the slower stage: 16.2 min for 158 images
+  against 7.3 min for OpenSfM. Half of it is the full geometric
+  verification of 4 632 GPS-neighbour pairs (50 neighbours within 100 m);
+  OpenSfM matches fewer neighbours per image. Other jobs shared the CPU in
+  the first minutes of the timed run, so 16.2 min is an upper bound.
 
 Not compared: orthomosaic planimetry (visloc-rs: 0.65 cm XY at the check
 points, see [orthomosaic_dsm.md](orthomosaic_dsm.md)), and ODM with its own

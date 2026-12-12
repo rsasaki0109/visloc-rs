@@ -41,7 +41,10 @@ All notable changes to `visloc-rs` will be documented here.
   - check points: visloc-rs 0.50 / 1.25 cm (XY / Z), ODM 1.58 / 1.51 cm;
   - DSM vs laser scan: ODM 2.3 cm NMAD, visloc-rs 2.75 cm;
   - DSM at the check points: ODM 5.2 cm RMSE, visloc-rs 19.5 cm, with
-    the visloc-rs errors on step edges.
+    the visloc-rs errors on step edges;
+  - time on 4 cores: dense matching 68 vs 56 min; sparse reconstruction
+    16.2 min (`unordered_sfm_demo`, half of it pair verification) vs
+    7.3 min (OpenSfM).
 
 - Ground classification and DTM: `visloc_mvs::ground::classify_ground`
   (SMRF with square windows) and the `ground` example, which writes
