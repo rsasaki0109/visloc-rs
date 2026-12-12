@@ -1,7 +1,8 @@
 # Integrity monitoring of map localizations
 
-Status: **experimental, opt-in** (2026-12-12). Checked on synthetic data
-only; not yet measured on a real dataset. Every default output is unchanged.
+Status: **experimental, opt-in** (2026-12-12). The fix integrity is measured
+on EuRoC ([below](#measured-on-euroc-2026-12-12)); the odometry-correction
+parts on synthetic data only. Every default output is unchanged.
 
 A localization against a map (a *fix*) has so far been accepted on its inlier
 count, the spread of its inliers over the image (`min_inlier_cells`) and its
@@ -68,17 +69,90 @@ jittered by ±2 px (inside the 3 px RANSAC threshold, four times the modelled
 0.5 px) still localize but fail the residual test and are turned down, with a
 `WARN` on diagnostics.
 
+## Measured on EuRoC (2026-12-12)
+
+Map: `basalt_euroc_online_slam_demo --save-map` on MH_01 (README
+configuration; 195 s on 4 cores). Queries: MH_02 and MH_03 localized in it
+with `basalt_euroc_localize_demo --min-inliers 12 --dump-inliers`, so the
+weak fixes a 30-inlier gate would drop are kept for scoring. Ground truth is
+brought into the map frame by the map→GT transform fitted once on the MH_01
+SLAM trajectory (`--mode fixed`), nothing fitted to the scored fixes. The
+baseline reproduces the page's numbers: MH_02 80.8% localized at ≥ 30
+inliers, 1.78 cm RMSE (documented: 81.2%, 1.83 cm).
+
+**The keypoint-only covariance is about 3× too optimistic.** On MH_02 the
+residuals imply 0.65 px keypoint noise, yet at 1 px the predicted 1-sigma
+(5 mm median) is far below the error (13 mm median): NEES mean 51 against 3,
+15% of fixes inside the 68% ellipsoid, and 5.8% of fixes beyond their
+protection level. The fix error is dominated by the map's own landmark error
+(the MH_01 SLAM has 1.5 cm ATE), which keypoint noise does not model.
+`map_position_stddev_m` adds it:
+
+| MH_02, 1 px keypoints | NEES mean (3 = calibrated) | inside 68 / 95 / 99% | beyond protection level |
+| --- | ---: | --- | ---: |
+| keypoint noise only | 51.3 | 15 / 38 / 47% | 5.8% |
+| + 1.0 cm map | 2.5 | 79 / 94 / 97% | 0.57% |
+| + 1.2 cm map | 1.9 | 85 / 96 / 99% | 0.28% |
+
+On MH_03 (held out: a medium flight partly outside the map, with fixes up
+to 2.07 m off at ≥ 12 inliers) 1.0 cm gives 71 / 87 / 92%: the core holds,
+the tail is the wrong fixes below. The protection level is exceeded by
+0.6% of fixes on both, above its 0.1% design value: it does not yet bound
+the error as RAIM intends, and should not be used as a hard bound.
+
+**The residual test does not catch wrong fixes here.** At 1 px it passes
+99.9% of MH_02's and MH_03's fixes, the 2 m errors included: a wrong pose
+from a self-consistent set of wrong matches fits them well, as expected
+above. At 0.65 px (the residuals' median scale) it fails 17% of MH_02's
+fixes and 15% of MH_03's, against 0.1% designed: the residuals' scale varies
+from frame to frame more than one sigma allows.
+Keep `integrity_residual_test` off for these maps.
+
+**The predicted stddev is the useful signal.** It ranks the error better
+than the inlier count (Spearman 0.50 vs 0.48 on MH_02, 0.77 vs 0.65 on
+MH_03), and as a gate (with the 1 cm map term) it beats the 30-inlier
+default:
+
+| Gate | MH_02: fixes, > 10 cm, RMSE, max | MH_03: fixes, > 10 cm, RMSE, max |
+| --- | --- | --- |
+| ≥ 12 inliers | 2815, 1, 2.04 cm, 10.0 cm | 1430, 131, 15.6 cm, 207 cm |
+| ≥ 30 inliers (default) | 2417, 0, 1.78 cm, 9.7 cm | 1212, 5, 2.10 cm, 19.0 cm |
+| ≥ 12 inliers, stddev ≤ 2.0 cm | **2699**, 0, 1.89 cm, 9.7 cm | 1188, **0**, **1.80 cm**, **8.8 cm** |
+| ≥ 30 inliers, stddev ≤ 2.0 cm | 2393, 0, 1.77 cm, 9.7 cm | 1181, 0, 1.79 cm, 8.8 cm |
+| ≥ 12 inliers, stddev ≤ 3.0 cm | 2781, 0, 1.98 cm, 9.9 cm | 1231, 6, 2.14 cm, 19.0 cm |
+
+With `min_inliers 12` and `integrity_max_position_stddev_m 0.02` MH_02
+keeps 12% more fixes than the default at the same worst case, and MH_03
+loses all five fixes over 10 cm for 2% fewer fixes. **The 2.0 cm threshold
+was chosen by scanning these two sequences**; it stays opt-in until a third
+(MH_04/05, the Vicon rooms, the people sequences) confirms it.
+
+Reproduce (CPU only):
+
+```bash
+D=/path/to/euroc R=runs
+target/release/examples/basalt_euroc_online_slam_demo --euroc-dir $D/MH_01_easy \
+  --calibration configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+  --out-dir $R/mh01_slam --save-map $R/mh01_map
+target/release/examples/basalt_euroc_localize_demo --map $R/mh01_map \
+  --euroc-dir $D/MH_03_medium --out-dir $R/mh03 --min-inliers 12 \
+  --dump-inliers $R/mh03/inliers.csv
+target/release/examples/map_fix_integrity_eval --map $R/mh01_map --run $R/mh03 \
+  --map-stddev-m 0.01 --out $R/mh03_integrity.csv
+python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --sigmas 1 \
+  --ground-truth $D/MH_03_medium/mav0/state_groundtruth_estimate0/data.csv \
+  --align-estimate $R/mh01_slam/trajectory_online.tum \
+  --align-ground-truth $D/MH_01_easy/mav0/state_groundtruth_estimate0/data.csv
+```
+
 ## Not measured yet
 
-- **`pixel_sigma` on real images.** The default (1 px) is a guess for the
-  Basalt mapper's ORB keypoints. The residual test is only as good as this
-  number: calibrate it from the median `variance_factor` of accepted fixes on
-  a sequence with a good map (e.g. EuRoC MH_02 in the MH_01 map, where the
-  map pose is at 1.9 cm RMSE), then check that the published 1-sigma covers
-  the error against ground truth about 68% of the time.
-- **Whether the gate removes bad fixes the existing gates let through**, and
-  at what cost in good ones, on EuRoC and on the people sequences of
-  `docs/dynamic_obstacle_localization.md`. Until then it stays opt-in.
+- The stddev gate on a third sequence and on the people sequences of
+  `docs/dynamic_obstacle_localization.md`.
+- The χ² gate, weighted offset and CUSUM of the odometry correction on real
+  VIO (they need `--vio` runs with these covariances; the offline demo's
+  correction does not take them yet).
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.

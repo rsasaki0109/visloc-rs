@@ -114,9 +114,10 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   ([notes](vi_slam_benchmarks.md#vio-speed-skipping-zero-columns-in-the-landmark-qr-2026-11-17-not-kept)).
 - **OpenLORIS 10k rig SfM RMSE parity.** 0.3890 m vs COLMAP's 0.3843 m.
 - **GNSS fusion on real data** (for example KITTI raw OXTS as the GNSS source).
-- **Localization integrity on real data.** Calibrate `integrity_pixel_sigma`
-  and check the integrity covariance's coverage and the gate's effect on
-  EuRoC and the people sequences
+- **Localization integrity on more data.** Measured on MH_02 / MH_03 in the
+  MH_01 map (map term 1 cm; stddev gate 2 cm beats the 30-inlier default);
+  confirm the threshold on a third sequence and the people sequences, and
+  run the odometry correction's χ² gate and CUSUM on real VIO
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)
