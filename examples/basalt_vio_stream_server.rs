@@ -37,7 +37,6 @@
 //! with `--save-map` the localization map.
 
 #[path = "basalt_map/map_files.rs"]
-#[allow(dead_code)]
 mod map_files;
 
 use std::{
@@ -253,9 +252,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let (corrected, corrections) = match &*anchor.lock().expect("lock") {
                     Some((key, mapper_pose, count)) => match vio_trajectory.get(key) {
                         Some((_, vio_at_key)) => (
-                            mapper_pose
-                                .compose(&vio_at_key.inverse())
-                                .compose(&vio),
+                            mapper_pose.compose(&vio_at_key.inverse()).compose(&vio),
                             *count,
                         ),
                         None => (vio.clone(), 0),
@@ -288,8 +285,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let report = mapper.finalize()?;
-    let mapper_poses =
-        visloc_basalt::mapper_correction::result_keyframe_poses(&report.result);
+    let mapper_poses = visloc_basalt::mapper_correction::result_keyframe_poses(&report.result);
     let interpolated = propagate_interpolated(&vio_trajectory, &mapper_poses)?;
     fs::write(
         args.out_dir.join("trajectory_online.tum"),
@@ -297,7 +293,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let vio: Vec<(i64, SE3)> = vio_trajectory.values().cloned().collect();
     fs::write(args.out_dir.join("trajectory_vio.tum"), tum_string(&vio))?;
-    fs::write(args.out_dir.join("trajectory_causal.tum"), tum_string(&causal))?;
+    fs::write(
+        args.out_dir.join("trajectory_causal.tum"),
+        tum_string(&causal),
+    )?;
     fs::write(
         args.out_dir.join("trajectory_online_kf.tum"),
         &report.trajectory_tum,
@@ -324,6 +323,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             map_dir.display()
         );
     }
-    eprintln!("frames={} out={}", vio_trajectory.len(), args.out_dir.display());
+    eprintln!(
+        "frames={} out={}",
+        vio_trajectory.len(),
+        args.out_dir.display()
+    );
     Ok(())
 }
