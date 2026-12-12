@@ -6,7 +6,8 @@
 //! cargo run --release --example euroc_dds_replay -- --euroc-dir data/office1-6 \
 //!   --domain-id 42 --rate 0.25 \
 //!   [--odometry data/office1-6/odom.tum --imu-from-body tx,ty,tz,qx,qy,qz,qw] \
-//!   [--record-map-pose map_pose.tum] [--record-odom odom.tum]
+//!   [--record-map-pose map_pose.tum] [--record-odom odom.tum] \
+//!   [--drop imu0,60,0.5] [--jump cam1,90,2]
 //! ```
 //!
 //! Publishes `cam0/image_raw`, `cam1/image_raw` (mono8), `imu0`
@@ -17,6 +18,13 @@
 //! `imu_link -> base_link` from `--imu-from-body`. `--rate` slows playback
 //! (0.25: a quarter of real time). Records `map_pose` and `odom` as TUM
 //! files (IMU or body poses, as the nodes publish them).
+//!
+//! Sensor faults for the node's watchdog (`sensor_watchdog:=true`), each
+//! repeatable, with times in seconds of the sequence from its first stamp:
+//! `--drop STREAM,FROM,FOR` withholds `STREAM`'s messages (`imu0`, `cam0`,
+//! `cam1`) for `FOR` seconds from `FROM`; `--jump STREAM,AT,BY` adds `BY`
+//! seconds to `STREAM`'s header stamps from `AT` on, a driver's clock
+//! jumping, while playback keeps the original pace.
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -46,6 +54,48 @@ struct Args {
     record_map_pose: Option<PathBuf>,
     record_odom: Option<PathBuf>,
     tail_s: f64,
+    /// (stream, from ns, until ns) relative to the first stamp.
+    drops: Vec<(String, i64, i64)>,
+    /// (stream, at ns relative to the first stamp, offset ns).
+    jumps: Vec<(String, i64, i64)>,
+}
+
+/// `STREAM,A,B` with `STREAM` one of `imu0`, `cam0`, `cam1` and `A`, `B` in
+/// seconds, as (stream, A ns, B ns).
+fn stream_fault(option: &str, text: &str) -> Result<(String, i64, i64), String> {
+    let parts: Vec<&str> = text.split(',').collect();
+    let usage = || format!("{option}: STREAM,SECONDS,SECONDS with STREAM imu0, cam0 or cam1");
+    if parts.len() != 3 || !["imu0", "cam0", "cam1"].contains(&parts[0]) {
+        return Err(usage());
+    }
+    let seconds = |text: &str| {
+        text.parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(|value| (value * 1e9).round() as i64)
+            .ok_or_else(usage)
+    };
+    Ok((parts[0].to_owned(), seconds(parts[1])?, seconds(parts[2])?))
+}
+
+impl Args {
+    /// Whether `stream`'s message at `stamp` is withheld.
+    fn dropped(&self, stream: &str, stamp: i64, start: i64) -> bool {
+        self.drops
+            .iter()
+            .any(|(s, from, until)| s == stream && (*from..*until).contains(&(stamp - start)))
+    }
+
+    /// `stream`'s header stamp for `stamp`.
+    fn published_stamp(&self, stream: &str, stamp: i64, start: i64) -> i64 {
+        stamp
+            + self
+                .jumps
+                .iter()
+                .filter(|(s, at, _)| s == stream && stamp - start >= *at)
+                .map(|(_, _, by)| by)
+                .sum::<i64>()
+    }
 }
 
 fn parse() -> Result<Args, String> {
@@ -58,6 +108,8 @@ fn parse() -> Result<Args, String> {
         record_map_pose: None,
         record_odom: None,
         tail_s: 5.0,
+        drops: Vec::new(),
+        jumps: Vec::new(),
     };
     let mut euroc = None;
     let mut it = std::env::args().skip(1);
@@ -84,6 +136,14 @@ fn parse() -> Result<Args, String> {
             "--record-map-pose" => args.record_map_pose = Some(PathBuf::from(value()?)),
             "--record-odom" => args.record_odom = Some(PathBuf::from(value()?)),
             "--tail-s" => args.tail_s = value()?.parse().map_err(|e| format!("{e}"))?,
+            "--drop" => {
+                let (stream, from, length) = stream_fault("--drop", &value()?)?;
+                if length <= 0 {
+                    return Err("--drop: FOR must be positive".into());
+                }
+                args.drops.push((stream, from, from + length));
+            }
+            "--jump" => args.jumps.push(stream_fault("--jump", &value()?)?),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -270,9 +330,15 @@ fn run() -> Result<(), String> {
         }
         match kind {
             0 => {
+                if args.dropped("imu0", stamp, start_stamp) {
+                    continue;
+                }
                 let (_, v) = imu[index];
                 let msg = Imu {
-                    header: Header::new(Time::from_nanos(stamp), "imu_link"),
+                    header: Header::new(
+                        Time::from_nanos(args.published_stamp("imu0", stamp, start_stamp)),
+                        "imu_link",
+                    ),
                     angular_velocity: RosVector3 {
                         x: v[0],
                         y: v[1],
@@ -294,12 +360,18 @@ fn run() -> Result<(), String> {
                     let Some(entry) = manifest.iter().find(|e| e.timestamp_ns == stamp) else {
                         continue;
                     };
+                    if args.dropped(frame, stamp, start_stamp) {
+                        continue;
+                    }
                     let image = read_camera_image(&entry.path).map_err(|e| e.to_string())?;
                     let data = image.pixels().iter().map(|p| (p >> 8) as u8).collect();
                     publish_logged(
                         publisher,
                         mono8_image(
-                            Header::new(Time::from_nanos(stamp), frame),
+                            Header::new(
+                                Time::from_nanos(args.published_stamp(frame, stamp, start_stamp)),
+                                frame,
+                            ),
                             image.width() as u32,
                             image.height() as u32,
                             data,

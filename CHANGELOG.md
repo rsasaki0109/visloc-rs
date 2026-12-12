@@ -75,6 +75,19 @@ All notable changes to `visloc-rs` will be documented here.
   fault and neither held-out healthy flight; 2x over 5 s flags a mid-run 30 ms offset in
   4-5 s (the CUSUM: 22-55 s). Thresholds are per platform.
 
+- Sensor watchdog: `visloc_vio_node -p sensor_watchdog:=true`
+  (`visloc_ros2::sensor_watchdog`) reports camera and IMU gaps (relative to each stream's
+  median period), stamp jumps and stamps running backwards, silent streams and camera stamps
+  off the IMU's clock, on `/diagnostics` and once each in the log. `euroc_dds_replay` gains
+  `--drop STREAM,FROM,FOR` and `--jump STREAM,AT,BY` to inject them. On MH_03 replayed over
+  DDS: no event while healthy; each injected fault reported as it happened. Without it, a
+  0.5 s IMU dropout moved the VIO 0.19 m (up to 0.75 m in the next 20 s) with no other sign, and a
+  2 s camera clock jump stopped the VIO silently. Off by default.
+
+- `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
+  `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every
+  TUM-VI sequence, not only the rooms.
+
 - VIO health online: `visloc_localization::VioHealthMonitor` (rolling medians per check:
   window, warm-up, bounds) and `visloc_vio_node -p vio_health:=true` with
   `vio_health_max_rotation_correction_deg` / `vio_health_max_accel_bias` (slow check, 30 s)

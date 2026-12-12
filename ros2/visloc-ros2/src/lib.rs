@@ -35,6 +35,7 @@ pub mod params;
 #[cfg(feature = "people")]
 pub mod people;
 pub mod queue;
+pub mod sensor_watchdog;
 pub mod sync;
 pub mod tf_tree;
 pub mod tracking;

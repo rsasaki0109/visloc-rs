@@ -63,9 +63,10 @@ class TumviFetchTests(unittest.TestCase):
         first.write_bytes(b"x" * first.stat().st_size)  # same size: kept as it is
         self.assertEqual(self.fetched()["mav0/cam0/data/0000000000000000000.png"], first.read_bytes())
 
-    def test_only_room_sequences(self):
+    def test_only_known_sequences(self):
         with self.assertRaises(SystemExit):
-            tumvi_fetch.fetch("corridor1", self.dest, url=self.url)
+            tumvi_fetch.fetch("room7", self.dest, url=self.url)
+        self.assertIn("magistrale1", tumvi_fetch.SEQUENCES)
 
 
 if __name__ == "__main__":

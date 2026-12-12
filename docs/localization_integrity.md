@@ -159,7 +159,10 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   `docs/dynamic_obstacle_localization.md`, and on other odometries (wheels,
   monocular VIO): the spread measured below is the stereo VIO's on EuRoC.
 - The CUSUM against faults other than a sensor's clock or extrinsic: a
-  map that has changed, a dropped camera, people in view.
+  map that has changed, people in view. (Dropped sensor messages are the
+  sensor watchdog's.)
+- The sensor watchdog on live drivers, where messages arrive in bursts and
+  the transport drops some on its own.
 - The VIO health thresholds on another platform and on long runs (bias
   drift with temperature)
   ([The VIO's own health](#the-vios-own-health-next-to-the-nis-2026-12-12)).
@@ -496,6 +499,54 @@ python3 scripts/evaluate_vio_health.py \
   --onset-ns - 1403637198015819008 --window-s 30 --factor 1.5
 ```
 
+## The sensors themselves: a watchdog (2026-12-12)
+
+Before the VIO's state can show a fault, its inputs can: a camera or the IMU
+drops messages, a driver's clock jumps, a topic goes quiet, or two drivers
+stamp on different clocks. `visloc_vio_node -p sensor_watchdog:=true`
+(`visloc_ros2::sensor_watchdog`) checks each input stream's header stamps
+against the stream's own rhythm and against the node's clock at arrival:
+
+| Event | When | Diagnostics |
+| --- | --- | --- |
+| gap | a stamp interval above `sensor_watchdog_max_gap_periods` (2.5) times the stream's median interval: at least one message is missing | WARN for `sensor_watchdog_hold_s` (5 s) |
+| jump | the stamp advanced more than `sensor_watchdog_max_jump_s` (1 s) beyond the arrivals: the clock jumped while messages kept coming | WARN for 5 s |
+| backwards | a stamp that does not advance | WARN for 5 s |
+| silent | nothing for `sensor_watchdog_timeout_s` (1 s) of arrival time; a stream never heard from, once the others have arrived for that long | ERROR until it resumes |
+| skew | a camera stamp more than `sensor_watchdog_max_skew_s` (0.5 s) from the newest IMU stamp | ERROR until it clears |
+
+The gap bound is relative, so one setting serves a 20 Hz camera and a 200 Hz
+IMU. Each event is logged once (a skew or a silence when it starts and when
+it ends), and `/diagnostics` carries each stream's counts, median period and
+largest gap. Until any stream has arrived, the status is STALE.
+
+Checked by replaying MH_03 over DDS at half speed (`euroc_dds_replay`, whose
+`--drop STREAM,FROM,FOR` and `--jump STREAM,AT,BY` inject the faults):
+
+- Healthy: no event during the run; at its end, each stream reported as
+  silent.
+- A 0.5 s IMU dropout at 30 s, both cameras dropped for 0.3 s at 50 s, cam1
+  alone for 0.3 s at 70 s, and cam1's clock jumping 2 s ahead at 100 s:
+  each was reported as it happened (a gap of 101 IMU periods, two 7-period
+  camera gaps, one cam1 gap, then a jump and a skew), and nothing else was.
+
+What the faults did to the VIO, against the same replay without them (the
+two runs agree to the millimetre before 30 s):
+
+- The 0.5 s IMU dropout moved the estimate 0.19 m within a second, and the
+  difference reached 0.75 m before 50 s. The estimator did not reset or
+  report anything. (The VIO health checks were not on in these runs.)
+- The camera dropouts showed no clear step of their own: just before them
+  the difference was 0.48 and 0.22 m, and at most 0.45 and 0.34 m in the
+  second after.
+- After cam1's clock jump, the stereo pairs no longer matched
+  (`sync_dropped` 1390) and the node published no estimate for the last
+  35 s. It logged nothing about why except the watchdog's skew.
+
+So the watchdog reports what the estimator does not. It does not act on
+it: it does not reset the VIO after a dropout, nor re-pair the cameras after
+a jump.
+
 ## Using it
 
 Rust:
@@ -534,6 +585,13 @@ visloc_vio_node --calibration calib.json --config config.json --ros-args \
   -p vio_health_max_rotation_correction_deg:=0.0225 -p vio_health_max_accel_bias:=0.0611 \
   -p vio_health_fast_max_rotation_correction_deg:=0.0594 \
   -p vio_health_fast_max_accel_bias:=0.1425
+```
+
+And its inputs:
+
+```sh
+visloc_vio_node --calibration calib.json --config config.json --ros-args \
+  -p sensor_watchdog:=true
 ```
 
 With `consistency:=true`, diagnostics carry `consistency_cusum` (the

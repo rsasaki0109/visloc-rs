@@ -145,6 +145,11 @@ struct Args {
     /// box-free moving-track filter (`visloc_basalt::dynamic_objects::
     /// MovingTrackFilter`), with optional thresholds. Off by default.
     moving_tracks: Option<visloc_basalt::dynamic_objects::MovingTrackParams>,
+    /// `--vio-health FILE`: per frame, what the window optimization did to
+    /// the newest frame's IMU-propagated state, and the biases (CSV, as
+    /// `basalt_euroc_localize_demo --vio-health` writes it), for setting the
+    /// VIO health bounds (docs/localization_integrity.md). Off by default.
+    vio_health: Option<PathBuf>,
 }
 
 const NATIVE_COMPANION_BINDING_SCHEMA: &str = "basalt.rust.native_companion_binding.v1";
@@ -293,6 +298,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut native_companion_bound = false;
     let mut demo_index = 0usize;
     let mut refined = RefinedTrajectory::default();
+    let mut vio_health = args
+        .vio_health
+        .as_ref()
+        .map(|_| VIO_HEALTH_HEADER.to_owned());
 
     let mode = adapter_process_mode(args.no_trace, args.no_marg_data);
     let (retain_marg_data, retain_trace) = match mode {
@@ -334,6 +343,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     if let Some(writer) = trace_writer.as_mut() {
                         writer.write_all(trace_json(&output).as_bytes())?;
+                    }
+                    if let Some(rows) = vio_health.as_mut() {
+                        vio_health_row(rows, timestamp_ns, &output.estimator);
                     }
                     if let Some(writer) = tracks_writer.as_mut() {
                         for observation in &output.tracks.observations {
@@ -556,6 +568,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(mut writer) = tracks_writer {
             writer.flush()?;
         }
+        if let (Some(path), Some(rows)) = (&args.vio_health, &vio_health) {
+            fs::write(path, rows)?;
+        }
         Ok::<(), std::io::Error>(())
     })?;
 
@@ -632,6 +647,38 @@ const fn adapter_process_mode(no_trace: bool, no_marg_data: bool) -> AdapterProc
         (true, false) => AdapterProcessMode::WithoutMargData,
         (true, true) => AdapterProcessMode::WithoutMargDataAndTrace,
     }
+}
+
+const VIO_HEALTH_HEADER: &str = "timestamp_ns,connected,unconnected,landmarks,keyframe,\
+     correction_m,correction_deg,correction_m_s,gyro_bias_rad_s,accel_bias_m_s2\n";
+
+/// One `--vio-health` row: what the window optimization did to the newest
+/// frame's IMU-propagated state.
+fn vio_health_row(
+    rows: &mut String,
+    timestamp_ns: i64,
+    output: &visloc_basalt::vio::EstimatorOutput,
+) {
+    use std::fmt::Write as _;
+    let predicted = &output.state_trace.predicted_state;
+    let solved = &output.state_trace.post_opt_state;
+    let position = (solved.imu_to_world.translation - predicted.imu_to_world.translation).norm();
+    let rotation = predicted
+        .imu_to_world
+        .rotation
+        .angle_to(&solved.imu_to_world.rotation)
+        .to_degrees();
+    let velocity = (solved.velocity_world_m_s - predicted.velocity_world_m_s).norm();
+    let _ = writeln!(
+        rows,
+        "{timestamp_ns},{},{},{},{},{position:.6},{rotation:.5},{velocity:.5},{:.6},{:.5}",
+        output.connected_cam0,
+        output.unconnected_cam0,
+        output.window.landmark_count,
+        u8::from(output.is_keyframe),
+        solved.gyro_bias_rad_s.norm(),
+        solved.accel_bias_m_s2.norm(),
+    );
 }
 
 fn append_trajectory(tum: &mut String, csv: &mut String, output: &BasaltAdapterOutput) {
@@ -1016,6 +1063,7 @@ impl Args {
         let mut dump_tracks = None;
         let mut object_boxes = None;
         let mut moving_tracks = None;
+        let mut vio_health = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             let option = argument.to_string_lossy();
@@ -1053,6 +1101,9 @@ impl Args {
                     max_frames = Some(value);
                 }
                 "--no-trace" => no_trace = true,
+                "--vio-health" => {
+                    vio_health = Some(next_path(&mut arguments, &option)?);
+                }
                 "--dump-tracks" => {
                     dump_tracks = Some(next_path(&mut arguments, &option)?);
                 }
@@ -1145,11 +1196,12 @@ impl Args {
             dump_tracks,
             object_boxes,
             moving_tracks,
+            vio_health,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] [--dump-tracks FILE] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] [--dump-tracks FILE] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--vio-health FILE]".into()
     }
 }
 
@@ -1169,6 +1221,22 @@ mod tests {
 
     fn parse(arguments: &[&str]) -> Args {
         Args::parse(arguments.iter().map(std::ffi::OsString::from)).unwrap()
+    }
+
+    #[test]
+    fn vio_health_is_opt_in() {
+        let args = parse(&["--euroc-dir", "dataset", "--calibration", "calib.json"]);
+        assert!(args.vio_health.is_none());
+        let args = parse(&[
+            "--euroc-dir",
+            "dataset",
+            "--calibration",
+            "calib.json",
+            "--vio-health",
+            "health.csv",
+        ]);
+        assert_eq!(args.vio_health, Some(PathBuf::from("health.csv")));
+        assert!(Args::usage().contains("--vio-health"));
     }
 
     #[test]

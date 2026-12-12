@@ -39,6 +39,9 @@
 //! VIO's own health ([`visloc_ros2::vio_health`]): rolling medians of the
 //! rotation correction to the IMU prediction (a camera-IMU clock offset) and
 //! of the accelerometer bias (a wrong camera-IMU rotation), on `/diagnostics`.
+//! With `sensor_watchdog:=true` it watches its inputs
+//! ([`visloc_ros2::sensor_watchdog`]): camera and IMU dropouts, stamps that
+//! jump or run backwards, silent streams and camera-to-IMU stamp skew.
 
 use std::process;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -64,6 +67,7 @@ use visloc_ros2::msgs::{
 };
 use visloc_ros2::odom_bridge::{BridgeState, OdomBridge};
 use visloc_ros2::params::NodeArgs;
+use visloc_ros2::sensor_watchdog::{SensorWatchdog, SensorWatchdogParams};
 use visloc_ros2::sync::{SensorPacket, VioInputs};
 use visloc_ros2::tf_tree::StaticTransforms;
 use visloc_ros2::tracking::{TrackingConfig, TrackingMonitor, TrackingVerdict};
@@ -165,6 +169,15 @@ PARAMETERS (--name value  or  -p name:=value):
   vio_health_fast_max_rotation_correction_deg, vio_health_fast_max_accel_bias
                          a second, fast check for gross faults (on when a bound is
                          set)                                                [5, 10, 0, 0]
+  sensor_watchdog        watch the camera and IMU inputs: dropouts (a stamp interval
+                         above max_gap_periods nominal periods), stamps that jump
+                         ahead of the arrivals or run backwards, silent streams and
+                         camera-to-IMU stamp skew; on /diagnostics and the log [false]
+  sensor_watchdog_max_gap_periods  a gap, in the stream's median periods         [2.5]
+  sensor_watchdog_max_jump_s  a jump: stamp advance beyond the arrival advance (s) [1]
+  sensor_watchdog_timeout_s   silent after this long without a message (s)      [1]
+  sensor_watchdog_max_skew_s  largest camera-to-newest-IMU stamp difference (s) [0.5]
+  sensor_watchdog_hold_s      diagnostics stay WARN this long after an event (s) [5]
   domain_id              DDS domain (default: $ROS_DOMAIN_ID or 0)
   node_name              node name                                              [visloc_vio]
 
@@ -175,7 +188,8 @@ TOPICS (remap with --remap from=to or -r from:=to):
   out: odom (nav_msgs/Odometry), pose (geometry_msgs/PoseStamped),
        path (nav_msgs/Path), /tf (tf2_msgs/TFMessage),
        odom_reset (std_msgs/Int32, estimator resets so far; transient-local)
-       with vio_health: /diagnostics (diagnostic_msgs/DiagnosticArray)
+       with vio_health or sensor_watchdog: /diagnostics
+       (diagnostic_msgs/DiagnosticArray)
        with mapper: map_pose (geometry_msgs/PoseStamped), map_path (nav_msgs/Path),
        map_frame -> odom_frame on /tf
 ";
@@ -474,6 +488,7 @@ fn run() -> Result<(), String> {
     let odom_fix_topic = args.topic("odom_fix");
     let vio_recover_topic = args.topic("vio_recover");
     let vio_health = VioHealthParams::from_args(&args)?;
+    let sensor_watchdog = SensorWatchdogParams::from_args(&args)?;
     let diagnostics_topic = args.topic("/diagnostics");
     args.finish()?;
 
@@ -561,8 +576,7 @@ fn run() -> Result<(), String> {
     let map_path_pub = (mapper_params.is_some() && publish_path)
         .then(|| ros.publisher::<Path>(&map_path_topic, output_qos(1)))
         .transpose()?;
-    let diagnostics_pub = vio_health
-        .is_some()
+    let diagnostics_pub = (vio_health.is_some() || sensor_watchdog.is_some())
         .then(|| ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10)))
         .transpose()?;
     let mut health = vio_health
@@ -681,14 +695,40 @@ fn run() -> Result<(), String> {
         eprintln!("visloc_vio_node: through lost tracking, the outputs follow {topic}");
     }
 
+    // The watchdog's streams: the cameras by side, then the IMU; arrival
+    // times on the node's own monotonic clock.
+    let clock = Instant::now();
+    let arrival_ns = move || i64::try_from(clock.elapsed().as_nanos()).unwrap_or(i64::MAX);
+    let imu_stream = if right_sub.is_some() { 2 } else { 1 };
+    let watchdog = sensor_watchdog.map(|params| {
+        let names: &[&str] = if imu_stream == 2 {
+            &["cam0", "cam1", "imu"]
+        } else {
+            &["cam0", "imu"]
+        };
+        eprintln!(
+            "visloc_vio_node: sensor watchdog on {diagnostics_topic}: gaps above {} periods, \
+             jumps above {} s, silent after {} s, skew above {} s",
+            params.max_gap_periods, params.max_jump_s, params.timeout_s, params.max_skew_s
+        );
+        Arc::new(Mutex::new(SensorWatchdog::new(params, names, imu_stream)))
+    });
     let subscriptions = std::iter::once((0usize, left_sub))
         .chain(right_sub.map(|subscription| (1usize, subscription)));
     for (side, subscription) in subscriptions {
         let shared = Arc::clone(&shared);
         let expected = expected[side];
         let mut errors = RateLimitedLog::new(Duration::from_secs(5));
+        let watchdog = watchdog.clone();
         spawn_receiver(&format!("cam{side}-rx"), subscription, move |msg: Image| {
             let stamp_ns = msg.header.stamp.to_nanos();
+            if let Some(watchdog) = &watchdog {
+                watchdog.lock().unwrap_or_else(|e| e.into_inner()).observe(
+                    side,
+                    stamp_ns,
+                    arrival_ns(),
+                );
+            }
             let image = decode_luma(&msg).and_then(|luma| {
                 if let Some(expected) = expected {
                     if (luma.width, luma.height) != expected {
@@ -710,18 +750,24 @@ fn run() -> Result<(), String> {
     {
         let shared = Arc::clone(&shared);
         let mut errors = RateLimitedLog::new(Duration::from_secs(5));
-        spawn_receiver(
-            "imu-rx",
-            imu_sub,
-            move |msg: Imu| match imu_sample_from_msg(&msg) {
+        let watchdog = watchdog.clone();
+        spawn_receiver("imu-rx", imu_sub, move |msg: Imu| {
+            if let Some(watchdog) = &watchdog {
+                watchdog.lock().unwrap_or_else(|e| e.into_inner()).observe(
+                    imu_stream,
+                    msg.header.stamp.to_nanos(),
+                    arrival_ns(),
+                );
+            }
+            match imu_sample_from_msg(&msg) {
                 Some(sample) => {
                     if !shared.with(|inputs| inputs.push_imu(sample)) {
                         errors.log(|| "dropping non-increasing IMU stamp".into());
                     }
                 }
                 None => errors.log(|| "dropping non-finite IMU sample".into()),
-            },
-        )?;
+            }
+        })?;
     }
 
     eprintln!(
@@ -805,6 +851,7 @@ fn run() -> Result<(), String> {
     let mut error_log = RateLimitedLog::new(Duration::from_secs(2));
     let mut tf_log = RateLimitedLog::new(Duration::from_secs(5));
     let mut last_status = Instant::now();
+    let mut last_watchdog = Instant::now();
     let mut estimator_time = StageTime::default();
     let mut monitor = TrackingMonitor::new(tracking);
     let mut resets = 0i32;
@@ -879,6 +926,31 @@ fn run() -> Result<(), String> {
             break;
         }
         let received = tracked_rx.recv_timeout(Duration::from_secs(1));
+        if let (Some(watchdog), Some(publisher)) = (&watchdog, &diagnostics_pub) {
+            if last_watchdog.elapsed() >= Duration::from_secs(1) {
+                last_watchdog = Instant::now();
+                let now = arrival_ns();
+                let (events, diagnostics) = {
+                    let mut watchdog = watchdog.lock().unwrap_or_else(|e| e.into_inner());
+                    watchdog.poll(now);
+                    (
+                        watchdog.take_events(),
+                        watchdog.diagnostics(now, &node_name),
+                    )
+                };
+                const LOGGED: usize = 5;
+                for event in events.iter().take(LOGGED) {
+                    eprintln!("visloc_vio_node: sensor watchdog: {event}");
+                }
+                if events.len() > LOGGED {
+                    eprintln!(
+                        "visloc_vio_node: sensor watchdog: and {} more events",
+                        events.len() - LOGGED
+                    );
+                }
+                publish_logged(publisher, diagnostics, "diagnostics");
+            }
+        }
         if last_status.elapsed() >= Duration::from_secs(10) {
             let stats = shared.with(|inputs| inputs.stats());
             let frontend_time = shared
