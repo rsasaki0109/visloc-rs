@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- OpenDroneMap baseline on the gravel-mine block
+  (`scripts/odm/gravel_odm_prepare.py`, `gravel_odm_eval.py`;
+  [notes](docs/odm_baseline.md)), with the same 8 control points and the
+  same references:
+  - check points: visloc-rs 0.50 / 1.25 cm (XY / Z), ODM 1.58 / 1.51 cm;
+  - DSM vs laser scan: ODM 2.3 cm NMAD, visloc-rs 2.75 cm;
+  - DSM at the check points: ODM 5.2 cm RMSE, visloc-rs 19.5 cm, with
+    the visloc-rs errors on step edges.
+
 - Ground classification and DTM: `visloc_mvs::ground::classify_ground`
   (SMRF with square windows) and the `ground` example, which writes
   `dtm.tif` from the ground points and a classified LAS / LAZ

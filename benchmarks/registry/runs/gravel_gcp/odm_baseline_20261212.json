@@ -1,0 +1,222 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/odm_baseline.md"
+    ],
+    "id": "gravel-odm-baseline",
+    "name": "Gravel-mine UAV block: OpenDroneMap with the same control points, scored like visloc-rs",
+    "protocol": null,
+    "script": "scripts/odm/gravel_odm_eval.py"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "docker",
+      "run",
+      "opendronemap/odm:latest",
+      "--project-path",
+      "/datasets",
+      "gravel",
+      "--feature-quality",
+      "ultra",
+      "--pc-quality",
+      "high",
+      "--dsm",
+      "--dtm",
+      "--orthophoto-resolution",
+      "5.6",
+      "--dem-resolution",
+      "11.2",
+      "--max-concurrency",
+      "4"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "docker run opendronemap/odm:latest --project-path /datasets gravel --feature-quality ultra --pc-quality high --dsm --dtm --orthophoto-resolution 5.6 --dem-resolution 11.2 --max-concurrency 4"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "control_points": 8,
+      "images": "3-channel JPEG q95 re-save of the greyscale 1/4-scale images",
+      "implementation": "OpenDroneMap (OpenSfM, OpenMVS 2.2.0), image of 2026-12-12",
+      "smrf_slope": 0.15
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T11:20:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "158 images, 1/4 scale; gcps_c8 (8 control, 101 check); LaserScan.xyz",
+    "version": "mmc2.zip + mmc3.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "4b4a479b387fd146aae0addcc75d79839408587f",
+    "dirty": true
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "opendronemap",
+      "name": "check_rmse_3d_m",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0219
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0158
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_rmse_z_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0151
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_vs_tls_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0231
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_vs_tls_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0335
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_dsm_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0521
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_dsm_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0326
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dtm_vs_tls_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0236
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dtm_vs_tls_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0861
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dtm_cells_below_0p5m_pct",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "%",
+      "value": 0.68
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "openmvs_seconds",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 3379.0
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "total_seconds",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 4380.0
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "visloc_check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.005
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "visloc_check_rmse_z_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0125
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "visloc_dsm_vs_tls_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0275
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "visloc_check_dsm_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.1949
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "visloc_mvs_seconds",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 4067.0
+    }
+  ],
+  "models": [],
+  "notes": "ODM default otherwise; OpenMVS crashed on single-channel images so they were re-saved as RGB JPEG. ODM output in UTM 19N; pyproj EPSG:32187->UTM reproduces ODM's gcp_list_utm.txt exactly. visloc-rs SfM not timed.",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-odm-baseline-20261212T112000Z",
+  "schema_version": 1,
+  "status": "success"
+}

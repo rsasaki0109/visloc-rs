@@ -106,4 +106,7 @@ ground --`; add `--laz` for `classified.laz`.)
 - The filter is morphological: it cannot tell a pile of gravel that should
   count as terrain from a truck of the same size. Large flat roofs wider
   than `window` stay ground. `window` must exceed the largest object.
-- No comparison with PDAL on the same cloud yet.
+- Not compared with PDAL on the same cloud. ODM's DTM (PDAL SMRF
+  defaults, ODM's own gridding) on the same block is in the
+  [ODM baseline](odm_baseline.md): 2.4 cm NMAD / 8.6 cm RMSE against the
+  scan, 0.68 % of cells more than 0.5 m low.

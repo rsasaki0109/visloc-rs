@@ -7,7 +7,9 @@ PREP_DIR is the output of scripts/gps_prior/gravel_gcp_prepare.py (images/
 at 1/4 scale, undistorted, gcps_c8.txt, gcp_marks.txt) plus
 gps_priors_wgs84_msl.txt (the onboard GNSS as WGS 84 latitude/longitude and
 EGM96 altitude, see docs/crs.md). Writes PROJECT_DIR/images/ (the same
-JPEGs with EXIF focal length and GPS, pixels untouched) and
+JPEGs with EXIF focal length and GPS; the greyscale images are saved as
+3-channel JPEGs, quality 95, because OpenMVS 2.2 in ODM crashes on
+single-channel images) and
 PROJECT_DIR/gcp_list.txt with the 8 control points of gcps_c8.txt in
 EPSG:32187 (NAD83 / MTM zone 7, ellipsoidal heights). ODM's image
 coordinates are OpenSfM's: pixel centres at integers, i.e. COLMAP's minus
@@ -73,8 +75,7 @@ for name in names:
             piexif.GPSIFD.GPSAltitude: rational(abs(alt), 1000),
         },
     }
-    data = open(f"{prep}/images/{name}", "rb").read()
-    piexif.insert(piexif.dump(exif), data, f"{project}/images/{name}")
+    img.convert("RGB").save(f"{project}/images/{name}", quality=95, exif=piexif.dump(exif))
 
 control = {}
 for line in open(f"{prep}/gcps_c8.txt"):
