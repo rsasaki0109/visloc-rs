@@ -871,3 +871,32 @@ From SLAM Dunk's own start the paper's terms in visloc-rs's pass still do not re
 gain in SLAM Dunk comes from something in its objective or its data that visloc-rs's pass does not have. Candidates are the parts of SLAM Dunk's objective the paper
 describes and visloc-rs reproduces only in part (whitening floors, per-chunk biases, the robust passes) and its
 fisheye front end.
+
+Term by term on sequence_4_11 (the pass's work kept, run 48867651610; the solves rerun locally with the same
+inputs, the rematch matches rebuilt locally to the same 2,967,612). Scores per stage of the two chains:
+
+| Stage | From SLAM Dunk's baseline, the paper's terms | From the online windows, default terms |
+|---|---:|---:|
+| Start | 60.92 | 71.07 |
+| ba1 | 69.85 | 75.19 |
+| ba2 (revisits) | 70.03 | 75.71 |
+| ba3 (rematch) | 70.19 | 76.05 |
+
+The last solve rerun from the pass's ba2 with each term left out, with the fisheye model alone and with nothing
+gives 70.19–70.34 every time: the drop is not made there. The first solve rerun from SLAM Dunk's start:
+
+| ba1 from SLAM Dunk's baseline | Score | Final cost |
+|---|---:|---:|
+| Every term (the run's ba1: 69.85) | 71.99 | 60,534 |
+| Without cam1 per 5 s | 71.10 | 60,815 |
+| Without the gyroscope's matrix | 70.48 | 65,261 |
+| Without the accelerometer's matrix | 72.95 | 61,628 |
+| Without the clock offsets | 72.23 | 60,615 |
+| The fisheye model alone | 67.30 | 62,015 |
+| None of them (pinhole, default) | 72.57 | 54,389 |
+
+The same solve reproduces 2 points apart locally and on Actions (71.99 against 69.85), and no term moves the
+result by more than that except the fisheye model alone (−5.3 against none, which the other terms take back).
+No single term makes the paper's terms lose from SLAM Dunk's start. What does is the start: the same objective
+ends 6 points lower from SLAM Dunk's baseline (60.9) than from the online windows (71.1), and no start reaches
+SLAM Dunk's full 93.3. visloc-rs's objective does not pull a trajectory far from where it starts.
