@@ -314,7 +314,11 @@ fn run() -> Result<(), Error> {
         &geo(&ortho_grid),
         None,
     )?;
-    let covered = mosaic.covered_cells();
+    let covered = mosaic.covered_cells() + mosaic.fallback_cells();
+    eprintln!(
+        "ortho: {} cells seen occluded by every image that covers them (filled from the most central one)",
+        mosaic.fallback_cells()
+    );
     println!(
         "ortho: GSD {:.4} m; DSM {}x{} ({:.1}% with data); orthomosaic {}x{} ({:.1}% covered); {:.1} s; wrote {}",
         gsd,

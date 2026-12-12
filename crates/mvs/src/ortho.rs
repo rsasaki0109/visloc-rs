@@ -596,6 +596,10 @@ pub struct Orthomosaic<'a> {
     channels: usize,
     sum: Vec<f32>,
     weight: Vec<f32>,
+    /// For cells no image sees unoccluded: the most central image's sample
+    /// regardless of occlusion, and its weight.
+    fallback: Vec<f32>,
+    fallback_weight: Vec<f32>,
 }
 
 impl<'a> Orthomosaic<'a> {
@@ -609,6 +613,8 @@ impl<'a> Orthomosaic<'a> {
             channels,
             sum: vec![0.0; n * channels],
             weight: vec![0.0; n],
+            fallback: vec![0.0; n * channels],
+            fallback_weight: vec![0.0; n],
         }
     }
 
@@ -705,70 +711,90 @@ impl<'a> Orthomosaic<'a> {
         self.sum
             .par_chunks_mut(g.width * channels)
             .zip(self.weight.par_chunks_mut(g.width))
+            .zip(
+                self.fallback
+                    .par_chunks_mut(g.width * channels)
+                    .zip(self.fallback_weight.par_chunks_mut(g.width)),
+            )
             .enumerate()
             .skip(cells[2])
             .take(cells[3] - cells[2])
-            .for_each(|(r, (sum_row, weight_row))| {
-                for c in cells[0]..cells[1] {
-                    let h = dsm.height(c, r);
-                    if !h.is_finite() {
-                        continue;
-                    }
-                    let (x, y) = g.cell_center(c, r);
-                    let Some((u, v, depth)) = view.project(&Vector3::new(x, y, h as f64)) else {
-                        continue;
-                    };
-                    // Bilinear sampling needs the four pixel centres around (u, v).
-                    let (fu, fv) = (u - 0.5, v - 0.5);
-                    if fu < 0.0
-                        || fv < 0.0
-                        || fu >= (view.width - 1) as f64
-                        || fv >= (view.height - 1) as f64
-                    {
-                        continue;
-                    }
-                    if let Some(z) = zbuf.as_ref() {
-                        let near = z[(v as usize) * view.width + u as usize] as f64;
-                        if depth > near * (1.0 + options.occlusion_tolerance) + tol_abs {
+            .for_each(
+                |(r, ((sum_row, weight_row), (fallback_row, fallback_weight_row)))| {
+                    for c in cells[0]..cells[1] {
+                        let h = dsm.height(c, r);
+                        if !h.is_finite() {
                             continue;
                         }
-                    }
-                    let (power, best) = match options.blend {
-                        OrthoBlend::Weighted { power } => (power, false),
-                        OrthoBlend::Best => (1.0, true),
-                    };
-                    let w = view.weight(u, v, power) as f32;
-                    if w <= 0.0 || (best && w <= weight_row[c]) {
-                        continue;
-                    }
-                    let (u0, v0) = (fu.floor() as usize, fv.floor() as usize);
-                    let (tu, tv) = ((fu - u0 as f64) as f32, (fv - v0 as f64) as f32);
-                    let px = |uu: usize, vv: usize, k: usize| {
-                        pixels[(vv * view.width + uu) * channels + k] as f32
-                    };
-                    for k in 0..channels {
-                        let value = px(u0, v0, k) * (1.0 - tu) * (1.0 - tv)
-                            + px(u0 + 1, v0, k) * tu * (1.0 - tv)
-                            + px(u0, v0 + 1, k) * (1.0 - tu) * tv
-                            + px(u0 + 1, v0 + 1, k) * tu * tv;
-                        let slot = &mut sum_row[c * channels + k];
+                        let (x, y) = g.cell_center(c, r);
+                        let Some((u, v, depth)) = view.project(&Vector3::new(x, y, h as f64))
+                        else {
+                            continue;
+                        };
+                        // Bilinear sampling needs the four pixel centres around (u, v).
+                        let (fu, fv) = (u - 0.5, v - 0.5);
+                        if fu < 0.0
+                            || fv < 0.0
+                            || fu >= (view.width - 1) as f64
+                            || fv >= (view.height - 1) as f64
+                        {
+                            continue;
+                        }
+                        let (u0, v0) = (fu.floor() as usize, fv.floor() as usize);
+                        let (tu, tv) = ((fu - u0 as f64) as f32, (fv - v0 as f64) as f32);
+                        let px = |uu: usize, vv: usize, k: usize| {
+                            pixels[(vv * view.width + uu) * channels + k] as f32
+                        };
+                        let sample = |k: usize| {
+                            px(u0, v0, k) * (1.0 - tu) * (1.0 - tv)
+                                + px(u0 + 1, v0, k) * tu * (1.0 - tv)
+                                + px(u0, v0 + 1, k) * (1.0 - tu) * tv
+                                + px(u0 + 1, v0 + 1, k) * tu * tv
+                        };
+                        if let Some(z) = zbuf.as_ref() {
+                            let near = z[(v as usize) * view.width + u as usize] as f64;
+                            if depth > near * (1.0 + options.occlusion_tolerance) + tol_abs {
+                                let w = view.weight(u, v, 1.0) as f32;
+                                if w > fallback_weight_row[c] {
+                                    fallback_weight_row[c] = w;
+                                    for k in 0..channels {
+                                        fallback_row[c * channels + k] = sample(k);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        let (power, best) = match options.blend {
+                            OrthoBlend::Weighted { power } => (power, false),
+                            OrthoBlend::Best => (1.0, true),
+                        };
+                        let w = view.weight(u, v, power) as f32;
+                        if w <= 0.0 || (best && w <= weight_row[c]) {
+                            continue;
+                        }
+                        for k in 0..channels {
+                            let value = sample(k);
+                            let slot = &mut sum_row[c * channels + k];
+                            if best {
+                                *slot = value * w;
+                            } else {
+                                *slot += value * w;
+                            }
+                        }
                         if best {
-                            *slot = value * w;
+                            weight_row[c] = w;
                         } else {
-                            *slot += value * w;
+                            weight_row[c] += w;
                         }
                     }
-                    if best {
-                        weight_row[c] = w;
-                    } else {
-                        weight_row[c] += w;
-                    }
-                }
-            });
+                },
+            );
     }
 
     /// The mosaic as 8-bit pixels with an alpha channel (`channels + 1`
-    /// bytes per cell, alpha 0 where no image sees the cell).
+    /// bytes per cell, alpha 0 where no image covers the cell). A cell that
+    /// every covering image sees occluded (a DSM error, or ground truly
+    /// hidden from all) takes its most central image's sample.
     pub fn finish(&self) -> Vec<u8> {
         let ch = self.channels;
         let mut out = vec![0u8; self.weight.len() * (ch + 1)];
@@ -779,14 +805,28 @@ impl<'a> Orthomosaic<'a> {
                     *out = (self.sum[i * ch + k] / w).round().clamp(0.0, 255.0) as u8;
                 }
                 px[ch] = 255;
+            } else if self.fallback_weight[i] > 0.0 {
+                for (k, out) in px[..ch].iter_mut().enumerate() {
+                    *out = self.fallback[i * ch + k].round().clamp(0.0, 255.0) as u8;
+                }
+                px[ch] = 255;
             }
         });
         out
     }
 
-    /// Cells seen by at least one image.
+    /// Cells seen unoccluded by at least one image.
     pub fn covered_cells(&self) -> usize {
         self.weight.iter().filter(|w| **w > 0.0).count()
+    }
+
+    /// Cells only covered through the occlusion fallback of [`Self::finish`].
+    pub fn fallback_cells(&self) -> usize {
+        self.weight
+            .iter()
+            .zip(&self.fallback_weight)
+            .filter(|(w, f)| **w <= 0.0 && **f > 0.0)
+            .count()
     }
 }
 
@@ -923,8 +963,8 @@ mod tests {
 
     #[test]
     fn hides_ground_behind_a_wall() {
-        // A 5 m wall at x in [0.5, 0.7]; a camera west of it, looking down,
-        // cannot see the ground just east of the wall.
+        // A 5 m wall at x in [0.5, 0.7]. A camera west of it cannot see the
+        // ground just east of the wall; a camera east of it can.
         let g = Grid::covering(-2.0, -2.0, 2.0, 2.0, 0.1);
         let mut heights = vec![0.0f32; g.len()];
         for r in 0..g.height {
@@ -936,15 +976,20 @@ mod tests {
             }
         }
         let dsm = Dsm { grid: g, heights };
-        let view = nadir_view(-1.5, 0.0, 10.0);
-        let pixels = vec![200u8; 100 * 100];
-        let mut ortho = Orthomosaic::new(&dsm, 1, OrthoOptions::default());
-        ortho.add_image(&view, &pixels);
-        let out = ortho.finish();
+        let west = nadir_view(-1.5, 0.0, 10.0);
+        let east = nadir_view(2.5, 0.0, 10.0);
         let (c_hidden, r) = g.cell_of(0.85, 0.0).unwrap();
-        let (c_seen, _) = g.cell_of(-0.5, 0.0).unwrap();
-        assert_eq!(out[(r * g.width + c_hidden) * 2 + 1], 0, "occluded");
-        assert_eq!(out[(r * g.width + c_seen) * 2 + 1], 255, "visible");
+        let at = |out: &[u8]| out[(r * g.width + c_hidden) * 2];
+
+        // West alone: occluded, filled by the fallback (its own sample).
+        let mut ortho = Orthomosaic::new(&dsm, 1, OrthoOptions::default());
+        ortho.add_image(&west, &vec![200u8; 100 * 100]);
+        assert!(ortho.fallback_cells() > 0);
+        assert_eq!(at(&ortho.finish()), 200);
+
+        // With the east image: the cell takes only the image that sees it.
+        ortho.add_image(&east, &vec![100u8; 100 * 100]);
+        assert_eq!(at(&ortho.finish()), 100, "occluded image left out");
         let mut plain = Orthomosaic::new(
             &dsm,
             1,
@@ -953,8 +998,13 @@ mod tests {
                 ..OrthoOptions::default()
             },
         );
-        plain.add_image(&view, &pixels);
-        assert_eq!(plain.finish()[(r * g.width + c_hidden) * 2 + 1], 255);
+        plain.add_image(&west, &vec![200u8; 100 * 100]);
+        plain.add_image(&east, &vec![100u8; 100 * 100]);
+        let blended = at(&plain.finish());
+        assert!(
+            blended > 100 && blended < 200,
+            "without the test both blend: {blended}"
+        );
     }
 
     #[test]
