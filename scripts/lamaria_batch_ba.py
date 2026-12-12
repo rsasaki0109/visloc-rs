@@ -2160,7 +2160,8 @@ def cmd_solve(a):
                 rhs[nb + trans_idx] += b_t
             ab[0] += lam * ab[0] + 1e-9
             if getattr(a, "fix_poses", False):  # every keyframe pose held: the rest solved for this trajectory
-                ab[0][(np.arange(n)[:, None] * DOF + np.arange(6)).ravel()] += 1e12
+                held = (np.arange(n)[:, None] * DOF + np.arange(6)).ravel()
+                ab[0][held] = ab[0][held] * 1e6 + 1e3
             if ne:
                 corner[np.arange(ne), np.arange(ne)] += lam * np.diag(corner)[:ne] + 1e-9
             if ng:
