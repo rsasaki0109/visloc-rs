@@ -75,6 +75,13 @@ All notable changes to `visloc-rs` will be documented here.
   fault and neither held-out healthy flight; 2x over 5 s flags a mid-run 30 ms offset in
   4-5 s (the CUSUM: 22-55 s). Thresholds are per platform.
 
+- `visloc_vio_node -p imu_gap_reset_s:=S`: a frame whose IMU interval spans a step between
+  samples longer than S (an outage with no frame inside it) resets the estimator instead of
+  being integrated across it on one held sample; announced on `odom_reset`. With the
+  cameras and IMU out together for 0.5 s on MH_03 / MH_04, the odometry otherwise jumped by
+  up to 0.09 / 0.30 m with no sign; with the reset the segments between outages are as
+  accurate as without it (0.035 / 0.064 m against 0.037 / 0.056 m). Off by default.
+
 - `visloc_vio_node -p imu_wait_queue:=N` (`VioInputs::with_imu_wait_frames`): frames that
   wait for the IMU through a dropout are kept, up to N, instead of dropped. The default
   one-frame drop-oldest queue dropped them, leaving one IMU interval across the dropout held

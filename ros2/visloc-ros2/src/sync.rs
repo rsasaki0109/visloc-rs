@@ -276,6 +276,30 @@ pub struct SensorPacket<T> {
     pub initialization_imu: Option<ImuSample>,
 }
 
+/// Longest step (ns) the preintegration of a frame's IMU interval takes:
+/// from the previous frame to the first sample, between samples, and from
+/// the last sample to the frame. 0 for a first frame (no previous one).
+pub fn longest_imu_step_ns(
+    previous_frame_ns: Option<i64>,
+    imu: &[ImuSample],
+    frame_ns: i64,
+) -> i64 {
+    let Some(start) = previous_frame_ns else {
+        return 0;
+    };
+    let mut previous = start;
+    let mut longest = 0;
+    for stamp in imu
+        .iter()
+        .map(|s| s.timestamp_ns)
+        .filter(|t| *t > start && *t <= frame_ns)
+    {
+        longest = longest.max(stamp - previous);
+        previous = stamp;
+    }
+    longest.max(frame_ns - previous)
+}
+
 /// Counters exposed for diagnostics/logging.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InputStats {
@@ -731,6 +755,16 @@ mod tests {
         let (released, dropped) = run(20);
         assert_eq!(released, (50..=500).step_by(50).collect::<Vec<_>>());
         assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn longest_imu_step_spans_the_interval() {
+        let samples: Vec<_> = [10, 15, 20, 320, 325].into_iter().map(imu).collect();
+        assert_eq!(longest_imu_step_ns(Some(8), &samples, 330), 300);
+        assert_eq!(longest_imu_step_ns(Some(8), &samples[..3], 100), 80);
+        // A frame with no sample in its interval: the whole interval.
+        assert_eq!(longest_imu_step_ns(Some(400), &[], 450), 50);
+        assert_eq!(longest_imu_step_ns(None, &samples, 330), 0);
     }
 
     #[test]

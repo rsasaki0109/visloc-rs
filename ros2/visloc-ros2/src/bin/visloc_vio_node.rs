@@ -68,7 +68,7 @@ use visloc_ros2::msgs::{
 use visloc_ros2::odom_bridge::{BridgeState, OdomBridge};
 use visloc_ros2::params::NodeArgs;
 use visloc_ros2::sensor_watchdog::{SensorWatchdog, SensorWatchdogParams};
-use visloc_ros2::sync::{SensorPacket, VioInputs};
+use visloc_ros2::sync::{longest_imu_step_ns, SensorPacket, VioInputs};
 use visloc_ros2::tf_tree::StaticTransforms;
 use visloc_ros2::tracking::{TrackingConfig, TrackingMonitor, TrackingVerdict};
 use visloc_ros2::vio::{
@@ -111,6 +111,10 @@ PARAMETERS (--name value  or  -p name:=value):
   mono_camera            with mono, the calibration's camera that left/image_raw
                          carries (0 or 1)                                        [0]
   frame_queue            paired frames waiting for the frontend (drop-oldest)    [1]
+  imu_gap_reset_s        reset the estimator, instead of integrating, when a frame's
+                         IMU interval holds a step between samples longer than this
+                         (s): a dropout with no frame inside it, e.g. the cameras
+                         lost too, or longer than imu_wait_queue (0: off)       [0]
   imu_wait_queue         frames kept while they wait for the IMU (a dropout) and
                          until that backlog is estimated, instead of dropping
                          them; 0: drop-oldest as frame_queue says               [0]
@@ -387,6 +391,11 @@ fn run() -> Result<(), String> {
     let tolerance_ms = args.parsed_or("stereo_sync_tolerance_ms", 2.0f64)?;
     let frame_queue = args.parsed_or("frame_queue", 1usize)?;
     let imu_wait_queue = args.parsed_or("imu_wait_queue", 0usize)?;
+    let imu_gap_reset_s = args.parsed_or("imu_gap_reset_s", 0.0f64)?;
+    if !(imu_gap_reset_s.is_finite() && imu_gap_reset_s >= 0.0) {
+        return Err("imu_gap_reset_s must be non-negative (0: off)".into());
+    }
+    let imu_gap_reset_ns = (imu_gap_reset_s > 0.0).then(|| (imu_gap_reset_s * 1e9).round() as i64);
     let frontend_threads = args.parsed_or("frontend_threads", 2usize)?;
     let imu_buffer = args.parsed_or("imu_buffer", 4000usize)?;
     let image_depth = args.parsed_or("image_qos_depth", 5usize)?;
@@ -841,10 +850,22 @@ fn run() -> Result<(), String> {
         std::thread::Builder::new()
             .name("vio-frontend".into())
             .spawn(move || match pool {
-                Some(pool) => {
-                    pool.install(|| run_frontend(frontend, &shared, &tracked_tx, static_hold))
-                }
-                None => run_frontend(frontend, &shared, &tracked_tx, static_hold),
+                Some(pool) => pool.install(|| {
+                    run_frontend(
+                        frontend,
+                        &shared,
+                        &tracked_tx,
+                        static_hold,
+                        imu_gap_reset_ns,
+                    )
+                }),
+                None => run_frontend(
+                    frontend,
+                    &shared,
+                    &tracked_tx,
+                    static_hold,
+                    imu_gap_reset_ns,
+                ),
             })
             .map_err(|error| format!("spawning the frontend thread: {error}"))?;
     }
@@ -1366,8 +1387,11 @@ fn run_frontend(
     shared: &Shared,
     tracked_tx: &mpsc::SyncSender<FrontendResult>,
     static_hold: bool,
+    imu_gap_reset_ns: Option<i64>,
 ) {
     let mut generation = 0u64;
+    // The last frame released in this generation (IMU clock).
+    let mut previous_frame_ns = None::<i64>;
     // Watches the IMU from the start until the first motion; a reset does
     // not restart it (the robot has moved by then).
     let mut hold = static_hold.then(StaticHold::default);
@@ -1396,6 +1420,27 @@ fn run_frontend(
                 return;
             }
             generation = packet_generation;
+            previous_frame_ns = None;
+        }
+        let step_ns = longest_imu_step_ns(previous_frame_ns, &packet.imu, packet.stamp_ns);
+        previous_frame_ns = Some(packet.stamp_ns);
+        if let Some(limit) = imu_gap_reset_ns.filter(|limit| step_ns > *limit) {
+            // The frame's IMU interval spans a dropout: integrated, it would be
+            // one sample held across it. Start the estimator over instead.
+            let error = VioError {
+                message: format!(
+                    "IMU dropout of {:.3} s before the frame at {:.3} s (imu_gap_reset_s {:.3}); \
+                     resetting the estimator",
+                    step_ns as f64 * 1e-9,
+                    packet.stamp_ns as f64 * 1e-9,
+                    limit as f64 * 1e-9
+                ),
+                needs_reset: true,
+            };
+            if tracked_tx.send((generation, Err(error), false)).is_err() {
+                return;
+            }
+            continue;
         }
         let held = hold.as_mut().is_some_and(|hold| {
             let was_holding = hold.moved_at_ns().is_none();

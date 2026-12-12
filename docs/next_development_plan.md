@@ -132,8 +132,9 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   A sensor watchdog (`sensor_watchdog:=true`) reports input dropouts, clock
   jumps and skew; `imu_wait_queue` removes the cost of IMU dropouts up to
   its length (MH_03: 0.249 / 0.822 m → 0.068 m). Next: outdoor runs and
-  runs long enough for the IMU's temperature to change; a reset after a
-  dropout longer than the queue
+  runs long enough for the IMU's temperature to change. `imu_gap_reset_s`
+  resets the VIO after an outage with no frame inside it, announcing the
+  restart instead of a silent jump of up to 0.3 m
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)

@@ -702,6 +702,41 @@ frames (2 s at 20 Hz for N = 40) the oldest are dropped as before, so a
 dropout longer than that still leaves one bad link. That is the watchdog's
 case for a reset, which this does not do.
 
+### When the cameras drop out too: a reset (2026-12-12)
+
+The wait queue keeps the frames that exist. When the cameras and the IMU drop
+out together (a USB hub resetting, say), there is no frame to keep, and the
+next frame's IMU interval spans the outage whatever the queue.
+`visloc_vio_node -p imu_gap_reset_s:=S` then resets the estimator instead of
+integrating: a frame whose IMU interval holds a step between samples longer
+than `S` seconds starts the estimator over, and the reset is announced on
+`odom_reset` (or bridged by the wheel odometry, as for lost tracking). Set
+`S` above the camera period: a frame with no IMU sample in its interval
+counts the whole interval as one step.
+
+MH_03 and MH_04 over DDS at half speed, IMU and both cameras dropped for
+0.5 s at 30, 60 and 90 s, `imu_wait_queue:=40` in both runs. The segment
+ATE aligns each stretch between outages on its own, the same stretches for
+both runs:
+
+| | MH_03 | MH_04 |
+| --- | --- | --- |
+| no reset: whole-run ATE | 0.230 m (healthy 0.072) | 0.842 m |
+| no reset: displacement error across each outage | 0.092 / 0.010 / 0.050 m | 0.303 / 0.178 / 0.145 m |
+| no reset: segment ATE | 0.037 m | 0.056 m |
+| `imu_gap_reset_s:=0.1`: segment ATE | 0.035 m, 3 resets | 0.064 m, 3 resets |
+| healthy: segment ATE | 0.037 m | |
+
+- **Without a reset, each outage becomes a silent, wrong motion** of up to
+  0.3 m in the odometry, which anything downstream takes for real.
+- **The reset does not make the VIO more accurate.** Between outages the
+  two runs are within 1 cm. It replaces the wrong motion with an announced
+  restart, which the map localizer re-anchors and the wheel odometry
+  bridges. Re-initializing in flight worked here: no segment after a reset
+  was worse than 0.094 m.
+- With `imu_wait_queue` and the IMU alone dropping out, nothing is reset:
+  every frame inside the dropout is kept, and none has a long step.
+
 Negative result: weakening the IMU link instead. Inflating the link's
 covariance by the motion the IMU could not see (2 m/s², 0.5 rad/s over the
 gap) made the offline runs with camera frames dropped worse (MH_02 1.0 s:
@@ -755,7 +790,7 @@ And its inputs, keeping the frames through an IMU dropout:
 
 ```sh
 visloc_vio_node --calibration calib.json --config config.json --ros-args \
-  -p sensor_watchdog:=true -p imu_wait_queue:=40
+  -p sensor_watchdog:=true -p imu_wait_queue:=40 -p imu_gap_reset_s:=0.1
 ```
 
 With `consistency:=true`, diagnostics carry `consistency_cusum` (the
