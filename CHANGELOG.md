@@ -6,6 +6,18 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_localize_demo --object-masks DIR` (`BasaltVioEstimator::set_object_masks`,
+  `visloc_basalt::dynamic_objects::PixelMask`): every VIO track on a masked camera-0 pixel
+  (a person's silhouette) is left out of its frame. `--fusion-blind-masks DIR` /
+  `--fusion-drop-vio-after-gap-s S` leave the VIO out of the fusion (with `--odometry`)
+  while people fill the view or no fix has come for S s. In the Dr Johnson party packed to
+  64 people (view up to 98% people, no fix for 6 s) the camera-only pose is 18.0 cm off
+  (max 1.0 m) and 11.9 (67) cm with the wheels fused; with the VIO out of the fusion while
+  blind, 2.1 cm (max 5-9 cm). 32 and 48 people, the outdoor parade, a4, a4n and c4s are
+  unchanged. Masking people's tracks takes the VIO alone from 47 to 9 cm at 32 people
+  but does not save the map pose when they fill the view. See
+  `docs/dynamic_obstacle_localization.md` (Denser crowds).
+
 - `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
   `.splat` round trips rendered and compared (worst view 35.5 / 62.2 /
   26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,

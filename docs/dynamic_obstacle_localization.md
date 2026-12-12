@@ -1225,6 +1225,79 @@ Map pose RMSE (max):
   comes at 27.5 s instead of 19.7 s, when the other settings start too.
 - Each run was made once.
 
+## Denser crowds: where it breaks, and what holds
+
+The Dr Johnson party packed further: 32 (`drjohnson_crowd`), 48 and 64
+people (`drjohnson_crowd48`, `drjohnson_crowd64`: the floor holds 30-36
+standing, the rest walk between them; RNE `make_crowd_scene.py --singles`).
+RNE exports each walker's silhouette in cam0 too (`RNE_PEOPLE_MASKS=1`: the
+pixels the walkers change, from a second render with them hidden, occlusion
+included). Offline (`basalt_euroc_localize_demo`, deterministic), each run
+once; map pose RMSE (max) through the map's alignment, VIO alone after one
+rigid fit. "Camera only" is `--vio --vio-map-prior --init-warmup-s 3
+--map-pose-needs-full --fusion --fusion-max-speed 1.5`; "+ wheels" adds
+`--odometry wheel_odom.tum --imu-from-body 0,0,0,-0.7071068,0,0,0.7071068`.
+
+| Setting | 32 people | 48 | 64 |
+| --- | --- | --- | --- |
+| VIO alone | 47.1 (203) cm | 7.6 (37) cm | 29.9 (55) cm |
+| VIO alone, people's silhouettes masked (`--object-masks`) | 8.8 (45) cm | 7.7 (31) cm | 21.2 (41) cm |
+| camera only | 1.4 (7) cm | 1.8 (5) cm | **18.0 (102) cm** |
+| camera only, silhouettes masked | 1.9 (8) cm | 2.0 (7) cm | 16.1 (75) cm |
+| camera only, whole boxes masked | 4.1 (14) cm | 8.7 (29) cm | 8.4 (29) cm, 25% fewer poses |
+| + wheels | 1.2 (7) cm | 1.2 (4) cm | **11.9 (67) cm** |
+| + wheels, silhouettes masked | 1.5 (7) cm | 1.4 (4) cm | 9.6 (48) cm |
+| wheels alone, corrected by the fixes (`--odometry`, no VIO) | 1.6 (3) cm | 2.1 (5) cm | 2.8 (8) cm |
+| + wheels, VIO out of the fusion where silhouettes fill 90% (`--fusion-blind-masks`) | 1.2 (7) cm | 1.4 (3) cm | **2.1 (5) cm** |
+| + wheels, VIO out of the fusion 2 s after the last fix (`--fusion-drop-vio-after-gap-s 2`) | 1.2 (7) cm | 1.3 (4) cm | **2.1 (9) cm** |
+
+- **It breaks at 64, for a few seconds.** Outside 8-16 s every setting
+  stays within 1-7 cm; the worst is at 12-16 s. From 11 s the people fill 81-98% of the image (silhouettes):
+  28-46 keypoints at 12.5-13.5 s, no fix from 9 to 15 s. The map has
+  nothing to match, and the VIO tracks nothing but people and is dragged.
+- **Masking people's tracks does not save the VIO there:** with the people
+  out, it has nothing left to track. The silhouettes take the VIO alone from
+  47 to 9 cm at 32 people (where most of the view is still background), not
+  at 48 or 64, and they barely change the map pose. Whole boxes, as before,
+  throw the background away with the people.
+- **The wheels carry it, if the fusion lets them.** Corrected by the fixes,
+  the wheels alone hold 3-8 cm at every density. Fused with the VIO, the
+  dragged VIO still pulls the fusion 67 cm off. Leaving the VIO out of the
+  fusion while the camera is blind (it still steers the correction and gets
+  the map prior) holds 2.1 cm (5-9 cm max) at 64, and changes nothing at
+  32 and 48.
+- **Blindness needs no people tracking to detect.** A fix gap of 2 s
+  (`--fusion-drop-vio-after-gap-s`, people-free) does as well as the
+  silhouettes (`--fusion-blind-masks`, threshold 0.7-0.9 all hold; 0.9 is
+  best). Boxes instead of silhouettes (`--fusion-blind-masks` on the boxes)
+  cover 90% nearly always, so they amount to wheels alone (2.9 (8) cm).
+- **Elsewhere the gap gate does not fire:** the outdoor parade of 64
+  (1.9 (9) cm), a4, a4n and c4s are unchanged; their fix gaps stay under
+  2 s. a4n's 29 cm is a dragged VIO whose right fixes are rejected, not a
+  blind one.
+- **Without wheels, 64 is the limit:** with the view 98% people for 3 s,
+  the IMU alone carries the pose and it drifts 0.5-1 m. Nothing in the
+  camera can help then; the robot needs an odometry that people cannot
+  fool, or a view people do not fill (a camera looking up, a wider one).
+
+The wheels here are the simulator's (2% distance, 3% turn error on a level
+floor): better than a real base's, so the margin is optimistic.
+
+```sh
+# RNE: the query with silhouettes; N = 32 (drjohnson_crowd), 48, 64 (drjohnson_crowdN)
+RNE_PEOPLE_MASKS=1 RNE_NO_PREVIEW=1 RNE_WALKERS=WALKERS RNE_WALKER_COUNT=64 \
+  RNE_WALKER_SCENE=examples/113_drjohnson_euroc_export/scenes/drjohnson_crowd64.walkers.toml \
+  RNE_START_WAYPOINT=2 target/release/examples/113_drjohnson_euroc_export WORK/in64
+# visloc-rs: camera, wheels, the VIO out of the fusion while the camera is blind
+target/release/examples/basalt_euroc_localize_demo --map WORK/rne/map_map \
+  --euroc-dir WORK/in64 --out-dir WORK/runs/in64 --localize-every 2 \
+  --vio --calibration WORK/in64/visloc_calib.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+  --vio-map-prior --init-warmup-s 3 --map-pose-needs-full --fusion --fusion-max-speed 1.5 \
+  --odometry WORK/in64/wheel_odom.tum --imu-from-body 0,0,0,-0.7071068,0,0,0.7071068 \
+  --fusion-drop-vio-after-gap-s 2   # or --fusion-blind-masks WORK/in64/mav0/cam0_mask
+```
+
 ## InCrowd-VI: real crowds with 2 cm ground truth
 
 InCrowd-VI (https://github.com/banafshebamdad/InCrowd-VI) records stations,

@@ -25,7 +25,8 @@ use super::window::{
 use crate::camera::DoubleSphereCamera;
 use crate::dynamic_objects::{
     DynamicObjectFilter, DynamicObjectParams, DynamicObjectStats, MovingTrackFilter,
-    MovingTrackParams, MovingTrackStats, ObjectBox, ScoredObservation,
+    MovingTrackParams, MovingTrackStats, ObjectBox, ObjectMaskFilter, ObjectMaskStats, PixelMask,
+    ScoredObservation,
 };
 use crate::fma::FusedMulAdd;
 use crate::imu::{
@@ -624,6 +625,9 @@ pub struct BasaltVioEstimator {
     dynamic_objects: Option<DynamicObjectFilter>,
     /// Box-free moving-track filter (`set_moving_track_filter`), off by default.
     moving_tracks: Option<MovingTrackFilter>,
+    /// Camera-0 masks of objects whose tracks are always left out
+    /// ([`Self::set_object_masks`]).
+    object_masks: Option<ObjectMaskFilter>,
     imu_links: Vec<(u64, u64, ImuPreintegratedDelta)>,
     prior: Option<WindowPrior>,
     anchor_point: Option<DVector<f64>>,
@@ -758,6 +762,7 @@ impl BasaltVioEstimator {
             landmark_world: BTreeMap::new(),
             dynamic_objects: None,
             moving_tracks: None,
+            object_masks: None,
             imu_links: Vec::new(),
             prior: None,
             anchor_point: None,
@@ -951,6 +956,18 @@ impl BasaltVioEstimator {
         self.dynamic_objects = Some(DynamicObjectFilter::new(boxes, params));
     }
 
+    /// Supply camera-0 masks of objects (people's silhouettes, say), keyed by
+    /// frame timestamp: every track observed on a masked pixel is left out of
+    /// that frame, in both cameras, moving or not. Frames without a mask are
+    /// unaffected. Combinable with the boxes and the box-free filter.
+    pub fn set_object_masks(&mut self, masks: BTreeMap<i64, PixelMask>) {
+        self.object_masks = Some(ObjectMaskFilter::new(masks));
+    }
+
+    pub fn object_mask_stats(&self) -> Option<ObjectMaskStats> {
+        self.object_masks.as_ref().map(|filter| filter.stats)
+    }
+
     /// Turn on the box-free moving-track filter
     /// (`MovingTrackFilter`): tracks whose motion
     /// disagrees with the IMU-predicted pose are left out. Independent of, and
@@ -1031,7 +1048,11 @@ impl BasaltVioEstimator {
             .as_ref()
             .and_then(|filter| filter.boxes_at(timestamp_ns))
             .map(<[ObjectBox]>::to_vec);
-        if boxes.is_none() && self.moving_tracks.is_none() {
+        let has_mask = self
+            .object_masks
+            .as_ref()
+            .is_some_and(|filter| filter.mask_at(timestamp_ns).is_some());
+        if boxes.is_none() && self.moving_tracks.is_none() && !has_mask {
             return None;
         }
         let scored = observations
@@ -1052,7 +1073,11 @@ impl BasaltVioEstimator {
         if let Some(filter) = self.moving_tracks.as_mut() {
             box_free = filter.moving_tracks(timestamp_ns, &scored);
         }
-        if moving.is_empty() && box_free.is_empty() {
+        let mut masked = BTreeSet::new();
+        if let Some(filter) = self.object_masks.as_mut() {
+            masked = filter.masked_tracks(timestamp_ns, &scored);
+        }
+        if moving.is_empty() && box_free.is_empty() && masked.is_empty() {
             return None;
         }
         let dropped = |set: &BTreeSet<TrackId>| {
@@ -1073,7 +1098,14 @@ impl BasaltVioEstimator {
                 filter.stats.dropped_observations += count;
             }
         }
+        if !masked.is_empty() {
+            let count = dropped(&masked);
+            if let Some(filter) = self.object_masks.as_mut() {
+                filter.stats.dropped_observations += count;
+            }
+        }
         moving.extend(box_free);
+        moving.extend(masked);
         let kept = observations
             .iter()
             .filter(|observation| !moving.contains(&observation.track_id))
