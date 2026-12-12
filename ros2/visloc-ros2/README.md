@@ -87,6 +87,7 @@ Parameters (`--name value`, `--name=value` or `--ros-args -p name:=value`):
 | `mono` | `false` | monocular-inertial VIO: subscribe `left/image_raw` only, each image is a frame ([below](#monocular-monotrue)) |
 | `mono_camera` | `0` | with `mono`, which camera of the calibration `left/image_raw` carries (`0` or `1`) |
 | `frame_queue` | `1` | paired frames waiting for the frontend (drop-oldest) |
+| `imu_wait_queue` | `0` (off) | frames kept while they wait for IMU data to reach their stamps (an IMU dropout), and until that backlog has been estimated, instead of dropping the oldest. A frame dropped inside a dropout leaves one IMU interval across it, held on a single sample: on MH_03, three 0.5 s dropouts cost 0.249 m ATE with drop-oldest and nothing with `40` (0.068 m, healthy 0.072). Outputs lag by the dropout while the backlog is estimated ([docs/localization_integrity.md](../../docs/localization_integrity.md#why-an-imu-dropout-hurt-and-the-fix-2026-12-12)) |
 | `frontend_threads` | `2` | worker threads of the KLT frontend (`0`: share the estimator's pool) |
 | `imu_buffer` | `4000` | buffered IMU samples (drop-oldest) |
 | `image_qos_depth`, `imu_qos_depth` | `5`, `400` | subscription history depth |

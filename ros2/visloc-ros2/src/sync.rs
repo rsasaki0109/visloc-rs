@@ -310,6 +310,11 @@ pub struct VioInputs<T> {
     /// The averaged start has been released once; later re-initializations
     /// (after a reset) use one sample.
     init_averaged: bool,
+    /// Frames kept while they wait for the IMU (0: none beyond `max_frames`).
+    imu_wait_frames: usize,
+    /// A backlog built up while waiting for the IMU is being drained: it is
+    /// kept, up to `imu_wait_frames`, until the queue is back to `max_frames`.
+    draining_imu_wait: bool,
 }
 
 impl<T> VioInputs<T> {
@@ -333,7 +338,22 @@ impl<T> VioInputs<T> {
             init_average_ns: None,
             first_frame_ns: None,
             init_averaged: false,
+            imu_wait_frames: 0,
+            draining_imu_wait: false,
         }
+    }
+
+    /// Keep up to `frames` frames while they wait for IMU data to reach
+    /// their stamps (an IMU dropout), and until that backlog is released,
+    /// instead of dropping the oldest beyond `max_frames`. A dropped frame
+    /// inside an IMU dropout leaves the estimator one IMU interval across
+    /// the dropout, which the preintegration bridges by holding a single
+    /// sample; a kept one is estimated from vision. 0 (the default) keeps
+    /// the drop-oldest queue as it is.
+    #[must_use]
+    pub fn with_imu_wait_frames(mut self, frames: usize) -> Self {
+        self.imu_wait_frames = frames;
+        self
     }
 
     /// Start the stream `span_s` seconds after its first frame and level it
@@ -394,7 +414,20 @@ impl<T> VioInputs<T> {
     fn enqueue(&mut self, pair: StereoPair<T>) {
         self.pairs += 1;
         self.frames.push_back(pair);
-        while self.frames.len() > self.max_frames {
+        if self.imu_wait_frames > self.max_frames {
+            // Waiting for the IMU, or still releasing what queued up meanwhile.
+            let waiting = self.frames.len() > self.max_frames
+                && self.last_released_ns.is_some()
+                && !self.front_ready();
+            self.draining_imu_wait =
+                (self.draining_imu_wait || waiting) && self.frames.len() > self.max_frames;
+        }
+        let limit = if self.draining_imu_wait {
+            self.imu_wait_frames
+        } else {
+            self.max_frames
+        };
+        while self.frames.len() > limit {
             // Drop-oldest: the estimator is behind. The next released frame's
             // IMU interval still starts at the last *released* frame, so the
             // preintegration stays contiguous across the gap.
@@ -473,6 +506,7 @@ impl<T> VioInputs<T> {
     /// Forgets the released-frame history (after an estimator reset).
     pub fn reset_stream(&mut self) {
         self.last_released_ns = None;
+        self.draining_imu_wait = false;
     }
 
     pub fn stats(&self) -> InputStats {
@@ -659,6 +693,44 @@ mod tests {
         let stamps: Vec<_> = b.imu.iter().map(|s| s.timestamp_ns).collect();
         assert_eq!(stamps, (31..=40).collect::<Vec<_>>());
         assert!(inputs.pop_ready().is_none());
+    }
+
+    #[test]
+    fn frames_inside_an_imu_dropout_are_kept_and_released() {
+        let run = |wait: usize| {
+            let mut inputs = VioInputs::new(0, 4, 1, 1000, 0).with_imu_wait_frames(wait);
+            let mut released = Vec::new();
+            // IMU every 5 ns, frames every 50; the IMU stops from 105 to 400.
+            let push_imu = |inputs: &mut VioInputs<i64>, from: i64, to: i64| {
+                for ns in (from..=to).step_by(5) {
+                    inputs.push_imu(imu(ns));
+                }
+            };
+            push_imu(&mut inputs, 0, 100);
+            for ns in (50..=500).step_by(50) {
+                if ns == 450 {
+                    push_imu(&mut inputs, 405, 500);
+                }
+                inputs.push_left(ns, ns);
+                inputs.push_right(ns, ns);
+                // The frontend takes one frame per new pair.
+                if let Some(packet) = inputs.pop_ready() {
+                    released.push(packet.stamp_ns);
+                }
+            }
+            while let Some(packet) = inputs.pop_ready() {
+                released.push(packet.stamp_ns);
+            }
+            (released, inputs.stats().frames_dropped_behind)
+        };
+        // Drop-oldest: the frames waiting through the dropout are lost.
+        let (released, dropped) = run(0);
+        assert_eq!(released, vec![50, 100, 450, 500]);
+        assert_eq!(dropped, 6);
+        // Kept: every frame is released, in order, once the IMU covers it.
+        let (released, dropped) = run(20);
+        assert_eq!(released, (50..=500).step_by(50).collect::<Vec<_>>());
+        assert_eq!(dropped, 0);
     }
 
     #[test]

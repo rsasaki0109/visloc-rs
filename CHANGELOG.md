@@ -75,13 +75,23 @@ All notable changes to `visloc-rs` will be documented here.
   fault and neither held-out healthy flight; 2x over 5 s flags a mid-run 30 ms offset in
   4-5 s (the CUSUM: 22-55 s). Thresholds are per platform.
 
+- `visloc_vio_node -p imu_wait_queue:=N` (`VioInputs::with_imu_wait_frames`): frames that
+  wait for the IMU through a dropout are kept, up to N, instead of dropped. The default
+  one-frame drop-oldest queue dropped them, leaving one IMU interval across the dropout held
+  on a single sample. On MH_03 over DDS, three 0.5 s / 1.0 s IMU dropouts cost 0.249 /
+  0.822 m ATE with drop-oldest and nothing with N = 40 (0.068 m; healthy 0.072).
+  `scripts/make_euroc_faults.py imu-drop [--with-cameras]` makes such dropouts offline.
+  Weakening or interpolating the IMU link across the gap instead was tried and did not
+  help (documented). Off by default.
+
 - Sensor watchdog: `visloc_vio_node -p sensor_watchdog:=true`
   (`visloc_ros2::sensor_watchdog`) reports camera and IMU gaps (relative to each stream's
   median period), stamp jumps and stamps running backwards, silent streams and camera stamps
   off the IMU's clock, on `/diagnostics` and once each in the log. `euroc_dds_replay` gains
   `--drop STREAM,FROM,FOR` and `--jump STREAM,AT,BY` to inject them. On MH_03 replayed over
   DDS: no event while healthy; each injected fault reported as it happened. Without it, a
-  0.5 s IMU dropout moved the VIO 0.19 m (up to 0.75 m in the next 20 s) with no other sign, and a
+  0.5 s IMU dropout moved the VIO 0.19 m (up to 0.75 m in the next 20 s) with no other sign
+  (see `imu_wait_queue` above), and a
   2 s camera clock jump stopped the VIO silently. Off by default.
 
 - VIO health bounds calibrated on a second platform, TUM-VI (handheld, BMI160): bounds from

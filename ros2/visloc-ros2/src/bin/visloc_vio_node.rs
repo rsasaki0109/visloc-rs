@@ -111,6 +111,9 @@ PARAMETERS (--name value  or  -p name:=value):
   mono_camera            with mono, the calibration's camera that left/image_raw
                          carries (0 or 1)                                        [0]
   frame_queue            paired frames waiting for the frontend (drop-oldest)    [1]
+  imu_wait_queue         frames kept while they wait for the IMU (a dropout) and
+                         until that backlog is estimated, instead of dropping
+                         them; 0: drop-oldest as frame_queue says               [0]
   frontend_threads       worker threads of the KLT frontend (0: shared with the
                          estimator's pool)                                       [2]
   imu_buffer             IMU samples buffered (drop-oldest)                      [4000]
@@ -383,6 +386,7 @@ fn run() -> Result<(), String> {
     let path_max_length = args.parsed_or("path_max_length", 2000usize)?;
     let tolerance_ms = args.parsed_or("stereo_sync_tolerance_ms", 2.0f64)?;
     let frame_queue = args.parsed_or("frame_queue", 1usize)?;
+    let imu_wait_queue = args.parsed_or("imu_wait_queue", 0usize)?;
     let frontend_threads = args.parsed_or("frontend_threads", 2usize)?;
     let imu_buffer = args.parsed_or("imu_buffer", 4000usize)?;
     let image_depth = args.parsed_or("image_qos_depth", 5usize)?;
@@ -517,7 +521,8 @@ fn run() -> Result<(), String> {
                     core.cam_time_offset_ns(),
                 )
             }
-            .with_init_accel_average(init_accel_average_s),
+            .with_init_accel_average(init_accel_average_s)
+            .with_imu_wait_frames(imu_wait_queue),
             generation: 0,
         }),
         ready: Condvar::new(),

@@ -8,7 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from make_euroc_faults import quaternion_multiply, rotate_extrinsic, shift_imu
+from make_euroc_faults import drop_imu, quaternion_multiply, rotate_extrinsic, shift_imu
 
 
 def rotate(q, v):
@@ -46,6 +46,50 @@ class MakeEurocFaultsTest(unittest.TestCase):
             self.assertEqual(stamps, [0, 100, 200, 300, 400, 550, 650, 750, 850, 950])
             self.assertEqual(lines[6], "550,0.500")
             self.assertTrue((out / "mav0" / "cam0").is_symlink())
+
+    def test_imu_drop_removes_the_spans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sequence = Path(tmp) / "seq" / "mav0"
+            (sequence / "imu0").mkdir(parents=True)
+            (sequence / "cam0").mkdir()
+            (sequence / "imu0" / "data.csv").write_text(
+                "#timestamp [ns],w\n"
+                + "".join(f"{1000 + t * 100_000_000},{t}\n" for t in range(20)),
+                encoding="utf-8",
+            )
+            out = Path(tmp) / "out"
+            printed = io.StringIO()
+            with redirect_stdout(printed):
+                drop_imu(Path(tmp) / "seq", out, [0.3, 1.2], 0.25)
+            lines = (out / "mav0" / "imu0" / "data.csv").read_text(encoding="utf-8").splitlines()
+            kept = [int(line.split(",")[1]) for line in lines[1:]]
+            self.assertEqual(kept, [0, 1, 2, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19])
+            self.assertIn("gap_ns 300001000 550001000", printed.getvalue())
+            self.assertIn("dropped 6", printed.getvalue())
+            self.assertTrue((out / "mav0" / "cam0").is_symlink())
+
+    def test_imu_drop_with_cameras_drops_their_frames_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sequence = Path(tmp) / "seq" / "mav0"
+            (sequence / "imu0").mkdir(parents=True)
+            (sequence / "cam0" / "data").mkdir(parents=True)
+            stamps = [1000 + t * 100_000_000 for t in range(20)]
+            (sequence / "imu0" / "data.csv").write_text(
+                "#timestamp [ns],w\n" + "".join(f"{t},0\n" for t in stamps), encoding="utf-8"
+            )
+            (sequence / "cam0" / "data.csv").write_text(
+                "#timestamp [ns],filename\n" + "".join(f"{t},{t}.png\n" for t in stamps[::2]),
+                encoding="utf-8",
+            )
+            out = Path(tmp) / "out"
+            with redirect_stdout(io.StringIO()):
+                drop_imu(Path(tmp) / "seq", out, [0.3], 0.25, with_cameras=True)
+            lines = (out / "mav0" / "cam0" / "data.csv").read_text(encoding="utf-8").splitlines()
+            frames = [int(line.split(",")[0]) for line in lines[1:]]
+            # Frames at 0.0, 0.2, 0.4, ...: the one at 0.4 s falls in [0.3, 0.55).
+            self.assertNotIn(stamps[4], frames)
+            self.assertEqual(len(frames), 9)
+            self.assertTrue((out / "mav0" / "cam0" / "data").is_symlink())
 
     def test_extrinsic_rotates_the_rig_and_keeps_the_stereo_pair(self):
         calibration = Path(__file__).resolve().parents[2] / (

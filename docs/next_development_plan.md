@@ -130,8 +130,10 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   the bias bounds do not. On 8-13 min runs the bias has healthy episodes, so
   a long-running platform needs a 120 s slow window and bounds from long runs.
   A sensor watchdog (`sensor_watchdog:=true`) reports input dropouts, clock
-  jumps and skew. Next: outdoor runs and runs long enough for the IMU's
-  temperature to change; acting on the watchdog (resetting after an IMU gap)
+  jumps and skew; `imu_wait_queue` removes the cost of IMU dropouts up to
+  its length (MH_03: 0.249 / 0.822 m → 0.068 m). Next: outdoor runs and
+  runs long enough for the IMU's temperature to change; a reset after a
+  dropout longer than the queue
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)

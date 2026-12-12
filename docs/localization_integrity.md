@@ -662,6 +662,55 @@ So the watchdog reports what the estimator does not. It does not act on
 it: it does not reset the VIO after a dropout, nor re-pair the cameras after
 a jump.
 
+### Why an IMU dropout hurt, and the fix (2026-12-12)
+
+The 0.5 s IMU dropout above cost the node 0.19 m at once. Offline
+(`basalt_euroc_vio_demo`, with the IMU samples removed by
+`scripts/make_euroc_faults.py imu-drop`), the same dropouts cost little:
+three per run, at 30, 60 and 90 s, on MH_02–MH_05:
+
+| ATE (m) | healthy | 0.25 s gaps | 0.5 s | 1.0 s |
+| --- | --- | --- | --- | --- |
+| IMU samples dropped | 0.035 / 0.058 / 0.099 / 0.123 | 0.035 / 0.062 / 0.109 / 0.115 | 0.050 / 0.062 / 0.110 / 0.113 | 0.040 / 0.062 / 0.126 / 0.110 |
+| camera frames dropped too (`--with-cameras`) | | 0.037 / 0.126 / 0.358 / 0.110 | 0.116 / 0.233 / 0.949 / 0.208 | 0.264 / 0.296 / 0.958 / 0.405 |
+
+The difference is the frames inside the dropout. Offline each is estimated
+from vision, without an IMU link (no samples in its interval). The node
+holds one frame (`frame_queue:=1`, drop-oldest), and a frame waits for IMU
+data to reach its stamp, so during a dropout it dropped every frame but the
+newest (27 frames in three 0.5 s dropouts). The next frame's IMU interval
+then spans the dropout, and the preintegration holds one sample across it:
+a confident, wrong IMU link. Dropping the cameras too reproduces it offline.
+
+**The fix: keep the frames.** `visloc_vio_node -p imu_wait_queue:=N` keeps up
+to N frames while they wait for the IMU, and keeps that backlog until it has
+been estimated, instead of dropping the oldest. MH_03 over DDS at half speed,
+three dropouts:
+
+| ATE (m) | 0.5 s dropouts | 1.0 s dropouts |
+| --- | --- | --- |
+| default (drop-oldest) | 0.249 (27 frames dropped) | 0.822 (57 dropped) |
+| `imu_wait_queue:=40` | **0.068** (none dropped) | **0.068** (none dropped) |
+| no dropout, default / `imu_wait_queue:=40` | 0.072 (12 dropped) / 0.064 (1 dropped) | |
+
+So the dropouts no longer cost anything there. Even without a dropout, the
+default queue dropped 12 frames that arrived over DDS before the IMU data
+covering them; the wait queue kept all but one (one run each). The backlog is estimated
+after the IMU returns, so the outputs lag by up to the dropout's length
+plus the catch-up (about 12 ms a frame here: frontend and estimator). The queue is bounded: past N
+frames (2 s at 20 Hz for N = 40) the oldest are dropped as before, so a
+dropout longer than that still leaves one bad link. That is the watchdog's
+case for a reset, which this does not do.
+
+Negative result: weakening the IMU link instead. Inflating the link's
+covariance by the motion the IMU could not see (2 m/s², 0.5 rad/s over the
+gap) made the offline runs with camera frames dropped worse (MH_02 1.0 s:
+0.264 → 1.301 m). Interpolating the samples across the gap was mixed
+(MH_04 0.5 s: 0.949 → 0.177 m, but MH_02 0.5 s: 0.116 → 0.548 m and MH_04
+1.0 s diverged), and both together too. With no camera frame inside the
+gap, vision cannot carry it, and holding a sample was better than nothing.
+Neither was kept.
+
 ## Using it
 
 Rust:
@@ -702,11 +751,11 @@ visloc_vio_node --calibration calib.json --config config.json --ros-args \
   -p vio_health_fast_max_accel_bias:=0.1425
 ```
 
-And its inputs:
+And its inputs, keeping the frames through an IMU dropout:
 
 ```sh
 visloc_vio_node --calibration calib.json --config config.json --ros-args \
-  -p sensor_watchdog:=true
+  -p sensor_watchdog:=true -p imu_wait_queue:=40
 ```
 
 With `consistency:=true`, diagnostics carry `consistency_cusum` (the
