@@ -499,6 +499,69 @@ python3 scripts/evaluate_vio_health.py \
   --onset-ns - 1403637198015819008 --window-s 30 --factor 1.5
 ```
 
+## The VIO health bounds on another platform: TUM-VI (2026-12-12)
+
+TUM-VI is a handheld stereo rig with a BMI160 IMU, unlike EuRoC's drone with
+an ADIS16448. The same checks were run on its four room sequences (512 px,
+upstream Basalt's calibration and config, `basalt_euroc_vio_demo
+--vio-health`, VIO only). The trajectories match the published ATE (room1
+0.098 m, room2 0.076 m, room3 0.130 m, room4 0.048 m). Faults were injected as
+on EuRoC, into the held-out room3 and room4: IMU timestamps shifted 10 or
+30 ms (for the whole run, or from the middle), and the camera rig rotated 1°
+or 3° against the IMU.
+
+Medians over each run past its first 30 s:
+
+| Run (room3 / room4) | Rotation correction (mdeg) | Accel. bias (m/s²) | ATE (m) |
+| --- | --- | --- | --- |
+| healthy room1 / room2 (calibration) | 13.3 / 9.7 | 0.046 / 0.030 | 0.098 / 0.076 |
+| healthy room3 / room4 (held out) | 11.7 / 10.6 | 0.053 / 0.044 | 0.130 / 0.048 |
+| clock 10 ms | 31.8 / 28.4 | 0.047 / 0.040 | 0.148 / 0.184 |
+| clock 30 ms | 93.9 / 82.7 | 0.053 / 0.094 | 0.492 / 0.883 |
+| extrinsic 1° | 13.7 / 22.6 | 0.157 / 0.144 | 0.144 / 0.054 |
+| extrinsic 3° | 24.0 / 55.1 | 0.366 / 0.337 | 0.421 / 0.215 |
+
+The signals behave as on EuRoC: a clock offset raises the rotation
+correction (about 3× at 10 ms, 8× at 30 ms), and a wrong extrinsic rotation
+raises the accelerometer bias (3× at 1°, 7× at 3°). But a healthy TUM-VI run
+carries more accelerometer bias than a healthy EuRoC flight (0.030–0.053
+against 0.025–0.029 m/s²).
+
+The detector, calibrated on room1 / room2 (rotation correction /
+accelerometer bias, share of frames flagged; "at once" as above):
+
+| Fault, room3 / room4 | 30 s window, 1.5×, 30 s warm-up | 5 s window, 2×, 10 s warm-up |
+| --- | --- | --- |
+| bounds | 0.0294° / 0.0811 m/s² | 0.0742° / 0.1673 m/s² |
+| healthy (held out) | 0 / 0% | 0 / 0% |
+| clock 10 ms | 64 / 0%, 35 / 5%: at once | 2 / 0%, 7 / 1% |
+| clock 30 ms | 79 / 9%, 73 / 58%: at once | 86 / 11%, 63 / 21%: at once |
+| clock 30 ms from the middle | 13.1 s / 16.5 s after onset, nothing before | **3.7 s / 6.4 s** after onset, nothing before |
+| extrinsic 1° | bias 68% (from 45 s), 73% (at once) | room3 bias 30% (from 56 s); room4 missed |
+| extrinsic 3° | bias 79%, 73%: at once | bias 76%, 91%: at once |
+
+And EuRoC's bounds applied to TUM-VI as they are
+(`scripts/evaluate_vio_health.py --limits`):
+
+| | Slow check (0.0225° / 0.0611 m/s²) | Fast check (0.0594° / 0.1425 m/s²) |
+| --- | --- | --- |
+| healthy room3 / room4 | bias flags 10% / 14% of frames | nothing |
+| faults | every fault flagged, but the bias also flags before the onset of the mid-run faults (the same healthy frames) | each fault flagged at least as early and as often as with TUM-VI's own fast bounds, which are higher |
+
+- **The method carries over, but the slow check's bounds do not.** With
+  bounds from two healthy runs of its own, TUM-VI's slow check flags every
+  fault and neither held-out run. The same factors (1.5× and 2×) worked on
+  both platforms.
+- **EuRoC's slow bias bound raises false alarms on TUM-VI.** A healthy room
+  holds a 30 s median bias above 0.0611 m/s² for 10–14% of the run. EuRoC's
+  rotation-correction bound held, just: healthy room4's largest 30 s median
+  is 0.0220°, under 0.0225°. EuRoC's fast bounds sit below TUM-VI's own and
+  raised no false alarm either, so 2× the healthy peak leaves the fast check
+  room to spare on these runs.
+- **The margin is thin.** Healthy room4's largest 30 s bias median is 0.0793
+  m/s², 2% under the bound. Two short calibration runs do not cover a
+  platform's range. Calibrate on more, and longer, runs than this.
+
 ## The sensors themselves: a watchdog (2026-12-12)
 
 Before the VIO's state can show a fault, its inputs can: a camera or the IMU

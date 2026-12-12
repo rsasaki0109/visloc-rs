@@ -84,6 +84,13 @@ All notable changes to `visloc-rs` will be documented here.
   0.5 s IMU dropout moved the VIO 0.19 m (up to 0.75 m in the next 20 s) with no other sign, and a
   2 s camera clock jump stopped the VIO silently. Off by default.
 
+- VIO health bounds calibrated on a second platform, TUM-VI (handheld, BMI160): bounds from
+  healthy room1 / room2 flag no frame of held-out room3 / room4, and every injected clock
+  offset and extrinsic rotation there (mid-run 30 ms offset: 13-17 s slow, 4-6 s fast).
+  EuRoC's slow accelerometer-bias bound flags 10-14% of healthy TUM-VI frames, so the bounds
+  are per platform. `scripts/evaluate_vio_health.py --limits CLOCK_DEG,BIAS` applies fixed
+  bounds. See docs/localization_integrity.md.
+
 - `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
   `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every
   TUM-VI sequence, not only the rooms.

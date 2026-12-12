@@ -1,3 +1,5 @@
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,6 +53,22 @@ class EvaluateVioHealthTest(unittest.TestCase):
         # The 5 s median crosses once half its window is faulty.
         self.assertLess(report["clock"]["delay_after_onset_s"], 5.0)
         self.assertEqual(report["bias"]["flagged_share"], 0.0)
+
+    def test_fixed_limits_from_the_command_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "log.csv"
+            write_log(log, np.full(400, 0.01), np.full(400, 0.05))
+            script = Path(__file__).resolve().parents[1] / "evaluate_vio_health.py"
+            out = subprocess.run(
+                [sys.executable, str(script), "--limits", "0.02,0.04", "--test", str(log),
+                 "--window-s", "5", "--warmup-s", "0"],
+                check=True, capture_output=True, text=True,
+            ).stdout
+        result = json.loads(out)
+        self.assertEqual(result["thresholds"], {"clock": 0.02, "bias": 0.04})
+        self.assertEqual(result["tests"][0]["clock"]["flagged_share"], 0.0)
+        # Flagged from the first full 5 s window (100 of 400 frames) on.
+        self.assertAlmostEqual(result["tests"][0]["bias"]["flagged_share"], 301 / 400)
 
 
 if __name__ == "__main__":

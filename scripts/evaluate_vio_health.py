@@ -13,7 +13,8 @@ Two signals of the VIO's own health, each a rolling median over `--window-s`:
 
 Thresholds are `--factor` times the largest rolling median seen on the
 `--healthy` logs (after `--warmup-s`), so calibrate on flights known to be
-healthy, on the same platform. Each `--test` log reports the share of frames
+healthy, on the same platform; `--limits CLOCK_DEG,BIAS` applies fixed
+bounds instead (another platform's, or the node's deployed ones). Each `--test` log reports the share of frames
 flagged by each signal and when the first flag came; `--onset-ns` (one per
 test log, or `-` for none) reports flags before the onset and the delay after
 it.
@@ -105,7 +106,9 @@ def score(path, limits, window_s, warmup_s, onset_ns=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--healthy", nargs="+", type=Path, required=True)
+    bounds = parser.add_mutually_exclusive_group(required=True)
+    bounds.add_argument("--healthy", nargs="+", type=Path)
+    bounds.add_argument("--limits", help="CLOCK_DEG,BIAS_M_S2: fixed bounds on the medians")
     parser.add_argument("--test", nargs="+", type=Path, required=True)
     parser.add_argument("--onset-ns", nargs="+", help="per --test log, or - for none")
     parser.add_argument("--window-s", type=float, default=30.0)
@@ -117,7 +120,14 @@ def main():
         parser.error("--onset-ns needs one value per --test log")
     if not (args.window_s > 0 and args.warmup_s >= 0 and args.factor > 0):
         parser.error("--window-s and --factor must be positive, --warmup-s non-negative")
-    limits = thresholds(args.healthy, args.window_s, args.warmup_s, args.factor)
+    if args.limits is not None:
+        try:
+            clock, bias = (float(value) for value in args.limits.split(","))
+        except ValueError:
+            parser.error("--limits needs CLOCK_DEG,BIAS_M_S2")
+        limits = {"clock": clock, "bias": bias}
+    else:
+        limits = thresholds(args.healthy, args.window_s, args.warmup_s, args.factor)
     onsets = args.onset_ns or ["-"] * len(args.test)
     reports = [
         score(path, limits, args.window_s, args.warmup_s, None if onset == "-" else int(onset))
