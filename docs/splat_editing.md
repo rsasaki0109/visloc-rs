@@ -209,7 +209,7 @@ and also scores each round trip against the photos:
 
 ```bash
 cargo run --release -p visloc-gsplat-train --features studio --example splat_format_fidelity -- \
-    --data <colmap root> --ply scene.ply
+    --data <colmap root> --ply scene.ply [--spz-attributes]
 ```
 
 On the bundled courtyard photos, trained for 7,000 steps with
@@ -235,6 +235,33 @@ PSNR 23.35 dB), over all 38 views:
   same photos).
 - **`.splat` keeps no higher SH,** and on a trained scene that costs
   3 dB.
+
+**Where SPZ's 0.72 dB goes.** `--spz-attributes` swaps one attribute at a
+time from the decoded `.spz` into the original and renders that:
+
+| Only this attribute from the `.spz` | Against the original: mean / worst view | Against the photos (change) |
+| --- | ---: | ---: |
+| position (24-bit fixed point) | 61.2 / 53.2 dB | 28.56 dB (-0.00) |
+| opacity (8 bits) | 56.0 / 51.5 dB | 28.56 dB (-0.00) |
+| colour, DC (8 bits) | 59.5 / 43.3 dB | 28.54 dB (-0.02) |
+| scale (8 bits, log) | 54.6 / 51.0 dB | 28.56 dB (-0.00) |
+| rotation (smallest three, 10 bits) | 61.5 / 52.8 dB | 28.56 dB (-0.00) |
+| higher SH (5 bits for degree 1, 4 above) | 37.2 / 33.5 dB | 27.85 dB (-0.71) |
+| for comparison: higher SH all zero | 33.0 / 30.2 dB | 26.97 dB (-1.59) |
+
+- **Nearly all of it is the higher SH.** Every other attribute keeps the
+  render within 0.02 dB of the original against the photos.
+- **The cause is the step, not the range.** SPZ stores a coefficient `x` as
+  `x * 128 + 128`, so its 4-bit step is 0.125 (5-bit: 0.0625). This scene's
+  coefficients have a standard deviation of 0.033, and 99.9 % lie within
+  ±0.18; none is clipped at ±1. Most of them round to zero: the rounding
+  error, an RMS of 0.025, is three quarters of the signal.
+- **What SPZ keeps is about half of the view-dependent colour.** Dropping
+  the higher SH altogether costs 1.59 dB, and SPZ loses 0.71 dB of it.
+- **An SPZ writer cannot do better.** The step is fixed by the format's
+  decoder, and rounding each coefficient to the nearest step is already the
+  least error per coefficient. Where the view-dependent colour matters,
+  SOG keeps it: its SH palette fits the codebook to the values.
 
 ## Checking it all on a GPU machine
 

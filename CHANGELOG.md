@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `splat_format_fidelity --spz-attributes` splits the `.spz` loss by
+  attribute. On the 7,000-step courtyard it puts 0.71 of the 0.72 dB on the
+  higher SH: SPZ's fixed 4-bit step (0.125) rounds most coefficients
+  (standard deviation 0.033) to zero. See docs/splat_editing.md.
 - The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
   `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
   bytes, with their spherical harmonics (dropping the highest bands only
