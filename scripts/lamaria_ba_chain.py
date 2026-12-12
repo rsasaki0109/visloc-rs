@@ -128,7 +128,7 @@ def steps(mav0, vio, imu, calib, track, work, jobs, low_light=None, rematch=Fals
             if not raw_vrs:
                 raise ValueError("raw fisheye keypoints need the recording's VRS (raw_vrs)")
             vrs = ["--vrs", pw / "keyframes.vrs", "--vrs-url", raw_vrs] if "://" in str(raw_vrs) else ["--vrs", raw_vrs]
-            opts = ["--clahe", "--denoise", "7"] if low else ["--rootsift", "--sigma-norm"]
+            opts = ["--clahe", "--denoise", "7"] if low else ["--rootsift"]
             out += [("pass raw fisheye features", ["raw-features", *vrs, "--like", work / "features.npz", "--calib",
                                                   calib, "--work", pw, "--jobs", jobs, *opts,
                                                   *(() if low else pass_feature_args)],

@@ -998,3 +998,32 @@ pinhole images; 755 keypoints an image, 22.7 % of them outside the pinhole image
 The path costs nothing here (+1.85 with the pinhole image's view), the wider view adds +0.90. Wired into the
 chain as `--ba-experiment-raw-fisheye` (the pass's keypoints only; by day RootSIFT with the pass's options) for the
 thirteen training recordings.
+
+On the thirteen (training-eval run 48949039359; each recording's chain against its default chain in the same job):
+
+| Recording | Track | Raw fisheye keypoints | Default | Δ |
+|---|---:|---:|---:|---:|
+| R_11_5cp | 1 | 83.25 | 84.92 | −1.67 |
+| R_12_10cp | 1 | 69.48 | 76.34 | −6.86 |
+| R_13_15cp | 1 | 84.74 | 76.66 | +8.08 |
+| sequence_1_19 | 1 | 92.65 | 92.47 | +0.17 |
+| sequence_1_20 | 1 | 83.42 | 87.52 | −4.09 |
+| sequence_2_11 | 2 | 86.86 | 85.74 | +1.12 |
+| sequence_2_12 | 2 | 47.76 | 54.39 | −6.63 |
+| sequence_3_17 | 3 | 70.04 | 83.53 | −13.49 |
+| sequence_3_18 | 3 | 62.28 | 62.61 | −0.33 |
+| sequence_4_10 | 4 (daylit options) | 73.08 | 68.18 | **+4.90** |
+| sequence_4_11 | 4 (low light) | 79.89 | 76.06 | **+3.84** |
+| sequence_5_11 | 5 | 68.92 | 74.02 | −5.10 |
+| sequence_5_12 | 5 | 6.90 | 7.01 | −0.11 |
+
+Mean −1.55 on the thirteen; the Low light track's two gain (+4.37), the other eleven lose 2.63 on average. By day
+the raw keypoints match more, not less (sequence_3_17: 10.28 M matches against 8.58 M, 132 verified revisit
+keyframe pairs against 80), so the loss is not a lack of data. Their sigma is 1.55 px at the median against
+1.12 px for the pinhole keypoints, which halves the images' weight against the IMU; dividing `sigma_mult` by its
+median (`--sigma-norm`) makes it worse where it was measured (run 48994031302, stopped after four: R_11_5cp −4.43,
+R_12_10cp −10.90, R_13_15cp +6.37, sequence_1_19 −0.42, against −1.67, −6.86, +8.08, +0.17), so by day the
+mapped keypoints seem to carry an error of their own that more weight only spreads (the factory model against the
+calibration the pinhole images were made with, a guess not checked). Kept for the Low light track only
+(`--ba-raw-fisheye-tracks`, default 4), with the default and the low-light options as before, the test's
+recordings' `.vrs` being on the same server (`raw_data/test/`).

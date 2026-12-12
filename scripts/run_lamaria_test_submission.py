@@ -168,6 +168,7 @@ LOW_LIGHT_TRACK = 4
 # Mean cam0 grey level from which a Low light sequence runs the day options: the eight day training
 # sequences average 74-88, the two low-light ones 26-29 (docs/lamaria_submission.md)
 DAYLIT_BRIGHTNESS = 70.0
+DEFAULT_RAW_FISHEYE_TRACKS = (LOW_LIGHT_TRACK,)
 DEFAULT_PLATFORM_TRACKS = (5,)  # Moving platform: docs/lamaria_submission.md
 # Where --ba-pass-features applies by default: the Short training sequences of this device gain with it
 DEFAULT_PASS_FEATURES_TRACKS = (1,)
@@ -656,6 +657,10 @@ def main() -> int:
                         help="with --ba-chain: the experimental pass's keypoints from the raw fisheye SLAM images "
                              "(lamaria_raw_fisheye_features.py; fetches the keyframes' records of the recording's "
                              ".vrs), in the pinhole images' pixels, by day as RootSIFT with the pass's options")
+    parser.add_argument("--ba-raw-fisheye-tracks", type=int, nargs="*", default=list(DEFAULT_RAW_FISHEYE_TRACKS),
+                        help="--ba-chain: tracks whose pass takes its keypoints from the raw fisheye SLAM images, "
+                             "as --ba-experiment-raw-fisheye does (default: the Low light track; training "
+                             "sequence_4_10 +4.90 and 4_11 +3.84, the other eleven -2.63 on average)")
     parser.add_argument("--ba-experiment-pass-init", default="",
                         help="the submitted chain only: its pass starts from DIR/<sequence>.txt (another system's "
                              "trajectory, for a diagnosis), rigidly aligned onto the online windows' result")
@@ -936,6 +941,11 @@ def main() -> int:
                     learned = "rootsift"
                     own_keypoints = dict(pass_feature_args=words(args.ba_pass_keypoint_args),
                                          pass_match_args=words(args.ba_pass_keypoint_match_args))
+                if track in args.ba_raw_fisheye_tracks:  # the pass's keypoints from the raw fisheye images
+                    learned = RAW_FISHEYE
+                    own_keypoints = dict(pass_feature_args=words(args.ba_pass_keypoint_args),
+                                         pass_match_args=words(args.ba_pass_keypoint_match_args),
+                                         raw_vrs=f"{BASE_URL}/raw_data/{args.split}/{seq}.vrs")
                 temperature = None
                 if args.ba_temperature and track in args.ba_temperature_tracks and not low_light:
                     try:
