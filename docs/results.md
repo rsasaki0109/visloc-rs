@@ -37,6 +37,7 @@ the docs record open gaps.
 | Camera + GNSS prior | Tracking | Example only | Synthetic smoke test; no tight GNSS fusion | `track_sequence_with_gnss_prior` |
 | VO + GNSS positions | Joint pose-graph fusion | Experimental (synthetic) | ~1 km synthetic loop: ATE 5.25 m (VO only) → 0.90 m fused; multipath jumps rejected, 15 s dropout bridged. Loosely coupled (receiver ENU positions; no raw pseudoranges, no IMU) | `gnss_vo_fusion_demo` ([notes](gnss_fusion.md)) |
 | Unordered photos + GPS (EXIF or a file) | Georeferenced SfM: robust Sim(3) to the fixes, then position priors in every global BA (COLMAP `pose_prior_mapper`) | Experimental | Drone block with real onboard GNSS (158 images): shape right to 2.5 cm (0.47 m without priors); camera error 0.18 m with the GNSS bias removed, vs 1.72 m for the GNSS itself | `unordered_sfm_demo --gps-priors-from-exif`, `colmap pose_prior_mapper` ([notes](gps_prior_sfm.md)) |
+| Unordered photos + ground control points | Georeferencing a finished model to surveyed points: robust Sim(3) to the control points, then BA with them held at their survey; held-out check points scored | Experimental | Same drone block, 109 surveyed points: with 8 control points, check-point RMSE 0.5 cm horizontal / 0.9–1.0 cm vertical (GSD ≈ 6 cm), cameras 2.7–2.8 cm absolute, from a GPS-prior model (2.98 m off) or a model without GPS alike | `georeference` ([notes](gcp_georeferencing.md)) |
 
 LiDAR is not supported. Wheel odometry is supported only as the odometry
 that map fixes correct into a map's frame (above); it is not fused into the

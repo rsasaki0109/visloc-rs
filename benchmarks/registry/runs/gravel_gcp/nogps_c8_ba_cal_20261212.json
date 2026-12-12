@@ -1,0 +1,109 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/gcp_georeferencing.md"
+    ],
+    "id": "gravel-gcp-georef",
+    "name": "Gravel-mine UAV block: GCP georeferencing (check-point accuracy)",
+    "protocol": null,
+    "script": null
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "georeference",
+      "--sparse",
+      "out_nogps",
+      "--gcps",
+      "gravel/gcps_c8.txt",
+      "--marks",
+      "gravel/gcp_marks.txt",
+      "--refine-distortion",
+      "--out",
+      "georef_c8"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "georeference --sparse out_nogps --gcps gravel/gcps_c8.txt --marks gravel/gcp_marks.txt --refine-distortion --out georef_c8"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "control_points": 8,
+      "input_model": "no_gps_vlad",
+      "refine_distortion": true
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T06:21:50Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "158 images, 1/4 scale; gcps_c8 (8 control, 101 check)",
+    "version": "mmc2.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "6aeadfdb3b84eb112896ecc4b6bc599b5d2d644f",
+    "dirty": true
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": null,
+      "name": "check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0053
+    },
+    {
+      "implementation": null,
+      "name": "check_rmse_z_m",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0093
+    },
+    {
+      "implementation": null,
+      "name": "check_count",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "points",
+      "value": 101
+    },
+    {
+      "implementation": null,
+      "name": "camera_center_abs_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.027
+    }
+  ],
+  "models": [],
+  "notes": null,
+  "result_kind": "visloc_run",
+  "run_id": "gravel-gcp-georef-158 images, 1/4 scale; gcps_c8 (8 control, 101 check)-20261212T062150Z",
+  "schema_version": 1,
+  "status": "success"
+}

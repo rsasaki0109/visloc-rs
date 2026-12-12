@@ -6,6 +6,24 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Ground control points: `visloc_slam::georef` and the `georeference`
+  example georeference a COLMAP text model with surveyed points marked in
+  the images. The GCPs are triangulated (inconsistent marks dropped), the
+  model is aligned to the control points by a robust similarity and
+  bundle-adjusted with them held at their survey, optionally with
+  self-calibration and RTK camera priors. Check points are held out and
+  scored in `gcp_report.md` / `gcp_residuals.csv`. `visloc_io::gcp` reads
+  the GCP and mark files.
+  - On the gravel-mine drone block (158 images, 109 surveyed points, GSD
+    about 6 cm), 8 control points put the 101 check points at 0.5 cm
+    horizontal and 0.9–1.0 cm vertical RMSE, and the cameras at 2.7–2.8 cm
+    absolute, both from a GPS-prior model (2.98 m off before) and from a
+    model without GPS ([notes](docs/gcp_georeferencing.md)).
+  - The GPS-prior mapper's robust Sim(3) is now the public
+    `estimate_robust_similarity`, shared by both (unchanged results).
+  - `scripts/gps_prior/gravel_gcp_prepare.py` converts the set's GCPs and
+    marks.
+
 - The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
   `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
   bytes, with their spherical harmonics (dropping the highest bands only

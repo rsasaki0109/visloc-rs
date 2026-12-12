@@ -87,4 +87,91 @@ control points, and a table per point) and `gcp_residuals.csv`.
 
 ## Measured: gravel-mine UAV block
 
-Measurements pending (in progress).
+The open-pit gravel-mine set of Shahbazi et al. (*Data in Brief* 25,
+2019, CC BY 4.0), also used for [GPS priors](gps_prior_sfm.md#measured-real-onboard-gnss-gravel-mine-uav):
+158 nadir images from about 70 m, processed at 1/4 resolution
+(1218×812, a ground pixel of about 6 cm). The supplement has **109
+surveyed points** (RTK and a total station, 2–5 mm) and their **1,461
+marks** in the images.
+
+- `scripts/gps_prior/gravel_gcp_prepare.py` maps the marks through the
+  dataset's lens model into the undistorted images. Projected through the
+  dataset's reference orientations, they land 0.08 px (median) from the
+  surveyed points.
+- The control points are chosen by farthest-point sampling in plan over
+  the points seen in at least three images, so they spread over the block
+  the way a survey crew places them (`gcps_c3/5/8/12.txt`). Every other
+  point is a check point.
+- Errors are check-point RMSE against the survey. "Cameras" is the
+  camera-centre RMSE against the dataset's reference orientations
+  (bundle-adjusted on all 109 points).
+
+**From a GPS-prior model** (onboard GNSS at σ 1 / 2 m, as in the GPS
+notes). Before the GCPs, its cameras are 2.98 m off: the receiver's
+constant bias.
+
+| Control points | Step | Check XY | Check Z | Check 3D | Cameras |
+|---:|---|---:|---:|---:|---:|
+| 3 | similarity | 0.006 | 0.023 | 0.024 | 0.031 |
+| 3 | + BA | 0.005 | 0.030 | 0.030 | 0.030 |
+| 5 | similarity | 0.006 | 0.016 | 0.018 | 0.030 |
+| 5 | + BA | 0.005 | 0.014 | 0.015 | 0.029 |
+| 8 | similarity | 0.005 | 0.016 | 0.017 | 0.029 |
+| 8 | + BA | 0.005 | 0.013 | 0.014 | 0.028 |
+| 8 | + BA, self-calibration | 0.005 | **0.010** | **0.011** | 0.028 |
+| 12 | + BA, self-calibration | 0.005 | 0.010 | 0.011 | 0.026 |
+
+**From a model without any GPS** (VLAD pairs, an arbitrary frame and
+scale):
+
+| Control points | Step | Check XY | Check Z | Check 3D | Cameras |
+|---:|---|---:|---:|---:|---:|
+| 3 | similarity | 0.018 | 0.068 | 0.070 | 0.115 |
+| 3 | + BA | 0.005 | 0.027 | 0.028 | 0.029 |
+| 5 | similarity | 0.013 | 0.035 | 0.038 | 0.110 |
+| 5 | + BA | 0.005 | 0.014 | 0.014 | 0.028 |
+| 8 | similarity | 0.013 | 0.037 | 0.040 | 0.108 |
+| 8 | + BA | 0.005 | 0.012 | 0.013 | 0.027 |
+| 8 | + BA, self-calibration | 0.005 | **0.009** | **0.011** | 0.027 |
+| 12 | + BA, self-calibration | 0.005 | 0.011 | 0.011 | 0.026 |
+
+Metres throughout. "Self-calibration" is `--refine-distortion` (focal,
+principal point, k1, k2).
+
+- **GCPs remove the GNSS bias:** the cameras go from 2.98 m to 3 cm
+  absolute, the check points to 1–3 cm.
+- **Horizontal error is about 5 mm** (a tenth of a pixel) with any number
+  of control points. The height is the hard axis, as in any nadir block.
+- **Without GPS the BA is what makes it work.** A model without priors is
+  bent (the GPS notes measure 0.47 m of bending), which no similarity can
+  undo: 3.8–7.0 cm on the check points, 11 cm on the cameras. Holding the
+  control points in the BA straightens it to 1.1–2.9 cm, the same as with
+  GPS. With a GPS-prior model the similarity is already within 2.4 cm and
+  the BA adds little.
+- **Three control points are not enough for the height.** With three, the
+  BA can tilt the block about them (Z 2.7–3.0 cm); from five on, Z is
+  0.9–1.5 cm.
+- **Self-calibration helps the height** with eight or more control
+  points (Z 1.2–1.3 → 0.9–1.1 cm). With three or five it makes Z
+  slightly worse (by 1–2 mm): too few points to pin the lens.
+- The images were undistorted with the dataset's own calibration, so the
+  lens starts out nearly right. That is kinder than a real job, where the
+  self-calibration has more to do.
+
+Reproduce (needs numpy and Pillow; `mmc2.zip` from the article's
+supplement and `Part3-RawImages.zip` from its Google Drive link):
+
+```bash
+python3 scripts/gps_prior/gravel_prepare.py supp/ Part3-RawImages.zip gravel/ 4
+python3 scripts/gps_prior/gravel_gcp_prepare.py supp/ gravel/ 4
+# a model, with GPS priors as in docs/gps_prior_sfm.md or without:
+cargo run --release --features image-io --example unordered_sfm_demo -- \
+  --feature-extractor sift --images-dir gravel/images --image-suffix .jpg \
+  --width 1218 --height 812 --fx 1216.5643 --fy 1216.5643 --cx 609 --cy 406 \
+  --sift-max-keypoints 8192 --verification-mode full \
+  --min-matches 15 --min-pnp-inliers 10 --out-colmap out_nogps/
+cargo run --release --example georeference -- \
+  --sparse out_nogps --gcps gravel/gcps_c8.txt --marks gravel/gcp_marks.txt \
+  --refine-distortion --out georef_c8/
+python3 scripts/gps_prior/eval_metric.py gravel/truth.csv georef_c8
+```
