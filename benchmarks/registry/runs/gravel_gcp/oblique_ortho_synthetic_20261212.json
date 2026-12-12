@@ -1,0 +1,137 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/oblique.md"
+    ],
+    "id": "synthetic-oblique-ortho",
+    "name": "Synthetic city block: orthomosaic from nadir + 45-degree oblique images, resolution weighting",
+    "protocol": null,
+    "script": "crates/mvs/examples/ortho_oblique_synthetic.rs"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "afcc478b33bc78479836c1d83402143c7515dd0c7c4e3cfec02633873c68b021",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "cargo",
+      "run",
+      "--release",
+      "-p",
+      "visloc-mvs",
+      "--example",
+      "ortho_oblique_synthetic"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "cargo run --release -p visloc-mvs --example ortho_oblique_synthetic"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "gsd_m": 0.08,
+      "nadir_images": 25,
+      "oblique_images": 36,
+      "resolution_weights": [
+        0,
+        1,
+        2,
+        4
+      ],
+      "tilt_deg": 45
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-12T11:50:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "synthetic (procedural texture, six box buildings)",
+    "path": "generated",
+    "sequence": "120 m x 120 m, 1000x750 px, f 1000 px",
+    "version": "ortho_oblique_synthetic.rs"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "4b4a479b387fd146aae0addcc75d79839408587f",
+    "dirty": true
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "mixed_rmse_weight4_grey",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 3.4
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "mixed_rmse_default_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 6.1
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "nadir_only_rmse_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 3.3
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "mixed_sharpness_weight4",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "ratio",
+      "value": 0.83
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "mixed_sharpness_default",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "ratio",
+      "value": 0.68
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "oblique_only_rmse_default_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 9.2
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "oblique_only_rmse_weight4_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 7.5
+    }
+  ],
+  "models": [],
+  "notes": "Exact poses and DSM; synthetic only. Default resolution_weight 0 keeps existing outputs.",
+  "result_kind": "visloc_run",
+  "run_id": "synthetic-oblique-ortho-20261212T115000Z",
+  "schema_version": 1,
+  "status": "success"
+}

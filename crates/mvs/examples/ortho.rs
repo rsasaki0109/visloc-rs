@@ -6,7 +6,7 @@
 //!     --images <image dir> --out <dir> [--points fused.ply] \
 //!     [--gsd <m>] [--dsm-gsd <m>] [--epsg <code>] [--offset X,Y,Z] \
 //!     [--statistic median|max] [--min-points 1] [--spike <m>] [--max-gap <m>] \
-//!     [--blend weighted|best] [--power 4] [--no-occlusion] \
+//!     [--blend weighted|best] [--power 4] [--resolution-weight Q] [--no-occlusion] \
 //!     [--bounds minX,minY,maxX,maxY]
 //! ```
 //!
@@ -21,6 +21,9 @@
 //! distance), `--dsm-gsd` the DSM's (default twice that). Cells more than
 //! `--spike` (default 10 DSM cells) from their neighbourhood's median are
 //! dropped, and gaps are interpolated up to `--max-gap` (5 m) from data.
+//! `--resolution-weight Q` multiplies each image's blending weight by its
+//! pixels per cell on the surface to the power Q (oblique or mixed blocks;
+//! 1 is a good start).
 //! `--offset` is
 //! added to every coordinate written, for models kept near the origin
 //! (dense points are stored as `f32`). `--epsg` names the CRS in the files.
@@ -59,7 +62,7 @@ struct Args {
 
 const USAGE: &str = "usage: ortho --sparse DIR --images DIR --out DIR [--points fused.ply] \
 [--gsd M] [--dsm-gsd M] [--epsg CODE] [--offset X,Y,Z] [--statistic median|max] \
-[--min-points N] [--spike M] [--max-gap M] [--blend weighted|best] [--power P] [--no-occlusion] \
+[--min-points N] [--spike M] [--max-gap M] [--blend weighted|best] [--power P] [--resolution-weight Q] [--no-occlusion] \
 [--bounds minX,minY,maxX,maxY]";
 
 fn parse_list<const N: usize>(s: &str) -> Result<[f64; N], Error> {
@@ -136,6 +139,7 @@ fn parse_args() -> Result<Args, Error> {
             }
             "--power" => power = value()?.parse()?,
             "--no-occlusion" => args.options.no_occlusion = true,
+            "--resolution-weight" => args.options.resolution_weight = value()?.parse()?,
             "--bounds" => args.bounds = Some(parse_list::<4>(&value()?)?),
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -222,7 +226,13 @@ fn run() -> Result<(), Error> {
     if points.is_empty() {
         return Err("no points".into());
     }
-    eprintln!("ortho: {} images, {} points", views.len(), points.len());
+    let oblique = views.iter().filter(|v| v.tilt_deg() > 20.0).count();
+    eprintln!(
+        "ortho: {} images ({} tilted more than 20 degrees), {} points",
+        views.len(),
+        oblique,
+        points.len()
+    );
 
     // Ground sampling distance: per image, the median depth of the points in
     // front of it over its focal length; the median over images.

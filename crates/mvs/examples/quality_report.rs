@@ -299,6 +299,23 @@ fn run() -> Result<(), Error> {
         }
     }
     let gsd = Summary::of(&gsds).median;
+    // Oblique images (optical axis more than 20° from straight down): the GSD
+    // above is then their nadir-equivalent, finer than at their image centre.
+    let n_oblique = model
+        .images
+        .iter()
+        .filter(|im| {
+            let axis = im.rotation().transpose() * Vector3::z();
+            (-axis.z).clamp(-1.0, 1.0).acos().to_degrees() > 20.0
+        })
+        .count();
+    let oblique_row = if n_oblique > 0 {
+        format!(
+            "<tr><td>Oblique images</td><td>{n_oblique} tilted more than 20° (GSD above: nadir-equivalent, from the camera height)</td></tr>\n"
+        )
+    } else {
+        String::new()
+    };
     let cell_area = res * res;
     let covered = overlap.iter().filter(|&&n| n >= 1).count();
     let well = overlap.iter().filter(|&&n| n >= 5).count();
@@ -693,6 +710,9 @@ fn run() -> Result<(), Error> {
     json.num("median_matches_per_image", obs.median);
     json.num("mean_track_length", track.mean);
     json.num("gsd_m", gsd);
+    if n_oblique > 0 {
+        json.num("oblique_images", n_oblique as f64);
+    }
     json.num("area_two_or_more_images_ha", area_ha);
     json.num("share_five_or_more_images", share5);
     if let Some((x, y, z, d)) = control {
@@ -785,7 +805,7 @@ figure {{ margin: 1em 0; }} img {{ max-width: 100%; border: 1px solid #ddd; }} f
 <tr><td>Observations</td><td>{n_obs} (mean track length {track_mean:.2}, max {track_max:.0})</td></tr>
 <tr><td>Reprojection error</td><td>mean {r_mean:.3} px, RMS {r_rms:.3} px, median {r_med:.3} px, 95 % {r_p95:.3} px</td></tr>
 <tr><td>Ground sampling distance</td><td>{gsd_cm:.2} cm (median over images)</td></tr>
-<tr><td>Area seen by ≥ 2 images</td><td>{area_ha:.2} ha</td></tr>
+{oblique_row}<tr><td>Area seen by ≥ 2 images</td><td>{area_ha:.2} ha</td></tr>
 <tr><td>Coordinate system</td><td>{crs_text}</td></tr>
 </table>
 <h2>Overlap</h2>

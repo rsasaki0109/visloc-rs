@@ -539,6 +539,46 @@ impl OrthoView {
         Some([c0, c1.max(c0), r0, r1.max(r0)])
     }
 
+    /// Camera centre in world coordinates.
+    pub fn center(&self) -> Vector3<f64> {
+        -(self.rotation.transpose() * self.translation)
+    }
+
+    /// Angle between the optical axis and straight down, in degrees.
+    pub fn tilt_deg(&self) -> f64 {
+        let axis = self.rotation.transpose() * Vector3::z();
+        (-axis.z).clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    /// Pixels per cell area of the DSM at cell `(c, r)` (surface point `p`,
+    /// at `depth`): `fx fy cos θ / depth² × resolution²`, `θ` between the
+    /// ray and the DSM's normal there. 1 is one pixel per cell.
+    fn surface_density(&self, dsm: &Dsm, c: usize, r: usize, depth: f64, p: &Vector3<f64>) -> f64 {
+        let g = &dsm.grid;
+        let at = |cc: i64, rr: i64| -> Option<f64> {
+            if cc < 0 || rr < 0 || cc as usize >= g.width || rr as usize >= g.height {
+                return None;
+            }
+            let h = dsm.height(cc as usize, rr as usize);
+            h.is_finite().then_some(f64::from(h))
+        };
+        let (ci, ri) = (c as i64, r as i64);
+        let h0 = f64::from(dsm.height(c, r));
+        let slope = |a: Option<f64>, b: Option<f64>, step: f64| match (a, b) {
+            (Some(a), Some(b)) => (b - a) / (2.0 * step),
+            (Some(a), None) => (h0 - a) / step,
+            (None, Some(b)) => (b - h0) / step,
+            (None, None) => 0.0,
+        };
+        // Columns grow with X, rows grow towards -Y.
+        let gx = slope(at(ci - 1, ri), at(ci + 1, ri), g.resolution);
+        let gy = -slope(at(ci, ri - 1), at(ci, ri + 1), g.resolution);
+        let normal = Vector3::new(-gx, -gy, 1.0).normalize();
+        let ray = (self.center() - p).normalize();
+        let cos = normal.dot(&ray).max(0.0);
+        self.fx * self.fy * cos / (depth * depth) * g.resolution * g.resolution
+    }
+
     /// Image-centre weight in `[0, 1]`: 1 at the principal point, 0 at the
     /// corners, falling as `(1 - r²)^power` with `r` the normalised radius.
     fn weight(&self, u: f64, v: f64, power: f64) -> f64 {
@@ -576,6 +616,13 @@ pub struct OrthoOptions {
     pub occlusion_tolerance: f64,
     /// Skip the occlusion test (a plain, not "true", ortho).
     pub no_occlusion: bool,
+    /// Weight each sample also by the image's resolution on the surface,
+    /// raised to this power: pixels per cell area, `fx fy cos θ / depth²`
+    /// with `θ` the angle between the viewing ray and the DSM's normal.
+    /// Oblique views and the far side of a block then give way to the
+    /// views that see the cell sharpest. 0 (the default) leaves the
+    /// image-centre weight alone.
+    pub resolution_weight: f64,
 }
 
 impl Default for OrthoOptions {
@@ -584,6 +631,7 @@ impl Default for OrthoOptions {
             blend: OrthoBlend::default(),
             occlusion_tolerance: 0.01,
             no_occlusion: false,
+            resolution_weight: 0.0,
         }
     }
 }
@@ -768,7 +816,13 @@ impl<'a> Orthomosaic<'a> {
                             OrthoBlend::Weighted { power } => (power, false),
                             OrthoBlend::Best => (1.0, true),
                         };
-                        let w = view.weight(u, v, power) as f32;
+                        let mut w = view.weight(u, v, power);
+                        if options.resolution_weight > 0.0 && w > 0.0 {
+                            w *= view
+                                .surface_density(dsm, c, r, depth, &Vector3::new(x, y, h as f64))
+                                .powf(options.resolution_weight);
+                        }
+                        let w = w as f32;
                         if w <= 0.0 || (best && w <= weight_row[c]) {
                             continue;
                         }

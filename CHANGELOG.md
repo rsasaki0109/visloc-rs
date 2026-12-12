@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Oblique imagery in the orthomosaic. A new
+  `OrthoOptions::resolution_weight` (`ortho --resolution-weight Q`, default
+  0, which keeps the existing behaviour) weights each image by its pixels
+  per cell on the surface. `ortho` and `quality_report` now report the
+  oblique images. The `ortho_oblique_synthetic` example validates it
+  ([notes](docs/oblique.md)):
+  - On a synthetic city block, adding 36 oblique views to 25 nadir views
+    almost doubles the mosaic's error (3.3 → 6.1 grey levels) under the
+    default weighting.
+  - With a resolution weight of 4, the error is back to 3.4.
+
 - OpenDroneMap baseline on the gravel-mine block
   (`scripts/odm/gravel_odm_prepare.py`, `gravel_odm_eval.py`;
   [notes](docs/odm_baseline.md)), with the same 8 control points and the
