@@ -40,10 +40,11 @@ use visloc_core::types::{Camera, LandmarkDescriptorStore, LocalizationFailureRea
 use visloc_io::colmap::read_colmap_text_model;
 use visloc_io::descriptors::{read_landmark_descriptor_rows, read_landmark_descriptors_txt};
 use visloc_localization::{
-    apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source,
+    apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source, pose_integrity,
     AllLandmarksSelector, BinaryLandmarkIndex, BinaryMatchGates, FixOutcome, ImageGrid,
-    LocalizationConfig, LocalizationPipeline, MapFusion, MapFusionConfig, OdomCorrection,
-    OdomCorrectionConfig, OdometryNoise, PackedDescriptors,
+    IntegrityGate, LocalizationConfig, LocalizationPipeline, MapFusion, MapFusionConfig,
+    OdomCorrection, OdomCorrectionConfig, OdometryNoise, PackedDescriptors, PoseIntegrity,
+    PoseIntegrityConfig,
 };
 use visloc_vision::matching::HammingMatcher;
 use visloc_vision::pnp::{GaussNewtonPoseRefiner, P3PSolver, P3P};
@@ -136,6 +137,12 @@ pub struct MapLocalizeOptions {
     /// hidden by people, give poorly conditioned poses
     /// (`docs/dynamic_obstacle_localization.md`). 0, the default: off.
     pub min_inlier_cells: u32,
+    /// Integrity monitoring of each localization (`visloc_localization`'s
+    /// `pose_integrity`): its covariance from the inliers' reprojection
+    /// Jacobians, a χ² test of its residuals and a protection level, a gate
+    /// on them, and optionally that covariance on `map_fix`. `None`, the
+    /// default: off, every output as before.
+    pub integrity: Option<FixIntegrityOptions>,
     pub correction: OdomCorrectionConfig,
     /// With a second odometry (e.g. wheels beside a VIO): fuse both with
     /// the fixes in `MapFusion` and publish its map pose. `None`, the
@@ -177,6 +184,7 @@ impl Default for MapLocalizeOptions {
             duplicate_radius_m: None,
             extra_descriptors: 0,
             min_inlier_cells: 0,
+            integrity: None,
             correction: OdomCorrectionConfig::default(),
             fusion: None,
             odom_history_s: 10.0,
@@ -186,6 +194,18 @@ impl Default for MapLocalizeOptions {
             orientation_stddev_rad: 0.02,
         }
     }
+}
+
+/// [`MapLocalizeOptions::integrity`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FixIntegrityOptions {
+    pub config: PoseIntegrityConfig,
+    /// A localization that fails it is turned down (`failure` names the
+    /// check); with every check off, integrity is only reported.
+    pub gate: IntegrityGate,
+    /// Publish the integrity covariance on `map_fix` instead of the fixed
+    /// `position_stddev_m` / `orientation_stddev_rad`.
+    pub publish_covariance: bool,
 }
 
 /// A map saved by `--save-map`, loaded for localization.
@@ -360,6 +380,10 @@ pub struct Fix {
     /// Each PnP inlier of an accepted localization: the image keypoint
     /// (pixels) and the map landmark it matched. Empty otherwise.
     pub inlier_matches: Vec<(nalgebra::Point2<f64>, u64)>,
+    /// With [`MapLocalizeOptions::integrity`]: the integrity of the final
+    /// attempt's pose, for the body (its covariance is the body's), whether
+    /// or not the gate accepted it.
+    pub integrity: Option<PoseIntegrity>,
     pub elapsed_ms: f64,
     pub failure: Option<String>,
 }
@@ -375,6 +399,7 @@ impl Fix {
             matches: 0,
             inliers: 0,
             inlier_matches: Vec::new(),
+            integrity: None,
             elapsed_ms: 0.0,
             failure: Some(failure),
         }
@@ -407,6 +432,7 @@ pub struct MapLocalizer {
     /// `MapLocalizeOptions::min_inlier_cells` and its grid.
     min_inlier_cells: u32,
     grid: ImageGrid,
+    integrity: Option<FixIntegrityOptions>,
     pipeline: Pipeline,
 }
 
@@ -472,6 +498,7 @@ impl MapLocalizer {
             match_threads: options.match_threads.max(1),
             prior_radius_m: options.prior_radius_m,
             no_global_with_prior: options.no_global_with_prior,
+            integrity: options.integrity,
             pipeline: LocalizationPipeline::with_pose_estimator(
                 matcher,
                 AllLandmarksSelector,
@@ -683,10 +710,39 @@ impl MapLocalizer {
                 self.min_inlier_cells,
             );
         }
-        let map_from_body = (result.success)
+        let mut map_from_body = (result.success)
             .then_some(result.pose.as_ref())
             .flatten()
             .map(|pose| pose.camera_to_world().compose(camera_from_body));
+        let mut integrity_fault = None;
+        let integrity = match (&self.integrity, &map_from_body, &result.pose) {
+            (Some(options), Some(_), Some(pose)) => {
+                let observations: Vec<_> = result
+                    .inlier_query_indices
+                    .iter()
+                    .zip(&result.inlier_landmark_ids)
+                    .filter_map(|(&index, landmark)| {
+                        Some((
+                            *features.keypoints.get(index)?,
+                            self.map.map.landmarks.get(landmark)?.position,
+                        ))
+                    })
+                    .collect();
+                let integrity = pose_integrity(
+                    &self.camera,
+                    pose,
+                    &observations,
+                    &camera_from_body.translation,
+                    &options.config,
+                );
+                if let Err(fault) = options.gate.check(integrity.as_ref()) {
+                    integrity_fault = Some(format!("integrity: {fault}"));
+                    map_from_body = None;
+                }
+                integrity
+            }
+            _ => None,
+        };
         // Turned down only for too few inliers: a weak localization.
         let weak_map_from_body = ((matching == Matching::Global || self.weak_projected)
             && !result.success
@@ -710,11 +766,14 @@ impl MapLocalizer {
         Fix {
             weak_map_from_body,
             inlier_matches,
-            failure: map_from_body.is_none().then(|| {
-                result.failure_reason.as_ref().map_or_else(
-                    || format!("{} inliers", result.inlier_count),
-                    |reason| format!("{reason:?}"),
-                )
+            integrity,
+            failure: integrity_fault.or_else(|| {
+                map_from_body.is_none().then(|| {
+                    result.failure_reason.as_ref().map_or_else(
+                        || format!("{} inliers", result.inlier_count),
+                        |reason| format!("{reason:?}"),
+                    )
+                })
             }),
             map_from_body,
             matching: Some(matching),
@@ -1537,6 +1596,33 @@ pub fn map_fix_msg(
     }
 }
 
+/// [`map_fix_msg`] for an accepted `fix`: with
+/// [`FixIntegrityOptions::publish_covariance`], the covariance is the fix's
+/// integrity covariance (position, then rotation about fixed map axes, as
+/// ROS expects).
+pub fn map_fix_msg_for(
+    stamp_ns: i64,
+    fix: &Fix,
+    map_from_body: &SE3,
+    map_frame: &str,
+    options: &MapLocalizeOptions,
+) -> PoseWithCovarianceStamped {
+    let mut msg = map_fix_msg(stamp_ns, map_from_body, map_frame, options);
+    if let (Some(integrity), Some(true)) = (
+        &fix.integrity,
+        options.integrity.map(|i| i.publish_covariance),
+    ) {
+        let mut values = [0.0; 36];
+        for row in 0..6 {
+            for col in 0..6 {
+                values[row * 6 + col] = integrity.covariance[(row, col)];
+            }
+        }
+        msg.pose.covariance = Covariance6(values);
+    }
+    msg
+}
+
 /// A fix the correction used, as the body pose it implies in the odometry
 /// frame (`OdomCorrector::take_odom_fixes`), for `odom_fix`.
 pub fn odom_fix_msg(
@@ -1573,7 +1659,20 @@ pub fn map_diagnostics_msg(
         key: key.into(),
         value,
     };
+    let integrity_failure = fix
+        .failure
+        .as_deref()
+        .filter(|failure| failure.starts_with("integrity: "));
     let (level, message) = match (map_pose, &fix.map_from_body) {
+        // A localization the integrity gate turned down: a likely wrong or
+        // poorly determined fix, worth a warning even with a map pose.
+        (_, None) if integrity_failure.is_some() => (
+            DiagnosticStatus::WARN,
+            format!(
+                "localization turned down by the {}",
+                integrity_failure.unwrap_or_default()
+            ),
+        ),
         (Some(_), Some(_)) => (
             DiagnosticStatus::OK,
             format!("localized with {} inliers", fix.inliers),
@@ -1616,7 +1715,41 @@ pub fn map_diagnostics_msg(
                     map_pose.map_or_else(String::new, |p| format!("{:.3}", p.metres_since_fix)),
                 ),
                 value("pending_fixes", pending_fixes.to_string()),
-            ],
+            ]
+            .into_iter()
+            .chain(fix.integrity.iter().flat_map(|integrity| {
+                [
+                    value(
+                        "position_stddev_m",
+                        format!("{:.4}", integrity.position_stddev_m),
+                    ),
+                    value(
+                        "rotation_stddev_deg",
+                        format!("{:.3}", integrity.rotation_stddev_rad.to_degrees()),
+                    ),
+                    value(
+                        "protection_level_m",
+                        format!("{:.4}", integrity.horizontal_protection_level_m),
+                    ),
+                    value(
+                        "residual_chi2",
+                        format!("{:.2}", integrity.residual_statistic),
+                    ),
+                    value(
+                        "residual_chi2_threshold",
+                        format!("{:.2}", integrity.residual_threshold),
+                    ),
+                    value(
+                        "variance_factor",
+                        format!("{:.3}", integrity.variance_factor),
+                    ),
+                    value(
+                        "weakest_direction_stddev_m",
+                        format!("{:.4}", integrity.weakest_direction_stddev_m()),
+                    ),
+                ]
+            }))
+            .collect(),
         }],
     }
 }
@@ -2676,6 +2809,137 @@ mod tests {
         let fix = localizer.localize(&image, None);
         assert!(fix.map_from_body.is_none());
         assert!(fix.failure.expect("reason").contains("64x48"));
+    }
+
+    #[test]
+    fn integrity_reports_gates_and_publishes_the_fix_covariance() {
+        let imu_from_camera = SE3::new(
+            UnitQuaternion::from_euler_angles(-1.5, 0.02, 1.55),
+            Vector3::new(-0.02, -0.06, 0.01),
+        );
+        let dir =
+            std::env::temp_dir().join(format!("visloc_ros2_map_integrity_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let (camera, points) = write_saved_map(&dir, &imu_from_camera);
+        let maps: Vec<_> = (0..4)
+            .map(|_| load_basalt_map(&dir).expect("loads"))
+            .collect();
+        fs::remove_dir_all(&dir).expect("cleanup");
+        let mut maps = maps.into_iter();
+
+        let map_from_body = SE3::new(
+            UnitQuaternion::from_euler_angles(0.05, -0.03, 0.06),
+            Vector3::new(0.15, 0.2, -0.1),
+        )
+        .compose(&imu_from_camera.inverse());
+        let camera_from_map = map_from_body.compose(&imu_from_camera).inverse();
+        // `jitter_px` alternates in sign, well inside the 3 px RANSAC
+        // threshold: inliers all, but four times the modelled noise.
+        let features_for = |localizer: &MapLocalizer, jitter_px: f64| {
+            let (mut keypoints, mut descriptors) = (Vec::new(), Vec::new());
+            for (index, point) in points.iter().enumerate() {
+                let xy = camera
+                    .project(&camera_from_map.transform_point(point))
+                    .expect("visible");
+                let sign = if index % 2 == 0 { 1.0 } else { -1.0 };
+                keypoints.push(nalgebra::Point2::new(
+                    xy.x + sign * jitter_px,
+                    xy.y - sign * jitter_px,
+                ));
+                descriptors.push(descriptor(index));
+            }
+            localizer.features(keypoints, &descriptors)
+        };
+
+        // Off by default: no integrity, as before.
+        let plain = MapLocalizer::new(maps.next().expect("map"), 0, &MapLocalizeOptions::default())
+            .expect("camera 0");
+        let fix = plain.localize_features(&features_for(&plain, 0.0), None);
+        assert!(fix.map_from_body.is_some() && fix.integrity.is_none());
+
+        // Reported only: the clean view is well determined and consistent.
+        let report_only = MapLocalizeOptions {
+            integrity: Some(FixIntegrityOptions {
+                publish_covariance: true,
+                ..FixIntegrityOptions::default()
+            }),
+            ..MapLocalizeOptions::default()
+        };
+        let reporting =
+            MapLocalizer::new(maps.next().expect("map"), 0, &report_only).expect("camera 0");
+        let fix = reporting.localize_features(&features_for(&reporting, 0.0), None);
+        let map_from_body_fix = fix.map_from_body.clone().expect("localized");
+        let integrity = fix.integrity.clone().expect("integrity");
+        assert!(integrity.residual_test_passes(), "{integrity:?}");
+        assert!(integrity.position_stddev_m > 0.0 && integrity.position_stddev_m < 0.05);
+        assert!(integrity.horizontal_protection_level_m >= integrity.position_stddev_m);
+        let msg = map_fix_msg_for(0, &fix, &map_from_body_fix, "map", &report_only);
+        assert!((msg.pose.covariance.0[0] - integrity.covariance[(0, 0)]).abs() < 1e-15);
+        assert!((msg.pose.covariance.0[35] - integrity.covariance[(5, 5)]).abs() < 1e-15);
+        let diagnostics = map_diagnostics_msg(&fix, Time::default(), None, 0, "node");
+        assert!(diagnostics.status[0]
+            .values
+            .iter()
+            .any(|kv| kv.key == "protection_level_m"));
+        // Without the integrity covariance, map_fix keeps the fixed one.
+        let fixed = map_fix_msg_for(
+            0,
+            &fix,
+            &map_from_body_fix,
+            "map",
+            &MapLocalizeOptions::default(),
+        );
+        assert_eq!(
+            fixed.pose.covariance,
+            Covariance6::diagonal(0.03f64.powi(2), 0.02f64.powi(2))
+        );
+
+        // Jittered keypoints still localize, but fail the residual test.
+        let mut gated = report_only.clone();
+        gated.integrity = Some(FixIntegrityOptions {
+            gate: IntegrityGate {
+                residual_test: true,
+                ..IntegrityGate::default()
+            },
+            config: PoseIntegrityConfig {
+                pixel_sigma: 0.5,
+                ..PoseIntegrityConfig::default()
+            },
+            publish_covariance: false,
+        });
+        let gating = MapLocalizer::new(maps.next().expect("map"), 0, &gated).expect("camera 0");
+        assert!(gating
+            .localize_features(&features_for(&gating, 0.0), None)
+            .map_from_body
+            .is_some());
+        let fix = gating.localize_features(&features_for(&gating, 2.0), None);
+        assert!(fix.map_from_body.is_none(), "{fix:?}");
+        let failure = fix.failure.clone().expect("failure");
+        assert!(failure.starts_with("integrity: residual test"), "{failure}");
+        assert!(fix.integrity.is_some());
+        let diagnostics = map_diagnostics_msg(&fix, Time::default(), None, 0, "node");
+        assert_eq!(diagnostics.status[0].level, DiagnosticStatus::WARN);
+        assert!(diagnostics.status[0].message.contains("integrity"));
+
+        // A position bound tighter than any view allows turns every fix down.
+        let tight = MapLocalizeOptions {
+            integrity: Some(FixIntegrityOptions {
+                gate: IntegrityGate {
+                    max_position_stddev_m: 1e-6,
+                    ..IntegrityGate::default()
+                },
+                ..FixIntegrityOptions::default()
+            }),
+            ..MapLocalizeOptions::default()
+        };
+        let tight = MapLocalizer::new(maps.next().expect("map"), 0, &tight).expect("camera 0");
+        let fix = tight.localize_features(&features_for(&tight, 0.5), None);
+        assert!(fix.map_from_body.is_none());
+        assert!(fix
+            .failure
+            .expect("failure")
+            .starts_with("integrity: position stddev"));
     }
 
     /// A map whose only camera has index 0, to check a missing camera index.

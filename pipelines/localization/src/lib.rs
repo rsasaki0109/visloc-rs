@@ -13,6 +13,7 @@
 mod binary_index;
 mod correspondence;
 mod fusion;
+mod integrity;
 mod keyframe_retrieval;
 mod map_merge;
 mod odom_correction;
@@ -43,6 +44,10 @@ pub use correspondence::{
 };
 pub use fusion::{
     fixes_agree_under_a_source, fixes_move_as_one_source, MapFusion, MapFusionConfig, OdometryNoise,
+};
+pub use integrity::{
+    chi_square_quantile, normal_quantile, pose_integrity, position_nis, IntegrityFault,
+    IntegrityGate, PoseIntegrity, PoseIntegrityConfig,
 };
 pub use keyframe_retrieval::KeyframeRetrieval;
 pub use map_merge::{

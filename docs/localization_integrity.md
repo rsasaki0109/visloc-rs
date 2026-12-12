@@ -1,0 +1,132 @@
+# Integrity monitoring of map localizations
+
+Status: **experimental, opt-in** (2026-12-12). Checked on synthetic data
+only; not yet measured on a real dataset. Every default output is unchanged.
+
+A localization against a map (a *fix*) has so far been accepted on its inlier
+count, the spread of its inliers over the image (`min_inlier_cells`) and its
+agreement with the odometry (`OdomCorrection`'s metre / degree gates). None
+of these says how **well** the inliers determine the pose, or whether they
+**agree** with it to within the keypoint noise, and the published covariance
+is a fixed number that grows with travel. `visloc_localization::pose_integrity`
+answers both from the inliers' reprojection Jacobians, with the classical
+tools of navigation integrity monitoring (GNSS RAIM, geodetic network
+adjustment):
+
+| Quantity | Method | Use |
+| --- | --- | --- |
+| Pose covariance | Gauss-Newton: `Σ = (Jᵀ J / σ²)⁻¹`, pose perturbed in the map frame; scaled by the residuals' variance factor when it exceeds 1 | the fix's real uncertainty, e.g. for `map_fix` and a downstream EKF |
+| Degeneracy | eigen-decomposition of the information matrix, rotation scaled by the median depth (Zhang & Singh, ICRA 2016, the analysis LOAM uses) | the least determined motion and its 1-sigma (m) |
+| Fault detection | global test of least-squares RAIM: `T = Σ \|rᵢ\|² / σ²` against the `1 − P_fa` quantile of χ²(2n − 6) (Brown 1992; Walter & Enge 1995) | a pose its inliers do not support |
+| Fault identification | Baarda's data snooping: normalized residual `wᵢ² = rᵢᵀ Cᵢ⁻¹ rᵢ`, `Cᵢ = σ² I − Jᵢ Σ Jᵢᵀ` | the inlier most likely at fault |
+| Protection level | slope-based RAIM for 2-D measurements (Brown & Chin 1998): the largest horizontal error a fault on one inlier causes before the test detects it with probability `1 − P_md`, or the fault-free `K·σ` bound | an upper bound on the horizontal error of an accepted fix |
+| Innovation test | `position_nis`: normalized innovation squared of a fix against a predicted position (Bar-Shalom) | consistency with odometry, given both covariances |
+
+Everything is linearized at the estimated pose and assumes independent,
+isotropic Gaussian keypoint noise; map landmarks are taken as exact (their own
+error shows up as extra residual and, with `scale_by_residuals`, a larger
+covariance). The χ² quantiles are exact (Wilson-Hilferty refined by Newton on
+the incomplete gamma function).
+
+## What it catches, and what it does not
+
+- **Caught:** a pose that RANSAC accepted but whose inliers fit it worse than
+  the noise allows (a wrong pose fitted to a mix of right and wrong matches,
+  biased keypoints, a map that moved), and poses that are poorly determined
+  even when right (inliers bunched far away, along a corridor, on one plane
+  seen edge-on). The latter is what `min_inlier_cells` approximates; the
+  covariance measures it directly, along with the direction that is weak.
+- **Not caught by the residual test:** a wrong pose that its inliers fit
+  *perfectly*, as with perceptual aliasing (two identical rooms, repeated
+  façades): every inlier agrees with the wrong pose. Only a prior can catch
+  that, which is what the odometry gates do; `position_nis` gives them a
+  χ² form once the prediction has a covariance.
+- The protection level bounds a fault on **one** inlier. Several coordinated
+  wrong inliers are the aliasing case above.
+
+## Checked on synthetic data
+
+`pipelines/localization/src/integrity.rs` tests, with a pinhole camera and
+random scenes:
+
+- Over 400 Gauss-Newton refits to pixels with 1 px Gaussian noise, the
+  camera centre's empirical variance is within 0.8–1.25 of the predicted one
+  on every axis, and the residual test fires on at most 3 of the 400
+  (`P_fa = 10⁻³`).
+- A pose moved 3 cm fails the residual test; a 7.8 px fault on one of 40
+  inliers is named by data snooping.
+- 40 inliers bunched in 5% of the view 30 m away: position 1-sigma above
+  0.5 m, against under 2 cm for a spread view at 2–8 m.
+- Each of 30 inliers biased in turn (4 directions, 2–16 px): whenever the
+  residual test passes, the horizontal error of the refit stays below the
+  protection level.
+
+`ros2/visloc-ros2`'s `integrity_reports_gates_and_publishes_the_fix_covariance`
+runs it through `MapLocalizer` on a synthetic saved map: a clean view passes
+with a few-millimetre 1-sigma and its covariance on `map_fix`; keypoints
+jittered by ±2 px (inside the 3 px RANSAC threshold, four times the modelled
+0.5 px) still localize but fail the residual test and are turned down, with a
+`WARN` on diagnostics.
+
+## Not measured yet
+
+- **`pixel_sigma` on real images.** The default (1 px) is a guess for the
+  Basalt mapper's ORB keypoints. The residual test is only as good as this
+  number: calibrate it from the median `variance_factor` of accepted fixes on
+  a sequence with a good map (e.g. EuRoC MH_02 in the MH_01 map, where the
+  map pose is at 1.9 cm RMSE), then check that the published 1-sigma covers
+  the error against ground truth about 68% of the time.
+- **Whether the gate removes bad fixes the existing gates let through**, and
+  at what cost in good ones, on EuRoC and on the people sequences of
+  `docs/dynamic_obstacle_localization.md`. Until then it stays opt-in.
+- RANSAC keeps only residuals under its threshold (3 px), which truncates the
+  χ² distribution: the test is conservative there, and more so for a large
+  `pixel_sigma`.
+
+## Using it
+
+Rust:
+
+```rust
+use visloc_localization::{pose_integrity, IntegrityGate, PoseIntegrityConfig};
+
+let config = PoseIntegrityConfig::default(); // 1 px, P_fa = P_md = 1e-3
+let observations: Vec<(Point2<f64>, Point3<f64>)> = /* inlier pixels and map points */;
+// Zero: the camera centre; camera_from_body.translation: a body origin.
+let integrity = pose_integrity(&camera, &pose, &observations, &Vector3::zeros(), &config);
+let gate = IntegrityGate { residual_test: true, max_position_stddev_m: 0.1, ..Default::default() };
+gate.check(integrity.as_ref())?; // Err(IntegrityFault) names the failed check
+```
+
+`visloc_map_localize_node` (all off by default):
+
+```sh
+visloc_map_localize_node --map runs/map --ros-args \
+  -p integrity:=true -p integrity_pixel_sigma:=1.0 \
+  -p integrity_residual_test:=true -p integrity_max_position_stddev_m:=0.1 \
+  -p integrity_covariance:=true
+```
+
+With `integrity:=true` alone every localization's integrity is reported on
+`diagnostics` (`position_stddev_m`, `rotation_stddev_deg`,
+`protection_level_m`, `residual_chi2`, `residual_chi2_threshold`,
+`variance_factor`, `weakest_direction_stddev_m`) and nothing else changes. Each
+`integrity_*` bound turns down the localizations that break it (`failure`
+starts with `integrity:`, and diagnostics warns). `integrity_covariance:=true`
+publishes the integrity covariance (body position, then rotation about fixed
+map axes) on `map_fix` instead of the fixed `position_stddev` /
+`orientation_stddev`.
+
+## References
+
+- J. Zhang, M. Kaess, S. Singh, *On Degeneracy of Optimization-based State
+  Estimation Problems*, ICRA 2016.
+- R. G. Brown, *A Baseline GPS RAIM Scheme and a Note on the Equivalence of
+  Three RAIM Methods*, Navigation 39(3), 1992.
+- T. Walter, P. Enge, *Weighted RAIM for Precision Approach*, ION GPS 1995.
+- R. G. Brown, G. Y. Chin, *GPS RAIM: Calculation of Threshold and Protection
+  Radius Using Chi-Square Methods — A Geometric Approach*, RTCA / ION, 1998.
+- W. Baarda, *A Testing Procedure for Use in Geodetic Networks*, Netherlands
+  Geodetic Commission, 1968.
+- Y. Bar-Shalom, X. R. Li, T. Kirubarajan, *Estimation with Applications to
+  Tracking and Navigation*, Wiley, 2001 (normalized innovation squared).

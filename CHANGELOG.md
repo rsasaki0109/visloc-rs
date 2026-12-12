@@ -6,6 +6,21 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Integrity monitoring of map localizations, opt-in and experimental
+  (`visloc_localization::pose_integrity`, `IntegrityGate`, `position_nis`):
+  each PnP fix's covariance from its inliers' reprojection Jacobians, its
+  least determined direction (Zhang & Singh's degeneracy analysis), the
+  global chi-square residual test and data snooping of least-squares RAIM,
+  and a slope-based horizontal protection level.
+  `visloc_map_localize_node -p integrity:=true` reports them on `diagnostics`;
+  `integrity_residual_test`, `integrity_max_position_stddev_m`,
+  `integrity_max_rotation_stddev_deg` and `integrity_max_protection_level_m`
+  turn down the fixes that fail them, and `integrity_covariance` publishes the
+  covariance on `map_fix`. Checked on synthetic data (the covariance matches
+  Monte Carlo within 0.8-1.25 per axis; the protection level bounds every
+  undetected single-inlier fault tried); not yet measured on real data. See
+  docs/localization_integrity.md.
+
 - `splat_format_fidelity --spz-attributes` splits the `.spz` loss by
   attribute. On the 7,000-step courtyard it puts 0.71 of the 0.72 dB on the
   higher SH: SPZ's fixed 4-bit step (0.125) rounds most coefficients

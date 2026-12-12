@@ -23,10 +23,10 @@ use visloc_ros2::dds::{
 };
 use visloc_ros2::image::decode_luma;
 use visloc_ros2::map_localize::{
-    fix_outcome_name, load_basalt_map, map_diagnostics_msg, map_fix_msg, map_pose_msg,
+    fix_outcome_name, load_basalt_map, map_diagnostics_msg, map_fix_msg_for, map_pose_msg,
     map_to_odom_tf, odom_fix_msg, odometry_noise_by_name, se3_from_csv, se3_from_ros, Fix,
-    FixEvent, FusionOptions, ImageCadence, MapLocalizeOptions, MapLocalizer, Matching,
-    OdomCorrector, OdomLookup,
+    FixEvent, FixIntegrityOptions, FusionOptions, ImageCadence, MapLocalizeOptions, MapLocalizer,
+    Matching, OdomCorrector, OdomLookup,
 };
 use visloc_ros2::msgs::{
     DiagnosticArray, Header, Image, Int32, KeyValue, Odometry, PointCloud2,
@@ -95,6 +95,21 @@ PARAMETERS (--name value  or  -p name:=value):
   init_warmup_s          before the first map pose, wait this long, then start from the
                          strongest fixes (most inliers) that agree, not the first two
                          that agree; 3 was measured on TUM walking                 [0: off]
+  integrity              integrity monitoring of each localization: its covariance from
+                         the inliers' reprojection Jacobians, a chi-square test of its
+                         residuals and a horizontal protection level (RAIM), reported on
+                         diagnostics                                             [false]
+  integrity_pixel_sigma  keypoint noise (px) of the integrity model                [1.0]
+  integrity_false_alarm  false-alarm probability of the residual test           [0.001]
+  integrity_missed_detection  missed-detection probability of the protection level [0.001]
+  integrity_residual_test  turn down a localization that fails the residual test [false]
+  integrity_max_position_stddev_m  turn down a localization whose position is less
+                         certain than this along any axis                         [0: off]
+  integrity_max_rotation_stddev_deg  ... whose rotation is less certain than this [0: off]
+  integrity_max_protection_level_m  ... whose horizontal protection level is above
+                         this                                                    [0: off]
+  integrity_covariance   publish the integrity covariance on map_fix instead of the
+                         fixed position / orientation stddevs                    [false]
   fusion                 also subscribe odom2 (a second odometry, e.g. wheels next to a
                          VIO on odom) and fuse both with the fixes in a sliding-window
                          pose graph; the map pose follows the fusion             [false]
@@ -285,6 +300,54 @@ fn run() -> Result<(), String> {
         return Err("init_warmup_s must be a non-negative number".into());
     }
     options.map_pose_needs_full = args.flag("map_pose_needs_full", dynamic_indoor)?;
+    if args.flag("integrity", false)? {
+        let mut integrity = FixIntegrityOptions::default();
+        let config = &mut integrity.config;
+        config.pixel_sigma = args.parsed_or("integrity_pixel_sigma", config.pixel_sigma)?;
+        config.false_alarm_probability =
+            args.parsed_or("integrity_false_alarm", config.false_alarm_probability)?;
+        config.missed_detection_probability = args.parsed_or(
+            "integrity_missed_detection",
+            config.missed_detection_probability,
+        )?;
+        if !(config.pixel_sigma > 0.0 && config.pixel_sigma.is_finite()) {
+            return Err("integrity_pixel_sigma must be a positive number".into());
+        }
+        for (name, p) in [
+            ("integrity_false_alarm", config.false_alarm_probability),
+            (
+                "integrity_missed_detection",
+                config.missed_detection_probability,
+            ),
+        ] {
+            if !(p > 0.0 && p < 1.0) {
+                return Err(format!("{name} must be between 0 and 1"));
+            }
+        }
+        let gate = &mut integrity.gate;
+        gate.residual_test = args.flag("integrity_residual_test", false)?;
+        for (name, value) in [
+            (
+                "integrity_max_position_stddev_m",
+                &mut gate.max_position_stddev_m,
+            ),
+            (
+                "integrity_max_rotation_stddev_deg",
+                &mut gate.max_rotation_stddev_deg,
+            ),
+            (
+                "integrity_max_protection_level_m",
+                &mut gate.max_protection_level_m,
+            ),
+        ] {
+            *value = args.parsed_or(name, *value)?;
+            if !(*value >= 0.0 && value.is_finite()) {
+                return Err(format!("{name} must be a non-negative number"));
+            }
+        }
+        integrity.publish_covariance = args.flag("integrity_covariance", false)?;
+        options.integrity = Some(integrity);
+    }
     if args.flag("fusion", false)? {
         let mut fusion = FusionOptions::default();
         if dynamic_indoor {
@@ -673,7 +736,7 @@ fn run() -> Result<(), String> {
                 }
                 publish_logged(
                     &fix_pub,
-                    map_fix_msg(stamp.to_nanos(), map_from_body, &map_frame, &options),
+                    map_fix_msg_for(stamp.to_nanos(), &fix, map_from_body, &map_frame, &options),
                     "map_fix",
                 );
                 let events =
