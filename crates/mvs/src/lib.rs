@@ -13,10 +13,12 @@
 pub mod cuda;
 pub mod deformable;
 pub mod fusion;
+pub mod geotiff;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod mesh;
 pub mod model;
+pub mod ortho;
 #[cfg(any(feature = "gpu", feature = "cuda"))]
 mod pass_setup;
 pub mod patch_match;
