@@ -75,6 +75,7 @@ pub use covisibility_ba::{
     CovisibilityLocalBaSelection,
 };
 
+pub mod georef;
 pub mod incremental_sfm;
 pub use incremental_sfm::{
     incremental_sfm, incremental_sfm_with_initial_poses,

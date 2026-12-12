@@ -310,8 +310,52 @@ pub fn estimate_position_prior_alignment(
         source.push(center);
         target.push(prior.position);
     }
-    let n = images.len();
-    if n < priors.min_num_priors.max(3) {
+    if images.len() < priors.min_num_priors.max(3) {
+        return None;
+    }
+    let robust = estimate_robust_similarity(&source, &target, max_error, priors.ransac_iterations)?;
+    Some(PositionPriorAlignment {
+        similarity: robust.similarity,
+        num_candidates: images.len(),
+        inliers: robust.inliers.iter().map(|&k| images[k]).collect(),
+        inlier_rmse: robust.inlier_rmse,
+        max_error,
+        degenerate: robust.degenerate,
+    })
+}
+
+/// Outcome of [`estimate_robust_similarity`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RobustSimilarity {
+    /// Source frame → target frame.
+    pub similarity: PriorSimilarity,
+    /// Indices (into the input slices) of the correspondences within
+    /// `max_error` after the fit, ascending.
+    pub inliers: Vec<usize>,
+    /// RMS source-to-target distance over the inliers, after the fit.
+    pub inlier_rmse: f64,
+    /// The inlier target points are close to collinear: the roll about
+    /// their line is not observed.
+    pub degenerate: bool,
+}
+
+/// Robust similarity `source → target` from point correspondences:
+/// deterministic RANSAC over three-point Umeyama fits (every triple when
+/// there are no more than `ransac_iterations` of them), then refits on the
+/// inliers until the set stops growing. Returns `None` with fewer than three
+/// correspondences or when no fit has three inliers within `max_error`.
+///
+/// This is the alignment behind [`estimate_position_prior_alignment`]
+/// (camera centres onto GPS fixes) and ground-control-point
+/// georeferencing (triangulated GCPs onto their surveyed coordinates).
+pub fn estimate_robust_similarity(
+    source: &[Point3<f64>],
+    target: &[Point3<f64>],
+    max_error: f64,
+    ransac_iterations: usize,
+) -> Option<RobustSimilarity> {
+    let n = source.len();
+    if n < 3 || target.len() != n {
         return None;
     }
 
@@ -347,7 +391,7 @@ pub fn estimate_position_prior_alignment(
             *best = Some((sim, score));
         }
     };
-    let exhaustive = n * (n - 1) * (n - 2) / 6 <= priors.ransac_iterations;
+    let exhaustive = n * (n - 1) * (n - 2) / 6 <= ransac_iterations;
     if exhaustive {
         for a in 0..n {
             for b in (a + 1)..n {
@@ -358,7 +402,7 @@ pub fn estimate_position_prior_alignment(
         }
     } else {
         let mut rng = SplitMix64(0x5EED_6E55_0000_0001);
-        for _ in 0..priors.ransac_iterations {
+        for _ in 0..ransac_iterations {
             let a = rng.below(n);
             let mut b = rng.below(n);
             while b == a {
@@ -376,7 +420,7 @@ pub fn estimate_position_prior_alignment(
     let (mut sim, mut score) = match best {
         Some(found) => found,
         None => {
-            let sim = fit(&source, &target)?;
+            let sim = fit(source, target)?;
             let score = inliers_of(&sim);
             (sim, score)
         }
@@ -406,12 +450,10 @@ pub fn estimate_position_prior_alignment(
     let inlier_points: Vec<Point3<f64>> = score.0.iter().map(|&k| target[k]).collect();
     let degenerate = planarity_ratio(&inlier_points) < COLLINEAR_RATIO;
     let inlier_rmse = (score.1 / score.0.len() as f64).sqrt();
-    Some(PositionPriorAlignment {
+    Some(RobustSimilarity {
         similarity: sim,
-        num_candidates: n,
-        inliers: score.0.iter().map(|&k| images[k]).collect(),
+        inliers: score.0,
         inlier_rmse,
-        max_error,
         degenerate,
     })
 }
