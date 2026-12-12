@@ -89,7 +89,7 @@ def main():
                 sid = StreamId(STREAMS[c])  # the record time: a sparse copy holds only the keyframes' records
                 img, rec = prov.get_image_data_by_index(
                     sid, prov.get_index_by_time_ns(sid, int(t), TimeDomain.RECORD_TIME, TimeQueryOptions.CLOSEST))
-                if rec.capture_timestamp_ns != int(t):
+                if abs(rec.capture_timestamp_ns - int(t)) > 1_000_000:  # the right camera can be ns apart
                     sys.exit(f"no {LABELS[c]} image at {t} (closest {rec.capture_timestamp_ns})")
                 path = os.path.join(tmp, f"{t}_{c}.png")
                 cv2.imwrite(path, img.to_numpy_array())
