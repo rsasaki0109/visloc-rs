@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_eval --ref-data <colmap_root>` (`visloc_gsplat_train::reference`)
+  also scores each held-out view at a reference pose (GNSS/INS, motion
+  capture; any frame and scale). One similarity is fitted on the training
+  views' camera centres. On KITTI raw 0018, splats trained on LiDAR-inertial,
+  visual-inertial and camera-only SfM poses all score about 19 dB the usual
+  way. At the GPS/INS poses they score 15.1, 14.8 and 8.4-11.4 dB. See
+  docs/splat_reference_poses.md.
+
 - `splat_format_fidelity --spz-attributes` splits the `.spz` loss by
   attribute. On the 7,000-step courtyard it puts 0.71 of the 0.72 dB on the
   higher SH: SPZ's fixed 4-bit step (0.125) rounds most coefficients
