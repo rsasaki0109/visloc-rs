@@ -189,6 +189,13 @@ pub struct IncrementalSfmConfig {
     /// uses its own local/global schedule, and this knob never suppresses the
     /// configured final BA.
     pub periodic_ba_min_registered_images: usize,
+    /// Also require the registered-image count to have grown by this factor
+    /// since the last periodic BA (COLMAP's `ba_global_images_ratio` idea on
+    /// the simple schedule). On a large block the periodic solves then grow
+    /// geometrically apart instead of every `ba_every` images. `0.0` (or any
+    /// value ≤ 1) preserves the historical schedule exactly; the final BA is
+    /// never affected.
+    pub periodic_ba_growth_ratio: f64,
     /// Run a final global bundle adjustment over the whole reconstruction.
     pub final_global_ba: bool,
     /// Bundle-adjustment configuration shared by the periodic and final solves.
@@ -654,6 +661,7 @@ impl Default for IncrementalSfmConfig {
             min_pnp_inliers: 12,
             ba_every: 5,
             periodic_ba_min_registered_images: 0,
+            periodic_ba_growth_ratio: 0.0,
             final_global_ba: true,
             ba_config: BaConfig {
                 robust_kernel: RobustKernel::Huber { delta: 3.0 },

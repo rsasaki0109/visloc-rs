@@ -1588,6 +1588,18 @@ pub(super) const fn periodic_ba_due(
         && (minimum_registered == 0 || registered >= minimum_registered)
 }
 
+/// Whether the registered-image count has grown by `ratio` since the last
+/// periodic BA, which ran at `registered - registrations_since_ba` images.
+/// A ratio ≤ 1 always passes (the historical schedule).
+pub(super) fn periodic_ba_growth_reached(
+    ratio: f64,
+    registrations_since_ba: usize,
+    registered: usize,
+) -> bool {
+    ratio <= 1.0
+        || registered as f64 >= ratio * registered.saturating_sub(registrations_since_ba) as f64
+}
+
 /// Number of post-BA filter/retriangulation rounds for the plain final pass.
 /// A disabled final BA also disables this post-BA stage: running it anyway can
 /// discover outliers and launch a second global solve after the caller asked

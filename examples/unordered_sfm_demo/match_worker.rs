@@ -519,6 +519,7 @@ pub(super) fn validate_persistent_match_worker_args(args: &Args) -> Result<(), S
         || args.ba_huber_delta.is_some()
         || args.ba_linear_solver.is_some()
         || args.periodic_ba_min_registered_images != 0
+        || args.periodic_ba_growth_ratio != 0.0
         || args.final_ba_polish_iterations != 0
         || args.geometry_weighted_ba
         || args.freeze_ill_conditioned_landmarks

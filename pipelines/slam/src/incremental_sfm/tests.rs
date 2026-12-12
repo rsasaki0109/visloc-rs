@@ -29,6 +29,23 @@ fn periodic_ba_schedule_default_identity_and_deferred_boundary() {
 }
 
 #[test]
+fn periodic_ba_growth_ratio_spreads_solves() {
+    assert_eq!(
+        IncrementalSfmConfig::default().periodic_ba_growth_ratio,
+        0.0
+    );
+    // Off (≤ 1): always reached, the historical schedule.
+    for ratio in [0.0, 1.0] {
+        assert!(periodic_ba_growth_reached(ratio, 5, 100));
+    }
+    // Last BA at 100 images: 1.25 needs 125.
+    assert!(!periodic_ba_growth_reached(1.25, 20, 120));
+    assert!(periodic_ba_growth_reached(1.25, 25, 125));
+    // Small models still meet a ratio after a few images.
+    assert!(periodic_ba_growth_reached(1.25, 5, 12));
+}
+
+#[test]
 fn disabled_final_ba_does_not_run_post_ba_refinement_rounds() {
     let mut config = IncrementalSfmConfig::default();
     assert_eq!(simple_final_refinement_rounds(&config), 2);

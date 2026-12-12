@@ -461,6 +461,9 @@
 //! schedule diagnostic: it defers periodic BA until `N` cameras are registered
 //! (`0` keeps the historical schedule), without suppressing the configured
 //! final BA.
+//! `--periodic-ba-growth-ratio R` (default off) also requires the registered
+//! count to have grown by `R` since the last periodic BA, so the periodic
+//! solves spread out geometrically on large blocks (`docs/odm_baseline.md`).
 //! `--global-ba-max-refinements N` overrides the maximum number of follow-up
 //! global BA → complete → filter rounds used by `--colmap-style` or
 //! `--final-iterative-refinement`; `0` keeps the initial global BA and skips
@@ -891,6 +894,9 @@ struct Args {
     /// Defer plain-growth periodic BA until this many cameras are registered;
     /// `0` preserves the historical `ba_every` schedule.
     periodic_ba_min_registered_images: usize,
+    /// Also require the registered count to grow by this factor between
+    /// periodic BAs; `0` (or ≤ 1) keeps the historical schedule.
+    periodic_ba_growth_ratio: f64,
     /// Optional final fixed-support pure-L2 BA polish iteration cap. `0` is the
     /// default no-op; support membership and fixed intrinsics are preserved.
     final_ba_polish_iterations: usize,
@@ -2590,6 +2596,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..default_ba_config
         },
         periodic_ba_min_registered_images: args.periodic_ba_min_registered_images,
+        periodic_ba_growth_ratio: args.periodic_ba_growth_ratio,
         final_ba_polish_iterations: args.final_ba_polish_iterations,
         colmap_style_mapper: args.colmap_style,
         final_iterative_global_refinement: args.final_iterative_global_refinement,

@@ -804,14 +804,20 @@ pub(super) fn grow_from_seed_with_sequence_overrides(
         } else if initial_poses.is_none() {
             registrations_since_ba += 1;
             let n_reg = poses.iter().filter(|pose| pose.is_some()).count();
+            let growth_reached = periodic_ba_growth_reached(
+                config.periodic_ba_growth_ratio,
+                registrations_since_ba,
+                n_reg,
+            );
             let periodic_due = config.ba_every > 0 && registrations_since_ba >= config.ba_every;
             if periodic_due
-                && !periodic_ba_due(
-                    config.ba_every,
-                    config.periodic_ba_min_registered_images,
-                    registrations_since_ba,
-                    n_reg,
-                )
+                && !(growth_reached
+                    && periodic_ba_due(
+                        config.ba_every,
+                        config.periodic_ba_min_registered_images,
+                        registrations_since_ba,
+                        n_reg,
+                    ))
                 && sfm_debug_enabled()
             {
                 eprintln!(
@@ -822,12 +828,14 @@ pub(super) fn grow_from_seed_with_sequence_overrides(
                     config.periodic_ba_min_registered_images,
                 );
             }
-            if periodic_ba_due(
-                config.ba_every,
-                config.periodic_ba_min_registered_images,
-                registrations_since_ba,
-                n_reg,
-            ) {
+            if growth_reached
+                && periodic_ba_due(
+                    config.ba_every,
+                    config.periodic_ba_min_registered_images,
+                    registrations_since_ba,
+                    n_reg,
+                )
+            {
                 // The simple schedule keeps intrinsics fixed during growth (refine
                 // is a colmap-style / final-solve concern); refined slot is None.
                 let support_before = sfm_ba_debug_enabled().then(|| {

@@ -469,6 +469,7 @@ where
     let mut ba_linear_solver: Option<LinearSolver> = None;
     let mut matrix_free_ba = false;
     let mut periodic_ba_min_registered_images = 0usize;
+    let mut periodic_ba_growth_ratio = 0.0f64;
     let mut final_ba_polish_iterations = 0usize;
     let mut geometry_weighted_ba = false;
     let mut freeze_ill_conditioned_landmarks = false;
@@ -1172,6 +1173,12 @@ where
                 ba_linear_solver = Some(parsed);
             }
             "--matrix-free-ba" => matrix_free_ba = true,
+            "--periodic-ba-growth-ratio" => {
+                periodic_ba_growth_ratio = a.remove(i + 1).parse().map_err(|e| format!("{e}"))?;
+                if !(periodic_ba_growth_ratio.is_finite() && periodic_ba_growth_ratio >= 0.0) {
+                    return Err("--periodic-ba-growth-ratio needs a finite value >= 0".into());
+                }
+            }
             "--periodic-ba-min-registered-images" => {
                 periodic_ba_min_registered_images =
                     a.remove(i + 1).parse().map_err(|e| format!("{e}"))?;
@@ -2207,6 +2214,7 @@ where
         ba_linear_solver,
         matrix_free_ba,
         periodic_ba_min_registered_images,
+        periodic_ba_growth_ratio,
         final_ba_polish_iterations,
         geometry_weighted_ba,
         freeze_ill_conditioned_landmarks,
