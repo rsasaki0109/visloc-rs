@@ -900,3 +900,17 @@ result by more than that except the fisheye model alone (−5.3 against none, wh
 No single term makes the paper's terms lose from SLAM Dunk's start. What does is the start: the same objective
 ends 6 points lower from SLAM Dunk's baseline (60.9) than from the online windows (71.1), and no start reaches
 SLAM Dunk's full 93.3. visloc-rs's objective does not pull a trajectory far from where it starts.
+
+From SLAM Dunk's full trajectory instead (run 48918616177, `SD_INIT_CONFIG: "full"`, the default terms): if
+visloc-rs's objective agreed with that solution, the pass would keep it.
+
+| Recording | SLAM Dunk full (the start) | visloc-rs's pass from it | visloc-rs's default chain |
+|---|---:|---:|---:|
+| sequence_2_12 | 73.39 | 62.48 | 54.39 |
+| sequence_4_11 | 93.27 | 78.91 | 76.05 |
+
+It does not: the pass takes 11 and 14 points off SLAM Dunk's result and ends near its own. From the worse start
+(SLAM Dunk's baseline) it climbs only partway, from the better one it falls back: visloc-rs's objective has its
+minimum elsewhere than SLAM Dunk's solution, and is flat enough that the start still shows. What remains to find
+is which of its residuals (the reprojections, their weights, the IMU's terms, the priors) prefers its own
+trajectory over SLAM Dunk's.
