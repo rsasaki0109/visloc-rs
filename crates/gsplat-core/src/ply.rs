@@ -32,7 +32,7 @@ pub enum PlyError {
     Io(#[from] io::Error),
     #[error("not a PLY file (missing magic)")]
     BadMagic,
-    #[error("unsupported PLY format (only binary_little_endian is supported)")]
+    #[error("unsupported PLY format (only binary_little_endian with float vertex properties is supported)")]
     UnsupportedFormat,
     #[error("missing `vertex` element")]
     MissingVertex,
@@ -82,16 +82,21 @@ fn parse_header(bytes: &[u8]) -> Result<(Vec<String>, usize, usize), PlyError> {
         } else if let Some(rest) = line.strip_prefix("element ") {
             let mut parts = rest.split_whitespace();
             let name = parts.next().unwrap_or("");
-            let count: usize = parts.next().and_then(|c| c.parse().ok()).unwrap_or(0);
+            let count = parts.next().and_then(|c| c.parse::<usize>().ok());
             in_vertex = name == "vertex";
             if in_vertex {
-                vertex_count = Some(count);
+                // A count that is not a number is a damaged header, not zero.
+                vertex_count = Some(count.ok_or(PlyError::MissingVertex)?);
             }
         } else if in_vertex {
             if let Some(rest) = line.strip_prefix("property ") {
                 // `property <type> <name>`; we only support scalar f32 here.
                 let mut parts = rest.split_whitespace();
-                let _ty = parts.next();
+                // Every column is read as 4 bytes: another type would shift
+                // the rest of the row.
+                if !matches!(parts.next(), Some("float" | "float32")) {
+                    return Err(PlyError::UnsupportedFormat);
+                }
                 if let Some(name) = parts.next() {
                     properties.push(name.to_owned());
                 }
@@ -116,7 +121,9 @@ pub fn scene_from_ply(bytes: &[u8]) -> Result<Scene, PlyError> {
     if stride == 0 {
         return Err(PlyError::MissingVertex);
     }
-    let expected = vertex_count * stride;
+    // A header can declare any count: saturate, so a lie is a size mismatch
+    // rather than an overflow.
+    let expected = vertex_count.saturating_mul(stride);
     if body.len() < expected {
         return Err(PlyError::SizeMismatch {
             declared: expected,
@@ -217,7 +224,9 @@ pub fn ply_properties(bytes: &[u8], names: &[&str]) -> Result<Vec<Option<Vec<f32
     let (properties, vertex_count, body_start) = parse_header(bytes)?;
     let body = &bytes[body_start..];
     let stride = properties.len() * 4;
-    let expected = vertex_count * stride;
+    // A header can declare any count: saturate, so a lie is a size mismatch
+    // rather than an overflow.
+    let expected = vertex_count.saturating_mul(stride);
     if body.len() < expected {
         return Err(PlyError::SizeMismatch {
             declared: expected,

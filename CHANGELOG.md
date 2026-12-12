@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
+  `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
+  bytes, with their spherical harmonics (dropping the highest bands only
+  when the device's buffers are too small). **Open a file…** or dropping
+  one on the page views a scene of your own without uploading it; `U`
+  turns its up axis.
+- `crates/gsplat-core/tests/damaged_ply_splat.rs`: the `.ply` and `.splat`
+  readers on cut, flipped, random and lying input.
+
 - `crates/gsplat-core/tests/compressed_formats.rs`: `.spz` / `.sog` /
   `.splat` round trips rendered and compared (worst view 35.5 / 62.2 /
   26.9 dB), every SH degree, edge cases (one gaussian, coincident centres,
@@ -218,6 +227,13 @@ All notable changes to `visloc-rs` will be documented here.
   on the AQUALOC mean.
 
 ### Fixed
+
+- `.ply` reading: a header whose vertex count overflows (`element vertex
+  99999999999999999999` or 2^64-1 times the row size) is an error, not an
+  overflow panic in debug or a wrapped size check in release; a count that
+  is not a number is an error instead of an empty scene; and a vertex
+  property that is not `float` is refused instead of shifting every column
+  after it.
 
 - SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
   largest gaussians' scales: the 256-entry codebooks were started at the
@@ -591,6 +607,9 @@ All notable changes to `visloc-rs` will be documented here.
   `docs/lamaria_mono.md`.
 
 ### Changed
+
+- `gsplat_studio`'s Save now suggests `edited.sog`: the smallest of the
+  four formats and the closest to the original on a trained scene.
 
 - `visloc-gsplat-cpu` Adam skips SH bands past the active degree (their
   gradient and moments are exactly zero until the band switches on) and

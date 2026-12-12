@@ -4,7 +4,9 @@
 // "cameras" is the capture viewpoints gsplat_export_web --cameras writes (the
 // world's up, the field of view and the first view come from them; ◀ ▶ step
 // through them); without it the camera orbits the scene's centre, "up" up.
-// `?scene=<index>` picks one, `?url=<file.splat>` shows any other. The view
+// `?scene=<index>` picks one, `?url=<file>` shows any other. A .ply, .spz,
+// .sog or .splat file dropped on the page (or opened with its button) is read
+// in the browser and never leaves it; U turns which way is up. The view
 // turns slowly until the first drag or zoom.
 import init, { SplatViewer } from "./pkg/visloc_splat_web.js";
 
@@ -198,10 +200,10 @@ async function loadScene(entry) {
   $("stats").textContent = `loading ${entry.file}…`;
   $("progress").style.width = "0";
   const rig = entry.cameras ? await (await fetch(entry.cameras)).json() : null;
-  const bytes = await fetchWithProgress(entry.file);
+  const bytes = entry.bytes || (await fetchWithProgress(entry.file));
   $("progress").style.width = "0";
   whenIdle(() => {
-    const [cx, cy, cz, r] = viewer.load_splat(bytes);
+    const [cx, cy, cz, r] = viewer.load_scene(bytes);
     centre = [cx, cy, cz];
     radius = r;
     views = rig?.views || [];
@@ -282,8 +284,42 @@ async function frame(now) {
     frames = 0;
     lastFps = t;
   }
-  $("stats").textContent = `${viewer.num_gaussians().toLocaleString()} gaussians · ${canvas.width}×${canvas.height} · ${fps.toFixed(0)} fps · ${viewer.adapter()}`;
+  $("stats").textContent = `${viewer.num_gaussians().toLocaleString()} gaussians · ${viewer.scene_info()} · ${canvas.width}×${canvas.height} · ${fps.toFixed(0)} fps · ${viewer.adapter()}`;
 }
+
+// ---------------------------------------------------------------- local files
+// A file from the user's disk: read here, shown, never uploaded.
+const UPS = [[0, -1, 0], [0, 0, 1], [0, 1, 0], [0, 0, -1], [1, 0, 0], [-1, 0, 0]];
+let upIndex = 0;
+async function openFile(file) {
+  if (!viewer || !file) return;
+  stopTour();
+  $("scene").hidden = true;
+  $("stats").textContent = `reading ${file.name}…`;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  // A splat trained from photos (COLMAP's frame) mostly has y down.
+  upIndex = 0;
+  await loadScene({ name: file.name, bytes, up: UPS[0], credit: `${file.name}: read in your browser, not uploaded.` });
+}
+$("open").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", (e) => openFile(e.target.files[0]).catch((err) => say(String(err))));
+window.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  document.body.classList.add("dropping");
+});
+window.addEventListener("dragleave", () => document.body.classList.remove("dropping"));
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  document.body.classList.remove("dropping");
+  openFile(e.dataTransfer.files[0]).catch((err) => say(String(err)));
+});
+// U: the next candidate for up, for a scene without capture viewpoints.
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "u" && e.key !== "U") return;
+  upIndex = (upIndex + 1) % UPS.length;
+  setUp(UPS[upIndex]);
+  dirty = true;
+});
 
 // ---------------------------------------------------------------- start
 async function main() {

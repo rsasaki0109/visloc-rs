@@ -1,5 +1,6 @@
 //! visloc-rs's 3D Gaussian Splatting renderer ([`visloc_gsplat_render`]) in
-//! the browser: the page hands it a scene (`.splat` bytes) and a camera, it
+//! the browser: the page hands it a scene (the bytes of a `.ply`, `.spz`,
+//! `.sog` or `.splat` file, see [`parse_scene`]) and a camera, it
 //! renders with WebGPU through wgpu and draws the frame into a canvas without
 //! the image leaving the GPU ([`Renderer::render_async`], then a full-screen
 //! pass that reads [`Renderer::output`]).
@@ -62,6 +63,85 @@ pub fn scene_bounds(scene: &Scene) -> ([f32; 3], f32) {
     let k = (dist.len() * 9 / 10).min(dist.len() - 1);
     let radius = *dist.select_nth_unstable_by(k, f32::total_cmp).1;
     ([centre.x, centre.y, centre.z], radius.max(1e-3))
+}
+
+/// The formats [`parse_scene`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneFormat {
+    /// Inria 3DGS PLY: everything, spherical harmonics included.
+    Ply,
+    /// Niantic SPZ (gzip): spherical harmonics, quantized.
+    Spz,
+    /// PlayCanvas SOG (zip of WebP images): spherical harmonics as a palette.
+    Sog,
+    /// antimatter15 `.splat`: no higher spherical harmonics.
+    Splat,
+}
+
+impl SceneFormat {
+    /// The file extension, for the page.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ply => "ply",
+            Self::Spz => "spz",
+            Self::Sog => "sog",
+            Self::Splat => "splat",
+        }
+    }
+}
+
+/// Read a scene from a file's bytes, telling the format by its first bytes
+/// (a zip is SOG, gzip SPZ, `ply` a PLY; anything else is taken as `.splat`,
+/// which has no header).
+pub fn parse_scene(bytes: &[u8]) -> Result<(Scene, SceneFormat), String> {
+    use visloc_gsplat_core::{ply, sog, splat, spz};
+    let e = |x: &dyn std::fmt::Display| x.to_string();
+    if bytes.starts_with(b"PK\x03\x04") {
+        sog::decode_sog(bytes)
+            .map(|s| (s, SceneFormat::Sog))
+            .map_err(|x| e(&x))
+    } else if bytes.starts_with(&[0x1f, 0x8b]) {
+        spz::decode_spz(bytes, &spz::SpzOptions::default())
+            .map(|s| (s, SceneFormat::Spz))
+            .map_err(|x| e(&x))
+    } else if bytes.starts_with(b"ply") {
+        ply::scene_from_ply(bytes)
+            .map(|s| (s, SceneFormat::Ply))
+            .map_err(|x| e(&x))
+    } else {
+        splat::scene_from_splat(bytes)
+            .map(|s| (s, SceneFormat::Splat))
+            .map_err(|x| e(&x))
+    }
+}
+
+/// Drop spherical-harmonic bands, highest first, until the scene's
+/// higher-order SH buffer (one f32 per coefficient) fits in `max_bytes`, the
+/// device's largest storage binding. Returns the degree kept. A phone's
+/// WebGPU allows 128 MiB, which degree 3 (45 floats a gaussian) fills at
+/// about 750k gaussians.
+pub fn fit_sh_degree(scene: &mut Scene, max_bytes: u64) -> u32 {
+    use visloc_gsplat_core::gaussian::sh_rest_coeffs_per_channel;
+    let n = scene.gaussians.len() as u64;
+    let mut degree = scene.sh_degree;
+    while degree > 0 && n * 3 * sh_rest_coeffs_per_channel(degree) as u64 * 4 > max_bytes {
+        degree -= 1;
+    }
+    if degree < scene.sh_degree {
+        let (from, to) = (
+            sh_rest_coeffs_per_channel(scene.sh_degree),
+            sh_rest_coeffs_per_channel(degree),
+        );
+        for g in &mut scene.gaussians {
+            // Channel-major: keep each channel's first `to` coefficients.
+            g.sh_rest = (0..3)
+                .flat_map(|c| g.sh_rest[c * from..c * from + to].to_vec())
+                .collect();
+            g.sh_degree = degree;
+        }
+        scene.sh_degree = degree;
+    }
+    degree
 }
 
 const PRESENT_WGSL: &str = r#"
@@ -228,7 +308,6 @@ mod web {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
-    use visloc_gsplat_core::splat::scene_from_splat;
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen(start)]
@@ -268,6 +347,8 @@ mod web {
         rendering: bool,
         /// The gaussians shown, and the adapter's name and backend.
         shown: u32,
+        /// The shown scene's format and SH degree.
+        info: String,
         adapter: String,
     }
 
@@ -380,6 +461,7 @@ mod web {
                     scene: None,
                     rendering: false,
                     shown: 0,
+                    info: String::new(),
                     adapter,
                 })),
             })
@@ -390,15 +472,42 @@ mod web {
             self.inner.borrow().adapter.clone()
         }
 
-        /// Show the scene of a `.splat` file; returns its centre (x, y, z) and
-        /// size (see [`scene_bounds`]).
-        pub fn load_splat(&self, bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
-            let scene = scene_from_splat(bytes).map_err(err)?;
-            let (c, r) = scene_bounds(&scene);
+        /// Show the scene of a `.ply`, `.spz`, `.sog` or `.splat` file (see
+        /// [`parse_scene`]); returns its centre (x, y, z) and size (see
+        /// [`scene_bounds`]).
+        pub fn load_scene(&self, bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
+            let (mut scene, format) = parse_scene(bytes).map_err(err)?;
             let mut inner = self.idle()?;
+            let limits = &inner.context().limits;
+            let max = limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size);
+            let full = scene.sh_degree;
+            let kept = fit_sh_degree(&mut scene, max);
+            inner.info = format!(
+                "{} · SH degree {}{}",
+                format.name(),
+                kept,
+                if kept < full {
+                    format!(" (of {full}: the device's buffers are too small)")
+                } else {
+                    String::new()
+                }
+            );
+            let (c, r) = scene_bounds(&scene);
             inner.scene = Some(scene);
             inner.rebuild()?;
             Ok(vec![c[0], c[1], c[2], r])
+        }
+
+        /// [`SplatViewer::load_scene`], under its old name.
+        pub fn load_splat(&self, bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
+            self.load_scene(bytes)
+        }
+
+        /// The shown scene's format and SH degree, for the page.
+        pub fn scene_info(&self) -> String {
+            self.inner.borrow().info.clone()
         }
 
         /// The number of gaussians shown.
@@ -495,6 +604,75 @@ mod tests {
         assert!(right.x > 0.0, "{right}");
         let (u, v, _) = view.camera.project(ahead);
         assert!((u - 32.0).abs() < 1e-4 && (v - 24.0).abs() < 1e-4);
+    }
+
+    fn sh_scene(n: usize, degree: u32) -> Scene {
+        let per = visloc_gsplat_core::gaussian::sh_rest_coeffs_per_channel(degree);
+        let gs = (0..n)
+            .map(|i| Gaussian {
+                mean: Vector3::new(i as f32 * 0.01, (i as f32 * 0.3).sin(), 2.0),
+                scale_log: Vector3::new(-4.0, -4.5, -5.0),
+                rotation: nalgebra::Quaternion::new(1.0, 0.1, 0.0, 0.0),
+                opacity_logit: 1.5,
+                sh_dc: [0.2, -0.1, 0.4],
+                // Coefficient k of channel c holds c * 100 + k, to follow them.
+                sh_rest: (0..3)
+                    .flat_map(|c| (0..per).map(move |k| (c * 100 + k) as f32 * 1e-3))
+                    .collect(),
+                sh_degree: degree,
+            })
+            .collect();
+        Scene::new(gs, degree)
+    }
+
+    #[test]
+    fn parses_every_format_by_its_first_bytes() {
+        use visloc_gsplat_core::{ply, sog, splat, spz};
+        let s = sh_scene(50, 3);
+        let cases = [
+            (ply::encode_ply(&s).unwrap(), SceneFormat::Ply, 3),
+            (
+                spz::encode_spz(&s, &spz::SpzOptions::default()).unwrap(),
+                SceneFormat::Spz,
+                3,
+            ),
+            (
+                sog::encode_sog(&s, &sog::SogOptions::default()).unwrap(),
+                SceneFormat::Sog,
+                3,
+            ),
+            (splat::encode_splat(&s).unwrap(), SceneFormat::Splat, 0),
+        ];
+        for (bytes, format, degree) in cases {
+            let (back, got) = parse_scene(&bytes).unwrap();
+            assert_eq!(got, format);
+            assert_eq!((back.len(), back.sh_degree), (50, degree), "{format:?}");
+        }
+        // Damaged files are errors, not panics.
+        assert!(parse_scene(b"PK\x03\x04 not a zip").is_err());
+        assert!(parse_scene(&[0x1f, 0x8b, 0, 0]).is_err());
+        assert!(parse_scene(b"ply\nformat ascii 1.0\n").is_err());
+        assert!(parse_scene(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn fit_sh_degree_drops_the_highest_bands_first() {
+        let mut s = sh_scene(1000, 3);
+        // 1000 gaussians: degree 3 takes 1000 x 45 x 4 = 180 kB, degree 2
+        // (24 coefficients) 96 kB, degree 1 (9) 36 kB.
+        assert_eq!(fit_sh_degree(&mut s.clone(), 180_000), 3);
+        assert_eq!(fit_sh_degree(&mut s, 100_000), 2);
+        assert_eq!(s.sh_degree, 2);
+        let g = &s.gaussians[0];
+        assert_eq!((g.sh_degree, g.sh_rest.len()), (2, 24));
+        // Each channel keeps its own first 8 coefficients.
+        for c in 0..3 {
+            for k in 0..8 {
+                assert_eq!(g.sh_rest[c * 8 + k], (c * 100 + k) as f32 * 1e-3);
+            }
+        }
+        assert_eq!(fit_sh_degree(&mut s, 1), 0);
+        assert!(s.gaussians[0].sh_rest.is_empty());
     }
 
     #[test]
