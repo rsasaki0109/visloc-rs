@@ -563,7 +563,10 @@ fn run() -> Result<(), String> {
     let mut health = vio_health
         .as_ref()
         .and_then(|params| VioHealthMonitor::new(params.checks.clone()));
-    let mut health_flagging = vec![false; health.as_ref().map_or(0, |h| h.checks().len())];
+    // Per check: whether the log last said it flags, and since when it has
+    // been back within bounds.
+    let mut health_log: Vec<(bool, Option<i64>)> =
+        vec![(false, None); health.as_ref().map_or(0, |h| h.checks().len())];
     if let Some(health) = &health {
         eprintln!(
             "visloc_vio_node: VIO health on {diagnostics_topic}: {}",
@@ -963,24 +966,41 @@ fn run() -> Result<(), String> {
                         estimate.rotation_correction_deg,
                         estimate.accel_bias.norm(),
                     );
+                    // Logged when a check starts flagging, and as back within
+                    // bounds only once it has stayed so for its whole window,
+                    // so a median near its bound does not flood the log.
                     for (index, status) in statuses.iter().enumerate() {
-                        let flagging = !status.faults.is_empty();
-                        if flagging != health_flagging[index] {
-                            eprintln!(
-                                "visloc_vio_node: VIO health ({} check): {}",
-                                check_name(index),
-                                if flagging {
+                        let (flagged, within_since) = &mut health_log[index];
+                        if !status.faults.is_empty() {
+                            *within_since = None;
+                            if !*flagged {
+                                *flagged = true;
+                                eprintln!(
+                                    "visloc_vio_node: VIO health ({} check) at {:.2} s: {}",
+                                    check_name(index),
+                                    estimate.stamp_ns as f64 * 1e-9,
                                     status
                                         .faults
                                         .iter()
                                         .map(ToString::to_string)
                                         .collect::<Vec<_>>()
                                         .join("; ")
-                                } else {
-                                    "back within bounds".to_owned()
-                                }
-                            );
-                            health_flagging[index] = flagging;
+                                );
+                            }
+                        } else if *flagged {
+                            let since = *within_since.get_or_insert(estimate.stamp_ns);
+                            let window_ns = (health.checks()[index].window_s * 1e9) as i64;
+                            if estimate.stamp_ns - since >= window_ns {
+                                *flagged = false;
+                                *within_since = None;
+                                eprintln!(
+                                    "visloc_vio_node: VIO health ({} check) at {:.2} s: back \
+                                     within bounds for {} s",
+                                    check_name(index),
+                                    estimate.stamp_ns as f64 * 1e-9,
+                                    health.checks()[index].window_s
+                                );
+                            }
                         }
                     }
                     if let Some(diagnostics_pub) = &diagnostics_pub {
@@ -1164,7 +1184,9 @@ fn run() -> Result<(), String> {
                     monitor.restart();
                     if let Some(health) = health.as_mut() {
                         health.reset();
-                        health_flagging.iter_mut().for_each(|flag| *flag = false);
+                        health_log
+                            .iter_mut()
+                            .for_each(|entry| *entry = (false, None));
                     }
                     resets += 1;
                     let wheel_pose = wheel_odom_topic.as_ref().and_then(|_| {
