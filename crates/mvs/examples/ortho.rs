@@ -6,6 +6,7 @@
 //!     --images <image dir> --out <dir> [--points fused.ply] \
 //!     [--gsd <m>] [--dsm-gsd <m>] [--epsg <code>] [--offset X,Y,Z] \
 //!     [--statistic median|max] [--min-points 1] [--spike <m>] [--max-gap <m>] \
+//!     [--close-cliffs CELLS,M] \
 //!     [--blend weighted|best] [--power 4] [--resolution-weight Q] \
 //!     [--max-normal-tilt DEG] [--no-occlusion] \
 //!     [--bounds minX,minY,maxX,maxY]
@@ -22,6 +23,10 @@
 //! distance), `--dsm-gsd` the DSM's (default twice that). Cells more than
 //! `--spike` (default 10 DSM cells) from their neighbourhood's median are
 //! dropped, and gaps are interpolated up to `--max-gap` (5 m) from data.
+//! `--close-cliffs CELLS,M` then raises every cell more than M below the
+//! highest cell within CELLS cells to that height: dense matching loses the
+//! rim of a near-vertical face and the gap fills from its foot, so a crest
+//! reads low (3,1.0 on the gravel block; off by default).
 //! `--max-normal-tilt DEG` drops dense points whose normal is tilted more
 //! than DEG from vertical before gridding (walls and the points that bleed
 //! across step edges; needs normals in the PLY, as `mvs` writes them).
@@ -39,8 +44,8 @@ use std::time::Instant;
 
 use visloc_mvs::geotiff::{write_geotiff, GeoReference, Samples};
 use visloc_mvs::ortho::{
-    dsm_from_points, fill_all, remove_spikes, CellStatistic, Grid, OrthoBlend, OrthoOptions,
-    OrthoView, Orthomosaic,
+    close_cliffs, dsm_from_points, fill_all, remove_spikes, CellStatistic, Grid, OrthoBlend,
+    OrthoOptions, OrthoView, Orthomosaic,
 };
 use visloc_mvs::ply::read_ply_cloud;
 use visloc_mvs::read_text_model;
@@ -59,6 +64,7 @@ struct Args {
     statistic: CellStatistic,
     spike: Option<f64>,
     max_gap: f64,
+    close_cliffs: Option<(usize, f64)>,
     max_normal_tilt: Option<f64>,
     min_points: usize,
     options: OrthoOptions,
@@ -67,7 +73,7 @@ struct Args {
 
 const USAGE: &str = "usage: ortho --sparse DIR --images DIR --out DIR [--points fused.ply] \
 [--gsd M] [--dsm-gsd M] [--epsg CODE] [--offset X,Y,Z] [--statistic median|max] \
-[--min-points N] [--spike M] [--max-gap M] [--blend weighted|best] [--power P] [--resolution-weight Q] [--max-normal-tilt DEG] [--no-occlusion] \
+[--min-points N] [--spike M] [--max-gap M] [--close-cliffs CELLS,M] [--blend weighted|best] [--power P] [--resolution-weight Q] [--max-normal-tilt DEG] [--no-occlusion] \
 [--bounds minX,minY,maxX,maxY]";
 
 fn parse_list<const N: usize>(s: &str) -> Result<[f64; N], Error> {
@@ -93,6 +99,7 @@ fn parse_args() -> Result<Args, Error> {
         statistic: CellStatistic::Median,
         spike: None,
         max_gap: 5.0,
+        close_cliffs: None,
         max_normal_tilt: None,
         min_points: 1,
         options: OrthoOptions::default(),
@@ -135,6 +142,13 @@ fn parse_args() -> Result<Args, Error> {
             }
             "--spike" => args.spike = Some(value()?.parse()?),
             "--max-gap" => args.max_gap = value()?.parse()?,
+            "--close-cliffs" => {
+                let [r, t] = parse_list::<2>(&value()?)?;
+                if r < 1.0 || r.fract() != 0.0 || t.is_nan() || t <= 0.0 {
+                    return Err("--close-cliffs wants CELLS,M with CELLS >= 1 and M > 0".into());
+                }
+                args.close_cliffs = Some((r as usize, t));
+            }
             "--min-points" => args.min_points = value()?.parse()?,
             "--blend" => {
                 best = match value()?.as_str() {
@@ -312,6 +326,12 @@ fn run() -> Result<(), Error> {
     let spike = args.spike.unwrap_or(10.0 * dsm_gsd);
     let spikes = remove_spikes(&mut dsm, 2, spike);
     let filled = fill_all(&mut dsm, args.max_gap);
+    if let Some((radius, threshold)) = args.close_cliffs {
+        let raised = close_cliffs(&mut dsm, radius, threshold);
+        eprintln!(
+            "ortho: {raised} DSM cells raised to a cliff top (> {threshold:.2} m below a cell within {radius} cells)"
+        );
+    }
     eprintln!(
         "ortho: DSM {}x{} at {:.4} m: {} cells measured, {} spikes (> {:.2} m) removed, {} interpolated, {} no-data",
         dsm_grid.width,

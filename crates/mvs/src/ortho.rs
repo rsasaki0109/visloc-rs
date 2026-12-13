@@ -325,6 +325,53 @@ pub fn remove_spikes(dsm: &mut Dsm, radius: usize, threshold: f64) -> usize {
     cleared.len()
 }
 
+/// Close cliff edges: every cell more than `threshold` (world units) below
+/// the highest cell within `radius` cells (a disc) takes that height. Dense
+/// matching often loses the top rim of a near-vertical face, so the gap
+/// fills from the foot of the face and a crest reads metres low; a DSM is
+/// the top surface, so the rim height wins. Gentle slopes (less than
+/// `threshold` of rise over `radius` cells) are untouched. Returns the cells
+/// raised.
+pub fn close_cliffs(dsm: &mut Dsm, radius: usize, threshold: f64) -> usize {
+    let (w, h) = (dsm.grid.width, dsm.grid.height);
+    let rad = radius as i64;
+    let src = &dsm.heights;
+    let raised: Vec<(usize, f32)> = (0..h)
+        .into_par_iter()
+        .flat_map_iter(|r| {
+            (0..w).filter_map(move |c| {
+                let v = src[r * w + c];
+                if !v.is_finite() {
+                    return None;
+                }
+                let mut top = v;
+                for dr in -rad..=rad {
+                    for dc in -rad..=rad {
+                        let (rr, cc) = (r as i64 + dr, c as i64 + dc);
+                        if dr * dr + dc * dc > rad * rad
+                            || rr < 0
+                            || cc < 0
+                            || rr as usize >= h
+                            || cc as usize >= w
+                        {
+                            continue;
+                        }
+                        let n = src[rr as usize * w + cc as usize];
+                        if n > top {
+                            top = n;
+                        }
+                    }
+                }
+                ((top - v) as f64 > threshold).then_some((r * w + c, top))
+            })
+        })
+        .collect();
+    for &(i, v) in &raised {
+        dsm.heights[i] = v;
+    }
+    raised.len()
+}
+
 /// Fill every no-data cell within `max_distance` (world units) of a cell
 /// with data, by pull-push interpolation: the grid is averaged down a
 /// pyramid until no hole is left, then each level's holes take the coarser
@@ -949,6 +996,25 @@ mod tests {
         assert_eq!(remove_spikes(&mut dsm, 2, 1.0), 1);
         assert!(dsm.height(4, 4).is_nan());
         assert_eq!(dsm.height(2, 2), 10.4);
+    }
+
+    #[test]
+    fn closes_a_cliff_but_not_a_slope() {
+        // A 3 m step at column 10, a gentle ramp elsewhere.
+        let g = Grid::covering(0.0, 0.0, 19.5, 9.5, 1.0);
+        let mut heights = vec![0.0f32; g.len()];
+        for r in 0..g.height {
+            for c in 0..g.width {
+                heights[r * g.width + c] = if c >= 10 { 3.0 } else { 0.1 * c as f32 };
+            }
+        }
+        let mut dsm = Dsm { grid: g, heights };
+        let raised = close_cliffs(&mut dsm, 2, 1.0);
+        assert_eq!(raised, 2 * g.height);
+        assert_eq!(dsm.height(8, 5), 3.0);
+        assert_eq!(dsm.height(9, 5), 3.0);
+        assert!((dsm.height(7, 5) - 0.7).abs() < 1e-6);
+        assert_eq!(dsm.height(15, 5), 3.0);
     }
 
     #[test]

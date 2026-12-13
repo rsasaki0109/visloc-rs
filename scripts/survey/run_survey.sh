@@ -16,7 +16,7 @@
 #   georef     georeference to the control points (with --gcps / --marks)
 #   dense      mvs at --dense-size px with the light schedule, plus a TSDF mesh
 #   texture    texture_mesh on that mesh -> textured/textured.obj
-#   ortho      DSM + true orthomosaic GeoTIFFs
+#   ortho      DSM (cliff tops closed) + true orthomosaic GeoTIFFs
 #   ground     ground classification + DTM GeoTIFF (classified LAZ); the
 #              minimum surface takes each cell's 5 % height quantile
 #   las        the dense cloud as LAZ
@@ -94,7 +94,7 @@ stage dense "$bin/mvs" --sparse "$model" --images "$images" --out "$out/dense" \
 stage texture "$bin/texture_mesh" --sparse "$model" --images "$images" --mesh "$out/dense/mesh.ply" \
   --out "$out/textured" --max-image-size "$dense_size" --offset "$offset"
 stage ortho "$bin/ortho" --sparse "$model" --images "$images" --points "$out/dense/fused.ply" \
-  --out "$out/ortho" "${crs[@]}"
+  --out "$out/ortho" --close-cliffs 3,1.0 "${crs[@]}"
 stage ground "$bin/ground" --sparse "$model" --points "$out/dense/fused.ply" --out "$out/ground" \
   --slope "$slope" --min-quantile 0.05 --laz "${crs[@]}"
 stage las "$bin/las" --sparse "$model" --points "$out/dense/fused.ply" --out "$out/cloud.laz" "${crs[@]}"
