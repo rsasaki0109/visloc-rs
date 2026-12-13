@@ -112,6 +112,10 @@ PARAMETERS (--name value  or  -p name:=value):
   fusion_max_speed_m_s   leave out an odometry moving faster than this (m/s) while
                          the other moves slower: a runaway VIO before a second fix
                          can show it                                             [0: off]
+  fusion_adaptive_noise_s  measure each odometry's drift against the fixes over this
+                         window (s) and weigh one drifting more than its model by
+                         what was measured: wheels that slip or bias their heading
+                         pull the pose less past the map's end; 10 tried  [0: off]
   fusion_drop_vio_after_gap_s  leave odom (the VIO) out of the fusion while the newest
                          fix is older than this (s), so odom2 (wheels) carries the pose
                          where people fill the view: no fix, and the VIO tracks only
@@ -320,6 +324,11 @@ fn run() -> Result<(), String> {
         if !(fusion.max_speed_m_s >= 0.0 && fusion.max_speed_m_s.is_finite()) {
             return Err("fusion_max_speed_m_s must be a non-negative number".into());
         }
+        fusion.adaptive_noise_window_s =
+            args.parsed_or("fusion_adaptive_noise_s", fusion.adaptive_noise_window_s)?;
+        if !(fusion.adaptive_noise_window_s >= 0.0 && fusion.adaptive_noise_window_s.is_finite()) {
+            return Err("fusion_adaptive_noise_s must be a non-negative number".into());
+        }
         fusion.drop_first_after_gap_s =
             args.parsed_or("fusion_drop_vio_after_gap_s", fusion.drop_first_after_gap_s)?;
         if !(fusion.drop_first_after_gap_s >= 0.0 && fusion.drop_first_after_gap_s.is_finite()) {
@@ -346,6 +355,7 @@ fn run() -> Result<(), String> {
             "fusion_source_check_s",
             "fusion_seed_s",
             "fusion_max_speed_m_s",
+            "fusion_adaptive_noise_s",
             "fusion_drop_vio_after_gap_s",
             "fusion_drop_vio_max_s",
         ] {
