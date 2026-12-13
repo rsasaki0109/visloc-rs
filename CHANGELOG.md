@@ -6,6 +6,16 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/survey/run_survey.sh`: photos to the survey outputs in one
+  command (SfM, `georeference`, `mvs` with a mesh, `texture_mesh`, `ortho`,
+  `ground`, `las`, `quality_report`), with per-stage times. On the gravel
+  block it runs end to end in 59.0 min against ODM's 73.5 min, and is
+  faster at every stage. Check points: 0.49 / 1.23 cm against 1.58 / 1.51
+  cm. DSM against the laser scan: 2.15 / 2.80 cm against 2.31 / 3.35 cm.
+  The DTM's RMSE is worse, 15.5 cm against 8.6 cm, because low points in
+  the full-resolution cloud stay as ground
+  ([notes](docs/odm_baseline.md#end-to-end)).
+
 - `visloc_mvs::texture` and the `texture_mesh` example: a mesh (`mvs
   --mesh`'s or any triangle PLY) textured from the model's images and
   written as OBJ + MTL + PNG atlases. It uses:

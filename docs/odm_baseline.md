@@ -54,7 +54,7 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 | Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); **46 min** at 1218 px with the lighter schedule below | 56 min (OpenMVS, 609 px) |
 | Sparse reconstruction (4 CPU cores) | **4.8 min** with the speed flags below (16.2 min with the defaults) | 7.3 min (OpenSfM) |
 | Texturing ODM's own mesh (394,558 triangles), 4 CPU cores | **9.0 s** (`texture_mesh`); seam step **1.40**, per-edge 3.30 grey levels | 42.0 s (`texrecon`); 1.54, **3.26** |
-| Whole run | not timed end to end | 73 min |
+| Whole run, photos to DSM, orthomosaic, DTM, textured mesh, LAZ and report (4 CPU cores) | **59.0 min** (`scripts/survey/run_survey.sh`, below) | 73.5 min |
 
 - **Geometry.** visloc-rs's cameras place the check points three times
   closer horizontally. Both rest on the same control points. ODM holds its
@@ -196,6 +196,60 @@ The last row on the whole block (158 images, 4 cores):
   is 21 % slower.
 - The flags already exist; nothing changed in the code or the defaults.
   The documented 609 px run stays the reference of the other notes.
+
+## End to end
+
+`scripts/survey/run_survey.sh` runs the whole chain as one command, with
+each stage an existing visloc-rs command:
+1. SfM with the speed flags;
+2. `georeference` to the 8 control points;
+3. `mvs` at 1218 px with the light schedule, plus a TSDF mesh at 4 px
+   voxels;
+4. `texture_mesh`;
+5. `ortho`, `ground --slope 0.4 --laz`, `las` and `quality_report`.
+
+The binaries are built beforehand and not timed. ODM's stage times are
+from its `benchmark.txt` for the run above.
+
+| Stage | visloc-rs | ODM |
+|---|---|---|
+| Sparse reconstruction and control points | 316.6 s (SfM 285.8, `georeference` 30.8) | 439.8 s (OpenSfM) |
+| Dense cloud and mesh | **3160.5 s** (18.4 M points, 1.64 M-triangle mesh) | 3753.0 s (OpenMVS 3379.0, point filtering 49.8, meshing 324.2) |
+| Textured mesh | 15.1 s | 73.3 s (3D and 2.5D meshes) |
+| DSM, orthomosaic, DTM, LAZ | 45.5 s (`ortho` 33.5, `ground` 7.1, `las` 4.9) | 108.7 s (georeferencing 68.0, DEM 35.8, orthophoto 4.9) |
+| Report | 1.5 s | 34.2 s |
+| **Total** | **3539.3 s = 59.0 min** | 4409.2 s = 73.5 min |
+
+The outputs of that run, scored as in the sections above:
+
+| | visloc-rs, one command | ODM |
+|---|---|---|
+| Check points from the cameras: RMSE XY / Z (n = 101) | **0.49 / 1.23 cm** | 1.58 / 1.51 cm |
+| DSM vs laser scan: NMAD / RMSE | **2.15 / 2.80 cm** | 2.31 / 3.35 cm |
+| DSM at the check points: NMAD / RMSE | **2.4** / 24.4 cm | 3.3 / **5.2 cm** |
+| DTM vs laser scan: NMAD / RMSE; cells > 0.5 m low | **2.1** / 15.5 cm; 0.74 % | 2.4 / **8.6 cm**; **0.68 %** |
+| Textured mesh: triangles; seam step / per-edge (`obj_seams.py`) | 1.64 M; 1.24 / 2.54 grey levels | 0.39 M; 1.54 / 3.26 grey levels |
+
+What the run shows:
+- visloc-rs is 14.5 min faster end to end, and faster at every stage.
+  Dense matching is most of both totals.
+- Geometry and the DSM's fit to the laser scan are better.
+- Two outputs are worse:
+  - The DSM at the check points is worse because of one point on a step
+    edge's crest, gcp99947 (above).
+  - The DTM has a larger RMSE. From this full-resolution light-schedule
+    cloud, `ground` keeps some low points as ground. The documented 609 px
+    cloud gives 2.7 / 3.9 cm with 0.03 % of cells low (measured again
+    here). The pipeline does not yet clean low outliers.
+- The two meshes differ, so the texture scores only indicate quality. On
+  ODM's own mesh the comparison is like for like:
+  [textured_mesh.md](textured_mesh.md).
+
+```bash
+scripts/survey/run_survey.sh --images prep/images --camera "1218 812 1216.5643 1216.5643 609 406" \
+  --gps-priors prep/gps_priors_wgs84_msl.txt --gcps prep/gcps_c8.txt --marks prep/gcp_marks.txt \
+  --epsg 32187 --offset 193000,5025000,0 --out survey
+```
 
 ## Textured mesh
 
