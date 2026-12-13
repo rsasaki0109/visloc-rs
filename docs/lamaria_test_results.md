@@ -384,8 +384,12 @@ again five keyframe phases (0, 3, 5, 6, 8; runs 49031447810, 49031458037, 490314
 averaged; the other 54 sequences are submission 17's. On the training recordings this gained sequence_4_10 +4.90
 and 4_11 +3.84 in one run each (the other tracks lose, so they keep the pinhole keypoints). Against submission
 17 the nine move by 0.17–1.08 m at the median after a rigid alignment. Zip sha256
-`73355196256f588b586bf8714fe472498de973ed737fdffd6e61f0131b60cb2a`, 75,618,008 bytes; uploaded by hand, its scores
-to be filled in.
+`73355196256f588b586bf8714fe472498de973ed737fdffd6e61f0131b60cb2a`, 75,618,008 bytes, uploaded by hand.
+
+Low light 68.7 → 73.3, the other tracks unchanged: the mean rises from 62.2 to 63.2 (63.15), the best so far.
+Eight of the nine gain: sequence_4_3 +8.1 (43.8 → 51.9), 4_1 +6.7, 4_6 and 4_7 +6.5 each, 4_5 +5.7, 4_9 +4.1,
+4_8 +2.6, 4_4 +0.6; 4_2 −0.2. The daylit four (4_1, 4_4, 4_8, 4_9, day options) gain +3.5 on average, the five in
+low light +5.3.
 
 ## Against GroundedSLAM, sequence by sequence
 
