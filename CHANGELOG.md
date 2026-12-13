@@ -132,6 +132,13 @@ All notable changes to `visloc-rs` will be documented here.
   accelerometer-bias estimate did not consistently (r = −0.66 / +0.06), and magistrale1's
   indoor bias episode came at a steady 31 °C.
 
+- Outdoor VIO with ground truth (Newer College quad-easy, 3 min, and park, 26 min / 2.4 km):
+  ATE 0.79 m and 3.39 m. The accelerometer-bias estimate matched the bias solved from the
+  ground truth within 0.07 m/s² (vertical within 0.01) and stayed at 0.08-0.12 m/s² over the
+  whole park walk. The rotation-correction check with TUM-VI's bounds flagged no healthy
+  frame and caught a 30 ms clock offset after 4.0 s. The bias norm differed by 0.13 m/s²
+  between two days of the same unit, more than a 1° extrinsic adds (0.08).
+
 - The `--vio-health` log of `basalt_euroc_vio_demo` and `basalt_euroc_localize_demo` ends
   with six more columns: the accelerometer bias (IMU frame) and the velocity (world
   frame) as vectors, to compare with a ground truth. The earlier columns are unchanged.

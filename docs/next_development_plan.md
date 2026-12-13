@@ -137,7 +137,10 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   rotation-correction checks hold but the accelerometer-bias check cannot
   tell a healthy walk from a 1° extrinsic. The IMU's temperature (from
   TUM-VI's bags) explains the gyroscope bias outdoors (r ≈ −0.8 over a
-  15–19 °C drop) but not the accelerometer-bias estimate
+  15–19 °C drop) but not the accelerometer-bias estimate. With ground truth
+  outdoors (Newer College, 26 min), the bias estimate was right and the
+  rotation-correction check carried over; the bias norm changes between
+  power-ups by more than a 1° extrinsic adds
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)

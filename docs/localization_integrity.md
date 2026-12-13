@@ -163,11 +163,12 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   sensor watchdog's.)
 - The sensor watchdog on live drivers, where messages arrive in bursts and
   the transport drops some on its own.
-- What drives the accelerometer-bias estimate outdoors: on TUM-VI's walks it
-  rose far above the indoor bounds, but followed the IMU's temperature on
-  one run and not on the other, and no ground truth covers the outdoor part
-  ([outdoors](#the-vio-health-checks-outdoors-tum-vi-outdoors-2026-12-13)).
-  The gyroscope bias does follow the temperature.
+- What drove the accelerometer-bias estimate up on TUM-VI's outdoor walks:
+  not being outside as such (on Newer College's 26-minute walk it followed
+  the ground truth's bias within 0.07 m/s²,
+  [Newer College](#outdoors-with-ground-truth-newer-college-2026-12-13)), and
+  not the IMU's temperature consistently. The gyroscope bias does follow
+  the temperature.
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -684,6 +685,70 @@ with the bounds from indoors, and leave both accelerometer-bias bounds at 0
 `vio_health_fast_max_accel_bias:=0`. A wrong camera-IMU rotation then goes
 unflagged by the VIO's health, so check the calibration indoors, where the
 bias check works, and before the run.
+
+## Outdoors with ground truth: Newer College (2026-12-13)
+
+TUM-VI's outdoor walks have no ground truth outside, so whether the bias
+estimate that rose there was real could not be told. The Newer College
+dataset (2021 extension; Ramezani et al. 2020, Zhang et al. 2022) has it: a
+handheld Alphasense (global-shutter stereo, 720×540 at 30 Hz; Bosch BMI085
+IMU at 200 Hz, hardware-synchronised) walked around an Oxford college, with
+6-DoF ground truth at 10 Hz from registering each LiDAR scan to a surveyed
+map, over the whole walk. `scripts/newer_college_to_euroc.py` streams the
+bags (Hugging Face, CC BY-NC-SA 4.0) into the EuRoC layout, moves the ground
+truth to the IMU frame (halo_description's URDF), and refits Kalibr's
+fisheye calibration with the double-sphere model (RMS 0.02–0.05 px). The
+TUM-VI Basalt config was used unchanged; the dataset records no IMU
+temperature.
+
+| Run | Length | ATE | VIO accel. bias (30 s medians) |
+| --- | --- | --- | --- |
+| quad-easy (July) | 3.3 min, 246 m | 0.79 m (0.32% of the path) | 0.235 m/s², peak 0.254 |
+| park (November) | 26 min, 2.39 km | 3.39 m (0.14%) | 0.102 m/s², peak 0.123 |
+| quad-easy, 1° extrinsic | | 0.79 m | 0.319 m/s², peak 0.335 |
+| quad-easy, 30 ms clock offset from the middle | | 3.68 m | |
+
+**Was the bias estimate right?** The ground truth gives the accelerometer
+bias over each window: with the IMU orientations R_i from the ground truth,
+(Σ R_i dt) b = Σ R_i a_i dt + g T − Δv, Δv from the ground-truth positions.
+Its horizontal components carry any tilt between the ground-truth frame and
+the IMU (1° is 0.17 m/s²), and the base-to-IMU rotation is only the URDF's
+nominal one; a constant VIO-minus-truth offset over the run (0.14 / 0.06 m/s²
+on quad-easy / park) is taken out before comparing.
+
+- **Outdoors, the VIO's bias estimate followed the true bias.** Over park's
+  26 one-minute windows, the vertical component matched within 0.01 m/s²
+  (VIO −0.021 to −0.042, truth −0.028 to −0.048), and the whole vector,
+  offset removed, within 0.01–0.07 m/s² (the largest where the window's
+  orientations varied least). On quad-easy, within 0.01–0.03 m/s². The
+  estimate never ran away as on TUM-VI's walks (up to 1.2 m/s²): over 26
+  minutes outside it stayed between 0.08 and 0.12 m/s².
+- **Its error does not show in the trajectory.** Neither the bias norm nor
+  its deviation from the truth correlates with the drift over 10 s windows
+  (r = +0.07 and −0.04) or with the speed error (−0.10).
+- So **being outside does not by itself push the estimator off.** What made
+  TUM-VI's bias estimate rise is not settled: its IMU cooled by 15–19 °C
+  (this dataset records no temperature), and its rig and camera differ.
+
+**The checks, with TUM-VI's bounds** (share of frames flagged):
+
+| Bounds | healthy quad-easy / park | clock 30 ms from the middle | 1° extrinsic |
+| --- | --- | --- | --- |
+| rooms, 30 s | clock 0 / 0; bias 85% / 91% | clock 15.5 s after onset, nothing before | as healthy |
+| rooms, 5 s, 2× | clock 0 / 0; bias 95% / 0% | clock **4.0 s** after onset | as healthy |
+| magistrale1, 120 s | clock 0 / 0; bias 40% / 34% | clock 56.8 s | as healthy |
+
+- **The rotation-correction check carried over to a third IMU and camera
+  unchanged.** Healthy peaks stayed under every bound (0.011–0.033°
+  against 0.021–0.074°), and the clock offset was flagged 4.0 s after its
+  onset. That offset cost 2.9 m of ATE here.
+- **The accelerometer-bias norm is a property of the unit and the day, not
+  of the fault.** The same Alphasense carried 0.235 m/s² in July and 0.102
+  m/s² in November, and both are what the ground truth says. A 1° extrinsic
+  added 0.084 m/s², less than that day-to-day difference. A bound on the
+  norm would have to be set for each power-up. A check on how far the bias
+  moves from its value after start-up might work, but would miss a wrong
+  extrinsic that is there from the start; it was not tried.
 
 ## The sensors themselves: a watchdog (2026-12-12)
 
