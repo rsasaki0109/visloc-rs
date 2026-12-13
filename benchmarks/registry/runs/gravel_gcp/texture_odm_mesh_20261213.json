@@ -1,0 +1,158 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/textured_mesh.md",
+      "docs/odm_baseline.md"
+    ],
+    "id": "gravel-textured-mesh-odm-mesh",
+    "name": "Gravel-mine block: texturing ODM's own mesh, visloc-rs texture_mesh vs ODM texrecon",
+    "protocol": null,
+    "script": "scripts/odm/obj_seams.py"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "8b1ba2e09ab27684283be98596b69de341df169165d1defc732107bfcfad0925",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "texture_mesh",
+      "--sparse",
+      "geo_gps_c8_ba",
+      "--images",
+      "prep/images",
+      "--mesh",
+      "odm_mesh_model.ply",
+      "--out",
+      "odmmesh",
+      "--max-image-size",
+      "1218"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "texture_mesh --sparse geo_gps_c8_ba --images prep/images --mesh odm_mesh_model.ply --out odmmesh --max-image-size 1218"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cpu": "Xeon 2.1 GHz with AVX-512 VNNI",
+      "cpu_cores": 4
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-13T12:00:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Gravel-mine drone block (PMC6554229 supplement) with ODM baseline outputs",
+    "path": "gravel/",
+    "sequence": "158 images undistorted at 1218 x 812; ODM odm_meshing/odm_mesh.ply (394,558 triangles) moved to the model frame by scripts/odm/gravel_mesh_to_model.py",
+    "version": "ODM baseline run of docs/odm_baseline.md"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "d1bdf5638d628b6203709a76c468a7ff3b78e56a",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "texturing_wall_time_s",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 9.0
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "seam_step_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 1.4
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "seam_edge_abs_diff_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 3.3
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "charts",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "count",
+      "value": 3146
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "unseen_triangles",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "count",
+      "value": 68398
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "texturing_wall_time_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 42.0
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "seam_step_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 1.54
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "seam_edge_abs_diff_grey",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "grey levels",
+      "value": 3.26
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "charts",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "count",
+      "value": 3331
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "unseen_triangles",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "count",
+      "value": 74317
+    }
+  ],
+  "models": [],
+  "notes": "Same mesh and images for both tools; ODM time is texrecon's 'whole texturing procedure' (4 threads) from the baseline log, visloc-rs wall time includes loading. Seams scored on both OBJs by scripts/odm/obj_seams.py (luma at single texels at seam-edge midpoints). Ablation and visloc-rs's own 8.3 M-triangle mesh (52 s, seam step 1.93) in docs/textured_mesh.md.",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-textured-mesh-odm-mesh-20261213T120000Z",
+  "schema_version": 1,
+  "status": "success"
+}
