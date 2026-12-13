@@ -12,8 +12,8 @@ WGS 84 / UTM 33N with ellipsoidal height and compared with the survey
 - colmap: a COLMAP text model in the local ENU frame that
   `unordered_sfm_demo --gps-priors-format wgs84` writes (`enu_origin.txt`).
   PINHOLE, SIMPLE_RADIAL, RADIAL and OPENCV cameras.
-- odm: an ODM project: `opensfm/reconstruction.json` (topocentric frame
-  of `opensfm/reference_lla.json`), Brown camera. ODM's images are the
+- odm: an ODM project: `opensfm/reconstruction.topocentric.json` (the
+  frame of `opensfm/reference_lla.json`), Brown camera. ODM's images are the
   same prepared images, so the marks apply unchanged.
 
 The EXIF altitudes and the survey's elevations may not share a height
@@ -108,7 +108,9 @@ if kind == "colmap":
         shots[" ".join(t[9:])] = (R, -R.T @ tv, ray)
     to_utm = lambda p: enu_to_utm(p, lat0, lon0, alt0)
 elif kind == "odm":
-    recon = json.load(open(f"{model}/opensfm/reconstruction.json"))[0]
+    # reconstruction.json is in UTM minus an offset after ODM's georeferencing;
+    # the topocentric copy is in the frame of reference_lla.json.
+    recon = json.load(open(f"{model}/opensfm/reconstruction.topocentric.json"))[0]
     ref = json.load(open(f"{model}/opensfm/reference_lla.json"))
     cam = next(iter(recon["cameras"].values()))
     w, h = cam["width"], cam["height"]
