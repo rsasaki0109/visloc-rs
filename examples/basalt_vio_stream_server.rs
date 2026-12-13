@@ -31,6 +31,15 @@
 //! while the optimization ran keep their VIO pose in the mapper, so only the
 //! optimized ones are used.
 //!
+//! The mapper leaves the gauge free (as upstream Basalt does): its whole map
+//! can drift in position and yaw away from the VIO world. So the correction
+//! is taken back to the VIO world at the mapper's first keyframe: with
+//! `G` the yaw and translation of `T_vio(0) * T_mapper(0)^-1` (gravity is
+//! observable, so roll and pitch are left to the mapper), the answer is
+//! `G * C * T_vio`. Without it, a run in a ReplicaCAD apartment (RNE example
+//! 165) answered poses in a map turned 3 degrees from the VIO world, 0.2 m
+//! off on average.
+//!
 //! On `Q`, like `basalt_euroc_online_slam_demo`: `trajectory_online.tum` (every
 //! frame, the final keyframe corrections interpolated), `trajectory_vio.tum`,
 //! `trajectory_online_kf.tum`, `trajectory_causal.tum` (what was answered) and
@@ -48,7 +57,7 @@ use std::{
     thread,
 };
 
-use nalgebra::Vector3;
+use nalgebra::{UnitQuaternion, Vector3};
 use serde_json::json;
 use visloc_basalt::{
     config::BasaltConfig,
@@ -60,8 +69,24 @@ use visloc_basalt::{
 };
 use visloc_core::geometry::SE3;
 
-/// The newest keyframe of the last merged optimization and its pose.
-type Anchor = Arc<Mutex<Option<(u64, SE3, usize)>>>;
+/// The last merged optimization: its newest keyframe and that keyframe's
+/// pose, its first keyframe and that keyframe's pose, and the merge count.
+type Anchor = Arc<Mutex<Option<MergedAnchor>>>;
+
+struct MergedAnchor {
+    newest: (u64, SE3),
+    first: (u64, SE3),
+    merges: usize,
+}
+
+/// The yaw (about the gravity-aligned z axis) and translation of `pose`.
+fn yaw_and_translation(pose: &SE3) -> SE3 {
+    let (_, _, yaw) = pose.rotation.euler_angles();
+    SE3 {
+        rotation: UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw),
+        translation: pose.translation,
+    }
+}
 
 struct Args {
     calibration: PathBuf,
@@ -193,10 +218,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(report) => {
                     if report.optimize_merge.is_some() {
                         if let Some(key) = pending.take() {
-                            if let Some(pose) = mapper.inner().frame_poses.get(&key) {
+                            let poses = &mapper.inner().frame_poses;
+                            if let (Some(pose), Some((first, first_pose))) =
+                                (poses.get(&key), poses.iter().next())
+                            {
                                 merges += 1;
-                                *anchor_for_mapper.lock().expect("lock") =
-                                    Some((key, pose.clone(), merges));
+                                *anchor_for_mapper.lock().expect("lock") = Some(MergedAnchor {
+                                    newest: (key, pose.clone()),
+                                    first: (*first, first_pose.clone()),
+                                    merges,
+                                });
                             }
                         }
                     }
@@ -273,12 +304,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     sender.send(marg).map_err(|_| "the mapper thread ended")?;
                 }
                 let (corrected, corrections) = match &*anchor.lock().expect("lock") {
-                    Some((key, mapper_pose, count)) => match vio_trajectory.get(key) {
-                        Some((_, vio_at_key)) => (
-                            mapper_pose.compose(&vio_at_key.inverse()).compose(&vio),
-                            *count,
-                        ),
-                        None => (vio.clone(), 0),
+                    Some(merged) => match (
+                        vio_trajectory.get(&merged.newest.0),
+                        vio_trajectory.get(&merged.first.0),
+                    ) {
+                        (Some((_, vio_at_key)), Some((_, vio_at_first))) => {
+                            let gauge = yaw_and_translation(
+                                &vio_at_first.compose(&merged.first.1.inverse()),
+                            );
+                            (
+                                gauge
+                                    .compose(&merged.newest.1)
+                                    .compose(&vio_at_key.inverse())
+                                    .compose(&vio),
+                                merged.merges,
+                            )
+                        }
+                        _ => (vio.clone(), 0),
                     },
                     None => (vio.clone(), 0),
                 };
