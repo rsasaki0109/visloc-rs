@@ -9,12 +9,22 @@ All notable changes to `visloc-rs` will be documented here.
 - `scripts/survey/run_survey.sh`: photos to the survey outputs in one
   command (SfM, `georeference`, `mvs` with a mesh, `texture_mesh`, `ortho`,
   `ground`, `las`, `quality_report`), with per-stage times. On the gravel
-  block it runs end to end in 59.0 min against ODM's 73.5 min, and is
+  block it runs end to end in 59.5 min against ODM's 73.5 min, and is
   faster at every stage. Check points: 0.49 / 1.23 cm against 1.58 / 1.51
   cm. DSM against the laser scan: 2.15 / 2.80 cm against 2.31 / 3.35 cm.
-  The DTM's RMSE is worse, 15.5 cm against 8.6 cm, because low points in
-  the full-resolution cloud stay as ground
+  DTM against the laser scan: 2.0 / 2.9 cm against 2.4 / 8.6 cm
   ([notes](docs/odm_baseline.md#end-to-end)).
+
+- `ground --min-quantile Q` builds SMRF's minimum surface from each cell's
+  Q height quantile instead of its lowest point.
+  `ground --max-below M` drops points more than M below the provisional
+  DTM from the ground class. Both are opt-in; the defaults are unchanged.
+  - On the gravel block's full-resolution cloud, `--min-quantile 0.05`
+    takes the DTM from 2.1 / 15.5 to 2.0 / 2.9 cm NMAD / RMSE against the
+    laser scan, and the cells more than 0.5 m low from 0.74 % to 0.02 %.
+  - The documented 609 px cloud is unchanged (2.7 / 3.9 cm).
+
+  ([notes](docs/ground_dtm.md#low-outliers-in-dense-clouds)).
 
 - `visloc_mvs::texture` and the `texture_mesh` example: a mesh (`mvs
   --mesh`'s or any triangle PLY) textured from the model's images and

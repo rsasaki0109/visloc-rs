@@ -87,6 +87,42 @@ itself is 2.8 cm NMAD / 3.7 cm RMSE from the scan.
 Use `--slope 0.4`–`0.8` for mines and stockpiles; keep the default for
 flat built-up sites.
 
+## Low outliers in dense clouds
+
+SMRF's minimum surface takes the lowest point of each cell. A cloud with
+scattered low outliers, as dense matching produces without its
+geometric-consistency pass, drags that surface down. The morphological
+openings then see the real terrain around each outlier as an object
+standing above it. The terrain is cut, the gap is filled from the low
+cells, and the DTM drops.
+
+`--min-quantile Q` takes each cell's Q height quantile instead. `--max-below
+M` also keeps points more than M below the provisional DTM out of the
+ground class (SMRF counts every point below it as ground). Both are
+opt-in.
+
+The cloud is the end-to-end run's in [odm_baseline.md](odm_baseline.md#end-to-end):
+- 1218 px, light schedule, 18.4 M points;
+- `--slope 0.4`.
+
+| Cloud, options | DTM − scan, NMAD / RMSE | DTM > 0.5 m below the scan | Area removed |
+|---|---|---|---|
+| Full resolution, lowest point (SMRF) | 2.1 / 15.5 cm | 0.74 % | 25.4 % |
+| Full resolution, `--max-below 0.3` | 2.1 / 9.7 cm | 0.50 % | 24.2 % |
+| Full resolution, `--min-quantile 0.05` | **2.0 / 2.9 cm** | **0.02 %** | 11.5 % |
+| Full resolution, `--min-quantile 0.1` | 2.0 / 2.9 cm | 0.02 % | 10.4 % |
+| 609 px (documented), lowest point | 2.7 / 3.9 cm | 0.03 % | 7.1 % |
+| 609 px, `--min-quantile 0.05` | 2.7 / 3.9 cm | 0.03 % | 7.0 % |
+
+- The low quantile fixes the cut. The removed area falls from 25 % to
+  12 %, because the stockpile is no longer taken out.
+- The conveyors, the plant and the trees are still removed (DSM − DTM
+  maps compared).
+- On the cleaner 609 px cloud the option changes nothing measurable.
+- `--max-below` alone helps little: the cut comes from the minimum
+  surface, not from the low points' own class.
+- `scripts/survey/run_survey.sh` uses `--min-quantile 0.05`.
+
 Commands (in the data directory; the evaluation needs NumPy and Pillow):
 
 ```bash
