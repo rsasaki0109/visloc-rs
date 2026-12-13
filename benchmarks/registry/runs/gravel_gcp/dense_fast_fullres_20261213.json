@@ -1,0 +1,173 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/odm_baseline.md",
+      "docs/orthomosaic_dsm.md"
+    ],
+    "id": "gravel-dense-fast-fullres",
+    "name": "Gravel-mine UAV block: visloc-rs dense matching at full resolution with a lighter pass schedule (vs OpenMVS in ODM)",
+    "protocol": null,
+    "script": "crates/mvs/examples/mvs.rs"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "8b1ba2e09ab27684283be98596b69de341df169165d1defc732107bfcfad0925",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "mvs",
+      "--sparse",
+      "geo_gps_c8_ba",
+      "--images",
+      "prep/images",
+      "--out",
+      "mvs_fast_full",
+      "--max-image-size",
+      "1218",
+      "--scales",
+      "1",
+      "--geom-passes",
+      "0",
+      "--sources",
+      "6",
+      "--iterations",
+      "2",
+      "--no-planar-prior"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "mvs --sparse geo_gps_c8_ba --images prep/images --out mvs_fast_full --max-image-size 1218 --scales 1 --geom-passes 0 --sources 6 --iterations 2 --no-planar-prior"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cpu": "Xeon 2.1 GHz with AVX-512 VNNI",
+      "cpu_cores": 4
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-13T06:00:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Shahbazi et al. 2019 gravel-mine UAV (Data in Brief 25)",
+    "path": "gravel/",
+    "sequence": "158 images, 1/4 scale, GNSS priors",
+    "version": "mmc2.zip + mmc3.zip + Part3-RawImages.zip"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "ddcbc69d25b68c4839005c72048980566843e74f",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "dense_wall_time_s",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 2758.1
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "fused_points",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "count",
+      "value": 18396960
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_vs_scan_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0214
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_vs_scan_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0279
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0263
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.2458
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_without_gcp99947_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.05
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "openmvs_wall_time_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 3360.0
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_vs_scan_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0231
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_vs_scan_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0335
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_check_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.052
+    }
+  ],
+  "models": [],
+  "notes": "Depth maps at 1218 px (full working size), one photometric pass of 2 iterations, 6 sources, no planar prior or geometric pass. DSM from `ortho` with the same model and offset; scored by scripts/gps_prior/gravel_dsm_eval.py. gcp99947 sits on the crest of a 3 m step edge that this DSM moves by about one cell (-2.42 m there; ODM -0.05 m). The documented 609 px run took 68 min.",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-dense-fast-fullres-20261213T060000Z",
+  "schema_version": 1,
+  "status": "success"
+}

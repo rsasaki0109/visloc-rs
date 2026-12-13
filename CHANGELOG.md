@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- ODM baseline: a full-resolution dense run with a lighter pass schedule
+  (existing `mvs` flags, no code change) takes 46 min on the gravel block
+  against OpenMVS's 56 min, and its DSM fits the laser scan at 2.14 / 2.79
+  cm NMAD / RMSE against ODM's 2.31 / 3.35 cm. One check point on a step
+  edge's crest reads 2.4 m low (ODM 5 cm); without it the check-point RMSE
+  is 5.0 cm against 5.2 cm. Two exact rewrites of the NCC loop gave
+  no speed-up and are not kept
+  ([notes](docs/odm_baseline.md#dense-matching-at-full-resolution)).
+
 - `ortho --max-normal-tilt DEG` drops dense points with near-horizontal
   normals before gridding the DSM. `visloc_mvs::ply::read_ply_cloud`
   reads the normals. On the gravel-mine block, at 60°, the DSM's error at

@@ -47,10 +47,10 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 | | visloc-rs | ODM |
 |---|---:|---:|
 | Check points, triangulated from the final cameras: RMSE XY / Z / 3D (n = 101) | **0.50 / 1.25 / 1.35 cm** (`geo_gps_c8_ba`: `georeference` BA with the control points) | 1.58 / 1.51 / 2.19 cm |
-| DSM vs laser scan (11.2 cm grid): NMAD / RMSE | 2.75 / 3.73 cm | **2.31 / 3.35 cm** |
-| DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; **3.2 / 6.2 cm** with `--max-normal-tilt 60` | 3.3 / **5.2 cm** |
+| DSM vs laser scan (11.2 cm grid): NMAD / RMSE | 2.75 / 3.73 cm; **2.14 / 2.79 cm** with the full-resolution dense run below | 2.31 / 3.35 cm |
+| DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; 3.2 / 6.2 cm with `--max-normal-tilt 60`; full-resolution run: **2.6** / 24.6 cm (5.0 cm without gcp99947) | 3.3 / **5.2 cm** |
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
-| Dense matching time (4 CPU cores, depth maps at 609 px) | 68 min (`mvs`) | 56 min (OpenMVS) |
+| Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); **46 min** at 1218 px with the lighter schedule below | 56 min (OpenMVS, 609 px) |
 | Sparse reconstruction (4 CPU cores) | **4.8 min** with the speed flags below (16.2 min with the defaults) | 7.3 min (OpenSfM) |
 | Whole run | not timed end to end | 73 min |
 
@@ -71,6 +71,10 @@ ODM with the same methods as the visloc-rs evaluation scripts.
   visloc-rs `ground` example does at the same SMRF slope: 0.68 % of the
   cells more than 0.5 m low, against 6.2 %. Its gap interpolation differs.
   With `--slope 0.4`, visloc-rs's DTM is the closer of the two to the scan.
+- **Full-resolution dense run.** Depth maps at the full 1218 px with
+  one photometric pass instead of three take 46 min, against OpenMVS's
+  56 min, and fit the laser scan better than ODM (next section). One
+  check point on a step edge's crest is the exception.
 - **Time.** Dense matching takes the same order of time on this CPU.
   With its defaults the visloc-rs SfM takes 16.2 min against OpenSfM's
   7.3 min. With three opt-in levers (next section) it takes 4.8 min and
@@ -122,6 +126,59 @@ These levers are opt-in; the defaults and their outputs are unchanged.
 Timings are from one run each on a shared 4-core VM (Xeon, 2.1 GHz) and
 vary by about 5 %.
 
+## Dense matching at full resolution
+
+The documented dense run (`--max-image-size 609 --scales 1 --geom-passes
+1 --sources 8`) spends its 68 min in three passes of about 22 min each:
+photometric, planar prior and geometric. 94 % of the CPU time is the
+bilateral NCC of the 36-sample window (`perf`). Two exact rewrites did not
+make it faster: projecting and interpolating the samples eight at a time,
+and computing a repeated candidate plane once (2 %). The time is the
+arithmetic of the samples themselves.
+
+The pass schedule was swept on the 20 images around the laser scan
+(`--max-image-size 609` unless noted; MVS time on 4 cores; DSM − scan on
+that sub-block):
+
+| Run | MVS | DSM − scan NMAD / RMSE |
+|---|---:|---:|
+| Documented run | 507 s | 2.78 / 3.70 cm |
+| `--no-planar-prior` | 328 s | 2.99 / 3.74 cm |
+| `--sources 6` | 402 s | 2.78 / 3.70 cm |
+| `--iterations 2` | 344 s | 2.82 / 3.78 cm |
+| `--scales 2` | 646 s | 2.77 / 3.69 cm |
+| `--sources 6 --iterations 2` | 277 s | 2.83 / 3.78 cm |
+| 1218 px, `--sources 6 --iterations 2` | 1080 s | **1.99 / 2.64 cm** |
+| 1218 px, same, `--no-planar-prior` | 721 s | 2.00 / 2.63 cm |
+| 1218 px, `--sources 4 --iterations 2 --no-planar-prior` | 517 s | 2.05 / 2.74 cm |
+| 1218 px, `--sources 6 --iterations 1 --no-planar-prior` | 377 s | 2.37 / 3.42 cm |
+| 1218 px, `--sources 6 --iterations 2 --no-planar-prior --geom-passes 0` | 345 s | 2.20 / 2.88 cm |
+
+Stricter fusion (`--min-consistent 2` or 3, `--max-normal-angle 5`), a
+`--statistic max` DSM, a finer DSM grid and a 3×3 or 5×5 median filter on
+the DSM did not reduce the error at 609 px. Resolution is what does: the
+error falls at every slope, from 2.31 to 1.72 cm NMAD on ground under 10°
+(ODM 1.89 cm).
+
+The last row on the whole block (158 images, 4 cores):
+
+| | 609 px, documented | 1218 px, light schedule | ODM |
+|---|---:|---:|---:|
+| Dense matching | 68 min | **46.0 min** | 56 min |
+| Fused points | 9.0 M | 18.4 M | |
+| DSM − scan: NMAD / RMSE | 2.75 / 3.73 cm | **2.14 / 2.79 cm** | 2.31 / 3.35 cm |
+| DSM at the check points: NMAD / RMSE (n = 101) | 3.5 / 19.5 cm | **2.6** / 24.6 cm | 3.3 / **5.2 cm** |
+| Same without gcp99947 (n = 100) | 5.8 cm | **5.0 cm** | 5.2 cm |
+
+- gcp99947 sits on the crest of a 3 m step. The full-resolution DSM puts
+  the step about one 11.2 cm cell into the higher side, so the crest point
+  reads 2.42 m low (ODM: 0.05 m low; the 609 px DSM with
+  `--max-normal-tilt 60`: 0.22 m). With `--max-normal-tilt 60` it is still
+  2.75 m low, and `--statistic max` gives 2.02 m. Its cells hold no points
+  of the upper surface. On step-edge crests this run is worse than ODM.
+- The flags already exist; nothing changed in the code or the defaults.
+  The documented 609 px run stays the reference of the other notes.
+
 ## Commands
 
 ```bash
@@ -130,6 +187,14 @@ docker run --rm -v $PWD/odm_project:/datasets/gravel opendronemap/odm:latest \
   --project-path /datasets gravel --feature-quality ultra --pc-quality high \
   --dsm --dtm --orthophoto-resolution 5.6 --dem-resolution 11.2 --max-concurrency 4
 python3 scripts/odm/gravel_odm_eval.py odm_project prep tls/LaserScan.xyz  # numpy, Pillow, pyproj
+```
+
+The full-resolution dense run (in the data directory; then `ortho` as in
+[orthomosaic_dsm.md](orthomosaic_dsm.md)):
+
+```bash
+mvs --sparse geo_gps_c8_ba --images prep/images --out mvs_fast_full \
+  --max-image-size 1218 --scales 1 --geom-passes 0 --sources 6 --iterations 2 --no-planar-prior
 ```
 
 The fast visloc-rs sparse run (then `georeference` as in

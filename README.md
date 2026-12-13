@@ -135,7 +135,7 @@ Drone survey outputs (experimental): [ground control points](docs/gcp_georeferen
 [DSM and true orthomosaic](docs/orthomosaic_dsm.md) GeoTIFFs (dense DSM within 3.7 cm RMSE
 of a laser scan), [LAS / LAZ with a quality report](docs/quality_report.md), and
 [ground classification and DTM](docs/ground_dtm.md) (stockpile DTM within 3.9 cm RMSE of the scan);
-compared with [OpenDroneMap](docs/odm_baseline.md) on the same block (check points 3× closer horizontally; DSM on a par with `--max-normal-tilt`; sparse reconstruction 4.8 vs 7.3 min with opt-in speed flags);
+compared with [OpenDroneMap](docs/odm_baseline.md) on the same block (check points 3× closer horizontally; DSM on a par with `--max-normal-tilt`; sparse reconstruction 4.8 vs 7.3 min with opt-in speed flags; full-resolution dense matching 46 vs 56 min with a DSM closer to the laser scan, 2.1 vs 2.3 cm NMAD);
 [oblique imagery](docs/oblique.md) in the orthomosaic (synthetic), and
 [rolling-shutter BA](docs/rolling_shutter.md) (a simulated 0.3 m readout: 45 cm → 2.5 cm at the check points).
 
