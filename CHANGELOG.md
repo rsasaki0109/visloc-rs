@@ -11,7 +11,7 @@ All notable changes to `visloc-rs` will be documented here.
   against OpenMVS's 56 min, and its DSM fits the laser scan at 2.14 / 2.79
   cm NMAD / RMSE against ODM's 2.31 / 3.35 cm. One check point on a step
   edge's crest reads 2.4 m low (ODM 5 cm); without it the check-point RMSE
-  is 5.0 cm against 5.2 cm. Two exact rewrites of the NCC loop gave
+  is 5.0 cm against ODM's 4.7 cm, both sampled bilinearly. Two exact rewrites of the NCC loop gave
   no speed-up and are not kept
   ([notes](docs/odm_baseline.md#dense-matching-at-full-resolution)).
 

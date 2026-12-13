@@ -74,7 +74,8 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 - **Full-resolution dense run.** Depth maps at the full 1218 px with
   one photometric pass instead of three take 46 min, against OpenMVS's
   56 min, and fit the laser scan better than ODM (next section). One
-  check point on a step edge's crest is the exception.
+  check points still favour ODM in RMSE (4.7 against 5.0 cm without the
+  one step-edge crest point that this run misses by 2.4 m).
 - **Time.** Dense matching takes the same order of time on this CPU.
   With its defaults the visloc-rs SfM takes 16.2 min against OpenSfM's
   7.3 min. With three opt-in levers (next section) it takes 4.8 min and
@@ -167,9 +168,18 @@ The last row on the whole block (158 images, 4 cores):
 | Dense matching | 68 min | **46.0 min** | 56 min |
 | Fused points | 9.0 M | 18.4 M | |
 | DSM − scan: NMAD / RMSE | 2.75 / 3.73 cm | **2.14 / 2.79 cm** | 2.31 / 3.35 cm |
-| DSM at the check points: NMAD / RMSE (n = 101) | 3.5 / 19.5 cm | **2.6** / 24.6 cm | 3.3 / **5.2 cm** |
-| Same without gcp99947 (n = 100) | 5.8 cm | **5.0 cm** | 5.2 cm |
+| DSM at the check points: NMAD / RMSE (n = 101) | 3.2 / 14.5 cm | **2.6** / 24.6 cm | 3.2 / **4.7 cm** |
+| RMSE without gcp99947 (n = 100) | 5.8 cm | 5.0 cm | **4.7 cm** |
 
+- The 609 px column is the `ortho` DSM of
+  [orthomosaic_dsm.md](orthomosaic_dsm.md) (14.5 cm there), rescored.
+- All three DSMs are sampled the same way here, bilinearly between cell
+  centres as `gravel_dsm_eval.py` does. `gravel_odm_eval.py` takes the
+  nearest cell instead, which gives ODM's 3.3 / 5.2 cm in the first table
+  (the visloc-rs entries there are bilinear). With nearest cells for both,
+  this run gives 3.0 / 22.4 cm and ODM 3.3 / 5.2 cm.
+- So at the check points this run wins on NMAD but not on RMSE, even
+  without gcp99947.
 - gcp99947 sits on the crest of a 3 m step. The full-resolution DSM puts
   the step about one 11.2 cm cell into the higher side, so the crest point
   reads 2.42 m low (ODM: 0.05 m low; the 609 px DSM with
