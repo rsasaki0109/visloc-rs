@@ -109,18 +109,13 @@ class TumviTemperatureTests(unittest.TestCase):
     def test_a_dropped_connection_resumes_after_the_last_record(self):
         RangeHandler.cut = len(make_bag()) - 100
         out = self.root / "t.csv"
-        original = tt.retry_delay
-        tt.retry_delay = lambda attempt, error=None: 0
-        try:
-            n = tt.extract(self.serve(RangeHandler), out, log=lambda m: None)
-        finally:
-            tt.retry_delay = original
+        n = tt.extract(self.serve(RangeHandler), out, log=lambda m: None, delay=lambda attempt, error=None: 0)
         self.assertEqual(n, 3)
         self.assertEqual(len(self.read_out(out)), 4)
 
     def test_rejects_a_file_that_is_not_a_bag(self):
         with self.assertRaises(tt.BagFormatError):
-            tt.Extractor().feed(io.BytesIO(b"not a bag at all"))
+            list(tt.rosbag_stream.BagReader(["/imu0"]).feed(io.BytesIO(b"not a bag at all")))
 
 
 if __name__ == "__main__":

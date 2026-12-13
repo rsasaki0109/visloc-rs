@@ -116,6 +116,14 @@ All notable changes to `visloc-rs` will be documented here.
   to 0.24-1.2 m/s², as high as with a 1° extrinsic: outdoors, leave the bias bounds off.
   See docs/localization_integrity.md.
 
+- `scripts/newer_college_to_euroc.py`: Newer College (2021, Alphasense) in the EuRoC
+  layout, for outdoor VIO with ground truth over the whole walk. `bag` streams the
+  sequence's ROS bags (mostly LiDAR, not stored) and keeps the front stereo pair, the IMU
+  and the ground truth moved to the IMU frame; `calib` refits Kalibr's pinhole-equidistant
+  cameras with the double-sphere model (RMS 0.02 / 0.03 px on collection 1:
+  `configs/basalt/newer_college/collection1_ds_calib.json`). `scripts/rosbag_stream.py`
+  holds the streaming bag reader (plain, bz2 and lz4 chunks; resume over HTTP).
+
 - `scripts/tumvi_imu_temperature.py SEQUENCE OUT.csv`: the BMI160 temperature of a TUM-VI
   sequence, which only its ROS bags carry (in `/imu0`'s `orientation_covariance[1]`; the
   EuRoC export has no temperature column). The bag is streamed, not stored, and a dropped
