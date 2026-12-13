@@ -186,6 +186,12 @@ The last row on the whole block (158 images, 4 cores):
   `--max-normal-tilt 60`: 0.22 m). With `--max-normal-tilt 60` it is still
   2.75 m low, and `--statistic max` gives 2.02 m. Its cells hold no points
   of the upper surface. On step-edge crests this run is worse than ODM.
+  A smaller matching window does not fix it. On the 16 images around the
+  point (a temporary `--window` flag, not kept), the crest reads 1.23 m
+  low with the default 11×11 window at stride 2, 2.24 m with 9×9 at
+  stride 2 and 0.74 m with 7×7 at stride 1. The other check points of
+  that sub-block get worse with both smaller windows, and 7×7 at stride 1
+  is 21 % slower.
 - The flags already exist; nothing changed in the code or the defaults.
   The documented 609 px run stays the reference of the other notes.
 
