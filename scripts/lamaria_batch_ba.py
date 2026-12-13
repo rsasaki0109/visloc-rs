@@ -1708,7 +1708,7 @@ def fisheye_corrected(xy, offsets, cams, aria_calib, eps):
     return xy
 
 
-def to_fisheye(cams, n_seg, obs_cam, z, sigma, aria_calib):
+def to_fisheye(cams, n_seg, obs_cam, z, sigma, aria_calib, scale_sigma=True):
     """The observations of the rectified pinhole images on each camera's factory fisheye model (LaMAria's
     aria_calibrations json: fx, fy, cx, cy, k0..k5, ...): a keypoint's ray from the pinhole K, projected with
     the radial model r(theta) = theta + k0 theta^3 + ... + k5 theta^13; its sigma scaled by the local
@@ -1733,7 +1733,8 @@ def to_fisheye(cams, n_seg, obs_cam, z, sigma, aria_calib):
         sv = np.where(rho > 1e-6, r / rho, 1.0)
         z[sel] = fp[None, 2:4] + fp[None, 0:2] * sv[:, None] * ab
         f_ratio = np.sqrt(fp[0] * fp[1] / (kp[0, 0] * kp[1, 1]))
-        sigma[sel] *= f_ratio * np.sqrt(sv * dr / (1.0 + rho ** 2))
+        if scale_sigma:  # not for keypoints found on the raw fisheye images, whose sigma is in its pixels
+            sigma[sel] *= f_ratio * np.sqrt(sv * dr / (1.0 + rho ** 2))
         kf_ = np.array([[fp[0], 0.0, fp[2]], [0.0, fp[1], fp[3]], [0.0, 0.0, 1.0]])
         out += [dict(cams[c * n_seg + s_], K=kf_, fisheye_k=kd.copy()) for s_ in range(n_seg)]
     print(f"  observations on the fisheye model: sigma median {np.median(sigma):.2f} px", flush=True)
@@ -1822,9 +1823,11 @@ def cmd_solve(a):
         print(f"  pixel sigma by keypoint size: median {np.median(obs_sigma):.2f}, "
               f"90th percentile {np.percentile(obs_sigma, 90):.2f}", flush=True)
     feats_npz = np.load(os.path.join(a.work, "features.npz"))
-    if "sigma_mult" in feats_npz.files:  # raw fisheye keypoints: a fisheye pixel is m pinhole pixels there
-        if getattr(a, "fisheye_model", ""):
-            sys.exit("raw fisheye keypoints (sigma_mult) and --fisheye-model would scale the sigma twice")
+    raw_fisheye = "sigma_mult" in feats_npz.files
+    if raw_fisheye and getattr(a, "fisheye_model", ""):
+        # raw fisheye keypoints back on the fisheye model: their sigma by size is already in fisheye pixels
+        print("  raw fisheye keypoints on the fisheye model: sigma in fisheye pixels", flush=True)
+    elif raw_fisheye:  # raw fisheye keypoints: a fisheye pixel is m pinhole pixels there
         obs_sigma *= feats_npz["sigma_mult"][np.concatenate(obs_f)]
         print(f"  raw fisheye keypoints: sigma median {np.median(obs_sigma):.2f} px, 90th percentile "
               f"{np.percentile(obs_sigma, 90):.2f}", flush=True)
@@ -1897,7 +1900,8 @@ def cmd_solve(a):
         range((1 - reference) * n_seg, (2 - reference) * n_seg))
     obs_zc = np.concatenate(obs_z)
     if getattr(a, "fisheye_model", ""):  # observations and focal lengths on the factory fisheye model
-        cams, obs_zc, obs_sigma = to_fisheye(cams, n_seg, obs_cam, obs_zc, obs_sigma, a.fisheye_model)
+        cams, obs_zc, obs_sigma = to_fisheye(cams, n_seg, obs_cam, obs_zc, obs_sigma, a.fisheye_model,
+                                             scale_sigma=not raw_fisheye)
     rp = Reprojection(obs_kf, obs_cam, remap[obs_lm], obs_zc, len(pts), cams, est_cams,
                       obs_sigma, a.huber, a.band, est_focal=a.est_focal,
                       fixed_rotations=fixed_rot_cams, translation_cams=trans_cams)
