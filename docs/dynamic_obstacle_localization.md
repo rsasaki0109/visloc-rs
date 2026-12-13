@@ -1348,6 +1348,75 @@ scripts/degrade_wheel_odometry.py WORK/in64/wheel_odom.tum WORK/in64_L3.tum \
   --scale 1.10 --yaw-per-m 5 --yaw-noise 2 --slips 3 --bump-deg 5
 ```
 
+### Off the map: the gate on real data
+
+A fix gap is not always people: walking off the map's edge gives one too,
+and there the VIO is fine. The RNE queries never leave their map, so this
+was tried on InCrowd-VI, with the Zurich airport ramp localized in the
+check-in loop's map (below). The ramp shares 14 s (164-178 s) with the map
+and then walks on for 94 s. Inside the overlap the fixes never stop for
+more than 0.5 s: that stretch is not crowded.
+
+Aria has no wheels, so the wheels are made from the ramp's MPS ground
+truth (`scripts/pseudo_wheels_from_groundtruth.py`): the planar errors of
+`degrade_wheel_odometry.py` (L0, L2, L3 as above) are put on it, keeping
+tilt and height. Aria's IMU x axis points
+almost straight down, and the fusion takes yaw from that axis. Wheels made
+as a flat pose (tilt dropped) disagree with the VIO by the head's every nod,
+and the source check then throws the VIO out (123 cm off in the overlap even
+with perfect wheels).
+
+The map poses were scored after one rigid fit on the overlap's fixes, RMSE
+(max), with `--fusion-source-check-s 1 --fusion-seed-s 3`:
+
+| Ramp | overlap | after the map, 178-200 s | 200-272 s |
+| --- | --- | --- | --- |
+| VIO only (no wheels) | 7 (30) cm | 89 (163) cm | 198 (211) cm |
+| L2 wheels, no gate | 7 (30) cm | 204 (432) cm | 741 (896) cm |
+| L2 wheels, gate as first built (no cap) | 7 (30) cm | 625 (1407) cm | **2659 (3363) cm** |
+| L2 wheels, gate now (`--fusion-drop-vio-max-s 10`, put back) | 7 (30) cm | 226 (432) cm | 741 (896) cm |
+| L3 wheels, no gate | 8 (30) cm | 347 (712) cm | 1177 (1410) cm |
+| L3 wheels, gate as first built | 8 (30) cm | 1034 (2257) cm | **4084 (5149) cm** |
+| L3 wheels, gate now | 8 (30) cm | 395 (712) cm | 1177 (1410) cm |
+| perfect wheels (L0), no gate | 8 (30) cm | 53 (95) cm | 108 (119) cm |
+| perfect wheels, gate now | 8 (30) cm | 50 (95) cm | 108 (119) cm |
+
+- **The first gate ran 27-41 m off past the map's end.** It kept the VIO out
+  for as long as no fix came: the whole 94 s, on wheels drifting 3-5 deg/m.
+- **A cap alone is not enough.** Even 8 s on the wheels at the map's edge
+  leaves a heading error that no fix comes to correct (16.6 m at L2).
+- **So the hold is put back.** `MapFusion::hold_out` keeps the held VIO's
+  poses but leaves its edges out, and the window grows meanwhile (up to
+  60 s, `MAX_HOLD_S`). Where the hold ends with no fix since it began,
+  `MapFusion::release` with restore puts the edges back, as if the VIO had
+  never been left out. A hold ends at the cap (`--fusion-drop-vio-max-s`,
+  `fusion_drop_vio_max_s`, 10 s) or when the wheels turn suspect. Past the
+  map the pose then ends exactly where it would without the gate. The cost
+  is the 10 s on the wheels (L2: 226 against 204 cm there).
+- **The cap must outlast the people.** With L3 wheels at 64 people the fixes
+  stop for 8.5 s. A 6 s cap ended the hold just before they came back and
+  put the dragged VIO back (85 cm max). At 10 s, all the RNE results above
+  are unchanged (in64 L0 2.6 (6) cm, L3 9.7 (27) cm).
+- **Off the map, fused wheels cost more than the VIO alone** (7.4 m against
+  2 m at L2), gate or not. That is the fusion trusting wheels it cannot
+  check without fixes; it is not about the gate.
+
+```sh
+# pseudo-wheels: the ramp's ground truth with L2's planar errors
+scripts/pseudo_wheels_from_groundtruth.py \
+  WORK/ic/ramp_checkin2/mav0/state_groundtruth_estimate0/data.csv WORK/ic/sL2.tum \
+  --scale 1.05 --yaw-per-m 3 --yaw-noise 1 --slips 2 --bump-deg 2
+# the ramp in the loop's map, with the gate and its cap
+target/release/examples/basalt_euroc_localize_demo --map WORK/ic/loop_map_ref \
+  --euroc-dir WORK/ic/ramp_checkin2 --out-dir WORK/ic/ramp_L2 --localize-every 2 \
+  --vio --calibration WORK/ic/ramp_checkin2/calibration.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+  --vio-map-prior --init-warmup-s 3 --map-pose-needs-full --fusion --fusion-max-speed 1.5 \
+  --reset-speed 1.0 --speed-reset-after 1 --fusion-source-check-s 1 --fusion-seed-s 3 \
+  --odometry WORK/ic/sL2.tum --imu-from-body 0,0,0,0,0,0,1 \
+  --fusion-drop-vio-after-gap-s 2 --fusion-drop-vio-max-s 10
+```
+
 ```sh
 # RNE: the query with silhouettes; N = 32 (drjohnson_crowd), 48, 64 (drjohnson_crowdN)
 RNE_PEOPLE_MASKS=1 RNE_NO_PREVIEW=1 RNE_WALKERS=WALKERS RNE_WALKER_COUNT=64 \

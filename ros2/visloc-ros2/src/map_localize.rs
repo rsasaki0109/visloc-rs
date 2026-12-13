@@ -856,6 +856,11 @@ pub struct FusionOptions {
     /// the VIO, and the second (wheels) carries the pose. Not while the
     /// source check has the wheels suspect.
     pub drop_first_after_gap_s: f64,
+    /// ... for at most this long (s) per gap: a longer gap is more likely
+    /// the map's end, where the VIO drifts less than wheels. A hold that
+    /// ends with no fix since it began (this cap, or the wheels turned
+    /// suspect) puts the VIO's held edges back (`MapFusion::release`).
+    pub drop_first_max_s: f64,
 }
 
 impl Default for FusionOptions {
@@ -868,6 +873,7 @@ impl Default for FusionOptions {
             seed_s: 0.0,
             max_speed_m_s: 0.0,
             drop_first_after_gap_s: 0.0,
+            drop_first_max_s: 10.0,
         }
     }
 }
@@ -949,6 +955,9 @@ pub struct OdomCorrector {
     /// odometry's body in the second odometry's frame.
     fusion: Option<MapFusion>,
     second: OdomBuffer,
+    /// Stamp at which the fusion began holding the first odometry out
+    /// ([`FusionOptions::drop_first_after_gap_s`]), while it does.
+    hold_since_ns: Option<i64>,
     /// Consecutive full fixes the running fusion turned away, with both
     /// odometries' poses at each: when enough agree under one odometry's
     /// motion, the fusion restarts from them.
@@ -987,6 +996,7 @@ impl OdomCorrector {
                 })
             }),
             second: OdomBuffer::new(options.odom_history_s),
+            hold_since_ns: None,
             fusion_rejected: Vec::new(),
             recent_fixes: VecDeque::new(),
             rejected_in_a_row: 0,
@@ -1023,31 +1033,53 @@ impl OdomCorrector {
     }
 
     /// Both odometries' poses of the first one's body at `stamp_ns`, as the
-    /// fusion takes them; the second is `None` where it has no pose yet, the
-    /// first while [`FusionOptions::drop_first_after_gap_s`] leaves it out.
+    /// fusion takes them; the second is `None` where it has no pose yet.
     fn fusion_sources(&self, stamp_ns: i64, first: &SE3) -> [Option<SE3>; 2] {
         let second = match self.second.lookup(stamp_ns, self.max_gap_ns) {
             OdomLookup::Pose(pose) => Some(pose),
             _ => None,
         };
-        let gap_s = self
+        [Some(first.clone()), second]
+    }
+
+    /// [`FusionOptions::drop_first_after_gap_s`]: holds the first odometry
+    /// (the VIO) out of the fusion while no fix has come for that long (at
+    /// most `drop_first_max_s` more), and releases it after.
+    fn update_first_hold(&mut self, stamp_ns: i64, second: bool) {
+        let Some((gap_s, max_s)) = self
             .options
             .fusion
             .as_ref()
-            .map_or(0.0, |fusion| fusion.drop_first_after_gap_s);
+            .map(|fusion| (fusion.drop_first_after_gap_s, fusion.drop_first_max_s))
+        else {
+            return;
+        };
+        let last_fix_ns = self.correction.last_fix().map(|(fix_ns, _)| fix_ns);
+        let Some(fusion) = &mut self.fusion else {
+            return;
+        };
         // Never hand the pose to wheels the source check caught lying: with
         // them suspect, a fix gap is as likely their doing (a prediction
         // that rejects right fixes) as the camera's.
         let blind = gap_s > 0.0
-            && second.is_some()
-            && self.fusion.as_ref().is_some_and(|fusion| {
-                fusion.is_set() && !fusion.suspect_sources().get(1).copied().unwrap_or(false)
-            })
-            && self
-                .correction
-                .last_fix()
-                .is_some_and(|(fix_ns, _)| (stamp_ns - fix_ns) as f64 * 1e-9 > gap_s);
-        [(!blind).then(|| first.clone()), second]
+            && second
+            && fusion.is_set()
+            && !fusion.suspect_sources().get(1).copied().unwrap_or(false)
+            && last_fix_ns.is_some_and(|fix_ns| {
+                let gap = (stamp_ns - fix_ns) as f64 * 1e-9;
+                gap > gap_s && gap <= gap_s + max_s
+            });
+        if blind {
+            if self.hold_since_ns.is_none() {
+                self.hold_since_ns = Some(stamp_ns);
+                fusion.hold_out(0);
+            }
+        } else if let Some(since_ns) = self.hold_since_ns.take() {
+            // No fix since the hold began: the guess was wrong (the map's
+            // end, not people), so the VIO's held edges go back in.
+            let fix_since = last_fix_ns.is_some_and(|fix_ns| fix_ns >= since_ns);
+            fusion.release(0, !fix_since);
+        }
     }
 
     /// The fixes the correction used (initialized from, accepted, or reset
@@ -1151,6 +1183,7 @@ impl OdomCorrector {
         self.correction.observe_odometry(stamp_ns, &odom_from_body);
         if self.fusion.is_some() {
             let sources = self.fusion_sources(stamp_ns, &odom_from_body);
+            self.update_first_hold(stamp_ns, sources[1].is_some());
             if let Some(fusion) = &mut self.fusion {
                 fusion.observe(stamp_ns, &sources);
             }
@@ -1787,6 +1820,64 @@ mod tests {
             )
         };
         assert_eq!(steady(0.5), steady(0.0));
+    }
+
+    #[test]
+    fn a_hold_with_no_fix_since_is_put_back_at_the_cap() {
+        // The map ends at 6 s: no fix after it. The VIO is right, the wheels
+        // go 30% too far from then on. The gap gate holds the VIO out from
+        // 6.5 s; at its cap (2 s) no fix has come, so the hold was a wrong
+        // guess and the VIO's held edges go back: the pose ends where it
+        // would have without the gate, not on the wheels.
+        let body_from_wheels = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 0.3),
+            Vector3::new(0.2, -0.1, -0.4),
+        );
+        let run = |gap_s: f64, max_s: f64| {
+            let options = MapLocalizeOptions {
+                fusion: Some(FusionOptions {
+                    drop_first_after_gap_s: gap_s,
+                    drop_first_max_s: max_s,
+                    body_from_second_body: body_from_wheels.clone(),
+                    ..FusionOptions::default()
+                }),
+                ..MapLocalizeOptions::default()
+            };
+            let mut core = OdomCorrector::new(&options);
+            let odom_from_map = offset().inverse();
+            let mut wheels = SE3::new(
+                UnitQuaternion::from_euler_angles(0.0, 0.0, -1.1),
+                Vector3::new(-4.0, 3.0, 0.0),
+            )
+            .compose(&circle(0.0));
+            let mut last = 0.0;
+            for k in 0..240_i64 {
+                let t = k as f64 * 0.05;
+                let stamp = k * 50 * MS;
+                if k > 0 {
+                    let mut step = circle(t - 0.05).inverse().compose(&circle(t));
+                    if t >= 6.0 {
+                        step.translation *= 1.3;
+                    }
+                    wheels = wheels.compose(&step);
+                }
+                core.add_second_odom(stamp, wheels.compose(&body_from_wheels));
+                core.add_odom(stamp, odom_from_map.compose(&circle(t)));
+                if k % 2 == 0 && t < 6.0 {
+                    core.add_fix(stamp, circle(t));
+                }
+                if let Some(map_pose) = core.latest_map_pose() {
+                    last = (map_pose.map_from_body.translation - circle(t).translation).norm();
+                }
+            }
+            last
+        };
+        let (fused, restored, held) = (run(0.0, 10.0), run(0.5, 2.0), run(0.5, 50.0));
+        assert!(held > fused + 0.2, "held on the wheels: {held} vs {fused}");
+        assert!(
+            (restored - fused).abs() < 0.02,
+            "put back: {restored} vs {fused}"
+        );
     }
 
     #[test]

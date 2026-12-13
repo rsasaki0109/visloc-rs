@@ -62,6 +62,15 @@ All notable changes to `visloc-rs` will be documented here.
   and wheels 10% off with a 5 deg/m bias, the gate holds 9.6 (27) cm against 17.8 (85) cm
   without it (`docs/dynamic_obstacle_localization.md`, Worse wheels).
 
+- `MapFusion::hold_out` / `release` (`visloc_localization::MAX_HOLD_S`): a held source's
+  poses are kept but its edges are left out, and the window grows meanwhile; a release
+  with restore puts them back. The fix-gap gate now holds the VIO out for at most
+  `--fusion-drop-vio-max-s` / `fusion_drop_vio_max_s` (10 s) per gap, and puts it back
+  where no fix came during the hold: walking past the map's end (InCrowd-VI Zurich
+  airport, pseudo-wheels 5% / 3 deg/m off) the first gate ran 27 m off, against 7.4 m
+  without it; now 7.4 m. `scripts/pseudo_wheels_from_groundtruth.py` makes wheels for
+  data without them (`docs/dynamic_obstacle_localization.md`, Off the map).
+
 - The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
   `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
   bytes, with their spherical harmonics (dropping the highest bands only

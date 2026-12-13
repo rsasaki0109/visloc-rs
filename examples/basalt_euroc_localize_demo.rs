@@ -126,6 +126,11 @@
 //!   `--fusion-drop-vio-after-gap-s S` does the same without masks while the
 //!   newest fix the fusion took is more than S s old: no fix for that long
 //!   means the camera sees little of the map, people filling the view or not.
+//!   It keeps the VIO out for at most `--fusion-drop-vio-max-s` (10) per gap:
+//!   a longer gap is more likely the map's end than people, and off the map
+//!   the VIO drifts less than wheels. Where a hold ends with no fix since it
+//!   began (that cap, or the wheels turned suspect), the VIO's held edges
+//!   are put back (`MapFusion::release`), as if it had never been left out.
 //!   Neither drops the VIO while `--fusion-source-check-s` has the wheels
 //!   suspect: the pose is never handed to wheels caught disagreeing with the
 //!   fixes (slipping, or bumped off their heading).
@@ -274,6 +279,8 @@ struct Args {
     /// while the newest fix the fusion took is older than this (s; 0: off),
     /// unless the source check has the wheels suspect.
     fusion_drop_vio_after_gap_s: f64,
+    /// ... for at most this long (s) per gap, then the VIO is fused again.
+    fusion_drop_vio_max_s: f64,
     /// Feed each fix the correction accepts back into the VIO window as a
     /// pose prior (tight coupling of the map into the VIO).
     vio_map_prior: bool,
@@ -421,7 +428,7 @@ impl Args {
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] [--settle-gate-per-m M] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S [--fusion-drop-vio-max-s S]] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
             .into()
     }
 
@@ -475,6 +482,7 @@ impl Args {
             fusion_blind_coverage: 0.9,
             fusion_blind_hold_s: 1.0,
             fusion_drop_vio_after_gap_s: 0.0,
+            fusion_drop_vio_max_s: 10.0,
             vio_map_prior: false,
             vio_wheel_velocity: false,
             vio_static_hold: false,
@@ -636,6 +644,9 @@ impl Args {
                 "--fusion-drop-vio-after-gap-s" => {
                     args.fusion_drop_vio_after_gap_s = number(&option, value()?)?
                 }
+                "--fusion-drop-vio-max-s" => {
+                    args.fusion_drop_vio_max_s = number(&option, value()?)?
+                }
                 "--fusion-blind-hold-s" => args.fusion_blind_hold_s = number(&option, value()?)?,
                 "--localize-every" => args.localize_every = number(&option, value()?)?,
                 "--initial-localize-every" => {
@@ -752,6 +763,16 @@ impl Args {
         }
         if args.object_masks.is_some() && !args.vio {
             return Err("--object-masks needs --vio".into());
+        }
+        if !(args.fusion_drop_vio_max_s > 0.0
+            && args.fusion_drop_vio_after_gap_s + args.fusion_drop_vio_max_s
+                <= visloc_localization::MAX_HOLD_S)
+        {
+            return Err(format!(
+                "--fusion-drop-vio-max-s must be positive, with --fusion-drop-vio-after-gap-s, \
+                 at most {} s",
+                visloc_localization::MAX_HOLD_S
+            ));
         }
         if (args.fusion_blind_masks.is_some() || args.fusion_drop_vio_after_gap_s > 0.0)
             && !(args.vio && args.fusion && args.odometry.is_some())
@@ -1578,9 +1599,13 @@ struct CorrectedRun {
     /// poses); `fusion_restart_after` of them that move as one odometry did
     /// restart it. Fixes agree within `fusion_agreement_m`.
     fusion_rejected: Vec<(i64, SE3, Vec<Option<SE3>>)>,
-    /// `--fusion-blind-masks`: the primary odometry (the VIO) is left out of
-    /// the fusion on this frame; the correction still follows it.
+    /// `--fusion-blind-masks` / `--fusion-drop-vio-after-gap-s`: the primary
+    /// odometry (the VIO) is held out of the fusion on this frame
+    /// (`MapFusion::hold_out`); the correction still follows it.
     fusion_without_primary: bool,
+    /// Where the hold ends: put the held VIO edges back
+    /// (`MapFusion::release` with `restore`), no fix having come meanwhile.
+    fusion_restore_primary: bool,
     fusion_restart_after: usize,
     fusion_agreement_m: f64,
     /// With `--fusion-seed-s`: that span, and the full fixes within it of the
@@ -1658,6 +1683,7 @@ impl CorrectedRun {
             last_used_fix: None,
             fusion_rejected: Vec::new(),
             fusion_without_primary: false,
+            fusion_restore_primary: false,
             fusion_restart_after: args
                 .reset_after
                 .unwrap_or(OdomCorrectionConfig::default().reset_after)
@@ -1763,17 +1789,12 @@ impl CorrectedRun {
         self.frames += 1;
         self.first_ns.get_or_insert(timestamp_ns);
         let primary = sources.first().cloned().flatten();
-        // From here on `sources` is what the fusion sees.
-        let gated: Vec<Option<SE3>>;
-        let sources = if self.fusion_without_primary && sources.len() > 1 {
-            gated = std::iter::once(None)
-                .chain(sources[1..].iter().cloned())
-                .collect();
-            &gated[..]
-        } else {
-            sources
-        };
         if let Some(fusion) = &mut self.fusion {
+            if self.fusion_without_primary && sources.len() > 1 {
+                fusion.hold_out(0);
+            } else if fusion.held_out().first().copied().unwrap_or(false) {
+                fusion.release(0, self.fusion_restore_primary);
+            }
             fusion.observe(timestamp_ns, sources);
         }
         let Some(odom_from_imu) = primary.as_ref() else {
@@ -2142,6 +2163,8 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
         adapter.estimator.set_object_masks(masks);
     }
     let mut blind_until_ns = i64::MIN;
+    let mut hold_since_ns: Option<i64> = None;
+    let mut restored_holds = 0usize;
     let mut blind_frames = 0_usize;
     if let Some(params) = args.moving_tracks {
         adapter.estimator.set_moving_track_filter(params);
@@ -2229,9 +2252,13 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
         }
         // Only once the fusion runs: dropping the VIO before the first map
         // pose would hold the start back.
+        // Not for longer than the cap: a long gap is more likely the map's
+        // end, where the VIO drifts less than wheels, than people.
         let fix_gap = args.fusion_drop_vio_after_gap_s > 0.0
             && run.last_used_fix.as_ref().is_some_and(|(fix_ns, _)| {
-                (timestamp_ns - fix_ns) as f64 * 1e-9 > args.fusion_drop_vio_after_gap_s
+                let gap_s = (timestamp_ns - fix_ns) as f64 * 1e-9;
+                gap_s > args.fusion_drop_vio_after_gap_s
+                    && gap_s <= args.fusion_drop_vio_after_gap_s + args.fusion_drop_vio_max_s
             });
         // Never hand the pose to wheels the source check caught lying: with
         // them suspect, a fix gap is as likely their doing (a prediction
@@ -2241,6 +2268,19 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
                 fusion.is_set() && !fusion.suspect_sources().get(1).copied().unwrap_or(false)
             });
         blind_frames += usize::from(blind);
+        // Where the hold ends with no fix since it began (the cap, or the
+        // wheels turned suspect), the guess was wrong: the VIO was not
+        // blind, so its held edges go back in.
+        if blind {
+            hold_since_ns.get_or_insert(timestamp_ns);
+        } else if let Some(since_ns) = hold_since_ns.take() {
+            let fix_since = run
+                .last_used_fix
+                .as_ref()
+                .is_some_and(|(fix_ns, _)| *fix_ns >= since_ns);
+            run.fusion_restore_primary = !fix_since;
+            restored_holds += usize::from(!fix_since);
+        }
         run.fusion_without_primary = blind;
         let vio = match args.drop_vio_s {
             Some((start, end)) if (start..end).contains(&since_s) => None,
@@ -2341,7 +2381,10 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
         );
     }
     if args.fusion_blind_masks.is_some() || args.fusion_drop_vio_after_gap_s > 0.0 {
-        eprintln!("fusion blind: VIO left out of the fusion on {blind_frames} frames");
+        eprintln!(
+            "fusion blind: VIO left out of the fusion on {blind_frames} frames, \
+             {restored_holds} holds put back (no fix came)"
+        );
     }
     if let Some(stats) = adapter.estimator.object_mask_stats() {
         eprintln!(
@@ -2684,6 +2727,7 @@ mod tests {
         let args =
             with(&[&fused[..], &["--fusion-drop-vio-after-gap-s", "2"]].concat()).expect("parses");
         assert_eq!(args.fusion_drop_vio_after_gap_s, 2.0);
+        assert_eq!(args.fusion_drop_vio_max_s, 10.0);
         // Both need a second odometry in the fusion to carry the pose.
         assert!(with(&["--fusion", "--fusion-blind-masks", "masks"]).is_err());
         assert!(with(&["--fusion", "--fusion-drop-vio-after-gap-s", "2"]).is_err());

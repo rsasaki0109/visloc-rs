@@ -36,6 +36,13 @@
 //! over that stretch left out of the graph, and the pose is carried by the
 //! sources that agree; it comes back where it agrees again. Off by default.
 //!
+//! A caller can also hold a source out ([`MapFusion::hold_out`]): its poses
+//! are still kept, but its edges are left out and it does not carry the
+//! pose, until [`MapFusion::release`] ends the hold. Meanwhile the window
+//! grows (up to [`MAX_HOLD_S`] longer). Releasing with `restore` puts the
+//! held edges still in the window back, as if it had never been held: for a hold on a guess (a VIO left out while no fix comes, people
+//! filling the view) that a long gap turns out wrong (the map's end).
+//!
 //! The fusion does not gate fixes. Callers feed it the fixes that an
 //! `OdomCorrection` running beside it accepted (or initialized), so the two
 //! see the same fixes and differ only in how they combine them.
@@ -190,6 +197,8 @@ struct Node {
     /// (the source disagreed with the fixes over it, or at the last check
     /// before this node was added).
     excluded: Vec<bool>,
+    /// Per source: its edge into this node was held out by the caller.
+    held: Vec<bool>,
 }
 
 /// Linear prior left on the oldest node by marginalization:
@@ -223,6 +232,10 @@ struct Edge {
     information: Vector4<f64>,
 }
 
+/// How much longer than `window_s` the window may grow while a source is
+/// held out ([`MapFusion::hold_out`]).
+pub const MAX_HOLD_S: f64 = 60.0;
+
 /// Odometry fused with map fixes; see the module documentation.
 #[derive(Debug, Clone)]
 pub struct MapFusion {
@@ -235,6 +248,8 @@ pub struct MapFusion {
     newest_odometry_ns: Option<i64>,
     /// Per source: edges left out so far.
     excluded_edges: Vec<u64>,
+    /// Per source: held out by the caller ([`MapFusion::hold_out`]).
+    held: Vec<bool>,
 }
 
 impl MapFusion {
@@ -247,7 +262,44 @@ impl MapFusion {
             suspect: vec![false; sources],
             newest_odometry_ns: None,
             excluded_edges: vec![0; sources],
+            held: vec![false; sources],
         }
+    }
+
+    /// Holds `source` out from now on: its poses are kept, but its edges
+    /// into new nodes are left out and it does not carry the pose while
+    /// another source can. See [`MapFusion::release`].
+    pub fn hold_out(&mut self, source: usize) {
+        if let Some(held) = self.held.get_mut(source) {
+            *held = true;
+        }
+    }
+
+    /// Ends the hold on `source`. With `restore`, its held edges still in
+    /// the window are put back and the window is optimized again; without,
+    /// they stay out.
+    pub fn release(&mut self, source: usize, restore: bool) {
+        if let Some(held) = self.held.get_mut(source) {
+            *held = false;
+        }
+        if !restore {
+            return;
+        }
+        let mut restored = false;
+        for node in &mut self.nodes {
+            if let Some(held) = node.held.get_mut(source) {
+                restored |= *held;
+                *held = false;
+            }
+        }
+        if restored {
+            self.optimize();
+        }
+    }
+
+    /// Per source: whether it is held out ([`MapFusion::hold_out`]).
+    pub fn held_out(&self) -> &[bool] {
+        &self.held
     }
 
     /// Per source: the number of edges the source check has left out.
@@ -430,7 +482,10 @@ impl MapFusion {
                 && (now.translation - then.translation).norm() / dt.max(MIN_SPEED_SPAN_S)
                     > self.config.max_speed_m_s
         };
-        let sound = |source: usize| !self.suspect.get(source).copied().unwrap_or(false);
+        let sound = |source: usize| {
+            !self.suspect.get(source).copied().unwrap_or(false)
+                && !self.held.get(source).copied().unwrap_or(false)
+        };
         let (_, then, now) = pairs()
             .find(|(source, then, now)| sound(*source) && !too_fast(then, now))
             .or_else(|| pairs().find(|(_, then, now)| !too_fast(then, now)))
@@ -493,12 +548,21 @@ impl MapFusion {
             odometry,
             fix,
             excluded,
+            held: self.held.clone(),
         });
         if fix.is_some() {
             self.check_sources();
         }
+        // While a source is held out, the window stretches (up to
+        // MAX_HOLD_S more) so a release can still put its edges back.
+        let window_s = self.config.window_s
+            + if self.held.contains(&true) {
+                MAX_HOLD_S
+            } else {
+                0.0
+            };
         while self.nodes.len() > 2
-            && (timestamp_ns - self.nodes[0].timestamp_ns) as f64 * 1e-9 > self.config.window_s
+            && (timestamp_ns - self.nodes[0].timestamp_ns) as f64 * 1e-9 > window_s
         {
             self.marginalize_oldest();
         }
@@ -549,7 +613,7 @@ impl MapFusion {
             let (Some(pa), Some(pb)) = (&a.odometry[source], &b.odometry[source]) else {
                 continue;
             };
-            if b.excluded[source] {
+            if b.excluded[source] || b.held[source] {
                 continue;
             }
             let yaw_a = yaw_of(&pa.rotation);
@@ -957,6 +1021,63 @@ mod tests {
             }
         }
         (worst, fusion)
+    }
+
+    #[test]
+    fn a_held_source_is_left_out_and_a_restoring_release_puts_it_back() {
+        // The VIO runs off from index 100, with fixes only until then; the
+        // wheels are right. Held out from 100, the wheels carry the pose; a
+        // release without restore keeps the held edges out, one with
+        // restore lands where never holding it would.
+        let run = |hold: bool, restore: Option<bool>| {
+            let mut fusion = MapFusion::new(MapFusionConfig {
+                sources: vec![OdometryNoise::VIO, OdometryNoise::WHEEL],
+                ..MapFusionConfig::default()
+            });
+            let wheel_frame = pose(-3.0, 4.0, 0.0, -1.2);
+            let mut vio = map_from_odom().inverse().compose(&truth(0));
+            let mut error = 0.0;
+            for index in 0..160 {
+                if index > 0 {
+                    let mut step = truth(index - 1).inverse().compose(&truth(index));
+                    if index >= 100 {
+                        step.translation *= 3.0;
+                    }
+                    vio = vio.compose(&step);
+                }
+                if hold && index == 100 {
+                    fusion.hold_out(0);
+                }
+                if let (Some(restore), 140) = (restore, index) {
+                    fusion.release(0, restore);
+                }
+                let poses = [Some(vio.clone()), Some(wheel_frame.compose(&truth(index)))];
+                fusion.observe(index as i64 * 50_000_000, &poses);
+                if index % 10 == 0 && index < 100 {
+                    fusion.add_fix(index as i64 * 50_000_000, &truth(index), &poses);
+                }
+                if index == 139 {
+                    error = (fusion.map_from_body(&poses).expect("set").translation
+                        - truth(index).translation)
+                        .norm();
+                }
+            }
+            (error, fusion)
+        };
+        let (fused, _) = run(false, None);
+        let (held, fusion) = run(true, None);
+        assert!(held < 0.02 && fused > 0.2, "held {held}, fused {fused}");
+        assert_eq!(fusion.held_out(), &[true, false]);
+        // Released at 140: restored, the newest node's state is where never
+        // holding puts it; kept out, it stays on the wheels' path.
+        let (_, kept) = run(true, Some(false));
+        let (_, restored) = run(true, Some(true));
+        let (_, never) = run(false, None);
+        let now = |fusion: &MapFusion| fusion.nodes.back().expect("set").state;
+        let (k, r, n) = (now(&kept), now(&restored), now(&never));
+        assert!((r - n).norm() < 1e-6, "restored {r:?} vs never held {n:?}");
+        assert!((k - n).norm() > 0.2, "kept out {k:?} vs never held {n:?}");
+        assert_eq!(restored.held_out(), &[false, false]);
     }
 
     #[test]
