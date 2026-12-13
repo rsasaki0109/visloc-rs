@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_online_slam_demo --object-masks DIR`: camera-0 masks for the
+  VIO, as in the localize demo. On InCrowd-VI "Cafe exit" a fixed mask over
+  a companion walking alongside turns a VIO that stood still into one 61 cm
+  off over 120 m (docs/dynamic_obstacle_localization.md, "Winterthur HB").
+
 - `MapFusionConfig::adaptive_noise_window_s` (demo
   `--fusion-adaptive-noise-s`, ROS `fusion_adaptive_noise_s`; off by
   default): at each fix the fusion measures every source's drift per metre

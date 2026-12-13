@@ -1537,6 +1537,29 @@ not measured on real data: that needs a pair that shares a crowded stretch.
 The real-data problem it shows is the map: a SLAM map built through the
 crowd is bent by metres (F3).
 
+### Winterthur HB: a companion who walks along, and a pair walked in reverse
+
+A pair with a crowded stretch in common was looked for, to measure how long
+real crowds stop the fixes. No crowded sequence revisits its own path. By
+path shape, "Cafe exit" (110 s, 120 m) is the stretch G8_cafe walks at
+94-188 s: after a 2D fit the paths lie 8 cm apart (median).
+
+- **A companion walking alongside stops the VIO.** In Cafe exit a second
+  person walks at the wearer's shoulder the whole way, filling the lower
+  right third of camera 0, and moves with the camera. The VIO tracks them
+  and stands still: from 20 s on it moves 1-2 m per 10 s while the wearer
+  walks 11 m. Its SLAM map was 34 m off the ground truth (RMSE). A fixed
+  mask over that corner (`--object-masks`, one image for every frame; now
+  also taken by `basalt_euroc_online_slam_demo`) gives back a VIO that
+  follows the path (61 cm RMSE over 120 m after a rigid fit) and a map
+  63 cm off before it is put on the ground truth. Cafe exit then localizes
+  in its own map 333 times out of 333.
+- **G8_cafe walks that stretch the other way,** so neither camera sees what
+  the map's camera 0 saw from the same side: no fix in 2,575 attempts,
+  with either camera. Its VIO also runs off from the first seconds, mask
+  or not (cause not found). The pair cannot measure the fix gaps. A map
+  from both cameras, or a pair walked the same way, is still needed.
+
 ### Why the crowded SLAM map is bent
 
 Two causes, neither of them the people. Each figure is one run; map
