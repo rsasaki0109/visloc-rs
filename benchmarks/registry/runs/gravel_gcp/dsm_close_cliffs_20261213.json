@@ -1,0 +1,196 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/odm_baseline.md",
+      "docs/orthomosaic_dsm.md"
+    ],
+    "id": "gravel-dsm-close-cliffs",
+    "name": "Gravel-mine block: ortho --close-cliffs 3,1.0 on the end-to-end dense cloud, DSM and orthomosaic at the check points vs ODM",
+    "protocol": null,
+    "script": "scripts/gps_prior/gravel_dsm_eval.py"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "8b1ba2e09ab27684283be98596b69de341df169165d1defc732107bfcfad0925",
+    "features": [
+      "laz"
+    ],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "crates/mvs/examples/ortho",
+      "--sparse",
+      "survey/georef",
+      "--images",
+      "prep/images",
+      "--points",
+      "survey/dense/fused.ply",
+      "--out",
+      "survey/ortho",
+      "--epsg",
+      "32187",
+      "--offset",
+      "193000,5025000,0",
+      "--close-cliffs",
+      "3,1.0"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "crates/mvs/examples/ortho --sparse survey/georef --images prep/images --points survey/dense/fused.ply --out survey/ortho --epsg 32187 --offset 193000,5025000,0 --close-cliffs 3,1.0"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cpu": "Xeon 2.1 GHz with AVX-512 VNNI",
+      "cpu_cores": 4
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-13T21:00:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Gravel-mine drone block (PMC6554229 supplement) with ODM baseline outputs",
+    "path": "gravel/",
+    "sequence": "158 images undistorted at 1218 x 812, 109 surveyed points (8 control), terrestrial laser scan",
+    "version": "ODM baseline run of docs/odm_baseline.md"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "4e4412d576c2a139a5dd15e2fc8dcabb5fa33499",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_bilinear_m",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.052
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_nmad_bilinear_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0238
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_nearest_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0584
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_bilinear_without_close_cliffs_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.2442
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "ortho_check_xy_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0054
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "ortho_check_xy_max_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0165
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "ortho_check_xy_rmse_without_close_cliffs_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0751
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_scan_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0215
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_scan_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.028
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "ortho_time_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 40.4
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_bilinear_609px_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.06
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_check_rmse_bilinear_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.047
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_check_rmse_nearest_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.052
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_check_nmad_bilinear_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.032
+    }
+  ],
+  "models": [],
+  "notes": "ortho rerun alone with --close-cliffs 3,1.0 on the cloud of end_to_end_v2_20261213.json (same DSM grid, 11.45 cm). 87,756 cells (2.85 %) raised, mean 2.3 m. gcp99947 (3 m crest) from 2.4 m low to 0.7 cm; gcp99951 (saturated boulder, no dense points within 0.4 m) stays 39 cm low (ODM 13 cm), so ODM keeps the lower RMSE; without it 3.4 cm. On the 609 px cloud (mvs_c8): 14.5 to 6.0 cm, ortho XY 8.1/81 to 0.69/2.5 cm. Laser scan comparison unchanged.",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-dsm-close-cliffs-20261213T210000Z",
+  "schema_version": 1,
+  "status": "success"
+}

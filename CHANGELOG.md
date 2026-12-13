@@ -6,6 +6,18 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `ortho --close-cliffs R,M` (`visloc_mvs::ortho::close_cliffs`) raises
+  every DSM cell more than M below the highest cell within R cells to that
+  height. Dense matching loses the rim of near-vertical faces, and the gap
+  filled from the foot. Opt-in; `run_survey.sh` uses 3,1.0.
+  - On the gravel block's end-to-end cloud, the DSM at the check points
+    goes from 24.4 to 5.2 cm RMSE (ODM 4.7 cm), and the orthomosaic
+    position of the check points from 7.5 / 75 to 0.54 / 1.7 cm XY RMSE /
+    max. The laser scan comparison is unchanged.
+  - The 609 px cloud gains the same way: 14.5 to 6.0 cm.
+  - ODM still has the lower RMSE, by one point on a boulder that the
+    cloud misses ([notes](docs/odm_baseline.md#cliff-tops)).
+
 - `scripts/survey/run_survey.sh`: photos to the survey outputs in one
   command (SfM, `georeference`, `mvs` with a mesh, `texture_mesh`, `ortho`,
   `ground`, `las`, `quality_report`), with per-stage times. On the gravel

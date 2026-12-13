@@ -74,6 +74,7 @@ where the orthomosaic puts it.
 | Sparse (SfM tracks) | 0.107 m, 92 % with data | −1.1 / 3.9 / 7.1 cm | 5.2 cm (101) | 0.75 / 3.6 cm (101) | 68 s |
 | Dense (`mvs`, 609 px, 1 scale) | 0.112 m, 94 % with data | −1.0 / **2.8** / **3.7** cm | 14.5 cm (101); 5.8 cm (100) | 8.1 / 81 cm (101); **0.65** / 2.5 cm (100) | 32 s (+ 68 min MVS) |
 | Dense, `--max-normal-tilt 60` | 0.112 m, 94 % with data | −1.0 / 2.8 / 3.7 cm | **6.4 cm** (101) | 6.5 / 65 cm (101) | 42 s |
+| Dense, `--close-cliffs 3,1.0` | 0.112 m, 94 % with data | −1.0 / 2.8 / 3.7 cm | **6.0 cm** (101) | **0.69 / 2.5 cm** (101) | 36 s |
 
 - The dense surface halves the scatter against the laser scan; the
   sparse one is already within a few centimetres on open ground and is
@@ -98,6 +99,12 @@ where the orthomosaic puts it.
   points it drops are real on vertical structures.
 - The orthomosaic's planimetric error is below the GSD (5.4–5.6 cm) and
   close to the georeferencing's own 0.5 cm check-point RMSE.
+- `--close-cliffs 3,1.0` raises every DSM cell more than 1 m below the
+  highest cell within 3 cells to that height (a DSM is the top surface).
+  gcp99947's crest is then right, and so is the orthomosaic there: the
+  check points' worst position error falls from 81 to 2.5 cm. The scan
+  comparison does not change. Opt-in; `run_survey.sh` uses it
+  ([odm_baseline.md](odm_baseline.md#cliff-tops)).
 - `--blend best` is visibly sharper than the default weighted blend on
   the sparse DSM, where small height errors misalign overlapping images;
   on the dense DSM the two are hard to tell apart. Weighted stays the
