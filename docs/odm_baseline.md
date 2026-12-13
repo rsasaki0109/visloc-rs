@@ -194,6 +194,14 @@ The last row on the whole block (158 images, 4 cores):
   stride 2 and 0.74 m with 7×7 at stride 1. The other check points of
   that sub-block get worse with both smaller windows, and 7×7 at stride 1
   is 21 % slower.
+  On the same 16 images, the passes the light schedule leaves out do help,
+  but at too high a cost:
+  - one geometric pass: 0.62 m low, with 2.1× the matching time;
+  - the planar prior: 0.33 m low, with 2.0× the matching time;
+  - two scales: 2.02 m low, with 1.4× the matching time.
+
+  The planar prior would make the whole run slower than ODM's (about
+  95 min against 73.5), so the end-to-end run keeps the light schedule.
 - The flags already exist; nothing changed in the code or the defaults.
   The documented 609 px run stays the reference of the other notes.
 
