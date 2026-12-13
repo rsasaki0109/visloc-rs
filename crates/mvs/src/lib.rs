@@ -6,8 +6,9 @@
 //! ACMH with ACMP's planar prior ([`mod@planar_prior`]) and ACMM's geometric
 //! consistency, on an image pyramid in ACMMP's order ([`pipeline`]; Xu and
 //! Tao, CVPR 2019 and AAAI 2020; Xu et al., TPAMI 2022); fusion keeps the
-//! points that enough source views agree on, and [`mod@mesh`] fuses their
-//! depths into a TSDF mesh.
+//! points that enough source views agree on, [`mod@mesh`] fuses their
+//! depths into a TSDF mesh, and [`texture`] textures a mesh from the images
+//! (OBJ with texture atlases).
 
 #[cfg(feature = "cuda")]
 pub mod cuda;
@@ -28,6 +29,7 @@ pub mod pipeline;
 pub mod planar_prior;
 pub mod ply;
 pub mod report;
+pub mod texture;
 pub mod workspace;
 
 #[cfg(feature = "cuda")]

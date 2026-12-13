@@ -6,6 +6,21 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_mvs::texture` and the `texture_mesh` example: a mesh (`mvs
+  --mesh`'s or any triangle PLY) textured from the model's images and
+  written as OBJ + MTL + PNG atlases. It uses:
+  - per-view depth-buffer visibility;
+  - projected-area view selection, smoothed by sequential sweeps and
+    chart merging;
+  - a fitted gain per view and a vignetting curve shared by all views;
+  - local seam levelling and feathering.
+
+  On ODM's own mesh of the gravel block (394,558 triangles, same images),
+  it takes 9.0 s against `texrecon`'s 42.0 s. The seam step is 1.40
+  against 1.54 grey levels and the per-edge difference 3.30 against 3.26,
+  both scored by `scripts/odm/obj_seams.py`. A new tool, so no existing
+  output changes ([notes](docs/textured_mesh.md)).
+
 - A second ODM comparison, on the RTK block `odm_data_helenenschacht`:
   RTK-only georeferencing scored at five surveyed check points
   (`scripts/odm/helen_prepare.py`, `helen_eval.py`). visloc-rs with

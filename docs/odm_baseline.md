@@ -53,6 +53,7 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
 | Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); **46 min** at 1218 px with the lighter schedule below | 56 min (OpenMVS, 609 px) |
 | Sparse reconstruction (4 CPU cores) | **4.8 min** with the speed flags below (16.2 min with the defaults) | 7.3 min (OpenSfM) |
+| Texturing ODM's own mesh (394,558 triangles), 4 CPU cores | **9.0 s** (`texture_mesh`); seam step **1.40**, per-edge 3.30 grey levels | 42.0 s (`texrecon`); 1.54, **3.26** |
 | Whole run | not timed end to end | 73 min |
 
 - **Geometry.** visloc-rs's cameras place the check points three times
@@ -195,6 +196,24 @@ The last row on the whole block (158 images, 4 cores):
   is 21 % slower.
 - The flags already exist; nothing changed in the code or the defaults.
   The documented 609 px run stays the reference of the other notes.
+
+## Textured mesh
+
+ODM textures its mesh with `texrecon` (Waechter et al. 2014). visloc-rs's
+`texture_mesh` textured the same `odm_mesh.ply` from the same 158
+undistorted images, after `scripts/odm/gravel_mesh_to_model.py` moved the
+mesh into the model frame.
+
+Both OBJs were scored by `scripts/odm/obj_seams.py`:
+- time: 9.0 s against 42.0 s;
+- unseen triangles: 68,398 against 74,317;
+- charts: 3,146 against 3,331;
+- seam step between charts: 1.40 against 1.54 grey levels;
+- per-edge difference at the seams: 3.30 against 3.26.
+
+ODM's texture is slightly sharper in places, because its data term
+favours sharp views. Details and an ablation:
+[textured_mesh.md](textured_mesh.md).
 
 ## Second block: Helenenschacht, RTK only
 

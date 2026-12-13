@@ -52,3 +52,7 @@ unsafe_code = "deny"
 [[example]]
 name = "mvs"
 path = "examples/mvs.rs"
+
+[[example]]
+name = "texture_mesh"
+path = "examples/texture_mesh.rs"
