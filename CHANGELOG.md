@@ -6,6 +6,19 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Online mapper 4-DoF pose graph (`OnlineMapperConfig::pose_graph_loops`,
+  `OnlineNfrMapper::solve_pose_graph`, `mapper_pose_graph`): each accepted
+  loop keeps a relative pose from a rigid fit of the two keyframes' stereo
+  points, and a pose graph over the keyframes' VIO poses (position and yaw;
+  linear in two stages, loops that disagree dropped) is solved in about
+  90 ms for 1000 keyframes. `basalt_vio_stream_server --pose-graph` answers
+  each frame corrected by it on every accepted loop, instead of when the
+  background global BA merges (50-60 s later at that size). On an RNE
+  example 165 drone flight in a ReplicaCAD apartment the answered pose's
+  error went from 0.19 m mean / 0.83 m max to 0.08 / 0.17 m with the drone
+  flying on it. The server also takes `--periodic-iterations`,
+  `--loop-factors` and `--propagate-merge`.
+
 - `basalt_euroc_online_slam_demo --object-masks DIR`: camera-0 masks for the
   VIO, as in the localize demo. On InCrowd-VI "Cafe exit" a fixed mask over
   a companion walking alongside turns a VIO that stood still into one 61 cm
@@ -317,6 +330,12 @@ All notable changes to `visloc-rs` will be documented here.
   on the AQUALOC mean.
 
 ### Fixed
+
+- `basalt_vio_stream_server` answers corrections in the VIO world of the
+  mapper's first keyframe (its yaw and position): the mapper leaves the
+  gauge free, and a merge that turned the map's start moved no answer.
+- The online mapper's background optimize passes the loop-closure factors
+  under `loop_closure_factors`; only `finalize` used them before.
 
 - `.ply` reading: a header whose vertex count overflows (`element vertex
   99999999999999999999` or 2^64-1 times the row size) is an error, not an
