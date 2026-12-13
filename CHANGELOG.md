@@ -116,6 +116,11 @@ All notable changes to `visloc-rs` will be documented here.
   to 0.24-1.2 m/s², as high as with a 1° extrinsic: outdoors, leave the bias bounds off.
   See docs/localization_integrity.md.
 
+- `scripts/tumvi_imu_temperature.py SEQUENCE OUT.csv`: the BMI160 temperature of a TUM-VI
+  sequence, which only its ROS bags carry (in `/imu0`'s `orientation_covariance[1]`; the
+  EuRoC export has no temperature column). The bag is streamed, not stored, and a dropped
+  connection resumes from the last record read.
+
 - `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
   `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every
   TUM-VI sequence, not only the rooms.
