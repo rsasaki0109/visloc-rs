@@ -33,6 +33,15 @@ pub struct GroundOptions {
     pub elevation_threshold: f64,
     /// Extra tolerance per unit of DTM slope.
     pub elevation_scalar: f64,
+    /// The minimum surface takes this quantile of each cell's heights
+    /// instead of its lowest point (0, the default: the lowest point, as
+    /// SMRF). A few low outliers in a cell, common in dense matching
+    /// clouds, otherwise drag the surface down and make the terrain around
+    /// them look like objects.
+    pub min_quantile: f64,
+    /// Points more than this far below the provisional DTM are not ground
+    /// (`None`, the default: every point below it is ground, as SMRF).
+    pub max_below: Option<f64>,
 }
 
 impl Default for GroundOptions {
@@ -44,6 +53,8 @@ impl Default for GroundOptions {
             window: 18.0,
             elevation_threshold: 0.5,
             elevation_scalar: 1.25,
+            min_quantile: 0.0,
+            max_below: None,
         }
     }
 }
@@ -129,10 +140,33 @@ pub fn classify_ground(points: &[[f64; 3]], options: &GroundOptions) -> GroundCl
 
     // 1. Minimum surface.
     let mut zmin = vec![f32::INFINITY; w * h];
-    for p in points {
-        if let Some((c, r)) = grid.cell_of(p[0], p[1]) {
-            let z = &mut zmin[r * w + c];
-            *z = z.min(p[2] as f32);
+    if options.min_quantile > 0.0 {
+        // Heights grouped by cell, then each cell's quantile.
+        let mut keyed: Vec<(u32, f32)> = points
+            .iter()
+            .filter_map(|p| {
+                grid.cell_of(p[0], p[1])
+                    .map(|(c, r)| ((r * w + c) as u32, p[2] as f32))
+            })
+            .collect();
+        keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut start = 0;
+        while start < keyed.len() {
+            let cell = keyed[start].0;
+            let mut end = start;
+            while end < keyed.len() && keyed[end].0 == cell {
+                end += 1;
+            }
+            let k = ((end - start - 1) as f64 * options.min_quantile.min(1.0)).round() as usize;
+            zmin[cell as usize] = keyed[start + k].1;
+            start = end;
+        }
+    } else {
+        for p in points {
+            if let Some((c, r)) = grid.cell_of(p[0], p[1]) {
+                let z = &mut zmin[r * w + c];
+                *z = z.min(p[2] as f32);
+            }
         }
     }
     let empty: Vec<bool> = zmin.iter().map(|z| !z.is_finite()).collect();
@@ -202,7 +236,8 @@ pub fn classify_ground(points: &[[f64; 3]], options: &GroundOptions) -> GroundCl
             };
             let (c, r) = grid.cell_of(p[0], p[1]).unwrap_or((0, 0));
             let tol = options.elevation_threshold + options.elevation_scalar * slope_at(c, r);
-            p[2] - z <= tol
+            let above = p[2] - z;
+            above <= tol && options.max_below.is_none_or(|b| -above <= b)
         })
         .collect();
     GroundClassification {
@@ -292,6 +327,50 @@ mod tests {
             "the 8.5-degree default cuts the ridge"
         );
         assert!(share(&steep.ground) > 0.99, "{}", share(&steep.ground));
+    }
+
+    #[test]
+    fn low_quantile_ignores_low_outliers() {
+        // A 5 % slope sampled every 0.25 m; in every third 1 m cell one
+        // point lies 1.5 m too low (a dense-matching outlier).
+        let mut pts = Vec::new();
+        for j in 0..160 {
+            for i in 0..160 {
+                let (x, y) = (i as f64 * 0.25, j as f64 * 0.25);
+                pts.push([x, y, 0.05 * x]);
+            }
+        }
+        let outliers: Vec<[f64; 3]> = (0..40 * 40)
+            .filter(|k| k % 3 == 0)
+            .map(|k| {
+                let (x, y) = ((k % 40) as f64 + 0.4, (k / 40) as f64 + 0.4);
+                [x, y, 0.05 * x - 1.5]
+            })
+            .collect();
+        let n = pts.len();
+        pts.extend(outliers);
+        let share = |o: &GroundOptions| {
+            let g = classify_ground(&pts, o).ground;
+            g[..n].iter().filter(|x| **x).count() as f64 / n as f64
+        };
+        let lowest = share(&GroundOptions::default());
+        let quantile = share(&GroundOptions {
+            min_quantile: 0.05,
+            ..GroundOptions::default()
+        });
+        assert!(quantile > 0.99, "{quantile}");
+        assert!(lowest < quantile, "{lowest} {quantile}");
+        // With max_below the outliers themselves are not ground.
+        let g = classify_ground(
+            &pts,
+            &GroundOptions {
+                min_quantile: 0.05,
+                max_below: Some(0.5),
+                ..GroundOptions::default()
+            },
+        )
+        .ground;
+        assert!(g[n..].iter().all(|x| !*x));
     }
 
     #[test]

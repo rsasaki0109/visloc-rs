@@ -17,7 +17,8 @@
 #   dense      mvs at --dense-size px with the light schedule, plus a TSDF mesh
 #   texture    texture_mesh on that mesh -> textured/textured.obj
 #   ortho      DSM + true orthomosaic GeoTIFFs
-#   ground     ground classification + DTM GeoTIFF (classified LAZ)
+#   ground     ground classification + DTM GeoTIFF (classified LAZ); the
+#              minimum surface takes each cell's 5 % height quantile
 #   las        the dense cloud as LAZ
 #   report     HTML quality report
 # The binaries are built first (not timed). timings.tsv in --out has one row
@@ -95,7 +96,7 @@ stage texture "$bin/texture_mesh" --sparse "$model" --images "$images" --mesh "$
 stage ortho "$bin/ortho" --sparse "$model" --images "$images" --points "$out/dense/fused.ply" \
   --out "$out/ortho" "${crs[@]}"
 stage ground "$bin/ground" --sparse "$model" --points "$out/dense/fused.ply" --out "$out/ground" \
-  --slope "$slope" --laz "${crs[@]}"
+  --slope "$slope" --min-quantile 0.05 --laz "${crs[@]}"
 stage las "$bin/las" --sparse "$model" --points "$out/dense/fused.ply" --out "$out/cloud.laz" "${crs[@]}"
 stage report "$bin/quality_report" --sparse "$model" --out "$out/report" --ortho "$out/ortho" \
   --images "$images" --initial-cameras "$out/sfm/cameras.txt" --title "$title"

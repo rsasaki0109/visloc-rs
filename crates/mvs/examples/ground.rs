@@ -4,7 +4,7 @@
 //! cargo run --release -p visloc-mvs --features laz --example ground -- \
 //!     --sparse <model dir> --out <dir> [--points fused.ply] \
 //!     [--slope 0.15] [--window 18] [--cell 1] [--threshold 0.5] [--scalar 1.25] \
-//!     [--resolution 0.25] [--max-gap 20] [--epsg CODE] [--offset X,Y,Z] [--laz]
+//!     [--resolution 0.25] [--max-gap 20] [--min-quantile 0] [--max-below M] [--epsg CODE] [--offset X,Y,Z] [--laz]
 //! ```
 //!
 //! Classifies the dense points of `--points` (or the sparse points of
@@ -33,6 +33,7 @@ type Error = Box<dyn std::error::Error>;
 
 const USAGE: &str = "usage: ground --sparse DIR --out DIR [--points fused.ply] [--slope S] \
 [--window M] [--cell M] [--threshold M] [--scalar S] [--resolution M] [--max-gap M] \
+[--min-quantile Q] [--max-below M] \
 [--epsg CODE] [--offset X,Y,Z] [--laz]";
 
 fn main() {
@@ -69,6 +70,8 @@ fn run() -> Result<(), Error> {
             "--cell" => options.cell = value()?.parse()?,
             "--threshold" => options.elevation_threshold = value()?.parse()?,
             "--scalar" => options.elevation_scalar = value()?.parse()?,
+            "--min-quantile" => options.min_quantile = value()?.parse()?,
+            "--max-below" => options.max_below = Some(value()?.parse()?),
             "--resolution" => resolution = value()?.parse()?,
             "--max-gap" => max_gap = value()?.parse()?,
             "--epsg" => epsg = Some(value()?.parse()?),
