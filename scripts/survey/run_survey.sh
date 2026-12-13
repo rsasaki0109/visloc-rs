@@ -15,8 +15,10 @@
 #   sfm        unordered_sfm_demo with the speed flags of docs/odm_baseline.md
 #   georef     georeference to the control points (with --gcps / --marks)
 #   dense      mvs at --dense-size px with the light schedule, plus a TSDF mesh
+#              and a looser second fusion (fused_loose.ply) for DSM holes
 #   texture    texture_mesh on that mesh -> textured/textured.obj
-#   ortho      DSM (cliff tops closed) + true orthomosaic GeoTIFFs
+#   ortho      DSM (holes from fused_loose.ply, cliff tops closed) + true
+#              orthomosaic GeoTIFFs
 #   ground     ground classification + DTM GeoTIFF (classified LAZ); the
 #              minimum surface takes each cell's 5 % height quantile
 #   las        the dense cloud as LAZ
@@ -90,11 +92,11 @@ if [ -n "$gcps" ]; then
 fi
 stage dense "$bin/mvs" --sparse "$model" --images "$images" --out "$out/dense" \
   --max-image-size "$dense_size" --scales 1 --geom-passes 0 --sources 6 --iterations 2 \
-  --no-planar-prior --mesh --mesh-voxel-pixels "$voxel_pixels"
+  --no-planar-prior --loose-fusion --mesh --mesh-voxel-pixels "$voxel_pixels"
 stage texture "$bin/texture_mesh" --sparse "$model" --images "$images" --mesh "$out/dense/mesh.ply" \
   --out "$out/textured" --max-image-size "$dense_size" --offset "$offset"
 stage ortho "$bin/ortho" --sparse "$model" --images "$images" --points "$out/dense/fused.ply" \
-  --out "$out/ortho" --close-cliffs 3,1.0 "${crs[@]}"
+  --out "$out/ortho" --hole-points "$out/dense/fused_loose.ply" --close-cliffs 3,1.0 "${crs[@]}"
 stage ground "$bin/ground" --sparse "$model" --points "$out/dense/fused.ply" --out "$out/ground" \
   --slope "$slope" --min-quantile 0.05 --laz "${crs[@]}"
 stage las "$bin/las" --sparse "$model" --points "$out/dense/fused.ply" --out "$out/cloud.laz" "${crs[@]}"

@@ -325,6 +325,29 @@ pub fn remove_spikes(dsm: &mut Dsm, radius: usize, threshold: f64) -> usize {
     cleared.len()
 }
 
+/// Fill the no-data cells of `dsm` from `other` (the same grid), e.g. a DSM
+/// gridded from a looser fusion of the same depth maps: the strict cloud
+/// keeps every cell it measured, and the looser one only adds surface where
+/// the strict one has none. Returns the cells filled.
+///
+/// # Panics
+/// If the grids differ in size.
+pub fn fill_from(dsm: &mut Dsm, other: &Dsm) -> usize {
+    assert_eq!(
+        (dsm.grid.width, dsm.grid.height),
+        (other.grid.width, other.grid.height),
+        "fill_from needs the same grid"
+    );
+    let mut filled = 0;
+    for (h, &o) in dsm.heights.iter_mut().zip(&other.heights) {
+        if !h.is_finite() && o.is_finite() {
+            *h = o;
+            filled += 1;
+        }
+    }
+    filled
+}
+
 /// Close cliff edges: every cell more than `threshold` (world units) below
 /// the highest cell within `radius` cells (a disc) takes that height. Dense
 /// matching often loses the top rim of a near-vertical face, so the gap
@@ -996,6 +1019,23 @@ mod tests {
         assert_eq!(remove_spikes(&mut dsm, 2, 1.0), 1);
         assert!(dsm.height(4, 4).is_nan());
         assert_eq!(dsm.height(2, 2), 10.4);
+    }
+
+    #[test]
+    fn fills_only_empty_cells_from_another_dsm() {
+        let g = Grid::covering(0.0, 0.0, 3.5, 0.5, 1.0);
+        let mut dsm = Dsm {
+            grid: g,
+            heights: vec![1.0, f32::NAN, f32::NAN, 4.0],
+        };
+        let other = Dsm {
+            grid: g,
+            heights: vec![9.0, 2.0, f32::NAN, 9.0],
+        };
+        assert_eq!(fill_from(&mut dsm, &other), 1);
+        assert_eq!(dsm.heights[..2], [1.0, 2.0]);
+        assert!(dsm.heights[2].is_nan());
+        assert_eq!(dsm.heights[3], 4.0);
     }
 
     #[test]

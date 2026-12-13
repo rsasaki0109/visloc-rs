@@ -6,7 +6,7 @@
 //!     --images <image dir> --out <dir> [--points fused.ply] \
 //!     [--gsd <m>] [--dsm-gsd <m>] [--epsg <code>] [--offset X,Y,Z] \
 //!     [--statistic median|max] [--min-points 1] [--spike <m>] [--max-gap <m>] \
-//!     [--close-cliffs CELLS,M] \
+//!     [--close-cliffs CELLS,M] [--hole-points PLY] \
 //!     [--blend weighted|best] [--power 4] [--resolution-weight Q] \
 //!     [--max-normal-tilt DEG] [--no-occlusion] \
 //!     [--bounds minX,minY,maxX,maxY]
@@ -27,6 +27,9 @@
 //! highest cell within CELLS cells to that height: dense matching loses the
 //! rim of a near-vertical face and the gap fills from its foot, so a crest
 //! reads low (3,1.0 on the gravel block; off by default).
+//! `--hole-points PLY` measures the cells the `--points` cloud leaves empty
+//! from a second cloud, before gaps are interpolated: `mvs --loose-fusion`
+//! writes one from the same depth maps.
 //! `--max-normal-tilt DEG` drops dense points whose normal is tilted more
 //! than DEG from vertical before gridding (walls and the points that bleed
 //! across step edges; needs normals in the PLY, as `mvs` writes them).
@@ -44,8 +47,8 @@ use std::time::Instant;
 
 use visloc_mvs::geotiff::{write_geotiff, GeoReference, Samples};
 use visloc_mvs::ortho::{
-    close_cliffs, dsm_from_points, fill_all, remove_spikes, CellStatistic, Grid, OrthoBlend,
-    OrthoOptions, OrthoView, Orthomosaic,
+    close_cliffs, dsm_from_points, fill_all, fill_from, remove_spikes, CellStatistic, Grid,
+    OrthoBlend, OrthoOptions, OrthoView, Orthomosaic,
 };
 use visloc_mvs::ply::read_ply_cloud;
 use visloc_mvs::read_text_model;
@@ -65,6 +68,7 @@ struct Args {
     spike: Option<f64>,
     max_gap: f64,
     close_cliffs: Option<(usize, f64)>,
+    hole_points: Option<PathBuf>,
     max_normal_tilt: Option<f64>,
     min_points: usize,
     options: OrthoOptions,
@@ -73,7 +77,7 @@ struct Args {
 
 const USAGE: &str = "usage: ortho --sparse DIR --images DIR --out DIR [--points fused.ply] \
 [--gsd M] [--dsm-gsd M] [--epsg CODE] [--offset X,Y,Z] [--statistic median|max] \
-[--min-points N] [--spike M] [--max-gap M] [--close-cliffs CELLS,M] [--blend weighted|best] [--power P] [--resolution-weight Q] [--max-normal-tilt DEG] [--no-occlusion] \
+[--min-points N] [--spike M] [--max-gap M] [--close-cliffs CELLS,M] [--hole-points PLY] [--blend weighted|best] [--power P] [--resolution-weight Q] [--max-normal-tilt DEG] [--no-occlusion] \
 [--bounds minX,minY,maxX,maxY]";
 
 fn parse_list<const N: usize>(s: &str) -> Result<[f64; N], Error> {
@@ -100,6 +104,7 @@ fn parse_args() -> Result<Args, Error> {
         spike: None,
         max_gap: 5.0,
         close_cliffs: None,
+        hole_points: None,
         max_normal_tilt: None,
         min_points: 1,
         options: OrthoOptions::default(),
@@ -142,6 +147,7 @@ fn parse_args() -> Result<Args, Error> {
             }
             "--spike" => args.spike = Some(value()?.parse()?),
             "--max-gap" => args.max_gap = value()?.parse()?,
+            "--hole-points" => args.hole_points = Some(PathBuf::from(value()?)),
             "--close-cliffs" => {
                 let [r, t] = parse_list::<2>(&value()?)?;
                 if r < 1.0 || r.fract() != 0.0 || t.is_nan() || t <= 0.0 {
@@ -323,6 +329,16 @@ fn run() -> Result<(), Error> {
     let dsm_grid = Grid::covering(min_x, min_y, max_x, max_y, dsm_gsd);
     let mut dsm = dsm_from_points(dsm_grid, &points, args.statistic, args.min_points);
     let measured = dsm.valid_cells();
+    if let Some(path) = &args.hole_points {
+        let extra = read_ply_cloud(path)?.positions;
+        let other = dsm_from_points(dsm_grid, &extra, args.statistic, args.min_points);
+        let added = fill_from(&mut dsm, &other);
+        eprintln!(
+            "ortho: {added} empty DSM cells measured from the {} points of {}",
+            extra.len(),
+            path.display()
+        );
+    }
     let spike = args.spike.unwrap_or(10.0 * dsm_gsd);
     let spikes = remove_spikes(&mut dsm, 2, spike);
     let filled = fill_all(&mut dsm, args.max_gap);

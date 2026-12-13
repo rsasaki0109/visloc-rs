@@ -34,6 +34,11 @@
 //! what `--mesh` fuses) to `<out>/fused_depth/<image name>.bin`: width and
 //! height (`u32`), then the camera-z depths (`f32`), little-endian. They can
 //! supervise a 3DGS (`gsplat_train_cuda --depth-prior`).
+//! `--loose-fusion` also fuses the same depth maps with looser checks
+//! (`--loose-max-normal-angle`, default 30°, and
+//! `--loose-min-mean-consistency`, default 0.05) into `<out>/fused_loose.ply`,
+//! for `ortho --hole-points`: it reaches small raised objects whose normals
+//! the views disagree on.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -60,6 +65,7 @@ options:
   --save-depth  --save-maps | --load-maps  --save-fused-depth
   --min-consistent 1  --max-reproj 2  --max-depth-diff 0.01
   --max-normal-angle 10  --min-mean-consistency 0.15  --no-average
+  --loose-fusion  --loose-max-normal-angle 30  --loose-min-mean-consistency 0.05
   --deformable  --deformable-local-refine  --deformable-strong-median
   --mesh  --mesh-voxel <world units>  --mesh-voxel-pixels 1  --mesh-levels 2
   --mesh-min-weight 1  --mesh-trunc <voxels>  --mesh-min-component <faces>
@@ -113,6 +119,9 @@ fn main() {
     let mut use_cuda = false;
     let mut save_depth = false;
     let mut save_maps = false;
+    let mut loose_fusion = false;
+    let mut loose_normal_angle = 30.0;
+    let mut loose_consistency = 0.05;
     let mut load_maps = false;
     let mut save_fused_depth = false;
     let mut planar_prior = None;
@@ -164,6 +173,9 @@ fn main() {
                 fusion_options.min_mean_consistency = value().parse().unwrap()
             }
             "--no-average" => fusion_options.average = false,
+            "--loose-fusion" => loose_fusion = true,
+            "--loose-max-normal-angle" => loose_normal_angle = value().parse().unwrap(),
+            "--loose-min-mean-consistency" => loose_consistency = value().parse().unwrap(),
             "--deformable" => deformable = true,
             "--deformable-local-refine" => local_refine = true,
             "--deformable-strong-median" => strong_median = true,
@@ -425,6 +437,24 @@ fn main() {
         }
     }
 
+    if loose_fusion {
+        // Before the main fusion, which consumes the maps.
+        let t = Instant::now();
+        let options = FusionOptions {
+            max_normal_angle_deg: loose_normal_angle,
+            min_mean_consistency: loose_consistency,
+            ..fusion_options.clone()
+        };
+        let points = fuse(&ws, maps.clone(), &options);
+        let ply = out.join("fused_loose.ply");
+        write_ply(&ply, &points).expect("writing fused_loose.ply");
+        eprintln!(
+            "loose fusion: {} points in {:.1} s -> {}",
+            points.len(),
+            t.elapsed().as_secs_f64(),
+            ply.display()
+        );
+    }
     let t = Instant::now();
     let mut mesher = mesh_options.as_ref().map(|o| TsdfMesher::new(&ws, o));
     let points = if mesher.is_some() || save_fused_depth {
