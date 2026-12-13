@@ -399,6 +399,13 @@ pub struct OnlineMapperConfig {
     ///
     /// Default **off**; opt-in until the byte-exactness A/B is re-baselined.
     pub loop_closure_factors: bool,
+    /// Keep each accepted loop's relative pose, fitted rigidly to the two
+    /// keyframes' stereo points (at least `pose_graph_min_points` agreeing),
+    /// for the 4-DoF pose graph ([`OnlineNfrMapper::solve_pose_graph`]).
+    /// Default **off**.
+    pub pose_graph_loops: bool,
+    /// Stereo points a loop's rigid fit needs to enter the pose graph.
+    pub pose_graph_min_points: usize,
     /// Minimum number of 3D-3D correspondences required before a loop factor is
     /// accepted. Guards against fitting a relative pose from a handful of
     /// outliers.
@@ -473,6 +480,8 @@ impl Default for OnlineMapperConfig {
             projection_host_window: 20,
             incremental_local_mapping: false,
             loop_closure_factors: false,
+            pose_graph_loops: false,
+            pose_graph_min_points: 12,
             loop_closure_min_correspondences: 10,
             loop_closure_weight: 1.0,
             loop_closure_max_rotation_error_deg: 180.0,
@@ -551,6 +560,8 @@ pub struct OnlineNfrMapper {
     /// any optimize pass moved it: the reference for
     /// [`OnlineMapperConfig::track_check_max_residual_deg`].
     reference_poses: std::collections::BTreeMap<u64, SE3>,
+    /// Accepted loops' relative poses, under `pose_graph_loops`.
+    pose_graph_edges: Vec<crate::mapper_pose_graph::LoopEdge>,
     /// `T_map_vio` of the last merged optimize, applied to newly ingested
     /// keyframe poses under
     /// [`OnlineMapperConfig::propagate_merge_correction`].
@@ -678,6 +689,7 @@ impl OnlineNfrMapper {
             keyframe_rank: std::collections::BTreeMap::new(),
             next_keyframe_rank: 0,
             reference_poses: std::collections::BTreeMap::new(),
+            pose_graph_edges: Vec::new(),
             map_from_vio: None,
             hash_index: std::collections::BTreeMap::new(),
             pending_optimizer: None,
@@ -1533,6 +1545,9 @@ impl OnlineNfrMapper {
                     continue;
                 }
             }
+            let pose_graph_edge = (is_loop && self.config.pose_graph_loops)
+                .then(|| self.loop_pose_graph_edge(left_id, right_id, &inliers))
+                .flatten();
             self.mapper.feature_match_data.insert(
                 (left_id, right_id),
                 NfrMapperMatchData {
@@ -1547,6 +1562,9 @@ impl OnlineNfrMapper {
             accepted_count += 1;
             if is_loop {
                 loop_count += 1;
+                if let Some(edge) = pose_graph_edge {
+                    self.pose_graph_edges.push(edge);
+                }
                 if self.config.loop_closure_factors {
                     loop_pairs.push((left_id, right_id));
                 }
@@ -1785,6 +1803,55 @@ impl OnlineNfrMapper {
     ) -> Option<(f64, usize)> {
         self.loop_metric_fit(left_id, right_id, inliers)
             .map(|(offset, count, _, _)| (offset, count))
+    }
+
+    /// A loop's relative IMU pose `T_il_ir` for the pose graph: a rigid fit
+    /// of the inliers' stereo points, with at least
+    /// `pose_graph_min_points` agreeing.
+    fn loop_pose_graph_edge(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+    ) -> Option<crate::mapper_pose_graph::LoopEdge> {
+        let left_points = self.stereo_points(left_id);
+        let right_points = self.stereo_points(right_id);
+        let pairs = inliers
+            .iter()
+            .filter_map(|(l, r)| Some((*left_points.get(l)?, *right_points.get(r)?)))
+            .collect::<Vec<_>>();
+        if pairs.len() < self.config.pose_graph_min_points {
+            return None;
+        }
+        let (t_cl_cr, count) = fit_rigid_ransac(&pairs)?;
+        if count < self.config.pose_graph_min_points {
+            return None;
+        }
+
+        let calibration = self.mapper.calibration.as_ref()?;
+        let t_i_cl = calibration.camera_to_imu(left_id.cam_id)?;
+        let t_i_cr = calibration.camera_to_imu(right_id.cam_id)?;
+        Some(crate::mapper_pose_graph::LoopEdge {
+            left: left_id.frame_id,
+            right: right_id.frame_id,
+            // T_il_ir = T_i_cl * T_cl_cr * T_i_cr^-1.
+            relative: t_i_cl.compose(&t_cl_cr).compose(&t_i_cr.inverse()),
+        })
+    }
+
+    /// The loops kept for the pose graph so far (`pose_graph_loops`).
+    pub fn pose_graph_edges(&self) -> &[crate::mapper_pose_graph::LoopEdge] {
+        &self.pose_graph_edges
+    }
+
+    /// The 4-DoF pose graph over the keyframes' VIO poses with the loops
+    /// kept so far. Cheap (linear solves on the keyframe chain), so it can
+    /// run on every accepted loop; the first keyframe keeps its VIO pose.
+    pub fn solve_pose_graph(
+        &self,
+        config: &crate::mapper_pose_graph::PoseGraphConfig,
+    ) -> crate::mapper_pose_graph::PoseGraphSolution {
+        crate::mapper_pose_graph::solve(&self.reference_poses, &self.pose_graph_edges, config)
     }
 
     /// [`Self::loop_metric_offset`] with the two relative camera
