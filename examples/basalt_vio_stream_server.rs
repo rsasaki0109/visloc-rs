@@ -69,6 +69,9 @@ struct Args {
     out_dir: PathBuf,
     save_map: Option<PathBuf>,
     optimize_every_k: usize,
+    periodic_iterations: Option<usize>,
+    loop_factors: bool,
+    propagate: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -77,6 +80,9 @@ fn parse_args() -> Result<Args, String> {
     let mut out_dir = None;
     let mut save_map = None;
     let mut optimize_every_k = 20;
+    let mut periodic_iterations = None;
+    let mut loop_factors = false;
+    let mut propagate = false;
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -94,6 +100,15 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| "--optimize-every takes a keyframe count")?;
             }
+            "--periodic-iterations" => {
+                periodic_iterations = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--periodic-iterations takes a count")?,
+                );
+            }
+            "--loop-factors" => loop_factors = true,
+            "--propagate-merge" => propagate = true,
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -103,6 +118,9 @@ fn parse_args() -> Result<Args, String> {
         out_dir: out_dir.ok_or("--out-dir is required")?,
         save_map,
         optimize_every_k,
+        periodic_iterations,
+        loop_factors,
+        propagate,
     })
 }
 
@@ -153,6 +171,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         OnlineMapperConfig {
             imu_samples: Arc::from([]),
             optimize_every_k: args.optimize_every_k,
+            periodic_iterations: args
+                .periodic_iterations
+                .unwrap_or(OnlineMapperConfig::default().periodic_iterations),
+            loop_closure_factors: args.loop_factors,
+            propagate_merge_correction: args.propagate,
             ..OnlineMapperConfig::default()
         },
     );

@@ -2581,6 +2581,11 @@ impl OnlineNfrMapper {
     /// [`Self::poll_pending_optimizer`] or [`Self::finalize`] merges the
     /// result back.
     fn spawn_background_optimize(&mut self) {
+        // The accepted loops' relative-pose factors (empty unless
+        // `loop_closure_factors`), from the live map as `optimize_pass`
+        // derives them: without them the periodic passes saw a loop only
+        // through shared landmarks.
+        let loop_factors = self.rebuild_loop_factors();
         self.refresh_imu_factors();
         let (imu_factors, bias_factors) = self.build_joint_imu_factors();
         let use_joint = !imu_factors.is_empty() || !bias_factors.is_empty();
@@ -2638,14 +2643,15 @@ impl OnlineNfrMapper {
                 let start = Instant::now();
                 if use_joint {
                     let _ = snapshot.optimize_joint_with_extra_factors(
-                        &[],
+                        &loop_factors,
                         &imu_factors,
                         &bias_factors,
                         gravity_world,
                         periodic_iterations,
                     );
                 } else {
-                    let _ = snapshot.optimize(periodic_iterations);
+                    let _ =
+                        snapshot.optimize_with_extra_factors(&loop_factors, periodic_iterations);
                 }
                 let optimize1_seconds = start.elapsed().as_secs_f64();
 
@@ -2656,14 +2662,15 @@ impl OnlineNfrMapper {
                 let start = Instant::now();
                 if use_joint {
                     let _ = snapshot.optimize_joint_with_extra_factors(
-                        &[],
+                        &loop_factors,
                         &imu_factors,
                         &bias_factors,
                         gravity_world,
                         periodic_iterations,
                     );
                 } else {
-                    let _ = snapshot.optimize(periodic_iterations);
+                    let _ =
+                        snapshot.optimize_with_extra_factors(&loop_factors, periodic_iterations);
                 }
                 let optimize2_seconds = start.elapsed().as_secs_f64();
 
