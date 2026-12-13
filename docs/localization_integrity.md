@@ -425,7 +425,9 @@ own state can. `basalt_euroc_localize_demo --vio-health FILE` logs, per frame:
 - the window's landmarks;
 - how far the window optimization moved the newest frame's IMU-propagated
   state (position, rotation, velocity);
-- the bias estimates.
+- the bias estimates: the norms, and the accelerometer bias and the velocity
+  as vectors (`accel_bias_x..z` in the IMU frame, `velocity_x..z` in the
+  VIO's world frame; columns added 2026-12-13, after the others).
 
 It is measurement only: with it on, the map poses are byte-identical to the
 same runs without it (checked on four).

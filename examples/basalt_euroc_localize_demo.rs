@@ -2399,7 +2399,8 @@ impl CorrectedRun {
 /// the fixes from every `--localize-every`-th frame (every
 /// `--initial-localize-every`-th until the odometry has a map pose).
 const VIO_HEALTH_HEADER: &str = "timestamp_ns,connected,unconnected,landmarks,keyframe,\
-     correction_m,correction_deg,correction_m_s,gyro_bias_rad_s,accel_bias_m_s2\n";
+     correction_m,correction_deg,correction_m_s,gyro_bias_rad_s,accel_bias_m_s2,\
+     accel_bias_x,accel_bias_y,accel_bias_z,velocity_x,velocity_y,velocity_z\n";
 
 /// One `--vio-health` row: what the window optimization did to the newest
 /// frame's IMU-propagated state.
@@ -2419,13 +2420,20 @@ fn vio_health_row(
     let velocity = (solved.velocity_world_m_s - predicted.velocity_world_m_s).norm();
     let _ = writeln!(
         rows,
-        "{timestamp_ns},{},{},{},{},{position:.6},{rotation:.5},{velocity:.5},{:.6},{:.5}",
+        "{timestamp_ns},{},{},{},{},{position:.6},{rotation:.5},{velocity:.5},{:.6},{:.5},\
+         {:.5},{:.5},{:.5},{:.4},{:.4},{:.4}",
         output.connected_cam0,
         output.unconnected_cam0,
         output.window.landmark_count,
         u8::from(output.is_keyframe),
         solved.gyro_bias_rad_s.norm(),
         solved.accel_bias_m_s2.norm(),
+        solved.accel_bias_m_s2.x,
+        solved.accel_bias_m_s2.y,
+        solved.accel_bias_m_s2.z,
+        solved.velocity_world_m_s.x,
+        solved.velocity_world_m_s.y,
+        solved.velocity_world_m_s.z,
     );
 }
 

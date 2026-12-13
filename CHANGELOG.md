@@ -132,6 +132,10 @@ All notable changes to `visloc-rs` will be documented here.
   accelerometer-bias estimate did not consistently (r = −0.66 / +0.06), and magistrale1's
   indoor bias episode came at a steady 31 °C.
 
+- The `--vio-health` log of `basalt_euroc_vio_demo` and `basalt_euroc_localize_demo` ends
+  with six more columns: the accelerometer bias (IMU frame) and the velocity (world
+  frame) as vectors, to compare with a ground truth. The earlier columns are unchanged.
+
 - `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
   `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every
   TUM-VI sequence, not only the rooms.
