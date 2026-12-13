@@ -850,6 +850,10 @@ pub struct FusionOptions {
     /// `MapFusionConfig::max_speed_m_s`: leave out an odometry moving faster
     /// than this (m/s) while the other moves slower (0: off).
     pub max_speed_m_s: f64,
+    /// `MapFusionConfig::adaptive_noise_window_s`: weigh an odometry that
+    /// drifts more against the fixes than its model by what was measured,
+    /// so bad wheels pull the pose less past the map's end (0: off).
+    pub adaptive_noise_window_s: f64,
     /// Leave the first odometry (the VIO) out of the fusion while the newest
     /// fix the correction used is more than this old (s; 0: off), once the
     /// fusion has a map pose: people filling the view leave no fix and drag
@@ -872,6 +876,7 @@ impl Default for FusionOptions {
             source_check_window_s: 0.0,
             seed_s: 0.0,
             max_speed_m_s: 0.0,
+            adaptive_noise_window_s: 0.0,
             drop_first_after_gap_s: 0.0,
             drop_first_max_s: 10.0,
         }
@@ -992,6 +997,7 @@ impl OdomCorrector {
                     sources: vec![fusion.noise, fusion.second_noise],
                     source_check_window_s: fusion.source_check_window_s,
                     max_speed_m_s: fusion.max_speed_m_s,
+                    adaptive_noise_window_s: fusion.adaptive_noise_window_s,
                     ..MapFusionConfig::default()
                 })
             }),

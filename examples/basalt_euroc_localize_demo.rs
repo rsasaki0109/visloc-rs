@@ -400,6 +400,8 @@ struct Args {
     /// With `--fusion`: `MapFusionConfig::source_check_window_s` (0: off), so
     /// an odometry that disagrees with the fixes is left out while it does.
     fusion_source_check_s: f64,
+    /// With `--fusion`: `MapFusionConfig::adaptive_noise_window_s` (0: off).
+    fusion_adaptive_noise_s: f64,
     /// With `--fusion`: `MapFusionConfig::max_speed_m_s` (0: off), so an
     /// odometry moving faster than a robot can is left out at once.
     fusion_max_speed: f64,
@@ -428,7 +430,7 @@ impl Args {
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] [--settle-gate-per-m M] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S [--fusion-drop-vio-max-s S]] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S [--fusion-drop-vio-max-s S]] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-adaptive-noise-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
             .into()
     }
 
@@ -522,6 +524,7 @@ impl Args {
             query_mask_refill: false,
             moving_tracks: None,
             fusion_source_check_s: 0.0,
+            fusion_adaptive_noise_s: 0.0,
             fusion_max_speed: 0.0,
             fusion_seed_s: 0.0,
         };
@@ -701,6 +704,9 @@ impl Args {
                 }
                 "--fusion-source-check-s" => {
                     args.fusion_source_check_s = number(&option, value()?)?;
+                }
+                "--fusion-adaptive-noise-s" => {
+                    args.fusion_adaptive_noise_s = number(&option, value()?)?;
                 }
                 "--fusion-seed-s" => args.fusion_seed_s = number(&option, value()?)?,
                 "--fusion-max-speed" => args.fusion_max_speed = number(&option, value()?)?,
@@ -1702,6 +1708,7 @@ impl CorrectedRun {
                 MapFusion::new(MapFusionConfig {
                     sources,
                     source_check_window_s: args.fusion_source_check_s,
+                    adaptive_noise_window_s: args.fusion_adaptive_noise_s,
                     max_speed_m_s: args.fusion_max_speed,
                     ..MapFusionConfig::default()
                 })
@@ -2088,6 +2095,16 @@ impl CorrectedRun {
             eprintln!(
                 "fusion source check: edges left out per source {:?}",
                 fusion.excluded_edges()
+            );
+        }
+        if let Some(fusion) = self
+            .fusion
+            .as_ref()
+            .filter(|f| f.config().adaptive_noise_window_s > 0.0)
+        {
+            eprintln!(
+                "fusion measured drift per source (per metre: position, yaw deg): {:?}",
+                fusion.measured_drift()
             );
         }
         fs::create_dir_all(&args.out_dir)?;

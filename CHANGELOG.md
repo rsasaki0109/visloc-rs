@@ -6,6 +6,21 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_euroc_online_slam_demo --object-masks DIR`: camera-0 masks for the
+  VIO, as in the localize demo. On InCrowd-VI "Cafe exit" a fixed mask over
+  a companion walking alongside turns a VIO that stood still into one 61 cm
+  off over 120 m (docs/dynamic_obstacle_localization.md, "Winterthur HB").
+
+- `MapFusionConfig::adaptive_noise_window_s` (demo
+  `--fusion-adaptive-noise-s`, ROS `fusion_adaptive_noise_s`; off by
+  default): at each fix the fusion measures every source's drift per metre
+  against the fixes and weighs a source that drifts more than its model by
+  what was measured (`MapFusion::measured_drift`, `effective_noise`). Past
+  the map's end on the InCrowd-VI ramp, wheels biased 3-5 deg/m end
+  2.5-3.3 m off instead of 7.4-11.8 m (the VIO alone: 2 m); perfect wheels
+  and RNE are unchanged or better. See docs/dynamic_obstacle_localization.md
+  ("Weighing the wheels by their measured drift").
+
 - Browser VIO (`bindings/wasm`): a still hold (`StillHold`). While the phone
   is held still (the tracked points' median motion after the gyroscope's
   rotation, the angular rate and the accelerometer's spread all small), each

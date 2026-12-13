@@ -1399,7 +1399,47 @@ The map poses were scored after one rigid fit on the overlap's fixes, RMSE
   are unchanged (in64 L0 2.6 (6) cm, L3 9.7 (27) cm).
 - **Off the map, fused wheels cost more than the VIO alone** (7.4 m against
   2 m at L2), gate or not. That is the fusion trusting wheels it cannot
-  check without fixes; it is not about the gate.
+  check without fixes; it is not about the gate. Measuring their drift
+  narrows that (next).
+
+#### Weighing the wheels by their measured drift
+
+With `--fusion-adaptive-noise-s 10` (`MapFusionConfig::adaptive_noise_window_s`,
+ROS `fusion_adaptive_noise_s`) the fusion measures, at every fix, each
+source's drift since the oldest fix in the last 10 s. It measures position
+and yaw error per metre of the path along the fixes, once that path is at
+least 3 m, less what the two fixes' own noise accounts for, as a running
+mean. It then weighs the source by what was measured, never by less than
+its model. Yaw is raised as soon as it is measured above the model.
+Position is raised only past three times the model (a scale error,
+slips): measured against fixes noisier than 3 cm, and with a VIO pulled
+toward them by map priors, it reads a few percent per metre for every
+source. Raising it there costs perfect wheels the one stretch off the
+map: 196 cm at 200-272 s, against 108 cm.
+
+The ramp, with the gate (2 s, cap 10 s), RMSE (max):
+
+| Ramp | wheels' measured yaw drift | after the map, 178-200 s | 200-272 s |
+| --- | --- | --- | --- |
+| VIO only (no wheels) | | 89 (163) cm | 198 (211) cm |
+| L0 wheels | 0.3 deg/m | 50 (95) cm → 54 (89) cm | 108 (119) cm → 112 (120) cm |
+| L2 wheels (3 deg/m bias) | 1.8 deg/m | 226 (432) cm → 118 (211) cm | 741 (896) cm → **250 (266) cm** |
+| L3 wheels (5 deg/m bias) | 3.4 deg/m | 395 (712) cm → 198 (460) cm | 1177 (1410) cm → **325 (342) cm** |
+
+The measured drift is printed at the run's end; the VIO's stays at its
+model or below (0.1-0.4 deg/m).
+
+- **It cuts the off-map cost of bad wheels by 3-4 times,** but they still
+  cost more than the VIO alone (2.5-3.3 m against 2 m). A fix every 10 s
+  measures a heading bias only roughly, and the turn at the map's exit
+  carries what is left of it for 70 s.
+- **Perfect wheels keep what they gave** (112 against 108 cm).
+- **In RNE nothing is lost.** There the fixes' path reaches 3 m in 10 s,
+  so the drift is measured (wheels: L3 3.1 deg/m, L4 8.2 deg/m). The
+  results: in64 L0 2.6 (6) cm, unchanged; L3 9.7 (27) → 9.2 (27) cm; L4
+  22.2 (60) cm, unchanged; in32 L3 2.4 (9) → 1.3 (5) cm.
+- **It stays off by default** (and out of `profile:=dynamic_indoor`): it
+  has been tried on one real sequence only.
 
 ```sh
 # pseudo-wheels: the ramp's ground truth with L2's planar errors
@@ -1414,7 +1454,8 @@ target/release/examples/basalt_euroc_localize_demo --map WORK/ic/loop_map_ref \
   --vio-map-prior --init-warmup-s 3 --map-pose-needs-full --fusion --fusion-max-speed 1.5 \
   --reset-speed 1.0 --speed-reset-after 1 --fusion-source-check-s 1 --fusion-seed-s 3 \
   --odometry WORK/ic/sL2.tum --imu-from-body 0,0,0,0,0,0,1 \
-  --fusion-drop-vio-after-gap-s 2 --fusion-drop-vio-max-s 10
+  --fusion-drop-vio-after-gap-s 2 --fusion-drop-vio-max-s 10 \
+  --fusion-adaptive-noise-s 10   # weigh the wheels by their measured drift
 ```
 
 ```sh
@@ -1495,6 +1536,29 @@ drifts 1.7-2.9 m. In a map that is right, a day-old session localizes to
 not measured on real data: that needs a pair that shares a crowded stretch.
 The real-data problem it shows is the map: a SLAM map built through the
 crowd is bent by metres (F3).
+
+### Winterthur HB: a companion who walks along, and a pair walked in reverse
+
+A pair with a crowded stretch in common was looked for, to measure how long
+real crowds stop the fixes. No crowded sequence revisits its own path. By
+path shape, "Cafe exit" (110 s, 120 m) is the stretch G8_cafe walks at
+94-188 s: after a 2D fit the paths lie 8 cm apart (median).
+
+- **A companion walking alongside stops the VIO.** In Cafe exit a second
+  person walks at the wearer's shoulder the whole way, filling the lower
+  right third of camera 0, and moves with the camera. The VIO tracks them
+  and stands still: from 20 s on it moves 1-2 m per 10 s while the wearer
+  walks 11 m. Its SLAM map was 34 m off the ground truth (RMSE). A fixed
+  mask over that corner (`--object-masks`, one image for every frame; now
+  also taken by `basalt_euroc_online_slam_demo`) gives back a VIO that
+  follows the path (61 cm RMSE over 120 m after a rigid fit) and a map
+  63 cm off before it is put on the ground truth. Cafe exit then localizes
+  in its own map 333 times out of 333.
+- **G8_cafe walks that stretch the other way,** so neither camera sees what
+  the map's camera 0 saw from the same side: no fix in 2,575 attempts,
+  with either camera. Its VIO also runs off from the first seconds, mask
+  or not (cause not found). The pair cannot measure the fix gaps. A map
+  from both cameras, or a pair walked the same way, is still needed.
 
 ### Why the crowded SLAM map is bent
 
