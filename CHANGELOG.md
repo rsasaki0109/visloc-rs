@@ -119,7 +119,10 @@ All notable changes to `visloc-rs` will be documented here.
 - `scripts/tumvi_imu_temperature.py SEQUENCE OUT.csv`: the BMI160 temperature of a TUM-VI
   sequence, which only its ROS bags carry (in `/imu0`'s `orientation_covariance[1]`; the
   EuRoC export has no temperature column). The bag is streamed, not stored, and a dropped
-  connection resumes from the last record read.
+  connection resumes from the last record read. On outdoors4 / outdoors8 the IMU cooled by
+  19 / 15 °C outside; the gyroscope bias estimate followed it (r = −0.79 / −0.81), the
+  accelerometer-bias estimate did not consistently (r = −0.66 / +0.06), and magistrale1's
+  indoor bias episode came at a steady 31 °C.
 
 - `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
   `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every

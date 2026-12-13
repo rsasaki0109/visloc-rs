@@ -163,12 +163,11 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   sensor watchdog's.)
 - The sensor watchdog on live drivers, where messages arrive in bursts and
   the transport drops some on its own.
-- The VIO health on a run that records the IMU's temperature: measured on
-  EuRoC, on TUM-VI indoors (rooms, and 8-13 min in a hall, where the bias
-  showed episodes but no drift) and outdoors (12-14 min walks, where the
-  bias estimate rose far above the indoor bounds and the gyroscope bias
-  rose and stayed up). Whether that is temperature or the estimator is not
-  known ([outdoors](#the-vio-health-checks-outdoors-tum-vi-outdoors-2026-12-13)).
+- What drives the accelerometer-bias estimate outdoors: on TUM-VI's walks it
+  rose far above the indoor bounds, but followed the IMU's temperature on
+  one run and not on the other, and no ground truth covers the outdoor part
+  ([outdoors](#the-vio-health-checks-outdoors-tum-vi-outdoors-2026-12-13)).
+  The gyroscope bias does follow the temperature.
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -580,7 +579,7 @@ stays between 0.027 and 0.082 m/s², with a linear trend of +0.009 and
 where the bias rose to 0.15 m/s² for about 50 s and came back. Tracking was
 normal there (60–100 connected tracks), and so was the rotation correction.
 No ground truth covers that stretch, so whether the bias really moved is not
-known. Outdoors, the bias moved much more ([below](#the-vio-health-checks-outdoors-tum-vi-outdoors-2026-12-13)).
+known; the IMU's temperature was steady there (31.0 °C). Outdoors, the bias moved much more ([below](#the-vio-health-checks-outdoors-tum-vi-outdoors-2026-12-13)).
 
 The checks, with each set of bounds (share of frames flagged, rotation
 correction / accelerometer bias):
@@ -649,15 +648,30 @@ run served for calibration; the bounds are those already set indoors.
   from a healthy outdoor walk here.** Whether the bias really moved or the
   estimate absorbed something else (outdoor features are far, which weakens
   what the cameras say about acceleration) cannot be told: no ground truth
-  covers the outdoor part.
-- **The gyroscope bias rose outside and stayed up.** Its 60 s median went
-  from 0.0007–0.0011 rad/s in the first minutes to 0.0017–0.0076 rad/s
-  outside, and was still 0.0035 rad/s back in the room at the end of
-  outdoors4. On the indoor long runs it stayed within 0.0005–0.0014 rad/s.
-  That fits a temperature step, from indoors to a March day outside, but the
-  dataset records no temperature, and the short, fast room3 also reached
-  0.0041 rad/s. It does not affect the checks: the rotation correction is
-  measured after the estimated bias.
+  covers the outdoor part. Temperature does not explain it consistently
+  (below).
+- **The IMU's temperature fell by 15–19 °C outside, and the gyroscope bias
+  followed it.** TUM-VI's ROS bags carry the BMI160's temperature (the
+  EuRoC export does not; `scripts/tumvi_imu_temperature.py` extracts it).
+  The rig starts warm in the room and cools outside:
+
+  | Run | IMU temperature | gyro bias vs temperature (60 s medians) | accel. bias vs temperature |
+  | --- | --- | --- | --- |
+  | outdoors4 | 32.6 °C → 13.6 °C at 9 min → 22.3 °C at the end | r = −0.79, −0.00025 rad/s per K | r = −0.66 |
+  | outdoors8 | 33.8 °C → 18.3 °C → 23.1 °C | r = −0.81, −0.00014 rad/s per K | r = +0.06 |
+  | magistrale1 (indoors) | 30.9–33.6 °C | r = −0.05 | r = −0.52 |
+
+  The gyroscope bias estimate went from 0.0007–0.0011 rad/s in the first
+  minutes to 0.0017–0.0076 rad/s outside; on the indoor long runs, within
+  2.7 °C, it stayed within 0.0005–0.0014 rad/s. That is temperature drift,
+  which the estimator tracks. It does not affect the checks: the rotation
+  correction is measured after the estimated bias.
+- **The accelerometer-bias estimate does not follow the temperature
+  consistently.** On outdoors4 its peak (1.20 m/s², 9 min) falls on the
+  coldest minute, but on outdoors8 it came back to 0.03 m/s² at 8 min while
+  the IMU kept cooling. Magistrale1's indoor episode (8.3–9.1 min) happened
+  at a steady 31.0 °C. So an accelerometer-bias bound cannot be made
+  temperature-aware with a simple model either.
 - A 30 ms clock offset barely changed the end error (14.1 m and 11.1 m
   against 13.0 m and 11.3 m), nor did the 1° extrinsic (13.7 m and 12.2 m).
   On these runs the drift is dominated by something else.
@@ -667,9 +681,7 @@ with the bounds from indoors, and leave both accelerometer-bias bounds at 0
 (off): `vio_health_max_accel_bias:=0` and
 `vio_health_fast_max_accel_bias:=0`. A wrong camera-IMU rotation then goes
 unflagged by the VIO's health, so check the calibration indoors, where the
-bias check works, and before the run. Neither outdoor run had a sensor
-temperature to look at; a run with one is still needed to tell temperature
-drift from what the estimator does outdoors.
+bias check works, and before the run.
 
 ## The sensors themselves: a watchdog (2026-12-12)
 

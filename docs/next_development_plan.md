@@ -135,8 +135,9 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   resets the VIO after an outage with no frame inside it, announcing the
   restart instead of a silent jump of up to 0.3 m. Outdoors (TUM-VI), the
   rotation-correction checks hold but the accelerometer-bias check cannot
-  tell a healthy walk from a 1° extrinsic. Next: a run that records the
-  IMU's temperature, to tell temperature drift from the estimator
+  tell a healthy walk from a 1° extrinsic. The IMU's temperature (from
+  TUM-VI's bags) explains the gyroscope bias outdoors (r ≈ −0.8 over a
+  15–19 °C drop) but not the accelerometer-bias estimate
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)
