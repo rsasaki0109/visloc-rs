@@ -131,10 +131,12 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   a long-running platform needs a 120 s slow window and bounds from long runs.
   A sensor watchdog (`sensor_watchdog:=true`) reports input dropouts, clock
   jumps and skew; `imu_wait_queue` removes the cost of IMU dropouts up to
-  its length (MH_03: 0.249 / 0.822 m → 0.068 m). Next: outdoor runs and
-  runs long enough for the IMU's temperature to change. `imu_gap_reset_s`
+  its length (MH_03: 0.249 / 0.822 m → 0.068 m). `imu_gap_reset_s`
   resets the VIO after an outage with no frame inside it, announcing the
-  restart instead of a silent jump of up to 0.3 m
+  restart instead of a silent jump of up to 0.3 m. Outdoors (TUM-VI), the
+  rotation-correction checks hold but the accelerometer-bias check cannot
+  tell a healthy walk from a 1° extrinsic. Next: a run that records the
+  IMU's temperature, to tell temperature drift from the estimator
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)

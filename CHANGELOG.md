@@ -110,7 +110,11 @@ All notable changes to `visloc-rs` will be documented here.
   checks never flag healthy frames and catch a clock offset 9.6 min in after 3.2 s; the
   accelerometer bias shows no drift but a 50 s healthy episode that a 30 s median cannot tell
   from a 1° extrinsic. A 120 s slow window with bounds from a long run can (held-out 1°
-  extrinsic flagged from 238 s, nothing healthy flagged). See docs/localization_integrity.md.
+  extrinsic flagged from 238 s, nothing healthy flagged). Outdoors (TUM-VI outdoors4 / 8,
+  12 / 14 min), the rotation-correction checks still flag no healthy frame and catch a
+  30 ms clock offset after 2.8 / 3.4 s, but the healthy accelerometer-bias estimate rises
+  to 0.24-1.2 m/s², as high as with a 1° extrinsic: outdoors, leave the bias bounds off.
+  See docs/localization_integrity.md.
 
 - `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
   `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every
