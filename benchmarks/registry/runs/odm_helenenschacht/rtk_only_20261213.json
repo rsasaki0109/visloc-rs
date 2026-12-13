@@ -1,0 +1,186 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/odm_baseline.md"
+    ],
+    "id": "helenenschacht-rtk-only",
+    "name": "Helenenschacht (odm_data) RTK block: RTK-only georeferencing, check points, visloc-rs vs ODM",
+    "protocol": null,
+    "script": "scripts/odm/helen_eval.py"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "8b1ba2e09ab27684283be98596b69de341df169165d1defc732107bfcfad0925",
+    "features": [
+      "image-io",
+      "simd-avx512"
+    ],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "unordered_sfm_demo",
+      "--feature-extractor",
+      "sift",
+      "--images-dir",
+      "images",
+      "--image-suffix",
+      ".JPG",
+      "--width",
+      "1368",
+      "--height",
+      "912",
+      "--fx",
+      "1101",
+      "--fy",
+      "1101",
+      "--cx",
+      "684",
+      "--cy",
+      "456",
+      "--pair-source",
+      "spatial",
+      "--sift-max-keypoints",
+      "4096",
+      "--verification-mode",
+      "full",
+      "--min-matches",
+      "15",
+      "--min-pnp-inliers",
+      "10",
+      "--gps-priors",
+      "gps_priors.txt",
+      "--gps-priors-format",
+      "wgs84",
+      "--gps-prior-std",
+      "0.1",
+      "--gps-prior-std-vertical",
+      "0.2",
+      "--spatial-max-neighbors",
+      "20",
+      "--periodic-ba-growth-ratio",
+      "1.5",
+      "--refine-intrinsics",
+      "--refine-distortion",
+      "--out-colmap",
+      "sfm_k4096/"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "unordered_sfm_demo --feature-extractor sift --images-dir images --image-suffix .JPG --width 1368 --height 912 --fx 1101 --fy 1101 --cx 684 --cy 456 --pair-source spatial --sift-max-keypoints 4096 --verification-mode full --min-matches 15 --min-pnp-inliers 10 --gps-priors gps_priors.txt --gps-priors-format wgs84 --gps-prior-std 0.1 --gps-prior-std-vertical 0.2 --spatial-max-neighbors 20 --periodic-ba-growth-ratio 1.5 --refine-intrinsics --refine-distortion --out-colmap sfm_k4096/"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cpu": "Xeon 2.1 GHz with AVX-512 VNNI",
+      "cpu_cores": 4
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-13T09:00:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "OpenDroneMap odm_data_helenenschacht (Autel Evo II Pro RTK)",
+    "path": "helen/",
+    "sequence": "176 images at 1/4 scale (1368 x 912), RTK EXIF positions, 5 GNSS-surveyed points (7 marks each)",
+    "version": "main, 2026-12-13"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "99d35fa9cf41c51be5f0537ab3425afe92931e02",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "sfm_wall_time_s",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 223.2
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.1363
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_rmse_z_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.1121
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_mean_dz_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0538
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "registered_images",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "count",
+      "value": 176
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "odm_run_wall_time_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 290.3
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.1518
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_rmse_z_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 1.0264
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_mean_dz_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": -1.0199
+    }
+  ],
+  "models": [],
+  "notes": "No point used as control: all 5 surveyed points are check points, triangulated from their marks with each tool's final cameras. ODM: --feature-quality ultra --end-with opensfm --gps-accuracy 0.1 (default accuracy: XY 0.470, Z 1.912 m). visloc-rs with 8192 keypoints: 398.5 s, XY 0.125, Z 0.201 m. Only 5 points over about 30 x 40 m.",
+  "result_kind": "visloc_run",
+  "run_id": "helenenschacht-rtk-only-20261213T090000Z",
+  "schema_version": 1,
+  "status": "success"
+}

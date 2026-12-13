@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- A second ODM comparison, on the RTK block `odm_data_helenenschacht`:
+  RTK-only georeferencing scored at five surveyed check points
+  (`scripts/odm/helen_prepare.py`, `helen_eval.py`). visloc-rs with
+  `--sift-max-keypoints 4096`: 13.6 / 11.2 cm XY / Z in 223 s; ODM with
+  `--gps-accuracy 0.1`: 15.2 / 102.6 cm in 290 s
+  ([notes](docs/odm_baseline.md#second-block-helenenschacht-rtk-only)).
+
 - ODM baseline: a full-resolution dense run with a lighter pass schedule
   (existing `mvs` flags, no code change) takes 46 min on the gravel block
   against OpenMVS's 56 min, and its DSM fits the laser scan at 2.14 / 2.79

@@ -1,6 +1,7 @@
 # OpenDroneMap baseline on the gravel-mine block
 
-Status: one exploratory comparison on one dataset.
+Status: exploratory comparisons on two datasets: the gravel mine below, and
+an RTK block ([second block](#second-block-helenenschacht-rtk-only)).
 
 [OpenDroneMap](https://opendronemap.org) (ODM) is the open-source
 photogrammetry suite closest to what the survey examples of this repository
@@ -195,6 +196,57 @@ The last row on the whole block (158 images, 4 cores):
 - The flags already exist; nothing changed in the code or the defaults.
   The documented 609 px run stays the reference of the other notes.
 
+## Second block: Helenenschacht, RTK only
+
+The OpenDroneMap test set `odm_data_helenenschacht`: 176 nadir images of a
+forest roadway from an Autel Evo II Pro RTK (20 MP, used at 1/4 scale:
+1368 × 912), RTK camera positions in the EXIF, and five points surveyed
+with an Emlid Reach RS2 (NTRIP, 1–2 cm stated), each marked in seven
+images. This tests direct georeferencing: no point is used as control,
+all five are check points, and the frame comes from the RTK positions
+alone.
+
+Both tools get the same downsampled images with their EXIF
+(`scripts/odm/helen_prepare.py`). Each point is triangulated from its
+marks with each tool's final cameras and compared in UTM 33N
+(`scripts/odm/helen_eval.py`). Both models' camera centres agree with the
+EXIF positions to 5–7 cm, which checks the frame conversions.
+
+- visloc-rs: `unordered_sfm_demo` with the RTK positions as GPS priors
+  (σ 0.1 m horizontal, 0.2 m vertical), `--refine-intrinsics
+  --refine-distortion`, 20 GPS neighbours and the BA growth ratio 1.5,
+  built with `simd-avx512`.
+- ODM: `--feature-quality ultra --end-with opensfm`, with its default GPS
+  accuracy and with `--gps-accuracy 0.1`. ODM's time includes its
+  container start and dataset stage.
+
+| Run | Sparse time | Check points RMSE XY / Z | Mean dZ (std) |
+|---|---:|---:|---:|
+| visloc-rs, 8192 keypoints | 399 s | 12.5 / 20.1 cm | +17.7 (9.6) cm |
+| visloc-rs, `--sift-max-keypoints 4096` | **223 s** | **13.6 / 11.2 cm** | +5.4 (9.8) cm |
+| visloc-rs, 8192 keypoints, 12 neighbours | 316 s | 12.9 / 21.8 cm | +19.7 (9.4) cm |
+| visloc-rs, 4096 keypoints, 12 neighbours | 198 s | 16.3 / 15.7 cm | +11.9 (10.3) cm |
+| ODM, `--gps-accuracy 0.1` | 290 s | 15.2 / 102.6 cm | −102.0 (11.6) cm |
+| ODM, default GPS accuracy | 321 s | 47.0 / 191.2 cm | −190.5 (16.2) cm |
+
+- With 4096 keypoints visloc-rs is faster than ODM's sparse stage and
+  closer at the check points in both XY and Z. In ODM 59 % of that stage
+  is feature detection and 16 % matching (`profile.log`); the visloc-rs
+  8192-keypoint run spends 191 s matching 1 982 pairs.
+- ODM's points sit about 1 m low with RTK-weighted GPS (2 m with its
+  default) while its camera centres match the EXIF heights: the error is
+  in the camera model or the scale along the viewing direction, not in
+  the GNSS. Both tools see the same EXIF heights and the same survey
+  heights, so a datum offset between them would show in both alike.
+- Five points over about 30 × 40 m, at one end of a longer block: a
+  thin check. The scatter about the mean (10 cm in Z, 13 cm in XY for
+  both tools) is larger than the survey's 1–2 cm, so it measures the
+  reconstruction. `gcp_list.txt`'s coordinates differ from the set's
+  projected CSV by up to 3.5 cm; the evaluation uses `gcp_list.txt`,
+  which is what ODM reads.
+- 4096 keypoints helped here; on the gravel block 8192 is what was
+  measured. The best count depends on the images.
+
 ## Commands
 
 ```bash
@@ -203,6 +255,19 @@ docker run --rm -v $PWD/odm_project:/datasets/gravel opendronemap/odm:latest \
   --project-path /datasets gravel --feature-quality ultra --pc-quality high \
   --dsm --dtm --orthophoto-resolution 5.6 --dem-resolution 11.2 --max-concurrency 4
 python3 scripts/odm/gravel_odm_eval.py odm_project prep tls/LaserScan.xyz  # numpy, Pillow, pyproj
+```
+
+Helenenschacht (a checkout of `OpenDroneMap/odm_data_helenenschacht`):
+
+```bash
+python3 scripts/odm/helen_prepare.py odm_data_helenenschacht helen 4   # Pillow, pyproj
+# visloc-rs: unordered_sfm_demo as in the table, then
+python3 scripts/odm/helen_eval.py helen colmap helen/sfm_k4096
+# ODM, with helen/images copied to odm_project/helen/images:
+docker run --rm -v $PWD/odm_project:/datasets opendronemap/odm:latest \
+  --project-path /datasets helen --feature-quality ultra --end-with opensfm \
+  --max-concurrency 4 --gps-accuracy 0.1
+python3 scripts/odm/helen_eval.py helen odm odm_project/helen
 ```
 
 The full-resolution dense run (in the data directory; then `ortho` as in
