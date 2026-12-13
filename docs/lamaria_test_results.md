@@ -378,6 +378,15 @@ average of five runs started at different keyframe phases." All 63 sequence scor
 shows no overall score, and the five track means from the per-sequence scores, weighted equally, give 62.2
 (62.3 when averaging the rounded track figures).
 
+**Submission 18.** The Low light track's nine recordings rerun with the pass's keypoints from the raw fisheye
+SLAM images (`--ba-raw-fisheye-tracks`, default 4; [lamaria_slam_dunk_comparison.md](lamaria_slam_dunk_comparison.md#the-raw-fisheye-images-keypoints-mapped-instead-of-images-resampled)),
+again five keyframe phases (0, 3, 5, 6, 8; runs 49031447810, 49031458037, 49031467836, 49031477437, 49031486934)
+averaged; the other 54 sequences are submission 17's. On the training recordings this gained sequence_4_10 +4.90
+and 4_11 +3.84 in one run each (the other tracks lose, so they keep the pinhole keypoints). Against submission
+17 the nine move by 0.17–1.08 m at the median after a rigid alignment. Zip sha256
+`73355196256f588b586bf8714fe472498de973ed737fdffd6e61f0131b60cb2a`, 75,618,008 bytes; uploaded by hand, its scores
+to be filled in.
+
 ## Against GroundedSLAM, sequence by sequence
 
 GroundedSLAM's scores here are those before its upload of 2026-10-29.
