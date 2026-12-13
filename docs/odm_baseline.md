@@ -230,8 +230,8 @@ EXIF positions to 5–7 cm, which checks the frame conversions.
 | ODM, default GPS accuracy | 321 s | 47.0 / 191.2 cm | −190.5 (16.2) cm |
 
 - With 4096 keypoints visloc-rs is faster than ODM's sparse stage and
-  closer at the check points in both XY and Z. In ODM 59 % of that stage
-  is feature detection and 16 % matching (`profile.log`); the visloc-rs
+  closer at the check points in both XY and Z. In ODM 47 % of that stage
+  is feature detection and 17 % matching (`profile.log`); the visloc-rs
   8192-keypoint run spends 191 s matching 1 982 pairs.
 - ODM's points sit about 1 m low with RTK-weighted GPS (2 m with its
   default) while its camera centres match the EXIF heights: the error is
