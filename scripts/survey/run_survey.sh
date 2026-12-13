@@ -5,7 +5,11 @@
 #          [--gps-priors FILE (NAME LAT LON ALT, WGS 84)] \
 #          [--gcps FILE --marks FILE] [--epsg CODE --offset X,Y,Z] \
 #          [--image-suffix .jpg] [--dense-size 1218] [--mesh-voxel-pixels 4] \
-#          [--slope 0.4] [--title TEXT] [--skip-build]
+#          [--slope 0.4] [--title TEXT] [--refine-distortion] [--skip-build]
+#
+# The images must be undistorted (pinhole), as mvs and ortho need.
+# --refine-distortion lets georeference fit lens distortion, which then
+# needs undistorted images rewritten before dense matching: off by default.
 #
 # Stages (each one existing visloc-rs command, run in order):
 #   sfm        unordered_sfm_demo with the speed flags of docs/odm_baseline.md
@@ -21,7 +25,7 @@
 set -euo pipefail
 
 images= camera= out= priors= gcps= marks= epsg= offset=0,0,0 suffix=.jpg
-dense_size=1218 voxel_pixels=4 slope=0.4 title="visloc-rs survey" build=1
+dense_size=1218 voxel_pixels=4 slope=0.4 title="visloc-rs survey" build=1 refine=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --images) images=$2; shift 2 ;;
@@ -37,12 +41,13 @@ while [ $# -gt 0 ]; do
     --mesh-voxel-pixels) voxel_pixels=$2; shift 2 ;;
     --slope) slope=$2; shift 2 ;;
     --title) title=$2; shift 2 ;;
+    --refine-distortion) refine=(--refine-distortion); shift ;;
     --skip-build) build=0; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR>1 && /^#/{print; next} NR>1{exit}' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$images" ] && [ -n "$camera" ] && [ -n "$out" ] || { sed -n '2,22p' "$0"; exit 2; }
+[ -n "$images" ] && [ -n "$camera" ] && [ -n "$out" ] || { awk 'NR>1 && /^#/{print; next} NR>1{exit}' "$0"; exit 2; }
 read -r W H FX FY CX CY <<<"$camera"
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 bin=$repo/target/release/examples
@@ -63,7 +68,9 @@ stage() {  # stage NAME command...
   local name=$1; shift
   local s; s=$(date +%s.%N)
   echo "== $name: $*" | tee "$out/logs/$name.log"
-  "$@" >> "$out/logs/$name.log" 2>&1
+  if ! "$@" >> "$out/logs/$name.log" 2>&1; then
+    echo "FAILED $name (see $out/logs/$name.log):" >&2; tail -3 "$out/logs/$name.log" >&2; exit 1
+  fi
   local t; t=$(echo "$(date +%s.%N) - $s" | bc)
   printf '%s\t%.1f\n' "$name" "$t" | tee -a "$out/timings.tsv"
 }
@@ -77,7 +84,7 @@ stage sfm "$bin/unordered_sfm_demo" --feature-extractor sift --images-dir "$imag
 model=$out/sfm
 if [ -n "$gcps" ]; then
   stage georef "$bin/georeference" --sparse "$out/sfm" --gcps "$gcps" --marks "$marks" \
-    --refine-distortion --out "$out/georef/"
+    "${refine[@]}" --out "$out/georef/"
   model=$out/georef
 fi
 stage dense "$bin/mvs" --sparse "$model" --images "$images" --out "$out/dense" \
