@@ -246,6 +246,11 @@ EXIF positions to 5–7 cm, which checks the frame conversions.
   which is what ODM reads.
 - 4096 keypoints helped here; on the gravel block 8192 is what was
   measured. The best count depends on the images.
+- No other `odm_data` set with a GCP file gives a usable check (searched
+  13 Dec 2026): `copr` has every height at 0, `bellus` marks each point in
+  one image only, `boruszyn` (kite photos, no GNSS) gives heights to
+  0.5 m with one point listed at two heights, and `sheffield_cross` has
+  five points with a placeholder height of 3 m.
 
 ## Commands
 
