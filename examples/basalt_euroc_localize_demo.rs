@@ -126,6 +126,9 @@
 //!   `--fusion-drop-vio-after-gap-s S` does the same without masks while the
 //!   newest fix the fusion took is more than S s old: no fix for that long
 //!   means the camera sees little of the map, people filling the view or not.
+//!   Neither drops the VIO while `--fusion-source-check-s` has the wheels
+//!   suspect: the pose is never handed to wheels caught disagreeing with the
+//!   fixes (slipping, or bumped off their heading).
 //!
 //! With `--min-inlier-cells K`, a localization whose inliers occupy fewer
 //! than K cells of the `--diag-grid` (4) x 4 image grid is turned down as if
@@ -268,7 +271,8 @@ struct Args {
     /// ... and for this long (s) after the last such frame.
     fusion_blind_hold_s: f64,
     /// With `--vio --fusion --odometry`: leave the VIO out of the fusion
-    /// while the newest fix the fusion took is older than this (s; 0: off).
+    /// while the newest fix the fusion took is older than this (s; 0: off),
+    /// unless the source check has the wheels suspect.
     fusion_drop_vio_after_gap_s: f64,
     /// Feed each fix the correction accepts back into the VIO window as a
     /// pose prior (tight coupling of the map into the VIO).
@@ -2229,8 +2233,13 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
             && run.last_used_fix.as_ref().is_some_and(|(fix_ns, _)| {
                 (timestamp_ns - fix_ns) as f64 * 1e-9 > args.fusion_drop_vio_after_gap_s
             });
+        // Never hand the pose to wheels the source check caught lying: with
+        // them suspect, a fix gap is as likely their doing (a prediction
+        // that rejects right fixes) as the camera's.
         let blind = (timestamp_ns <= blind_until_ns || fix_gap)
-            && run.fusion.as_ref().is_some_and(MapFusion::is_set);
+            && run.fusion.as_ref().is_some_and(|fusion| {
+                fusion.is_set() && !fusion.suspect_sources().get(1).copied().unwrap_or(false)
+            });
         blind_frames += usize::from(blind);
         run.fusion_without_primary = blind;
         let vio = match args.drop_vio_s {

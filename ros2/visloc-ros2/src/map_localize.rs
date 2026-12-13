@@ -853,7 +853,8 @@ pub struct FusionOptions {
     /// Leave the first odometry (the VIO) out of the fusion while the newest
     /// fix the correction used is more than this old (s; 0: off), once the
     /// fusion has a map pose: people filling the view leave no fix and drag
-    /// the VIO, and the second (wheels) carries the pose.
+    /// the VIO, and the second (wheels) carries the pose. Not while the
+    /// source check has the wheels suspect.
     pub drop_first_after_gap_s: f64,
 }
 
@@ -1034,9 +1035,14 @@ impl OdomCorrector {
             .fusion
             .as_ref()
             .map_or(0.0, |fusion| fusion.drop_first_after_gap_s);
+        // Never hand the pose to wheels the source check caught lying: with
+        // them suspect, a fix gap is as likely their doing (a prediction
+        // that rejects right fixes) as the camera's.
         let blind = gap_s > 0.0
             && second.is_some()
-            && self.fusion.as_ref().is_some_and(MapFusion::is_set)
+            && self.fusion.as_ref().is_some_and(|fusion| {
+                fusion.is_set() && !fusion.suspect_sources().get(1).copied().unwrap_or(false)
+            })
             && self
                 .correction
                 .last_fix()
@@ -1781,6 +1787,69 @@ mod tests {
             )
         };
         assert_eq!(steady(0.5), steady(0.0));
+    }
+
+    #[test]
+    fn suspect_wheels_keep_the_vio_in_the_fusion_through_a_fix_gap() {
+        // The wheels run off from 3 s (0.1 m too far each frame) while the
+        // fixes go on until 6 s, so the source check catches them; then the
+        // fixes stop until 10 s. The VIO is right: the gap gate must not hand
+        // the pose to the wheels.
+        let body_from_wheels = SE3::new(
+            UnitQuaternion::from_euler_angles(0.0, 0.0, 0.3),
+            Vector3::new(0.2, -0.1, -0.4),
+        );
+        let run = |gap_s: f64| {
+            let options = MapLocalizeOptions {
+                fusion: Some(FusionOptions {
+                    source_check_window_s: 1.0,
+                    drop_first_after_gap_s: gap_s,
+                    body_from_second_body: body_from_wheels.clone(),
+                    ..FusionOptions::default()
+                }),
+                ..MapLocalizeOptions::default()
+            };
+            let mut core = OdomCorrector::new(&options);
+            let odom_from_map = offset().inverse();
+            let mut wheels = SE3::new(
+                UnitQuaternion::from_euler_angles(0.0, 0.0, -1.1),
+                Vector3::new(-4.0, 3.0, 0.0),
+            )
+            .compose(&circle(0.0));
+            let (mut worst, mut suspect): (f64, bool) = (0.0, false);
+            for k in 0..240_i64 {
+                let t = k as f64 * 0.05;
+                let stamp = k * 50 * MS;
+                if k > 0 {
+                    let mut step = circle(t - 0.05).inverse().compose(&circle(t));
+                    if t >= 3.0 {
+                        step.translation *= 3.0;
+                    }
+                    wheels = wheels.compose(&step);
+                }
+                core.add_second_odom(stamp, wheels.compose(&body_from_wheels));
+                core.add_odom(stamp, odom_from_map.compose(&circle(t)));
+                if k % 2 == 0 && !(6.0..10.0).contains(&t) {
+                    core.add_fix(stamp, circle(t));
+                }
+                if (6.0..10.0).contains(&t) {
+                    suspect |= core
+                        .fusion
+                        .as_ref()
+                        .is_some_and(|fusion| fusion.suspect_sources()[1]);
+                    if let Some(map_pose) = core.latest_map_pose() {
+                        worst = worst.max(
+                            (map_pose.map_from_body.translation - circle(t).translation).norm(),
+                        );
+                    }
+                }
+            }
+            (worst, suspect)
+        };
+        let (gated, suspect) = run(0.5);
+        assert!(suspect, "the source check caught the wheels");
+        assert!(gated < 0.05, "the VIO carried the gap: {gated}");
+        assert_eq!(gated, run(0.0).0);
     }
 
     #[test]

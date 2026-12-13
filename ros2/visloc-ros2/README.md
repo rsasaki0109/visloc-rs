@@ -540,7 +540,7 @@ measurements behind the defaults.
 | `odom_noise`, `odom2_noise` | `vio`, `wheel` | drift models of the two odometries: `vio`, `wheel` or `legged` |
 | `odom2_body_offset` | identity | `odom2`'s body in `odom`'s body frame (`T_body_body2`), `tx,ty,tz,qx,qy,qz,qw`, e.g. a VIO's IMU <- `base_link` |
 | `fusion_source_check_s` | `0` (off) | leave out an odometry whose motion over the last this many seconds disagrees with the fixes, while it does (people walking just ahead drag a VIO); `1` measured in RNE (`docs/dynamic_obstacle_localization.md`) |
-| `fusion_drop_vio_after_gap_s` | `0` (off) | leave `odom` (the VIO) out of the fusion while the newest fix is older than this (s), so `odom2` (wheels) carries the pose where people fill the view (no fix, and the VIO tracks only them); `2` measured in RNE with 64 people (`docs/dynamic_obstacle_localization.md`, Denser crowds) |
+| `fusion_drop_vio_after_gap_s` | `0` (off) | leave `odom` (the VIO) out of the fusion while the newest fix is older than this (s), so `odom2` (wheels) carries the pose where people fill the view (no fix, and the VIO tracks only them), unless `fusion_source_check_s` has the wheels suspect (slipping, bumped); `2` measured in RNE with 64 people (`docs/dynamic_obstacle_localization.md`, Denser crowds) |
 | `min_inlier_cells`, `init_warmup_s` | `0` (off) | see `docs/dynamic_obstacle_localization.md` |
 | `max_points` | the map's | ORB keypoints per image |
 | `position_stddev`, `position_stddev_per_m` | `0.03` m, `0.025` m/m | published position 1-sigma |
