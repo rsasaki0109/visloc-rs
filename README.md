@@ -93,7 +93,7 @@ cargo run --example localize_dummy
 - **Rust library:** `cargo add visloc-rs` ([crates.io](https://crates.io/crates/visloc-rs), [API docs](https://docs.rs/visloc-rs))
 - **Python:** `pip install visloc` ([bindings](bindings/python/README.md))
 - **ROS 2:** VIO and map-localization nodes, no ROS install needed to build ([ros2/visloc-ros2](ros2/visloc-ros2/README.md)), with Nav2 integration ([navigation](docs/navigation.md))
-- **Copper (copper-rs):** the stereo-inertial VIO and map localization as Copper tasks, with a EuRoC playback source ([copper/visloc-copper](copper/visloc-copper/README.md))
+- **Copper (copper-rs):** the stereo-inertial VIO, the VIO with the online mapper (loop closure + global BA) and map localization as Copper tasks, with a EuRoC playback source ([copper/visloc-copper](copper/visloc-copper/README.md))
 - **Prebuilt binaries:** `gsplat_photos`, `visloc_mvs`, `colmap_incremental_mapper` and `visloc_web` for Linux, Windows and macOS on each [release](https://github.com/rsasaki0109/visloc-rs/releases), or the container image `ghcr.io/rsasaki0109/visloc-rs` ([docker](docs/docker.md))
 
 ## Sensor support

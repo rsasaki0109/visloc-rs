@@ -45,6 +45,9 @@ pub mod mapper_correction;
 // Declared here for the same reason as `mapper_online`.
 #[path = "mapper/pose_graph4.rs"]
 pub mod mapper_pose_graph;
+// Declared here for the same reason as `mapper_online`.
+#[path = "mapper/live.rs"]
+pub mod mapper_live;
 pub mod patch;
 pub mod pattern;
 pub mod platform;

@@ -5,13 +5,16 @@
 //! calibration / config JSON contracts and the same urgent-keyframe defaults,
 //! and it runs the lean path (`process_without_marg_data_no_trace`), which
 //! the adapter documents as numerically identical to the MargData-retaining
-//! path for the trajectory.
+//! path for the trajectory. With [`VioOptions::retain_marg_data`] (the
+//! online mapper's input) it runs the retaining path with lean MargData
+//! instead, as the online SLAM demo does, and returns each frame's mapper
+//! packet.
 
 use nalgebra::Vector3;
 use serde_json::json;
 use visloc_basalt::{
-    config::BasaltConfig, BasaltAdapterOutput, BasaltCalibration, BasaltVioEstimatorAdapter,
-    EurocSensorFrame,
+    config::BasaltConfig, vio::MargData, BasaltAdapterOutput, BasaltCalibration,
+    BasaltVioEstimatorAdapter, EurocSensorFrame,
 };
 
 use crate::msgs::VioPose;
@@ -30,6 +33,9 @@ pub struct VioOptions {
     /// Monocular-inertial VIO on one camera of the calibration; `None` is
     /// stereo.
     pub mono_camera: Option<usize>,
+    /// Keep the marginalized keyframes' MargData and return it as mapper
+    /// packets ([`VioCore::process`]); needed by the online mapper.
+    pub retain_marg_data: bool,
 }
 
 impl Default for VioOptions {
@@ -39,6 +45,7 @@ impl Default for VioOptions {
             imu_seed_klt: false,
             max_iterations: None,
             mono_camera: None,
+            retain_marg_data: false,
         }
     }
 }
@@ -49,6 +56,8 @@ pub struct VioSetup {
     pub calibration: BasaltCalibration,
     pub config: BasaltConfig,
     pub mono: bool,
+    /// See [`VioOptions::retain_marg_data`].
+    pub retain_marg_data: bool,
 }
 
 impl VioSetup {
@@ -100,6 +109,7 @@ impl VioSetup {
             calibration,
             config,
             mono: options.mono_camera.is_some(),
+            retain_marg_data: options.retain_marg_data,
         })
     }
 
@@ -118,6 +128,18 @@ impl VioSetup {
 
     pub const fn cam_time_offset_ns(&self) -> i64 {
         self.calibration.cam_time_offset_ns
+    }
+
+    /// Builds the estimator; with `retain_marg_data` its MargData path uses
+    /// the compact LM variant (`set_lean_marg_data(true)`), the online
+    /// demo's default.
+    fn build_adapter(&self) -> Result<BasaltVioEstimatorAdapter, String> {
+        let mut adapter = BasaltVioEstimatorAdapter::from_config(&self.calibration, &self.config)
+            .map_err(|error| error.to_string())?;
+        if self.retain_marg_data {
+            adapter.estimator.set_lean_marg_data(true);
+        }
+        Ok(adapter)
     }
 }
 
@@ -147,7 +169,8 @@ pub struct VioCore {
 
 impl VioCore {
     pub fn new(setup: VioSetup) -> Result<Self, String> {
-        let adapter = BasaltVioEstimatorAdapter::from_config(&setup.calibration, &setup.config)
+        let adapter = setup
+            .build_adapter()
             .map_err(|error| format!("estimator setup: {error}"))?;
         Ok(Self {
             setup,
@@ -163,16 +186,22 @@ impl VioCore {
 
     /// Drops all estimator state; the next frame re-initializes from IMU.
     pub fn reset(&mut self) -> Result<(), String> {
-        self.adapter =
-            BasaltVioEstimatorAdapter::from_config(&self.setup.calibration, &self.setup.config)
-                .map_err(|error| format!("estimator reset: {error}"))?;
+        self.adapter = self
+            .setup
+            .build_adapter()
+            .map_err(|error| format!("estimator reset: {error}"))?;
         self.next_frame_id = 0;
         self.reset_count += 1;
         Ok(())
     }
 
-    /// Runs one frame through frontend + estimator.
-    pub fn process(&mut self, packet: SensorPacket) -> Result<VioPose, VioError> {
+    /// Runs one frame through frontend + estimator. The second value is the
+    /// frame's mapper packet (the MargData of the keyframes it
+    /// marginalized), only with [`VioOptions::retain_marg_data`].
+    pub fn process(
+        &mut self,
+        packet: SensorPacket,
+    ) -> Result<(VioPose, Option<MargData>), VioError> {
         self.check_frame(&packet)?;
         let frame_id = self.next_frame_id;
         let camera_stamp_ns = packet.camera_stamp_ns;
@@ -187,21 +216,25 @@ impl VioCore {
             initialization_imu: packet.initialization_imu,
         };
         let stamp_ns = frame.timestamp_ns;
-        let output = self
-            .adapter
-            .process_without_marg_data_no_trace(frame)
-            .map_err(|error| VioError {
-                message: format!("Basalt VIO: {error}"),
-                needs_reset: true,
-            })?;
+        let output = if self.setup.retain_marg_data {
+            self.adapter.process(frame)
+        } else {
+            self.adapter.process_without_marg_data_no_trace(frame)
+        }
+        .map_err(|error| VioError {
+            message: format!("Basalt VIO: {error}"),
+            needs_reset: true,
+        })?;
         self.next_frame_id += 1;
-        Ok(pose_from_output(
+        let pose = pose_from_output(
             frame_id,
             stamp_ns,
             camera_stamp_ns,
             self.reset_count,
             &output,
-        ))
+        );
+        let marg_data = output.estimator.marg_data;
+        Ok((pose, marg_data.is_mapper_packet().then_some(marg_data)))
     }
 
     fn check_frame(&self, packet: &SensorPacket) -> Result<(), VioError> {

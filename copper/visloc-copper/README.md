@@ -2,14 +2,17 @@
 
 [Copper](https://github.com/copper-project/copper-rs) (`cu29`) tasks for
 visloc-rs: the repository's Basalt stereo-inertial VIO port
-(`pipelines/basalt`) and map localization correcting it into a saved map
-(the ROS 2 node's core, `pipelines/map-localize`) as Copper tasks, plus a
+(`pipelines/basalt`), the VIO with Basalt's online mapper (loop closure and
+global BA, the ROS 2 node's `mapper:=true`), and map localization correcting
+the VIO into a saved map (the ROS 2 node's core, `pipelines/map-localize`)
+as Copper tasks, plus a
 EuRoC playback source and TUM trajectory sinks for running them on recorded
 data.
 
 | task | Copper kind | inputs → outputs |
 |---|---|---|
 | `visloc_copper::tasks::BasaltVioTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose` |
+| `visloc_copper::tasks::BasaltVioMapperTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose`, `MapPose` |
 | `visloc_copper::tasks::MapLocalizeTask` | `CuTask` | `CameraFrame`, `VioPose` → `MapPose` |
 | `visloc_copper::tasks::EurocSource` | `CuSrcTask` | → `ImuBatch`, `CameraFrame` |
 | `visloc_copper::tasks::TumTrajectorySink` | `CuSinkTask` | `VioPose` → TUM file |
@@ -41,6 +44,12 @@ The tests run real Copper graphs (`#[copper_runtime]`):
   EuRoC layout. Its TUM trajectory is identical, line for line, to the
   repository's direct path (`EurocSensorDataset::frame` into the Basalt
   adapter, as `basalt_euroc_vio_demo` runs it).
+- `tests/mapper_graph.rs`: the synthetic rig → `BasaltVioMapperTask` in a
+  Copper graph, with a keyframe on every frame so keyframes reach the
+  mapper. The mapper's correction arrives during the run, and stopping the
+  graph writes the loop-closed trajectory, one pose per frame. Outside a
+  graph, its VIO poses are identical to `BasaltVioTask`'s (retaining the
+  mapper's MargData does not change the trajectory).
 - `tests/map_localize_graph.rs`: a camera at the origin of a synthetic saved
   map, with VIO odometry in an offset frame → `MapLocalizeTask`. Once the
   fixes set the correction, every pose comes out at the map origin, inline
@@ -105,6 +114,37 @@ localization loop) but matches it to 0.3 mm RMSE. In the threaded run on a
 4-core VM, the VIO could not always keep up with 20 Hz while the playback's
 PNG decoding and the localization shared the CPU, and dropped 120 frames
 (gaps of at most 0.2 s) as designed.
+
+## Online mapper (SLAM) on EuRoC
+
+`examples/slam.ron`: EuRoC playback → `BasaltVioMapperTask` → the VIO
+odometry and the live map-frame poses; when the graph stops, the mapper's
+final global optimization and the loop-closed trajectory.
+
+```sh
+cargo run --release --example copper_euroc_slam -- \
+    --dataset /data/euroc/MH_01_easy \
+    --output vio.txt --map-output map_poses.txt --final-output slam.txt
+```
+
+Other options: `--mapper-queue <n>` (64), `--optimize-every-k <n>` (100),
+`--threaded`, `--rate <hz>`, `--no-urgent-keyframes`, `--max-frames`,
+`--calibration`, `--config`, `--log`.
+
+On EuRoC MH_01 (all 3,682 frames, urgent-keyframe defaults, inline, played
+as fast as it runs), rigid ATE against ground truth:
+
+| trajectory | RMSE | max |
+|---|---|---|
+| VIO odometry (`--output`) | 4.78 cm | 11.6 cm |
+| live map-frame poses (`--map-output`) | 3.51 cm | 8.0 cm |
+| loop-closed, after the final optimization (`--final-output`) | 1.53 cm | 5.0 cm |
+| `basalt_euroc_online_slam_demo`'s `trajectory_online.tum` (reference) | 1.53 cm | 5.0 cm |
+
+The loop-closed trajectory matches the demo's to within 2.9 mm per pose. It
+is not bit-identical: the background global BA passes finish at different
+points of the run, and the mapper's RANSAC is seeded from the wall clock in
+both.
 
 ## Using the VIO task in your own graph
 
@@ -206,9 +246,47 @@ time; with `threaded`, a picked image waits while the worker is busy and is
 replaced by newer picks. A VIO reset (`VioPose::reset_count`) restarts the
 correction.
 
+## Using the VIO + online mapper task
+
+Same inputs (IMU first, then the camera) and configuration keys as
+`BasaltVioTask`, plus the mapper's; two outputs, the odometry pose first:
+
+```ron
+(id: "slam", type: "visloc_copper::tasks::BasaltVioMapperTask",
+ config: {
+     "calibration": "/path/to/basalt_calib.json",
+     "config": "/path/to/basalt_config.json",
+     "mapper_trajectory_out": "/path/to/slam.txt",
+ }),
+// ...
+(src: "slam", dst: "...", msg: "visloc_copper::msgs::VioPose"),
+(src: "slam", dst: "...", msg: "visloc_copper::msgs::MapPose"),
+```
+
+| key | default | meaning |
+|---|---|---|
+| every `BasaltVioTask` key | | |
+| `mapper_queue` | `64` | mapper packets queued before new ones are dropped |
+| `mapper_optimize_every_k` | `100` | new keyframes between background global BA passes |
+| `mapper_trajectory_out` | unset | TUM file for the loop-closed trajectory, written when the task stops; unset skips the final optimization |
+
+It is the ROS 2 node's `mapper:=true` (the session is shared:
+`visloc_basalt::mapper_live`). The VIO retains the MargData of the keyframes
+it marginalizes and sends it to Basalt's `OnlineNfrMapper` on its own
+thread, through a bounded queue that drops packets when the mapper falls
+behind instead of stalling the graph. `VioPose` is exactly `BasaltVioTask`'s
+output. `MapPose` is the same pose in the map frame by the latest
+`map -> odom` correction, `T_map_odom = T_mapper(k) * T_vio(k)^-1` for the
+newest keyframe `k` a global BA has optimized (identity before the first;
+`seconds_since_fix` / `metres_since_fix` count from `k` and are infinite
+until then). When the task stops with `mapper_trajectory_out` set, the
+mapper ingests the queued packets, runs its final global optimization and
+corrects every VIO frame (interpolated between keyframes, as the demo's
+`trajectory_online.tum`). A VIO reset restarts the mapper.
+
 ## Not covered yet
 
-The online mapper, a second odometry fused with the VIO (wheels), the
+A second odometry fused with the VIO (wheels), the
 VIO's external factors (map fixes and wheel velocity fed back into the
 estimator) and the recovery request are available in the ROS 2 nodes
 ([ros2/visloc-ros2](../../ros2/visloc-ros2/README.md)) but not yet as Copper

@@ -57,6 +57,18 @@ All notable changes to `visloc-rs` will be documented here.
   5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
   ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
 
+- Copper `BasaltVioMapperTask`: the VIO with Basalt's online mapper (loop
+  closure + global BA) as a Copper task, like `visloc_vio_node`'s
+  `mapper:=true`: the odometry pose plus the same pose in the map frame by
+  the mapper's live `map -> odom` correction, and the loop-closed trajectory
+  after the final global optimization when the task stops. Example graph
+  `copper_euroc_slam`; on EuRoC MH_01 its loop-closed trajectory scores the
+  same 1.53 cm rigid ATE as `basalt_euroc_online_slam_demo`'s (VIO alone:
+  4.78 cm). The live mapper session (mapper thread, bounded packet
+  queue, correction tracking, final optimization) moved from the ROS 2 crate
+  to `visloc_basalt::mapper_live`, shared by both; `visloc_ros2::vio_mapper`
+  re-exports it.
+
 - Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
   stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
   its own thread), map localization correcting it into a saved map
