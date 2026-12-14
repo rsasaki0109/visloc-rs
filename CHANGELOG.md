@@ -6,6 +6,21 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- The `undistort` example (`visloc-mvs`) resamples a model's images with
+  lens distortion (`SIMPLE_RADIAL`, `RADIAL`, `OPENCV`, `FULL_OPENCV`) to
+  pinhole cameras and rewrites the model, for `mvs`, `ortho` and
+  `texture_mesh`. `run_survey.sh --refine-intrinsics` fits the
+  intrinsics and distortion in SfM and then runs it. `--gps-std H,V`
+  sets the GPS priors' weights (0.1,0.2 for RTK).
+  - On ODM's Helenenschacht block (RTK only, no control points), the run
+    takes 30.4 min against ODM's 36.2 min, with dense matching at ODM's
+    684 px. The DSM at the five surveyed points is 20.4 cm RMSE against
+    92.3 cm. Both follow their cameras' height bias (+18 cm against
+    −1 m); about the mean, ODM's scatter is slightly lower (4.8 against
+    5.9 cm).
+  - At the full 1368 px the run takes 99.0 min
+    ([notes](docs/odm_baseline.md#end-to-end-on-helenenschacht)).
+
 - `mvs --loose-fusion` fuses the same depth maps a second time with looser
   checks (normals within 30°, mean consistency 0.05) into
   `fused_loose.ply`. `ortho --hole-points PLY`

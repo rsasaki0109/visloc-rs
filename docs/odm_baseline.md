@@ -436,6 +436,53 @@ EXIF positions to 5–7 cm, which checks the frame conversions.
   which is what ODM reads.
 - 4096 keypoints helped here; on the gravel block 8192 is what was
   measured. The best count depends on the images.
+### End to end on Helenenschacht
+
+The whole chain on this block, `run_survey.sh` against ODM's full run:
+- visloc-rs: `--gps-std 0.1,0.2` (the RTK priors) and
+  `--refine-intrinsics`. SfM fits focal length, principal point and
+  distortion; the new `undistort` stage writes pinhole images and model.
+  Defaults otherwise, 8192 keypoints included. There is no control point
+  and no `--epsg`: the outputs stay in SfM's local ENU frame.
+  `scripts/odm/helen_dsm_eval.py` moves the surveyed points into it.
+- ODM: `--feature-quality ultra --pc-quality high --dsm --dtm
+  --orthophoto-resolution 4.5 --dem-resolution 9 --gps-accuracy 0.1`,
+  its better GPS setting above. `--pc-quality high` runs OpenMVS at half
+  the image size, 684 px.
+- Both from the same 1368 × 912 images, one at a time on 4 cores.
+  ODM's stage times are from its `benchmark.txt`.
+
+| | visloc-rs, 684 px dense (as ODM) | visloc-rs, 1368 px dense | ODM |
+|---|---:|---:|---:|
+| SfM (+ undistort) | 494.0 s | 489.0 s | **313.2 s** |
+| Dense cloud and mesh | **1245.3 s** (2.9 M points) | 5338.1 s (2.2 M points) | 1688.9 s (OpenMVS 1324.9, filtering 17.0, meshing 346.9; 9.0 M points) |
+| Texture, DSM, orthomosaic, DTM, LAZ, report | **86.5 s** | 110.6 s | 169.6 s (texturing 109.5) |
+| **Total** | **1825.8 s = 30.4 min** | 5937.6 s = 99.0 min | 2171.6 s = 36.2 min |
+| Check points from the cameras: RMSE XY / Z | **12.5 / 20.1 cm** | 12.5 / 20.1 cm | 15.7 / 102.8 cm |
+| DSM at the check points: RMSE (mean, std) | **20.4 cm** (+19.5, 5.9) | 14.5 cm (+10.4, 10.1) | 92.3 cm (−92.2, **4.8**) |
+| DTM at the check points: RMSE (mean, std) | **21.3 cm** (+20.0, 7.1) | 17.8 cm (+17.1, 5.2) | 96.3 cm (−96.1, 5.3) |
+| Textured mesh: triangles; seam step / per-edge | 112 k; **3.50 / 5.28** | | 231 k; 5.65 / 8.25 |
+
+- At ODM's dense resolution, visloc-rs is 5.8 min faster end to end. Its
+  SfM is 3 min slower: 8192 keypoints, where 4096 was faster and closer
+  (above), and this host no longer reports AVX-512.
+- At the full 1368 px, dense matching takes four times as long, and the
+  run loses to ODM by 63 min. On this block that buys nothing: the DSM
+  scatter at the points is larger (10.1 against 5.9 cm). On the gravel
+  block the full resolution was what fitted the laser scan better.
+  So the resolution that pays depends on the block; `--dense-size`
+  sets it.
+- The heights at the points follow each tool's cameras. visloc-rs's
+  cameras put the points 18 cm high, ODM's 1 m low, and both DSMs carry
+  that bias. About its mean, ODM's DSM scatters slightly less (4.8
+  against 5.9 cm). With five points that difference is not measurable.
+- Forest and grass give thin clouds on both sides. At 684 px the
+  visloc-rs DSM measures 40 % of its cells from the main cloud and 10 %
+  from the loose one. The rest is interpolated, and `--close-cliffs`
+  raises 28 % to the tree tops.
+- The two meshes differ, so the texture scores only indicate quality.
+- No laser scan here: the five points are the only reference.
+
 - No other `odm_data` set with a GCP file gives a usable check (searched
   13 Dec 2026): `copr` has every height at 0, `bellus` marks each point in
   one image only, `boruszyn` (kite photos, no GNSS) gives heights to
