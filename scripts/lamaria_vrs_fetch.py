@@ -107,7 +107,7 @@ def merge(ranges, gap):
     return merged
 
 
-def urlopen_retry(req, timeout=120, tries=8):
+def urlopen_retry(req, timeout=120, tries=16):
     """urlopen that waits and asks again when the server says it is busy (429, 5xx) or the connection drops;
     the data server rate-limits when several CI jobs fetch at once. Honours Retry-After when given."""
     for k in range(tries):
