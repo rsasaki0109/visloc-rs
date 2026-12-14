@@ -789,41 +789,41 @@ impl<'a> Context<'a> {
         let Some((a, bx, by)) = self.warp(source, ray, plane) else {
             return MAX_COST;
         };
-        let sample = |dx: f32, dy: f32| -> Option<f32> {
-            let p = [
-                a[0] + dx * bx[0] + dy * by[0],
-                a[1] + dx * bx[1] + dy * by[1],
-                a[2] + dx * bx[2] + dy * by[2],
-            ];
-            if p[2] <= 0.0 {
-                return None;
-            }
-            let u = source.fx * p[0] / p[2] + source.cx;
-            let v = source.fy * p[1] / p[2] + source.cy;
-            Some(bilinear(
-                &source.gray,
-                source.view.width,
-                source.view.height,
-                u,
-                v,
-            ))
-        };
         let center = if patch.var < 1e-5 {
             MAX_COST
         } else {
-            let (mut s_w, mut s_ww, mut s_rw) = (0.0f32, 0.0f32, 0.0f32);
-            let mut ok = true;
-            for k in 0..patch.n {
+            // In passes with the same IEEE operations as one loop
+            // (bit-identical): project every window point (straight-line
+            // code the compiler vectorises), interpolate, then sum in
+            // order, so the loads no longer wait on the sums' chains.
+            let n = patch.n;
+            let mut us = [0.0f32; MAX_SAMPLES];
+            let mut vs = [0.0f32; MAX_SAMPLES];
+            let mut behind = false;
+            for k in 0..n {
                 let (dx, dy) = patch.offsets[k];
-                let Some(gray) = sample(dx, dy) else {
-                    ok = false;
-                    break;
-                };
-                let value = gray - patch.center;
-                let weight = patch.weights[k];
-                s_w += weight * value;
-                s_ww += weight * value * value;
-                s_rw += weight * patch.values[k] * value;
+                let p0 = a[0] + dx * bx[0] + dy * by[0];
+                let p1 = a[1] + dx * bx[1] + dy * by[1];
+                let p2 = a[2] + dx * bx[2] + dy * by[2];
+                behind |= p2 <= 0.0;
+                us[k] = source.fx * p0 / p2 + source.cx;
+                vs[k] = source.fy * p1 / p2 + source.cy;
+            }
+            let ok = !behind;
+            let (mut s_w, mut s_ww, mut s_rw) = (0.0f32, 0.0f32, 0.0f32);
+            if ok {
+                let (w, h) = (source.view.width, source.view.height);
+                let mut grays = [0.0f32; MAX_SAMPLES];
+                for k in 0..n {
+                    grays[k] = bilinear(&source.gray, w, h, us[k], vs[k]);
+                }
+                for (k, &gray) in grays[..n].iter().enumerate() {
+                    let value = gray - patch.center;
+                    let weight = patch.weights[k];
+                    s_w += weight * value;
+                    s_ww += weight * value * value;
+                    s_rw += weight * patch.values[k] * value;
+                }
             }
             let mean = s_w / patch.sum_w;
             let var = s_ww / patch.sum_w - mean * mean;
