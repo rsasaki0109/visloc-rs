@@ -406,6 +406,16 @@ pub struct OnlineMapperConfig {
     pub pose_graph_loops: bool,
     /// Stereo points a loop's rigid fit needs to enter the pose graph.
     pub pose_graph_min_points: usize,
+    /// Farthest stereo point (m) a loop's rigid fit for the pose graph
+    /// uses. The default suits rooms; a camera flying 10-30 m over a street
+    /// sees few points that near and needs a longer reach.
+    pub pose_graph_max_depth_m: f64,
+    /// When positive, a loop's relative pose for the pose graph is fitted
+    /// to the angles between each stereo point and its ray in the other
+    /// keyframe (inliers within this many degrees) rather than rigidly to
+    /// the two keyframes' points: far points' depth errors hardly move the
+    /// angles, so it holds where the points are tens of metres away.
+    pub pose_graph_pointwise_deg: f64,
     /// Minimum number of 3D-3D correspondences required before a loop factor is
     /// accepted. Guards against fitting a relative pose from a handful of
     /// outliers.
@@ -482,6 +492,8 @@ impl Default for OnlineMapperConfig {
             loop_closure_factors: false,
             pose_graph_loops: false,
             pose_graph_min_points: 12,
+            pose_graph_max_depth_m: STEREO_POINT_MAX_DEPTH_M,
+            pose_graph_pointwise_deg: 0.0,
             loop_closure_min_correspondences: 10,
             loop_closure_weight: 1.0,
             loop_closure_max_rotation_error_deg: 180.0,
@@ -1730,10 +1742,29 @@ impl OnlineNfrMapper {
         right_id: TimeCamId,
         inliers: &[(u64, u64)],
     ) -> Option<(Vec<(u64, u64)>, usize, Matrix3<f64>, Vector3<f64>)> {
+        self.pointwise_fit(
+            left_id,
+            right_id,
+            inliers,
+            POINTWISE_MAX_DEPTH_M,
+            self.config.loop_pointwise_check_deg.to_radians(),
+        )
+    }
+
+    /// [`Self::loop_pointwise_matches`] with stereo points up to
+    /// `max_depth` metres and inliers within `threshold` radians.
+    fn pointwise_fit(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+        max_depth: f64,
+        threshold: f64,
+    ) -> Option<(Vec<(u64, u64)>, usize, Matrix3<f64>, Vector3<f64>)> {
         let left_features = self.mapper.feature_corners.get(&left_id)?;
         let right_features = self.mapper.feature_corners.get(&right_id)?;
-        let left_points = self.stereo_points_within(left_id, POINTWISE_MAX_DEPTH_M);
-        let right_points = self.stereo_points_within(right_id, POINTWISE_MAX_DEPTH_M);
+        let left_points = self.stereo_points_within(left_id, max_depth);
+        let right_points = self.stereo_points_within(right_id, max_depth);
         let left_pose = self.mapper.frame_poses.get(&left_id.frame_id)?;
         let right_pose = self.mapper.frame_poses.get(&right_id.frame_id)?;
         let prior = self
@@ -1771,7 +1802,6 @@ impl OnlineNfrMapper {
             .map(|o| o.match_index)
             .collect::<BTreeSet<_>>()
             .len();
-        let threshold = self.config.loop_pointwise_check_deg.to_radians();
         let (rotation, translation) = fit_pose_pointwise(&observations, &prior, threshold)?;
         // A match passes when every stereo point it has projects onto its
         // observation.
@@ -1814,16 +1844,51 @@ impl OnlineNfrMapper {
         right_id: TimeCamId,
         inliers: &[(u64, u64)],
     ) -> Option<crate::mapper_pose_graph::LoopEdge> {
-        let left_points = self.stereo_points(left_id);
-        let right_points = self.stereo_points(right_id);
+        let reach = self.config.pose_graph_max_depth_m;
+        let left_points = self.stereo_points_within(left_id, reach);
+        let right_points = self.stereo_points_within(right_id, reach);
         let pairs = inliers
             .iter()
             .filter_map(|(l, r)| Some((*left_points.get(l)?, *right_points.get(r)?)))
             .collect::<Vec<_>>();
-        if pairs.len() < self.config.pose_graph_min_points {
+        let fit = if self.config.pose_graph_pointwise_deg > 0.0 {
+            self.pointwise_fit(
+                left_id,
+                right_id,
+                inliers,
+                reach,
+                self.config.pose_graph_pointwise_deg.to_radians(),
+            )
+            .map(|(kept, _, rotation, translation)| {
+                (
+                    SE3::new(
+                        nalgebra::UnitQuaternion::from_matrix(&rotation),
+                        translation,
+                    ),
+                    kept.len(),
+                )
+            })
+        } else {
+            fit_rigid_ransac(&pairs)
+        };
+        mapper_trace!(
+            "pose-graph edge {}/{} (cams {}/{}): {} inliers, stereo points {}/{}, {} stereo pairs, {} agree",
+            left_id.frame_id,
+            right_id.frame_id,
+            left_id.cam_id,
+            right_id.cam_id,
+            inliers.len(),
+            left_points.len(),
+            right_points.len(),
+            pairs.len(),
+            fit.as_ref().map_or(0, |(_, count)| *count)
+        );
+        if self.config.pose_graph_pointwise_deg <= 0.0
+            && pairs.len() < self.config.pose_graph_min_points
+        {
             return None;
         }
-        let (t_cl_cr, count) = fit_rigid_ransac(&pairs)?;
+        let (t_cl_cr, count) = fit?;
         if count < self.config.pose_graph_min_points {
             return None;
         }
@@ -1831,11 +1896,35 @@ impl OnlineNfrMapper {
         let calibration = self.mapper.calibration.as_ref()?;
         let t_i_cl = calibration.camera_to_imu(left_id.cam_id)?;
         let t_i_cr = calibration.camera_to_imu(right_id.cam_id)?;
+        // T_il_ir = T_i_cl * T_cl_cr * T_i_cr^-1.
+        let relative = t_i_cl.compose(&t_cl_cr).compose(&t_i_cr.inverse());
+        if mapper_trace_enabled() {
+            let stamp = |id: TimeCamId| {
+                self.mapper
+                    .frame_timestamps
+                    .get(&id.frame_id)
+                    .copied()
+                    .unwrap_or(-1)
+            };
+            let q = relative.rotation;
+            let t = relative.translation;
+            eprintln!(
+                "[pose-graph-edge] {} {} {} {} {} {} {} {} {}",
+                stamp(left_id),
+                stamp(right_id),
+                t.x,
+                t.y,
+                t.z,
+                q.i,
+                q.j,
+                q.k,
+                q.w
+            );
+        }
         Some(crate::mapper_pose_graph::LoopEdge {
             left: left_id.frame_id,
             right: right_id.frame_id,
-            // T_il_ir = T_i_cl * T_cl_cr * T_i_cr^-1.
-            relative: t_i_cl.compose(&t_cl_cr).compose(&t_i_cr.inverse()),
+            relative,
         })
     }
 
@@ -4709,6 +4798,54 @@ mod tests {
         for o in &observations {
             let ok = pointwise_residual(o, &r, &t) <= threshold;
             assert_eq!(ok, o.match_index % 5 != 0, "match {}", o.match_index);
+        }
+    }
+
+    #[test]
+    fn pointwise_fit_holds_on_far_points_with_depth_error() {
+        // Points 20-60 m out whose stereo depth is off by up to 10%: the
+        // rigid point fit is pulled metres away, the angle fit is not.
+        let truth = SE3::new(
+            UnitQuaternion::from_euler_angles(0.01, 0.2, -0.02),
+            Vector3::new(1.5, -0.3, 0.8),
+        );
+        let rotation = truth.rotation.to_rotation_matrix().into_inner();
+        let mut state = 7_u64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 10_000) as f64 / 10_000.0
+        };
+        let mut observations = Vec::new();
+        let mut pairs = Vec::new();
+        for k in 0..40 {
+            let right = Vector3::new(
+                uniform() * 30.0 - 15.0,
+                uniform() * 10.0 - 5.0,
+                20.0 + uniform() * 40.0,
+            );
+            let left = truth.transform_point(&Point3::from(right)).coords;
+            let noisy_right = right * (1.0 + 0.2 * (uniform() - 0.5));
+            let noisy_left = left * (1.0 + 0.2 * (uniform() - 0.5));
+            observations.push(PointwiseObservation {
+                match_index: k,
+                point: noisy_right,
+                bearing: left.normalize(),
+                point_in_left: false,
+            });
+            pairs.push((noisy_left, noisy_right));
+        }
+        let prior = nalgebra::Rotation3::from_euler_angles(0.0, 0.21, 0.0).into_inner();
+        let (r, t) =
+            fit_pose_pointwise(&observations, &prior, 0.5_f64.to_radians()).expect("pointwise fit");
+        let angle = nalgebra::Rotation3::from_matrix(&(r * rotation.transpose())).angle();
+        assert!((t - truth.translation).norm() < 0.3, "pointwise t {t}");
+        assert!(angle < 0.2_f64.to_radians(), "pointwise angle {angle}");
+        if let Some((rigid, _)) = fit_rigid_ransac(&pairs) {
+            assert!(
+                (rigid.translation - truth.translation).norm() > (t - truth.translation).norm()
+            );
         }
     }
 
