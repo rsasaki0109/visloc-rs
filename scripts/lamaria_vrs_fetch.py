@@ -21,6 +21,8 @@ import re
 import struct
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 
 FILE_HEADER = "<IIQIIqqqQQQII"
@@ -105,11 +107,30 @@ def merge(ranges, gap):
     return merged
 
 
+def urlopen_retry(req, timeout=120, tries=8):
+    """urlopen that waits and asks again when the server says it is busy (429, 5xx) or the connection drops;
+    the data server rate-limits when several CI jobs fetch at once. Honours Retry-After when given."""
+    for k in range(tries):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code != 429 and e.code < 500 or k == tries - 1:
+                raise
+            after = e.headers.get("Retry-After", "") if e.headers else ""
+            wait = float(after) if after.isdigit() else min(300.0, 10.0 * 2 ** k)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if k == tries - 1:
+                raise
+            wait = min(300.0, 10.0 * 2 ** k)
+        print(f"  server busy or connection lost, asking again in {wait:.0f} s", file=sys.stderr, flush=True)
+        time.sleep(wait)
+
+
 def http_get(url, ranges):
     """[(start, end_inclusive)] -> ({start: bytes}, file size); refuses anything but a 206 answer."""
     spec = ",".join(f"{s}-{e}" for s, e in ranges)
     req = urllib.request.Request(url, headers={"Range": f"bytes={spec}"})
-    with urllib.request.urlopen(req, timeout=120) as r:
+    with urlopen_retry(req) as r:
         if r.status != 206:
             raise RuntimeError(f"answer {r.status}, not a partial content")
         ctype = r.headers.get("Content-Type", "")
