@@ -41,6 +41,7 @@ pub mod image;
 pub mod kalman;
 pub mod metric;
 pub mod mot_eval;
+pub mod stereo;
 pub mod yolox;
 pub mod yolox_onnx;
 
@@ -53,7 +54,10 @@ pub use ground::{
     summarize_ground_track, BoxRays, GroundObservation, GroundParams, GroundTrack,
     GroundTrackParams, GroundView, PathGround,
 };
-pub use ground_box::{fit_ground_box, size_prior, GroundBox, GroundBoxParams, SizePrior};
+pub use ground_box::{
+    fit_ground_box, fit_ground_box_with_ranges, size_prior, GroundBox, GroundBoxParams, RangeView,
+    SizePrior,
+};
 pub use image::{ImageSizeError, RgbImage};
 pub use kalman::{BoxKalmanFilter, BoxKalmanState};
 pub use metric::{
@@ -61,5 +65,6 @@ pub use metric::{
     BoxFitParams, ObjectEstimate, ScaleSource, TriangulationParams, UprightBox,
 };
 pub use mot_eval::{MotAccumulator, MotSummary};
+pub use stereo::{box_disparity, GrayView, StereoParams};
 pub use yolox::{YoloxConfig, COCO_CLASSES, MOVABLE_COCO_CLASSES};
 pub use yolox_onnx::{YoloxOnnxDetector, YoloxOnnxError};

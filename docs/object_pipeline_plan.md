@@ -3,8 +3,9 @@
 **Status:**
 - Phase 0 done: the current pipeline scored as a 3D detector on seven KITTI
   raw drives ([Phase 0 result](#phase-0-result)).
-- Phase 1 in part: full boxes on the ground (`visloc_objects::ground_box`)
-  are good for cars within 20 m, not beyond ([Phase 1 result](#phase-1-result)).
+- Phase 1 in part: full boxes on the ground (`visloc_objects::ground_box`),
+  with a stereo distance far away, are good for cars within 20 m and usable
+  beyond ([Phase 1 result](#phase-1-result)); length is still short.
 - Phases 2–6 not started.
 
 ## Goal
@@ -177,10 +178,41 @@ For comparison, the triangulated (static) boxes of Phase 0: median IoU 0.40
   is not defined by a 2D box. With footprints 0.6–0.8 m across, IoU is
   near 0.
 
-**Next for Phase 1:** a distance that does not come from the ground far
-away. KITTI is stereo: the disparity of the VIO's points inside the box, or
-the stereo tracks the triangulation already uses, would fix the depth where
-ground contact cannot.
+#### Stereo distance
+
+KITTI is stereo, so the box's distance can be measured on the object
+itself (`visloc_objects::stereo`, `objects_metric_offline --stereo`):
+
+- **Disparity:** points on a 2 px grid in the middle of the 2D box (25–75 %
+  of its width, 40–85 % of its height: the body, away from the outline and
+  below a car's windows) are matched along the epipolar line. Matching is
+  9 x 9 SAD, with a texture floor, a uniqueness test (best below 0.85 of
+  the next best) and a sub-pixel parabola. The box's disparity is the
+  median, given 12 matches or more.
+- **In the fit:** each frame with a disparity adds one residual. It is the
+  distance along the ray through the sampled point to where it first meets
+  the box, minus `f b / d` along that ray, over
+  `σ = z² / (f b) · 0.25 px + 0.2 m` (Huber, like the edges). The fit also
+  starts from the measured surface instead of the ground contact.
+
+The same drives and boxes as above (the mono run has no stereo pair):
+
+| Poses | Cars | BEV IoU: median | IoU >= 0.5 | Centre error | Length (signed) | Heading error |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stereo + IMU | within 20 m (73) | 0.49 | 34 | 0.49 m | −14 % | 11 deg |
+| | beyond 20 m (41) | 0.23 | 7 | 1.22 m | −8 % | 18 deg |
+| OXTS | within 20 m (73) | 0.55 | 42 | 0.46 m | −6 % | 11 deg |
+| | beyond 20 m (41) | 0.36 | 16 | 0.97 m | +3 % | 15 deg |
+
+- **Beyond 20 m** the centre error falls from about 4 m to about 1 m, and
+  the boxes overlap the tracklets (median IoU 0.23–0.36 against 0).
+- **Within 20 m** it helps too: centre 0.6 m → 0.5 m.
+- Over all cars (stereo + IMU, 114): median IoU 0.34 → 0.44, centre error
+  0.82 m → 0.59 m. Pedestrians: centre 0.72 m → 0.44 m; heading is still
+  undefined.
+- What is left: OXTS poses beat the VIO's beyond 20 m (IoU 0.36 against
+  0.23), so part of the far error is the trajectory. And the length is
+  still short for near cars.
 
 ### Phase 2: the verifier
 

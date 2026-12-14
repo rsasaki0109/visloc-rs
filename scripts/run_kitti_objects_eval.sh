@@ -37,8 +37,10 @@ for run in mono stereo gt; do
   [ -f "$traj" ] || { echo "== $DRIVE $run: no trajectory"; continue; }
   mkdir -p "$D/objects_$run"
   cp "$D/yolox/boxes.csv" "$D/objects_$run/boxes.csv"
+  # The stereo pair gives far boxes their distance; not for the mono run.
+  stereo=""; [ $run = mono ] || stereo="--stereo $D/euroc/mav0"
   "$BIN/objects_metric_offline" --tracks "$tracks" --trajectory "$traj" \
-    --calibration "$D/euroc/calibration.json" --boxes "$D/objects_$run/boxes.csv" > "$D/objects_$run/run.txt" 2>&1
+    --calibration "$D/euroc/calibration.json" --boxes "$D/objects_$run/boxes.csv" $stereo > "$D/objects_$run/run.txt" 2>&1
   echo "== $DRIVE $run"
   python3 "$REPO/scripts/evaluate_kitti_objects.py" --gt "$D/euroc/gt_objects.csv" \
     --boxes "$D/objects_$run/boxes.csv" --ground "$D/objects_$run/ground_objects.csv" \

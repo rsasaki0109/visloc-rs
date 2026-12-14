@@ -1,0 +1,244 @@
+//! An object's distance from a rectified stereo pair: the disparity inside
+//! its 2D box (Phase 1 of `docs/object_pipeline_plan.md`).
+//!
+//! Far away, ground contact places an object badly: a pixel of the box's
+//! bottom edge moves the foot by `d² / (f h)` (0.8 m at 30 m for KITTI). A
+//! stereo pair measures the distance on the object itself, with an error
+//! that also grows as `d² / (f b)` but from the whole box rather than one
+//! edge. [`box_disparity`] matches a grid of points in the middle of the box
+//! along the epipolar line (sum of absolute differences, with a uniqueness
+//! test and sub-pixel refinement) and returns their median disparity.
+
+use crate::BBox;
+
+/// A grayscale image, row-major, one byte per pixel.
+#[derive(Debug, Clone, Copy)]
+pub struct GrayView<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: &'a [u8],
+}
+
+impl GrayView<'_> {
+    fn at(&self, x: usize, y: usize) -> i32 {
+        i32::from(self.pixels[y * self.width + x])
+    }
+}
+
+/// Settings of [`box_disparity`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StereoParams {
+    /// Half the matching window (4: 9 x 9 px).
+    pub half_window: usize,
+    /// Largest disparity searched (160 px).
+    pub max_disparity: usize,
+    /// The part of the box sampled, as fractions of its width (0.25..0.75)
+    /// and height (0.4..0.85): the body, away from the outline where the
+    /// background shows, and below the windows of a car.
+    pub columns: (f64, f64),
+    pub rows: (f64, f64),
+    /// Spacing of the sampled grid (2 px).
+    pub step: usize,
+    /// A match is kept when its cost is below this share of the next best
+    /// one more than a pixel away (0.85).
+    pub uniqueness: f64,
+    /// A window needs this mean absolute deviation from its mean (3 grey
+    /// levels) to be matched: flat paint matches anywhere.
+    pub min_texture: f64,
+    /// Matches the median needs (12).
+    pub min_matches: usize,
+}
+
+impl Default for StereoParams {
+    fn default() -> Self {
+        Self {
+            half_window: 4,
+            max_disparity: 160,
+            columns: (0.25, 0.75),
+            rows: (0.4, 0.85),
+            step: 2,
+            uniqueness: 0.85,
+            min_texture: 3.0,
+            min_matches: 12,
+        }
+    }
+}
+
+/// The disparity of one left-image point, or `None` if the window is flat,
+/// near the border, or the match is not unique.
+fn match_point(
+    left: &GrayView,
+    right: &GrayView,
+    x: usize,
+    y: usize,
+    p: &StereoParams,
+) -> Option<f64> {
+    let h = p.half_window;
+    if y < h || y + h >= left.height || x < h || x + h >= left.width {
+        return None;
+    }
+    let mean = {
+        let mut s = 0;
+        for yy in y - h..=y + h {
+            for xx in x - h..=x + h {
+                s += left.at(xx, yy);
+            }
+        }
+        f64::from(s) / ((2 * h + 1) * (2 * h + 1)) as f64
+    };
+    let mut dev = 0.0;
+    for yy in y - h..=y + h {
+        for xx in x - h..=x + h {
+            dev += (f64::from(left.at(xx, yy)) - mean).abs();
+        }
+    }
+    if dev / (((2 * h + 1) * (2 * h + 1)) as f64) < p.min_texture {
+        return None;
+    }
+    let max_d = p.max_disparity.min(x - h);
+    if max_d < 2 {
+        return None;
+    }
+    let costs: Vec<i32> = (0..=max_d)
+        .map(|d| {
+            let mut sad = 0;
+            for yy in y - h..=y + h {
+                for xx in x - h..=x + h {
+                    sad += (left.at(xx, yy) - right.at(xx - d, yy)).abs();
+                }
+            }
+            sad
+        })
+        .collect();
+    let (best, &c0) = costs.iter().enumerate().min_by_key(|(_, c)| **c)?;
+    let second = costs
+        .iter()
+        .enumerate()
+        .filter(|(d, _)| d.abs_diff(best) > 1)
+        .map(|(_, c)| *c)
+        .min()?;
+    if f64::from(c0) > p.uniqueness * f64::from(second) {
+        return None;
+    }
+    // Sub-pixel: the vertex of the parabola through the best and its
+    // neighbours.
+    if best == 0 || best == max_d {
+        return Some(best as f64);
+    }
+    let (a, b, c) = (
+        f64::from(costs[best - 1]),
+        f64::from(c0),
+        f64::from(costs[best + 1]),
+    );
+    let denom = a - 2.0 * b + c;
+    let offset = if denom > 0.0 {
+        0.5 * (a - c) / denom
+    } else {
+        0.0
+    };
+    Some(best as f64 + offset.clamp(-0.5, 0.5))
+}
+
+/// The median disparity (px) of the points matched in the middle of `bbox`
+/// on a rectified pair, `None` with fewer than `min_matches` matches. The
+/// distance along the optical axis is then `focal * baseline / disparity`.
+pub fn box_disparity(
+    left: &GrayView,
+    right: &GrayView,
+    bbox: &BBox,
+    p: &StereoParams,
+) -> Option<f64> {
+    let (w, h) = (bbox.x_max - bbox.x_min, bbox.y_max - bbox.y_min);
+    let x0 = (bbox.x_min + w * p.columns.0).max(0.0) as usize;
+    let x1 = (bbox.x_min + w * p.columns.1).max(0.0) as usize;
+    let y0 = (bbox.y_min + h * p.rows.0).max(0.0) as usize;
+    let y1 = (bbox.y_min + h * p.rows.1).max(0.0) as usize;
+    let mut found: Vec<f64> = Vec::new();
+    for y in (y0..=y1).step_by(p.step.max(1)) {
+        for x in (x0..=x1).step_by(p.step.max(1)) {
+            if let Some(d) = match_point(left, right, x, y, p) {
+                if d > 0.5 {
+                    found.push(d);
+                }
+            }
+        }
+    }
+    if found.len() < p.min_matches {
+        return None;
+    }
+    found.sort_by(f64::total_cmp);
+    Some(found[found.len() / 2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A textured background at disparity 4 and a textured square in front
+    /// of it at disparity 20.
+    fn pair() -> (Vec<u8>, Vec<u8>, usize, usize) {
+        let (w, h) = (320usize, 160usize);
+        let tex = |x: i64, y: i64, seed: i64| -> u8 {
+            let v = (x * 7919 + y * 104_729 + seed * 1_299_709).wrapping_mul(2_654_435_761) >> 7;
+            (v.rem_euclid(200) + 20) as u8
+        };
+        let in_square = |x: i64, y: i64| (150..250).contains(&x) && (40..120).contains(&y);
+        let mut left = vec![0u8; w * h];
+        let mut right = vec![0u8; w * h];
+        for y in 0..h as i64 {
+            for x in 0..w as i64 {
+                left[y as usize * w + x as usize] = if in_square(x, y) {
+                    tex(x - 150, y, 1)
+                } else {
+                    tex(x, y, 2)
+                };
+                // The right image sees each point `d` px further left.
+                let (xs, xb) = (x + 20, x + 4);
+                right[y as usize * w + x as usize] = if in_square(xs, y) {
+                    tex(xs - 150, y, 1)
+                } else {
+                    tex(xb, y, 2)
+                };
+            }
+        }
+        (left, right, w, h)
+    }
+
+    #[test]
+    fn finds_the_disparity_of_the_object_not_the_background() {
+        let (l, r, w, h) = pair();
+        let left = GrayView {
+            width: w,
+            height: h,
+            pixels: &l,
+        };
+        let right = GrayView {
+            width: w,
+            height: h,
+            pixels: &r,
+        };
+        let bbox = BBox::new(150.0, 40.0, 250.0, 120.0);
+        let d = box_disparity(&left, &right, &bbox, &StereoParams::default()).expect("matches");
+        assert!((d - 20.0).abs() < 0.3, "disparity {d}");
+    }
+
+    #[test]
+    fn a_flat_box_has_no_disparity() {
+        let (w, h) = (200, 100);
+        let flat = vec![128u8; w * h];
+        let v = GrayView {
+            width: w,
+            height: h,
+            pixels: &flat,
+        };
+        assert_eq!(
+            box_disparity(
+                &v,
+                &v,
+                &BBox::new(80.0, 20.0, 160.0, 80.0),
+                &StereoParams::default()
+            ),
+            None
+        );
+    }
+}

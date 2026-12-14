@@ -29,10 +29,12 @@
 //! bottom edge comes from the gravity direction, so a sideways camera works.
 //! That gives each one a metric height, width, distance and speed, moving or
 //! not, and a full upright box (length, width, height, heading) fitted to its
-//! 2D boxes over the track (`fit_ground_box`). Boxes cut by the image border or scored below 0.5 are skipped
-//! (`--keep-head-cut` keeps those cut only at the top, for the foot). The
-//! trajectory is
-//! the IMU pose (`T_w_i`), as `basalt_euroc_vio_demo` writes it; for
+//! 2D boxes over the track (`fit_ground_box`). With `--stereo MAV0_DIR` (a
+//! rectified pair in `cam0/data` and `cam1/data`), each box's disparity also
+//! gives the fit a distance, which far away beats ground contact
+//! (`visloc_objects::stereo`). Boxes cut by the image border or scored below
+//! 0.5 are skipped (`--keep-head-cut` keeps those cut only at the top, for
+//! the foot). The trajectory is the IMU pose (`T_w_i`), as `basalt_euroc_vio_demo` writes it; for
 //! `--mono-vo` runs, whose trajectory is the camera pose, pass
 //! `--trajectory-is-camera`. Writes `objects.csv` (static),
 //! `ground_objects.csv` (on the ground) and `ground_tracks.csv` (their feet,
@@ -47,10 +49,11 @@ use nalgebra::{
     Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector2, Vector3,
 };
 use visloc_rs::objects::{
-    estimate_static_object, fit_ground_box, place_on_local_ground, plausible_height,
-    plausible_size, summarize_ground_track, triangulate, BBox, BearingObservation, BoxFitParams,
-    BoxRays, GroundBoxParams, GroundParams, GroundTrackParams, GroundView, ObjectEstimate,
-    PathGround, TriangulationParams, COCO_CLASSES, MOVABLE_COCO_CLASSES,
+    box_disparity, estimate_static_object, fit_ground_box_with_ranges, place_on_local_ground,
+    plausible_height, plausible_size, summarize_ground_track, triangulate, BBox,
+    BearingObservation, BoxFitParams, BoxRays, GrayView, GroundBoxParams, GroundParams,
+    GroundTrackParams, GroundView, ObjectEstimate, PathGround, RangeView, StereoParams,
+    TriangulationParams, COCO_CLASSES, MOVABLE_COCO_CLASSES,
 };
 
 struct Args {
@@ -65,7 +68,23 @@ struct Args {
     /// bottom edge, but their height is then only a lower bound. Upright
     /// cameras only: "top" is the image's, not the world's.
     keep_head_cut: bool,
+    /// `--stereo DIR`: a EuRoC `mav0` directory whose `cam0/data` and
+    /// `cam1/data` hold a rectified pair (`<timestamp_ns>.png`, camera 1 to
+    /// the right of camera 0). Each box's disparity then gives the box fit a
+    /// distance, which far away beats ground contact.
+    stereo: Option<PathBuf>,
 }
+
+/// Disparity's share of the range noise: the median of a box's matches is
+/// good to about a quarter of a pixel.
+const DISPARITY_SIGMA_PX: f64 = 0.25;
+/// And a floor for the rest (where on the object the matches fall).
+const RANGE_SIGMA_FLOOR: f64 = 0.2;
+
+/// Each object's class and its boxes by time.
+type PerObject = BTreeMap<u64, (u32, Vec<(i64, BBox)>)>;
+/// `(object, time) -> (u, v, disparity)`.
+type Disparities = HashMap<(u64, i64), (f64, f64, f64)>;
 
 struct ObjectBox {
     object_id: u64,
@@ -320,6 +339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &calibration,
         &camera_pose,
         args.keep_head_cut,
+        args.stereo.as_deref(),
     )?;
     fs::write(&out, csv)?;
     println!("objects on the ground: {}", out.display());
@@ -338,11 +358,12 @@ fn ground_objects(
     calibration: &visloc_basalt::BasaltCalibration,
     camera_pose: &dyn Fn(i64, u16) -> Option<Isometry3<f64>>,
     keep_head_cut: bool,
+    stereo: Option<&std::path::Path>,
 ) -> Result<(String, String), Box<dyn std::error::Error>> {
     let camera = calibration.camera(0).ok_or("no camera 0")?;
     let (width, height) = calibration.resolutions[0];
     let (width, height) = (f64::from(width), f64::from(height));
-    let mut per_object: BTreeMap<u64, (u32, Vec<(i64, BBox)>)> = BTreeMap::new();
+    let mut per_object: PerObject = BTreeMap::new();
     for (&timestamp_ns, frame) in boxes {
         for b in frame {
             let inside = b.x_min > BORDER_PX
@@ -358,6 +379,21 @@ fn ground_objects(
                     .push((timestamp_ns, BBox::new(b.x_min, b.y_min, b.x_max, b.y_max)));
             }
         }
+    }
+    let disparities = match stereo {
+        Some(dir) => box_disparities(dir, &per_object)?,
+        None => HashMap::new(),
+    };
+    // Focal length times baseline, for depth = fb / disparity.
+    let focal_baseline = match (calibration.camera_to_imu(0), calibration.camera_to_imu(1)) {
+        (Some(a), Some(b)) => camera.fx * (a.translation - b.translation).norm(),
+        _ => 0.0,
+    };
+    if stereo.is_some() {
+        println!(
+            "stereo: {} box disparities, focal x baseline {focal_baseline:.1} px m",
+            disparities.len()
+        );
     }
     let mut csv = String::from(
         "object_id,class_id,class,frames,seconds,camera_height,ground_shift,x,y,z,height,width,distance,speed,speed_sigma,moving,scale_source,plausible,box_timestamp_ns,box_x,box_y,box_z,box_length,box_width,box_height,box_yaw,box_vx,box_vy,box_rms\n",
@@ -478,7 +514,30 @@ fn ground_objects(
             None => "-",
         };
         // The full box, fitted to the 2D boxes on the ground found above.
-        let box_text = match fit_ground_box(&views, ground, &track, &GroundBoxParams::default()) {
+        let ranges: Vec<Option<RangeView>> = views
+            .iter()
+            .map(|v| {
+                let (u, w, d) = *disparities.get(&(object_id, v.timestamp_ns))?;
+                if focal_baseline <= 0.0 {
+                    return None;
+                }
+                let ray = camera.unproject(&Point2::new(u, w))?.try_normalize(1e-12)?;
+                let depth = focal_baseline / d;
+                let rotation = camera_pose(v.timestamp_ns, 0)?.rotation;
+                Some(RangeView {
+                    direction: rotation * ray,
+                    range: depth / ray.z,
+                    sigma: depth * depth / focal_baseline * DISPARITY_SIGMA_PX + RANGE_SIGMA_FLOOR,
+                })
+            })
+            .collect();
+        let box_text = match fit_ground_box_with_ranges(
+            &views,
+            &ranges,
+            ground,
+            &track,
+            &GroundBoxParams::default(),
+        ) {
             Some(b) => {
                 let u = b.upright;
                 format!(
@@ -602,11 +661,60 @@ fn read_boxes(path: &PathBuf) -> Result<HashMap<i64, Vec<ObjectBox>>, String> {
     Ok(boxes)
 }
 
+/// Each box's disparity on the stereo pair in `dir`, frame by frame (one
+/// pair in memory at a time): `(object, time) -> (u, v, disparity)`, where
+/// (u, v) is the middle of the sampled part of the box.
+fn box_disparities(
+    dir: &std::path::Path,
+    per_object: &PerObject,
+) -> Result<Disparities, Box<dyn std::error::Error>> {
+    let params = StereoParams::default();
+    let mut per_frame: BTreeMap<i64, Vec<(u64, BBox)>> = BTreeMap::new();
+    for (&object_id, (_, frames)) in per_object {
+        for (t, bbox) in frames {
+            per_frame.entry(*t).or_default().push((object_id, *bbox));
+        }
+    }
+    let load = |camera: &str, t: i64| -> Option<image::GrayImage> {
+        let path = dir.join(camera).join("data").join(format!("{t}.png"));
+        Some(image::open(path).ok()?.to_luma8())
+    };
+    let mut out = HashMap::new();
+    for (t, boxes) in per_frame {
+        let (Some(left), Some(right)) = (load("cam0", t), load("cam1", t)) else {
+            continue;
+        };
+        if left.dimensions() != right.dimensions() {
+            continue;
+        }
+        let (l, r) = (gray_view(&left), gray_view(&right));
+        for (object_id, bbox) in boxes {
+            if let Some(d) = box_disparity(&l, &r, &bbox, &params) {
+                let u = bbox.x_min
+                    + (bbox.x_max - bbox.x_min) * 0.5 * (params.columns.0 + params.columns.1);
+                let v =
+                    bbox.y_min + (bbox.y_max - bbox.y_min) * 0.5 * (params.rows.0 + params.rows.1);
+                out.insert((object_id, t), (u, v, d));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn gray_view(img: &image::GrayImage) -> GrayView<'_> {
+    GrayView {
+        width: img.width() as usize,
+        height: img.height() as usize,
+        pixels: img.as_raw(),
+    }
+}
+
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: objects_metric_offline --tracks FILE --trajectory FILE --calibration FILE \
-                 --boxes FILE [--out FILE] [--trajectory-is-camera] [--keep-head-cut]";
-    let (mut tracks, mut trajectory, mut calibration, mut boxes, mut out) =
-        (None, None, None, None, None);
+                 --boxes FILE [--out FILE] [--trajectory-is-camera] [--keep-head-cut] \
+                 [--stereo MAV0_DIR]";
+    let (mut tracks, mut trajectory, mut calibration, mut boxes, mut out, mut stereo) =
+        (None, None, None, None, None, None);
     let mut trajectory_is_camera = false;
     let mut keep_head_cut = false;
     let mut args = std::env::args().skip(1);
@@ -622,6 +730,7 @@ fn parse_args() -> Result<Args, String> {
             "--calibration" => calibration = Some(value()?),
             "--boxes" => boxes = Some(value()?),
             "--out" => out = Some(value()?),
+            "--stereo" => stereo = Some(value()?),
             "--trajectory-is-camera" => trajectory_is_camera = true,
             "--keep-head-cut" => keep_head_cut = true,
             _ => return Err(format!("unknown argument {arg}\n{usage}")),
@@ -635,5 +744,6 @@ fn parse_args() -> Result<Args, String> {
         out,
         trajectory_is_camera,
         keep_head_cut,
+        stereo,
     })
 }

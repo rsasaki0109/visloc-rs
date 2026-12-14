@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::stereo` (`box_disparity`): the median disparity in the
+  middle of a 2D box on a rectified stereo pair.
+  `fit_ground_box_with_ranges` fits the ground box to such distances as
+  well as to the 2D boxes. `objects_metric_offline --stereo MAV0_DIR` uses
+  them. On KITTI cars beyond 20 m (stereo + IMU) the centre error falls from
+  4.05 m to 1.22 m and the median BEV IoU rises from 0 to 0.23; within
+  20 m, from 0.60 m to 0.49 m (docs/object_pipeline_plan.md, Phase 1).
 - `visloc_objects::fit_ground_box` (`ground_box`): a full upright box
   (centre, length, width, height, heading, and velocity when moving) for an
   object on the ground. The box is fitted so that it projects tightly into
