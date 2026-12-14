@@ -230,6 +230,8 @@ def main() -> int:
     gt_by_time = defaultdict(list)
     gt_rows = defaultdict(dict)
     for r in csv.DictReader(open(args.gt)):
+        # KITTI writes "Person (sitting)", which the CSV keeps as "Person_(sitting)".
+        r["type"] = r["type"].replace("(", "").replace(")", "")
         t = int(r["timestamp_ns"])
         gt_rows[r["gt_id"]][t] = r
         if r["u_min"]:

@@ -49,10 +49,10 @@ use nalgebra::{
     Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector2, Vector3,
 };
 use visloc_rs::objects::{
-    box_disparity, estimate_static_object, fit_ground_box_with_ranges, place_on_local_ground,
-    plausible_height, plausible_size, summarize_ground_track, triangulate, BBox,
-    BearingObservation, BoxFitParams, BoxRays, GrayView, GroundBoxParams, GroundParams,
-    GroundTrackParams, GroundView, ObjectEstimate, PathGround, RangeView, StereoParams,
+    box_disparity, estimate_static_object, find_riders, fit_ground_box_with_ranges, merge_riders,
+    place_on_local_ground, plausible_height, plausible_size, summarize_ground_track, triangulate,
+    BBox, BearingObservation, BoxFitParams, BoxRays, GrayView, GroundBoxParams, GroundParams,
+    GroundTrackParams, GroundView, ObjectEstimate, PathGround, RangeView, StereoParams, TrackBox,
     TriangulationParams, COCO_CLASSES, MOVABLE_COCO_CLASSES,
 };
 
@@ -76,6 +76,9 @@ struct Args {
     /// `--min-ground-score S`: the detector score a box needs to be placed
     /// on the ground (0.5). Lower it to collect candidates for a verifier.
     min_ground_score: f64,
+    /// `--min-ground-seconds T`: how long an object must be placed on the
+    /// ground to be reported (0.5 s).
+    min_ground_seconds: f64,
 }
 
 /// Disparity's share of the range noise: the median of a box's matches is
@@ -116,16 +119,31 @@ const MIN_POINTS: usize = 12;
 const GROUND_WINDOW_NS: i64 = 10_000_000_000;
 
 /// Boxes placed on the ground: at least this far from the image border (a
-/// cut box has no foot), over at least this long (and at least
-/// `--min-ground-score`).
+/// cut box has no foot), scored at least `--min-ground-score`, over at
+/// least `--min-ground-seconds`.
 const BORDER_PX: f64 = 2.0;
-const MIN_GROUND_SECONDS: f64 = 1.0;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args()?;
     let calibration = visloc_basalt::BasaltCalibration::from_path(&args.calibration)?;
     let poses = read_trajectory(&args.trajectory)?;
-    let boxes = read_boxes(&args.boxes)?;
+    let boxes = merge_rider_boxes(read_boxes(&args.boxes)?);
+    let merged_path = args.boxes.with_file_name("boxes_merged.csv");
+    let mut merged_csv =
+        String::from("timestamp_ns,object_id,class_id,score,x_min,y_min,x_max,y_max\n");
+    let mut times: Vec<&i64> = boxes.keys().collect();
+    times.sort_unstable();
+    for t in times {
+        for b in &boxes[t] {
+            writeln!(
+                merged_csv,
+                "{t},{},{},{:.3},{:.2},{:.2},{:.2},{:.2}",
+                b.object_id, b.class_id, b.score, b.x_min, b.y_min, b.x_max, b.y_max
+            )?;
+        }
+    }
+    fs::write(&merged_path, merged_csv)?;
+    println!("boxes with riders merged: {}", merged_path.display());
 
     // frame_id,timestamp_ns,camera_id,track_id,x,y
     let mut observations: Vec<(i64, u16, u64, Point2<f64>)> = Vec::new();
@@ -476,7 +494,7 @@ fn ground_objects(
             class_id,
             &placed,
             &GroundTrackParams {
-                min_seconds: MIN_GROUND_SECONDS,
+                min_seconds: args.min_ground_seconds,
                 ..GroundTrackParams::default()
             },
         ) else {
@@ -643,6 +661,50 @@ fn read_trajectory(path: &PathBuf) -> Result<Vec<(i64, Isometry3<f64>)>, String>
 }
 
 /// `timestamp_ns,object_id,class_id,score,x_min,y_min,x_max,y_max`.
+/// People riding a bicycle or motorcycle become one track of the vehicle's
+/// class, with the union of both boxes (`visloc_objects::riders`), so a
+/// cyclist stands on its wheels. The score is the better of the two.
+fn merge_rider_boxes(boxes: HashMap<i64, Vec<ObjectBox>>) -> HashMap<i64, Vec<ObjectBox>> {
+    let mut list = Vec::new();
+    let mut scores: HashMap<(i64, u64), f64> = HashMap::new();
+    for (&t, frame) in &boxes {
+        for b in frame {
+            list.push(TrackBox {
+                timestamp_ns: t,
+                object_id: b.object_id,
+                class_id: b.class_id,
+                bbox: BBox::new(b.x_min, b.y_min, b.x_max, b.y_max),
+            });
+            scores.insert((t, b.object_id), b.score);
+        }
+    }
+    let riders = find_riders(&list, 0.5);
+    if riders.is_empty() {
+        return boxes;
+    }
+    println!("riders (person, vehicle): {riders:?}");
+    let partner: HashMap<u64, u64> = riders.iter().copied().collect();
+    let mut out: HashMap<i64, Vec<ObjectBox>> = HashMap::new();
+    for b in merge_riders(&list, &riders) {
+        let t = b.timestamp_ns;
+        let own = scores.get(&(t, b.object_id)).copied().unwrap_or(0.0);
+        let other = partner
+            .get(&b.object_id)
+            .and_then(|v| scores.get(&(t, *v)).copied())
+            .unwrap_or(0.0);
+        out.entry(t).or_default().push(ObjectBox {
+            object_id: b.object_id,
+            class_id: b.class_id,
+            score: own.max(other),
+            x_min: b.bbox.x_min,
+            y_min: b.bbox.y_min,
+            x_max: b.bbox.x_max,
+            y_max: b.bbox.y_max,
+        });
+    }
+    out
+}
+
 fn read_boxes(path: &PathBuf) -> Result<HashMap<i64, Vec<ObjectBox>>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut boxes: HashMap<i64, Vec<ObjectBox>> = HashMap::new();
@@ -723,12 +785,14 @@ fn gray_view(img: &image::GrayImage) -> GrayView<'_> {
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: objects_metric_offline --tracks FILE --trajectory FILE --calibration FILE \
                  --boxes FILE [--out FILE] [--trajectory-is-camera] [--keep-head-cut] \
-                 [--stereo MAV0_DIR] [--min-ground-score S]";
+                 [--stereo MAV0_DIR] [--min-ground-score S] \
+                 [--min-ground-seconds T]";
     let (mut tracks, mut trajectory, mut calibration, mut boxes, mut out, mut stereo) =
         (None, None, None, None, None, None);
     let mut trajectory_is_camera = false;
     let mut keep_head_cut = false;
     let mut min_ground_score = 0.5;
+    let mut min_ground_seconds = 0.5;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -743,6 +807,12 @@ fn parse_args() -> Result<Args, String> {
             "--boxes" => boxes = Some(value()?),
             "--out" => out = Some(value()?),
             "--stereo" => stereo = Some(value()?),
+            "--min-ground-seconds" => {
+                min_ground_seconds = value()?
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("--min-ground-seconds needs a number\n{usage}"))?;
+            }
             "--min-ground-score" => {
                 min_ground_score = value()?
                     .to_str()
@@ -764,5 +834,6 @@ fn parse_args() -> Result<Args, String> {
         keep_head_cut,
         stereo,
         min_ground_score,
+        min_ground_seconds,
     })
 }

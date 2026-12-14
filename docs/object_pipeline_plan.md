@@ -6,7 +6,12 @@
 - Phase 1 in part: full boxes on the ground (`visloc_objects::ground_box`),
   with a stereo distance far away, are good for cars within 20 m and usable
   beyond ([Phase 1 result](#phase-1-result)); length is still short.
-- Phases 2–6 not started.
+- Phase 2 tried, on hold: the verifier ties a score threshold on KITTI,
+  because the tracks KITTI does not label are almost all real objects
+  ([Phase 2 result](#phase-2-result)). On the way, riders are merged into
+  cyclists and the evaluation runs on 19 drives
+  ([Labels and riders](#labels-and-riders-19-drives)).
+- Phases 3–6 not started.
 
 ## Goal
 
@@ -231,6 +236,82 @@ A small MLP that takes one 3D track and returns "real object of class c" or
 - **Measure:** precision and recall against the baseline of a threshold on
   the YOLOX score. **Done when** it beats that baseline's F1 on held-out
   drives.
+
+#### Phase 2 result
+
+What was built:
+- `visloc_objects::verifier`: the MLP. It has one `tanh` hidden layer and
+  a sigmoid output, trained with full-batch Adam, balanced classes and
+  seeded weights.
+- `objects_verifier_eval`: leave one drive out. On the other drives, the
+  baseline picks its score threshold and the verifier its network and
+  threshold, each for the best F1; both are then scored on the drive left
+  out.
+- Candidates that include false ones:
+  - `yolox_track_demo --track-score 0.2` starts tracks from weaker
+    detections;
+  - `objects_metric_offline --min-ground-score 0.1` places them;
+  - `evaluate_kitti_objects.py --candidates` writes each one's features and
+    label.
+
+On ten drives (291 candidates, 51 matching no tracklet), stereo + IMU:
+
+| | Precision / recall / F1 |
+| --- | ---: |
+| Score threshold | 85 % / 97 % / 0.90 |
+| Verifier (16 hidden, 2000 steps) | 88 % / 83 % / 0.85 |
+| Verifier (2–8 hidden, 300 steps, more weight decay) | 87 % / 93 % / 0.90 |
+
+The verifier ties the baseline at best. The reason is in the "negatives":
+**looked at, nearly all of them are real objects** that the evaluation does
+not count. They fall into these kinds:
+- parked cars in rows, and cars more than 70 m away, that KITTI did not
+  label;
+- people on bicycles, boxed by YOLOX as "person", while KITTI calls them
+  cyclists;
+- people sitting down: KITTI's type `Person_(sitting)` never matched,
+  because of a bug in the evaluation, now fixed;
+- a few boxes over two cars at once.
+
+So YOLOX, the tracker and the ground stage leave almost no false objects
+on KITTI, and the labels cannot teach a verifier what one looks like.
+Phase 2 waits for candidates that do make mistakes. Two sources would:
+- a detector-free candidate search (clusters of 3D points, as the tree
+  pipeline does);
+- scenes the detector was not trained for.
+
+#### Labels and riders (19 drives)
+
+Fixes from looking at the "negatives":
+- **Riders:** `visloc_objects::riders` pairs a person's track with a
+  bicycle's or motorcycle's track when the vehicle's box sits under the
+  person's. That has to hold in half the frames of the shorter track, and
+  in three at least. `objects_metric_offline` replaces the pair by one
+  track of the vehicle's class, with the union of the boxes, so the
+  cyclist stands on its wheels. It writes the boxes it used to
+  `boxes_merged.csv`, and the evaluation matches those.
+- **Seated people** match KITTI's `Person (sitting)`.
+- **Short tracks:** of the cars found in 2D but not placed, 118 of 122 had
+  less than a second of usable boxes. The minimum is now 0.5 s
+  (`--min-ground-seconds`).
+
+The evaluation now runs on 19 drives: the seven above and 0001, 0005, 0009,
+0011, 0014, 0015, 0019, 0020, 0035, 0036, 0039 and 0051 (from frame 207).
+0093 has no tracklets. Stereo + IMU, before → after the fixes:
+
+| Class | Objects | Precision | Recall | 2D recall | Position error: median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| car | 377 → 438 | 95 % → 95 % | 75 % → 83 % | 89 % | 1.94 → 2.04 m |
+| pedestrian | 33 → 41 | 64 % → 71 % | 30 % → 39 % | 54 % → 52 % | 0.97 m |
+| cyclist | 10 → 22 | 10 % → 36 % | 4 % → 29 % | 36 % → 39 % | 2.95 m |
+
+Over the 19 drives, the cars' ground boxes have a median BEV IoU of 0.37
+(stereo + IMU, 431 boxes, 113 at 0.5 or more) and 0.45 (OXTS, 428), with a
+centre error of 0.84 m and 0.67 m.
+- The cars' 5 % "false" objects are real cars that KITTI leaves out (see
+  above).
+- The remaining losses are in 2D: the detector and tracker find 52 % of
+  the pedestrians and 39 % of the cyclists.
 
 ### Phase 3: more classes
 
