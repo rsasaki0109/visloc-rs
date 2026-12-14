@@ -1828,10 +1828,14 @@ impl OnlineNfrMapper {
             .collect::<Vec<_>>();
         let fit = fit_rigid_ransac(&pairs);
         mapper_trace!(
-            "pose-graph edge {}/{}: {} inliers, {} stereo pairs, {} agree",
+            "pose-graph edge {}/{} (cams {}/{}): {} inliers, stereo points {}/{}, {} stereo pairs, {} agree",
             left_id.frame_id,
             right_id.frame_id,
+            left_id.cam_id,
+            right_id.cam_id,
             inliers.len(),
+            left_points.len(),
+            right_points.len(),
             pairs.len(),
             fit.as_ref().map_or(0, |(_, count)| *count)
         );
