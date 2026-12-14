@@ -105,6 +105,12 @@ where the orthomosaic puts it.
   check points' worst position error falls from 81 to 2.5 cm. The scan
   comparison does not change. Opt-in; `run_survey.sh` uses it
   ([odm_baseline.md](odm_baseline.md#cliff-tops)).
+- `--hole-points PLY` measures the cells the `--points` cloud leaves
+  empty from a second cloud, before gaps are interpolated. With the
+  looser fusion `mvs --loose-fusion` writes, the full-resolution gravel
+  DSM reaches a boulder under one check point, and the check points'
+  RMSE drops from 5.2 to 3.9 cm
+  ([odm_baseline.md](odm_baseline.md#holes-on-small-raised-objects)).
 - `--blend best` is visibly sharper than the default weighted blend on
   the sparse DSM, where small height errors misalign overlapping images;
   on the dense DSM the two are hard to tell apart. Weighted stays the

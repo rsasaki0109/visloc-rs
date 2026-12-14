@@ -6,6 +6,21 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `mvs --loose-fusion` fuses the same depth maps a second time with looser
+  checks (normals within 30°, mean consistency 0.05) into
+  `fused_loose.ply`. `ortho --hole-points PLY`
+  (`visloc_mvs::ortho::fill_from`) measures only the DSM cells the main
+  cloud leaves empty from such a cloud, before interpolation. Both opt-in;
+  `run_survey.sh` uses them.
+  - On the gravel block, small raised objects (a boulder about 20 px
+    wide) are in the depth maps but fail fusion's normal checks.
+  - With `--close-cliffs 3,1.0`, the DSM at the check points goes from
+    2.4 / 5.2 to 2.4 / 3.9 cm NMAD / RMSE, against ODM's 3.2 / 4.7 cm
+    (nearest cell: 4.5 against 5.2 cm). The laser scan comparison is
+    unchanged.
+  - The loose fusion adds 39 s to the 62.2 min run
+    ([notes](docs/odm_baseline.md#holes-on-small-raised-objects)).
+
 - `ortho --close-cliffs R,M` (`visloc_mvs::ortho::close_cliffs`) raises
   every DSM cell more than M below the highest cell within R cells to that
   height. Dense matching loses the rim of near-vertical faces, and the gap
@@ -15,16 +30,18 @@ All notable changes to `visloc-rs` will be documented here.
     position of the check points from 7.5 / 75 to 0.54 / 1.7 cm XY RMSE /
     max. The laser scan comparison is unchanged.
   - The 609 px cloud gains the same way: 14.5 to 6.0 cm.
-  - ODM still has the lower RMSE, by one point on a boulder that the
-    cloud misses ([notes](docs/odm_baseline.md#cliff-tops)).
+  - ODM still had the lower RMSE, by one point on a boulder that the
+    cloud misses (`--hole-points` above deals with it;
+    [notes](docs/odm_baseline.md#cliff-tops)).
 
 - `scripts/survey/run_survey.sh`: photos to the survey outputs in one
   command (SfM, `georeference`, `mvs` with a mesh, `texture_mesh`, `ortho`,
   `ground`, `las`, `quality_report`), with per-stage times. On the gravel
-  block it runs end to end in 59.5 min against ODM's 73.5 min, and is
-  faster at every stage. Check points: 0.49 / 1.23 cm against 1.58 / 1.51
+  block it runs end to end in 62.2 min against ODM's 73.5 min, and is
+  faster at every stage (59.5 min before the DSM options below). Check points: 0.49 / 1.23 cm against 1.58 / 1.51
   cm. DSM against the laser scan: 2.15 / 2.80 cm against 2.31 / 3.35 cm.
-  DTM against the laser scan: 2.0 / 2.9 cm against 2.4 / 8.6 cm
+  DTM against the laser scan: 2.0 / 2.9 cm against 2.4 / 8.6 cm. DSM at
+  the check points: 2.4 / 3.9 cm against 3.2 / 4.7 cm
   ([notes](docs/odm_baseline.md#end-to-end)).
 
 - `ground --min-quantile Q` builds SMRF's minimum surface from each cell's

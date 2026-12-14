@@ -49,12 +49,12 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 |---|---:|---:|
 | Check points, triangulated from the final cameras: RMSE XY / Z / 3D (n = 101) | **0.50 / 1.25 / 1.35 cm** (`geo_gps_c8_ba`: `georeference` BA with the control points) | 1.58 / 1.51 / 2.19 cm |
 | DSM vs laser scan (11.2 cm grid): NMAD / RMSE | 2.75 / 3.73 cm; **2.14 / 2.79 cm** with the full-resolution dense run below | 2.31 / 3.35 cm |
-| DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; 3.2 / 6.2 cm with `--max-normal-tilt 60`; full-resolution run: **2.6** / 24.6 cm (5.0 cm without gcp99947); end-to-end run with `--close-cliffs 3,1.0`: **2.4** / 5.2 cm bilinear, 2.9 / 5.8 cm nearest cell | 3.2 / **4.7 cm** bilinear, 3.3 / **5.2 cm** nearest cell |
+| DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; 3.2 / 6.2 cm with `--max-normal-tilt 60`; full-resolution run: **2.6** / 24.6 cm (5.0 cm without gcp99947); end-to-end run with holes measured from a looser fusion and cliff tops closed: **2.4 / 3.9 cm** bilinear, **3.0 / 4.5 cm** nearest cell | 3.2 / 4.7 cm bilinear, 3.3 / 5.2 cm nearest cell |
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15); **2.0 / 2.9 cm; 0.02 %** from the full-resolution cloud with `--min-quantile 0.05` (end-to-end run below) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
 | Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); **46 min** at 1218 px with the lighter schedule below | 56 min (OpenMVS, 609 px) |
 | Sparse reconstruction (4 CPU cores) | **4.8 min** with the speed flags below (16.2 min with the defaults) | 7.3 min (OpenSfM) |
 | Texturing ODM's own mesh (394,558 triangles), 4 CPU cores | **9.0 s** (`texture_mesh`); seam step **1.40**, per-edge 3.30 grey levels | 42.0 s (`texrecon`); 1.54, **3.26** |
-| Whole run, photos to DSM, orthomosaic, DTM, textured mesh, LAZ and report (4 CPU cores) | **59.5 min** (`scripts/survey/run_survey.sh`, below) | 73.5 min |
+| Whole run, photos to DSM, orthomosaic, DTM, textured mesh, LAZ and report (4 CPU cores) | **62.2 min** (`scripts/survey/run_survey.sh`, below) | 73.5 min |
 
 - **Geometry.** visloc-rs's cameras place the check points three times
   closer horizontally. Both rest on the same control points. ODM holds its
@@ -212,9 +212,9 @@ each stage an existing visloc-rs command:
 1. SfM with the speed flags;
 2. `georeference` to the 8 control points;
 3. `mvs` at 1218 px with the light schedule, plus a TSDF mesh at 4 px
-   voxels;
+   voxels and a looser second fusion (`--loose-fusion`);
 4. `texture_mesh`;
-5. `ortho`, `ground --slope 0.4 --min-quantile 0.05 --laz`, `las` and
+5. `ortho --hole-points fused_loose.ply --close-cliffs 3,1.0`, `ground --slope 0.4 --min-quantile 0.05 --laz`, `las` and
    `quality_report`.
 
 The binaries are built beforehand and not timed. ODM's stage times are
@@ -222,12 +222,20 @@ from its `benchmark.txt` for the run above.
 
 | Stage | visloc-rs | ODM |
 |---|---|---|
-| Sparse reconstruction and control points | 321.8 s (SfM 291.6, `georeference` 30.2) | 439.8 s (OpenSfM) |
-| Dense cloud and mesh | **3176.9 s** (18.4 M points, 1.64 M-triangle mesh) | 3753.0 s (OpenMVS 3379.0, point filtering 49.8, meshing 324.2) |
-| Textured mesh | 16.7 s | 73.3 s (3D and 2.5D meshes) |
-| DSM, orthomosaic, DTM, LAZ | 51.1 s (`ortho` 36.5, `ground` 9.4, `las` 5.2); `ortho` with `--close-cliffs` 40.4 s | 108.7 s (georeferencing 68.0, DEM 35.8, orthophoto 4.9) |
-| Report | 1.8 s | 34.2 s |
-| **Total** | **3568.2 s = 59.5 min** | 4409.2 s = 73.5 min |
+| Sparse reconstruction and control points | **305.1 s** (SfM 275.1, `georeference` 30.0) | 439.8 s (OpenSfM) |
+| Dense cloud and mesh | **3340.6 s** (photometric pass 3261.7; 18.4 M points, 23.6 M in the loose fusion, 1.64 M-triangle mesh) | 3753.0 s (OpenMVS 3379.0, point filtering 49.8, meshing 324.2) |
+| Textured mesh | **19.0 s** | 73.3 s (3D and 2.5D meshes) |
+| DSM, orthomosaic, DTM, LAZ | **62.9 s** (`ortho` 44.0, `ground` 12.8, `las` 6.1) | 108.7 s (georeferencing 68.0, DEM 35.8, orthophoto 4.9) |
+| Report | **1.7 s** | 34.2 s |
+| **Total** | **3729.3 s = 62.2 min** | 4409.2 s = 73.5 min |
+
+The previous run, without the loose fusion and the two `ortho` options,
+took 3568.2 s (59.5 min): the same commands otherwise, the same cloud,
+DTM and check points (the files are byte-identical). Of the 161 s
+between them, the loose fusion takes 39 s, the main fusion 8 s more and
+`ortho` 7.5 s more. The rest is the photometric pass: 3261.7 s against
+3145.4 s, with the same code and the same maps. This run's host no
+longer reports AVX-512 VNNI, so the CPU may also differ.
 
 The outputs of that run, scored as in the sections above:
 
@@ -235,23 +243,26 @@ The outputs of that run, scored as in the sections above:
 |---|---|---|
 | Check points from the cameras: RMSE XY / Z (n = 101) | **0.49 / 1.23 cm** | 1.58 / 1.51 cm |
 | DSM vs laser scan: NMAD / RMSE | **2.15 / 2.80 cm** | 2.31 / 3.35 cm |
-| DSM at the check points (bilinear): NMAD / RMSE | **2.4** / 5.2 cm with `--close-cliffs 3,1.0` (24.4 cm without) | 3.2 / **4.7 cm** |
-| Orthomosaic position of the check points: XY RMSE / max | **0.54 / 1.7 cm** with `--close-cliffs 3,1.0` (7.5 / 75 cm without) | not measured |
+| DSM at the check points, bilinear: NMAD / RMSE | **2.4 / 3.9 cm** (24.4 cm in the previous run) | 3.2 / 4.7 cm |
+| Same, nearest cell | **3.0 / 4.5 cm** (22.4 cm) | 3.3 / 5.2 cm |
+| Orthomosaic position of the check points: XY RMSE / max | **0.59 / 2.5 cm** (7.5 / 75 cm) | not measured |
 | DTM vs laser scan: NMAD / RMSE; cells > 0.5 m low | **2.0 / 2.9 cm; 0.02 %** | 2.4 / 8.6 cm; 0.68 % |
-| Textured mesh: triangles; seam step / per-edge (`obj_seams.py`) | 1.64 M; 1.25 / 2.54 grey levels | 0.39 M; 1.54 / 3.26 grey levels |
+| Textured mesh: triangles; seam step / per-edge (`obj_seams.py`) | 1.64 M; 1.24 / 2.54 grey levels | 0.39 M; 1.54 / 3.26 grey levels |
 
 What the run shows:
-- visloc-rs is 14.0 min faster end to end, and faster at every stage.
+- visloc-rs is 11.3 min faster end to end, and faster at every stage.
   Dense matching is most of both totals.
-- Geometry, the DSM's fit to the laser scan and the DTM are better.
+- Geometry, the DSM (against the scan and at the check points) and the
+  DTM are better.
 - The DTM needed one change, `ground --min-quantile 0.05`
   ([ground_dtm.md](ground_dtm.md#low-outliers-in-dense-clouds)).
   - With SMRF's lowest point per cell, the low outliers of this
     full-resolution light-schedule cloud cut the stockpile: 2.1 / 15.5 cm
     with 0.74 % of cells more than 0.5 m low.
   - A first run without the option measured that, in 59.0 min.
-- The DSM at the check points is close but still behind in RMSE:
-  [cliff tops](#cliff-tops) below.
+- The DSM at the check points needed two `ortho` options, below:
+  [cliff tops](#cliff-tops) and [holes on small raised
+  objects](#holes-on-small-raised-objects).
 - The two meshes differ, so the texture scores only indicate quality. On
   ODM's own mesh the comparison is like for like:
   [textured_mesh.md](textured_mesh.md).
@@ -297,18 +308,65 @@ height. With 3 cells (34 cm) and 1 m, on the end-to-end run's cloud
 
   At 1 m, 3 to 5 cells give the same result. Lower thresholds lift
   slopes, and the scan error grows.
-- What still separates the two is one point. gcp99951 is on a bright,
-  saturated boulder about 0.6 m above the ground around it. The cloud
-  has no point within 0.4 m of it, and the DSM reads 39 cm low (ODM:
-  13 cm). That step is under the 1 m threshold. Without that point the
-  RMSE is 3.4 cm, against about 4.5 cm for ODM (from its 4.7 cm and
-  its 13 cm at that point).
+- After this, one point separated the two. gcp99951 is on a bright
+  boulder about 0.6 m above the ground around it. The cloud has no point
+  within 0.4 m of it, and the DSM reads 39 cm low (ODM: 13 cm). That
+  step is under the 1 m threshold. Without that point the RMSE is 3.4 cm,
+  against about 4.5 cm for ODM (from its 4.7 cm and its 13 cm at that
+  point). The next section deals with it.
 - Also tried, no better:
   - `--statistic max`: the scan RMSE rises to 3.5 cm, and the check
     points read 22.5 cm (6.1 cm with closed cliffs);
   - a 5.7 cm DSM grid: 25.9 cm, 5.7 cm with closed cliffs;
   - the dense mesh in place of the cloud: it has holes at the same
     points.
+
+## Holes on small raised objects
+
+The depth maps do see the boulder under gcp99951. On the 16 images
+around it, 3 of the 8 views that see the point hold its depth within
+12 cm; the other 5 see past it to the ground. Fusion drops those depths:
+its mean-consistency check, `exp(-(e + 200 d + 10 a))` averaged over the
+agreeing views (`e` in pixels, `d` relative depth, `a` normal angle in
+radians) must reach 0.15, and the normals on a boulder about 20 px wide
+disagree by more than that allows.
+
+Loosening fusion everywhere does not pay. On the 20 images over the
+laser scan, the scan fit is unchanged, and the other check points there
+get worse (2.6 cm RMSE becomes 3.1 to 3.4 cm). So the loose fusion only
+fills holes:
+- `mvs --loose-fusion` fuses the same depth maps a second time, with
+  30° normals and 0.05 mean consistency, into `fused_loose.ply`;
+- `ortho --hole-points fused_loose.ply` grids that cloud as well, and
+  uses it only in the cells the main cloud leaves empty, before
+  interpolation.
+
+On the whole block's saved maps (the end-to-end cloud, six sources;
+`--close-cliffs 3,1.0` in every row):
+
+| Loose fusion: normals, mean consistency | gcp99951 | Check points, bilinear: NMAD / RMSE | Nearest cell: RMSE | Orthomosaic XY RMSE / max |
+|---|---:|---:|---:|---:|
+| none | -39 cm | 2.4 / 5.2 cm | 5.8 cm | 0.54 / 1.7 cm |
+| **30°, 0.05** | -21 cm | **2.4 / 3.9 cm** | **4.5 cm** | 0.59 / 2.5 cm |
+| 30°, 0 | -26 cm | 2.6 / 4.7 cm | 4.6 cm | 0.81 / 3.9 cm |
+| 20°, 0.05 | -21 cm | 2.6 / 3.9 cm | 4.5 cm | 0.66 / 3.9 cm |
+| 30°, 0.10 | -20 cm | 2.4 / 4.0 cm | 4.5 cm | 0.57 / 2.0 cm |
+| ODM | -13 cm | 3.2 / 4.7 cm | 5.2 cm | not measured |
+
+- The DSM against the laser scan stays at 2.15 / 2.80–2.81 cm in every row:
+  the cells filled (230,000, 7 % of the grid) lie off the scan's cells
+  with data.
+- All four settings beat ODM at the check points in both samplings;
+  30° and 0.05 are the defaults. The end-to-end run above gives the same
+  numbers as the table.
+- gcp99951 is still 21 cm low against ODM's 13 cm. The other points
+  more than make up for it.
+- Also measured on the 16 images around gcp99951 (light schedule
+  287.8 s, point -63 cm there): the planar prior gives -19 cm with 2.3×
+  the time, one geometric pass -15 cm with 2.2×, and `--deformable`
+  changes nothing at one scale.
+- The 609 px cloud of the other notes has no saved depth maps, so it was
+  not rerun.
 
 ## Textured mesh
 

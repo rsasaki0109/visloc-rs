@@ -188,6 +188,20 @@ shaders did not change, but that pod had another NVIDIA driver (580.178
 instead of 595.91), and the clouds differ slightly: 77.75 million fused
 points instead of 77.66 million with one scale.
 
+## Loose fusion
+
+`--loose-fusion` fuses the same depth maps a second time into
+`fused_loose.ply`, before the main fusion. It keeps fusion's other checks
+but loosens the normal angle (`--loose-max-normal-angle`, 30°) and the
+mean consistency (`--loose-min-mean-consistency`, 0.05). Small raised
+objects, such as a boulder 20 px wide, are in the depth maps, but their
+normals disagree too much between views for the default checks. The loose
+cloud is noisier, so `ortho --hole-points` only measures the DSM cells the
+main cloud leaves empty from it
+([odm_baseline.md](odm_baseline.md#holes-on-small-raised-objects)). The
+maps are copied for it: one more set of depth maps in memory while it
+runs.
+
 ## Mesh
 
 `--mesh` also writes `mesh.ply`. Each view's depths that a source view
