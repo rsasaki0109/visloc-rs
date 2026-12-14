@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::TiledDetector` (`yolox_track_demo --tiles N`): also
+  runs the detector on N overlapping vertical strips, and merges the boxes
+  with the whole image's. Boxes cut by a strip edge are dropped, and the
+  rest go through per-class NMS. With two strips on 19 KITTI drives
+  (stereo + IMU), recall rises for pedestrians from 39 % to 51 %, cyclists
+  from 29 % to 46 % and cars from 83 % to 87 %. Detection costs about 2.6
+  times as much. The precision as scored falls, mostly on objects KITTI
+  does not label (docs/object_pipeline_plan.md, Phase 2).
 - `visloc_objects::riders` (`find_riders`, `merge_riders`): a person's
   track and a bicycle's or motorcycle's track become one cyclist track,
   with the union of their boxes. `objects_metric_offline` merges riders

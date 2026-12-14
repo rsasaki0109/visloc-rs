@@ -313,6 +313,43 @@ centre error of 0.84 m and 0.67 m.
 - The remaining losses are in 2D: the detector and tracker find 52 % of
   the pedestrians and 39 % of the cyclists.
 
+#### Tiled detection
+
+The remaining losses are in 2D, and the reason is the input size. YOLOX-S
+takes 640 x 640, so a KITTI frame (1242 x 375) goes in at about half size,
+and 70 % of the input is padding. `visloc_objects::TiledDetector`
+(`yolox_track_demo --tiles 2`) also runs the detector on two vertical
+strips, which overlap by 20 % and each go in at nearly full size. The
+boxes are then merged:
+- a strip's box that touches a cut between strips is dropped;
+- the rest go through per-class NMS together with the whole image's boxes.
+
+19 drives, stereo + IMU, one pass → with two strips:
+
+| Class | Precision (as scored) | Recall | 2D recall |
+| --- | ---: | ---: | ---: |
+| car | 95 % → 79 % | 83 % → 87 % | 89 % → 91 % |
+| pedestrian | 71 % → 55 % | 39 % → 51 % | 52 % → 61 % |
+| cyclist | 36 % → 35 % | 29 % → 46 % | 39 % → 46 % |
+
+- **Recall** rises most where it was lowest: pedestrians +12 points,
+  cyclists +17.
+- **The fall in precision is mostly unlabelled objects.** Most of the new
+  "false" cars are more than 40 m away (75 of 146 beyond 40 m, against 7 of
+  35 with one pass), where KITTI stops labelling. A sample of 24 "false"
+  objects within 40 m, looked at, are mostly real: parked rows and people
+  on the pavement. A few are true errors:
+  - a box over two cars;
+  - a dark patch;
+  - riders whose bicycle or scooter was not detected, so they stay
+    "person".
+- **Cost:** three detector runs per frame. Detection takes 213 ms per frame
+  against 83 ms on four CPU cores.
+- The cars' box IoU falls (median 0.37 → 0.29), probably because more
+  far cars are matched.
+
+`--tiles` stays off by default; it suits offline runs that want recall.
+
 ### Phase 3: more classes
 
 YOLOX's 80 COCO classes, and SAM 3's open vocabulary through the splat
