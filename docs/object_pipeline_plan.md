@@ -1,8 +1,12 @@
 # Detect, verify, measure: a four-stage object pipeline (plan)
 
-**Status:** Phase 0 done: the current pipeline scored as a 3D detector on
-seven KITTI raw drives ([Phase 0 result](#phase-0-result)). Phases 1–6 not
-started.
+**Status:**
+- Phase 0 done: the current pipeline scored as a 3D detector on seven KITTI
+  raw drives ([Phase 0 result](#phase-0-result)).
+- Phase 1 in part: full boxes on the ground (`visloc_objects::ground_box`),
+  with a stereo distance far away, are good for cars within 20 m and usable
+  beyond ([Phase 1 result](#phase-1-result)); length is still short.
+- Phases 2–6 not started.
 
 ## Goal
 
@@ -126,6 +130,89 @@ Fit an upright box (`UprightBox`) to each track on the ground:
 - **Measure:** length, width, heading and BEV IoU against Phase 0, on the
   same drives. **Done when** cars' length and width are within 10 %
   (today's triangulated boxes: 10–25 %).
+
+#### Phase 1 result
+
+`fit_ground_box` (`pipelines/objects/src/ground_box.rs`) fits an upright box
+standing on the ground found for the track:
+
+- **The fit:** each frame's 2D box gives four planes through the camera, one
+  per edge. The box is moved until its outermost corner lies on each plane,
+  in angles, with Huber weights (Levenberg-Marquardt, numerical Jacobian).
+  The fitted values are the centre, heading and size, and for a moving
+  track a constant velocity. A still track is started at four headings and
+  keeps the best fit.
+- **The size prior** (log-normal per side) decides the sides the views do
+  not show, such as a car's length seen only from behind.
+- **The outline:** YOLOX's boxes hug a car's silhouette, which is smaller
+  than KITTI's cuboid. With the whole cuboid projected, near cars came out
+  0.70–0.84 of their length (per drive), 0.95 of their width and 0.9 of
+  their height. The fit therefore projects a car's cuboid at (0.78, 0.95,
+  0.90) of its size and reports the full box. These constants were measured
+  on the same drives they are scored on.
+
+`objects_metric_offline` writes the box in `ground_objects.csv` (`box_*`),
+and `evaluate_kitti_objects.py` scores it against the tracklet at the box's
+time. Cars, by their distance (near edge, at the box's time):
+
+| Poses | Cars | BEV IoU: median | IoU >= 0.5 | Centre error | Length (signed) / width / height error | Heading error |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stereo + IMU | within 20 m (73) | 0.47 | 32 | 0.60 m | −17 % / 0 % / +2 % | 11 deg |
+| | beyond 20 m (41) | 0.00 | 7 | 4.05 m | −3 % / +1 % / −7 % | 18 deg |
+| OXTS | within 20 m (73) | 0.50 | 37 | 0.60 m | −12 % / 0 % / +1 % | 11 deg |
+| | beyond 20 m (41) | 0.00 | 5 | 3.58 m | +4 % / +4 % / −3 % | 9 deg |
+
+For comparison, the triangulated (static) boxes of Phase 0: median IoU 0.40
+(stereo + IMU, 25 boxes) and 0.44 (OXTS, 13).
+
+- **Within 20 m** the boxes meet the target: median IoU 0.47–0.50 against
+  0.44, half of them at 0.5 or more, for almost every car rather than the
+  few that can be triangulated. Width and height are right to a few
+  percent; length is still 12–17 % short.
+- **Beyond 20 m** they do not. The distance comes from where the box's
+  bottom edge meets the ground, and there a pixel moves the foot by about
+  `d² / (f h)`: 0.8 m at 30 m for KITTI's camera (f = 721 px, h = 1.65 m).
+  The centres land 3.6–4 m off, and the boxes miss.
+- **Pedestrians:** centre 0.7 m off, height within 5 %, but a heading error
+  of 40–50 degrees. A person's footprint is nearly square, so its heading
+  is not defined by a 2D box. With footprints 0.6–0.8 m across, IoU is
+  near 0.
+
+#### Stereo distance
+
+KITTI is stereo, so the box's distance can be measured on the object
+itself (`visloc_objects::stereo`, `objects_metric_offline --stereo`):
+
+- **Disparity:** points on a 2 px grid in the middle of the 2D box (25–75 %
+  of its width, 40–85 % of its height: the body, away from the outline and
+  below a car's windows) are matched along the epipolar line. Matching is
+  9 x 9 SAD, with a texture floor, a uniqueness test (best below 0.85 of
+  the next best) and a sub-pixel parabola. The box's disparity is the
+  median, given 12 matches or more.
+- **In the fit:** each frame with a disparity adds one residual. It is the
+  distance along the ray through the sampled point to where it first meets
+  the box, minus `f b / d` along that ray, over
+  `σ = z² / (f b) · 0.25 px + 0.2 m` (Huber, like the edges). The fit also
+  starts from the measured surface instead of the ground contact.
+
+The same drives and boxes as above (the mono run has no stereo pair):
+
+| Poses | Cars | BEV IoU: median | IoU >= 0.5 | Centre error | Length (signed) | Heading error |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stereo + IMU | within 20 m (73) | 0.49 | 34 | 0.49 m | −14 % | 11 deg |
+| | beyond 20 m (41) | 0.23 | 7 | 1.22 m | −8 % | 18 deg |
+| OXTS | within 20 m (73) | 0.55 | 42 | 0.46 m | −6 % | 11 deg |
+| | beyond 20 m (41) | 0.36 | 16 | 0.97 m | +3 % | 15 deg |
+
+- **Beyond 20 m** the centre error falls from about 4 m to about 1 m, and
+  the boxes overlap the tracklets (median IoU 0.23–0.36 against 0).
+- **Within 20 m** it helps too: centre 0.6 m → 0.5 m.
+- Over all cars (stereo + IMU, 114): median IoU 0.34 → 0.44, centre error
+  0.82 m → 0.59 m. Pedestrians: centre 0.72 m → 0.44 m; heading is still
+  undefined.
+- What is left: OXTS poses beat the VIO's beyond 20 m (IoU 0.36 against
+  0.23), so part of the far error is the trajectory. And the length is
+  still short for near cars.
 
 ### Phase 2: the verifier
 
