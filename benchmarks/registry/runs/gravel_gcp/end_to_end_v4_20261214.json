@@ -1,0 +1,303 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/odm_baseline.md",
+      "docs/mvs.md"
+    ],
+    "id": "gravel-end-to-end-vs-odm",
+    "name": "Gravel-mine block: photos to all survey outputs in one command, visloc-rs run_survey.sh vs ODM",
+    "protocol": null,
+    "script": "scripts/survey/run_survey.sh"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "8b1ba2e09ab27684283be98596b69de341df169165d1defc732107bfcfad0925",
+    "features": [
+      "image-io",
+      "laz"
+    ],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "scripts/survey/run_survey.sh",
+      "--images",
+      "prep/images",
+      "--camera",
+      "1218 812 1216.5643 1216.5643 609 406",
+      "--gps-priors",
+      "prep/gps_priors_wgs84_msl.txt",
+      "--gcps",
+      "prep/gcps_c8.txt",
+      "--marks",
+      "prep/gcp_marks.txt",
+      "--epsg",
+      "32187",
+      "--offset",
+      "193000,5025000,0",
+      "--out",
+      "survey_v4"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "scripts/survey/run_survey.sh --images prep/images --camera '1218 812 1216.5643 1216.5643 609 406' --gps-priors prep/gps_priors_wgs84_msl.txt --gcps prep/gcps_c8.txt --marks prep/gcp_marks.txt --epsg 32187 --offset 193000,5025000,0 --out survey_v4"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cpu": "Xeon 2.1 GHz (AVX-512 VNNI not reported)",
+      "cpu_cores": 4
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-14T12:00:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "Gravel-mine drone block (PMC6554229 supplement) with ODM baseline outputs",
+    "path": "gravel/",
+    "sequence": "158 images undistorted at 1218 x 812, 109 surveyed points (8 control), terrestrial laser scan",
+    "version": "ODM baseline run of docs/odm_baseline.md"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "075312c57fbe92e42c091558c145188aef745c41",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1607-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "end_to_end_wall_time_s",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 2827.2
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dense_and_mesh_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 2395.5
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0049
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "check_rmse_z_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0123
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_scan_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0215
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_scan_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0281
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dtm_scan_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0204
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dtm_scan_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0293
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "end_to_end_wall_time_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 4409.2
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dense_and_mesh_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 3753.0
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_rmse_xy_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0158
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "check_rmse_z_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0151
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_scan_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0231
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_scan_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0335
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dtm_scan_nmad_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.024
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dtm_scan_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.086
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_bilinear_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0391
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_nmad_bilinear_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.024
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dsm_check_rmse_nearest_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0448
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "ortho_check_xy_rmse_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.0059
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "ortho_check_xy_max_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.025
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "loose_fusion_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 38.9
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_check_rmse_bilinear_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.047
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_check_nmad_bilinear_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.032
+    },
+    {
+      "implementation": "opendronemap",
+      "name": "dsm_check_rmse_nearest_m",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.052
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "photometric_pass_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 2319.2
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dense_rerun_alone_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 2575.6
+    }
+  ],
+  "models": [],
+  "notes": "Same command as end_to_end_v3 after the vectorised CPU cost evaluation (bit-identical). Model, fused clouds, DSM, orthomosaic, DTM and LAZ byte-identical to v3, so the check-point and scan scores are v3's; mesh has the same triangles in another order (TSDF blocks in a randomly seeded hash map), texture charts 30425 vs 30454, seam difference 1.2 grey levels in both logs. The dense command rerun alone took 2575.6 s; SfM 329.7 vs 275.1 s for the same output: about 10 % run-to-run variance on this host.",
+  "result_kind": "visloc_run",
+  "run_id": "gravel-end-to-end-v4-20261214",
+  "schema_version": 1,
+  "status": "success"
+}

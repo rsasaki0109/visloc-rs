@@ -51,10 +51,10 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 | DSM vs laser scan (11.2 cm grid): NMAD / RMSE | 2.75 / 3.73 cm; **2.14 / 2.79 cm** with the full-resolution dense run below | 2.31 / 3.35 cm |
 | DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; 3.2 / 6.2 cm with `--max-normal-tilt 60`; full-resolution run: **2.6** / 24.6 cm (5.0 cm without gcp99947); end-to-end run with holes measured from a looser fusion and cliff tops closed: **2.4 / 3.9 cm** bilinear, **3.0 / 4.5 cm** nearest cell | 3.2 / 4.7 cm bilinear, 3.3 / 5.2 cm nearest cell |
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15); **2.0 / 2.9 cm; 0.02 %** from the full-resolution cloud with `--min-quantile 0.05` (end-to-end run below) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
-| Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); **46 min** at 1218 px with the lighter schedule below | 56 min (OpenMVS, 609 px) |
+| Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); 46 min at 1218 px with the lighter schedule below; **39.9 min** (dense and mesh stage) with the faster cost evaluation | 56 min (OpenMVS, 609 px) |
 | Sparse reconstruction (4 CPU cores) | **4.8 min** with the speed flags below (16.2 min with the defaults) | 7.3 min (OpenSfM) |
 | Texturing ODM's own mesh (394,558 triangles), 4 CPU cores | **9.0 s** (`texture_mesh`); seam step **1.40**, per-edge 3.30 grey levels | 42.0 s (`texrecon`); 1.54, **3.26** |
-| Whole run, photos to DSM, orthomosaic, DTM, textured mesh, LAZ and report (4 CPU cores) | **49.4 min** with the faster cost evaluation (62.2 min before; `scripts/survey/run_survey.sh`, below) | 73.5 min |
+| Whole run, photos to DSM, orthomosaic, DTM, textured mesh, LAZ and report (4 CPU cores) | **47.1 min** with the faster cost evaluation (62.2 min before; `scripts/survey/run_survey.sh`, below) | 73.5 min |
 
 - **Geometry.** visloc-rs's cameras place the check points three times
   closer horizontally. Both rest on the same control points. ODM holds its
@@ -238,13 +238,22 @@ between them, the loose fusion takes 39 s, the main fusion 8 s more and
 longer reports AVX-512 VNNI, so the CPU may also differ.
 
 With the faster CPU cost evaluation
-([mvs.md](mvs.md#cpu-cost-evaluation)), the dense stage, rerun alone
-with the same command, takes 2575.6 s instead of 3340.6 s (photometric
-pass 2502.2 s). Its clouds are byte-identical, and the mesh has the same
-triangles. The later stages read the same files, so the run's total
-becomes 2964.3 s = 49.4 min against ODM's 73.5 min. That total adds the
-rerun's dense time to the other stages' times above; the whole run was
-not repeated.
+([mvs.md](mvs.md#cpu-cost-evaluation)), the same command takes 2827.2 s
+= 47.1 min against ODM's 73.5 min:
+
+| sfm | georef | dense | texture | ortho | ground | las | report | total |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 329.7 | 29.6 | 2395.5 (photometric pass 2319.2) | 19.6 | 36.6 | 9.0 | 5.6 | 1.5 | **2827.2 s** |
+
+- The model, clouds, DSM, orthomosaic, DTM and LAZ are byte-identical to
+  the run above.
+- The mesh holds the same triangles in another order, because the TSDF
+  keeps its blocks in a randomly seeded hash map. So the texture's charts
+  differ slightly (30,425 against 30,454), with the same seam difference
+  in its log (1.2 grey levels).
+- SfM took 54.6 s longer for the same output. The same dense command,
+  rerun alone, took 2575.6 s. On this host, stage times vary by 7–20 %
+  from run to run.
 
 The outputs of that run, scored as in the sections above:
 
@@ -473,11 +482,13 @@ The whole chain on this block, `run_survey.sh` against ODM's full run:
 | Textured mesh: triangles; seam step / per-edge | 112 k; **3.50 / 5.28** | | 231 k; 5.65 / 8.25 |
 
 - With the faster CPU cost evaluation
-  ([mvs.md](mvs.md#cpu-cost-evaluation)), the 684 px dense stage, rerun
-  alone, takes 903.9 s instead of 1245.3 s, with byte-identical clouds
-  (ODM: 1688.9 s). The total becomes 1484.4 s = 24.7 min against
-  36.2 min: the rerun's dense time added to the other stages' times
-  above.
+  ([mvs.md](mvs.md#cpu-cost-evaluation)), the 684 px run takes 1423.6 s
+  = 23.7 min against ODM's 36.2 min.
+  - Its stages: SfM 447.0, undistort 6.5, dense 893.0 (ODM 1688.9),
+    texture 5.0, ortho 67.9, ground 1.5, las 1.0, report 1.7 s.
+  - The model, clouds, DSM, orthomosaic, DTM and LAZ are byte-identical.
+    The mesh has the same triangles in another order, with the same seam
+    difference in the texture log (3.5 grey levels).
 - At ODM's dense resolution, visloc-rs is 5.8 min faster end to end. Its
   SfM is 3 min slower: 8192 keypoints, where 4096 was faster and closer
   (above), and this host no longer reports AVX-512.

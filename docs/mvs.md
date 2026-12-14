@@ -200,8 +200,8 @@ order, so the operations are the same and the outputs bit-identical.
 | Run (4 CPU cores) | Before | After | Outputs |
 |---|---:|---:|---|
 | Gravel subset, 16 views at 1218 px, light schedule: photometric pass | 287.3 s | **216.1 s** | `fused.ply` identical |
-| Gravel block, 158 views at 1218 px (`run_survey.sh` dense stage) | 3340.6 s | **2575.6 s** | `fused.ply`, `fused_loose.ply` identical; the mesh holds the same triangles in another order |
-| Helenenschacht, 176 views at 684 px (same) | 1245.3 s | **903.9 s** | same |
+| Gravel block, 158 views at 1218 px (`run_survey.sh` dense stage; whole run again: 2395.5 s) | 3340.6 s | **2575.6 s** | `fused.ply`, `fused_loose.ply` identical; the mesh holds the same triangles in another order |
+| Helenenschacht, 176 views at 684 px (same; whole run again: 893.0 s) | 1245.3 s | **903.9 s** | same |
 
 Tried and not kept, both bit-identical:
 
