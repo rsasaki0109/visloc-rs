@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-pointwise DEG] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -19,6 +19,11 @@
 //! `--loop-pointwise DEG`: fit a loop's relative pose for the pose graph to
 //! the angles between stereo points and rays (inliers within DEG) instead of
 //! rigidly to the points; for points tens of metres away.
+//! `--moving-tracks`: leave out of each frame the tracks whose motion
+//! disagrees with the pose the IMU predicts (the estimator's box-free
+//! `MovingTrackFilter`): traffic in view. `--moving-px`, `--moving-ratio`
+//! and `--moving-strikes` set its `min_residual_px` (3), `reference_ratio`
+//! (4) and `strikes` (2).
 //! `--periodic-iterations N`, `--loop-factors` and `--propagate-merge` set the
 //! online mapper's `periodic_iterations`, `loop_closure_factors` and
 //! `propagate_merge_correction`.
@@ -118,6 +123,8 @@ struct Args {
     loop_depth: Option<f64>,
     loop_sigma: Option<f64>,
     loop_pointwise: Option<f64>,
+    moving_tracks: bool,
+    moving: visloc_basalt::dynamic_objects::MovingTrackParams,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -133,6 +140,8 @@ fn parse_args() -> Result<Args, String> {
     let mut loop_depth = None;
     let mut loop_sigma = None;
     let mut loop_pointwise = None;
+    let mut moving_tracks = false;
+    let mut moving = visloc_basalt::dynamic_objects::MovingTrackParams::default();
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -160,6 +169,21 @@ fn parse_args() -> Result<Args, String> {
             "--loop-factors" => loop_factors = true,
             "--propagate-merge" => propagate = true,
             "--pose-graph" => pose_graph = true,
+            "--moving-tracks" => moving_tracks = true,
+            "--moving-px" => {
+                moving.min_residual_px =
+                    value()?.parse().map_err(|_| "--moving-px takes pixels")?;
+            }
+            "--moving-ratio" => {
+                moving.reference_ratio = value()?
+                    .parse()
+                    .map_err(|_| "--moving-ratio takes a ratio")?;
+            }
+            "--moving-strikes" => {
+                moving.strikes = value()?
+                    .parse()
+                    .map_err(|_| "--moving-strikes takes a count")?;
+            }
             "--loop-pointwise" => {
                 loop_pointwise = Some(
                     value()?
@@ -189,6 +213,8 @@ fn parse_args() -> Result<Args, String> {
         loop_depth,
         loop_sigma,
         loop_pointwise,
+        moving_tracks,
+        moving,
     })
 }
 
@@ -230,6 +256,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut adapter = BasaltVioEstimatorAdapter::from_config(&calibration, &config)?;
     adapter.estimator.set_lean_marg_data(true);
+    if args.moving_tracks {
+        adapter.estimator.set_moving_track_filter(args.moving);
+    }
 
     let online_mapper = OnlineNfrMapper::new(
         config.mapper_config()?,

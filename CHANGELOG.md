@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server --moving-tracks` turns on the estimator's
+  box-free moving-track filter (`--moving-px`, `--moving-ratio`,
+  `--moving-strikes` set its thresholds). RNE example 165 flying over
+  Shibuya with 24 cars and 60 people in view: without it the answered
+  pose ran away at 60 s (162 m), with it the flight closed its loops at
+  1.08 m mean error (0.38 m without traffic).
+
 - `visloc_objects::stereo` (`box_disparity`): the median disparity in the
   middle of a 2D box on a rectified stereo pair.
   `fit_ground_box_with_ranges` fits the ground box to such distances as
