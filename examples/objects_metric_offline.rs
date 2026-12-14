@@ -28,7 +28,8 @@
 //! points right under its foot (stairs and kerbs). The middle of its box's
 //! bottom edge comes from the gravity direction, so a sideways camera works.
 //! That gives each one a metric height, width, distance and speed, moving or
-//! not. Boxes cut by the image border or scored below 0.5 are skipped
+//! not, and a full upright box (length, width, height, heading) fitted to its
+//! 2D boxes over the track (`fit_ground_box`). Boxes cut by the image border or scored below 0.5 are skipped
 //! (`--keep-head-cut` keeps those cut only at the top, for the foot). The
 //! trajectory is
 //! the IMU pose (`T_w_i`), as `basalt_euroc_vio_demo` writes it; for
@@ -46,10 +47,10 @@ use nalgebra::{
     Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector2, Vector3,
 };
 use visloc_rs::objects::{
-    estimate_static_object, place_on_local_ground, plausible_height, plausible_size,
-    summarize_ground_track, triangulate, BBox, BearingObservation, BoxFitParams, BoxRays,
-    GroundParams, GroundTrackParams, GroundView, ObjectEstimate, PathGround, TriangulationParams,
-    COCO_CLASSES, MOVABLE_COCO_CLASSES,
+    estimate_static_object, fit_ground_box, place_on_local_ground, plausible_height,
+    plausible_size, summarize_ground_track, triangulate, BBox, BearingObservation, BoxFitParams,
+    BoxRays, GroundBoxParams, GroundParams, GroundTrackParams, GroundView, ObjectEstimate,
+    PathGround, TriangulationParams, COCO_CLASSES, MOVABLE_COCO_CLASSES,
 };
 
 struct Args {
@@ -359,7 +360,7 @@ fn ground_objects(
         }
     }
     let mut csv = String::from(
-        "object_id,class_id,class,frames,seconds,camera_height,ground_shift,x,y,z,height,width,distance,speed,speed_sigma,moving,scale_source,plausible\n",
+        "object_id,class_id,class,frames,seconds,camera_height,ground_shift,x,y,z,height,width,distance,speed,speed_sigma,moving,scale_source,plausible,box_timestamp_ns,box_x,box_y,box_z,box_length,box_width,box_height,box_yaw,box_vx,box_vy,box_rms\n",
     );
     let mut frames_csv = String::from(
         "object_id,class_id,timestamp_ns,x,y,z,camera_x,camera_y,camera_z,height,width,distance\n",
@@ -476,6 +477,27 @@ fn ground_objects(
             Some(_) => "NO",
             None => "-",
         };
+        // The full box, fitted to the 2D boxes on the ground found above.
+        let box_text = match fit_ground_box(&views, ground, &track, &GroundBoxParams::default()) {
+            Some(b) => {
+                let u = b.upright;
+                format!(
+                    "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{:.5}",
+                    b.timestamp_ns,
+                    u.center.x,
+                    u.center.y,
+                    u.center.z,
+                    u.length,
+                    u.width,
+                    u.height,
+                    u.yaw,
+                    b.velocity.x,
+                    b.velocity.y,
+                    b.rms
+                )
+            }
+            None => ",,,,,,,,,,".to_string(),
+        };
         let class = COCO_CLASSES.get(class_id as usize).copied().unwrap_or("?");
         println!(
             "{object_id:>6} {class:<12} {:>6} {seconds:>7.1}  {camera_height:>8.2}  {shift:>+6.2}  {:>5.2} x {:>5.2}  {:>8.1}  {:>7.2}  {plausible}",
@@ -487,7 +509,7 @@ fn ground_objects(
         );
         writeln!(
             csv,
-            "{object_id},{class_id},{class},{},{seconds:.2},{camera_height:.3},{shift:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.3},{:.3},{},ground_contact,{plausible}",
+            "{object_id},{class_id},{class},{},{seconds:.2},{camera_height:.3},{shift:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.3},{:.3},{},ground_contact,{plausible},{box_text}",
             placed.len(),
             position.x,
             position.y,

@@ -36,6 +36,7 @@ pub mod bbox;
 pub mod byte_track;
 pub mod detector;
 pub mod ground;
+pub mod ground_box;
 pub mod image;
 pub mod kalman;
 pub mod metric;
@@ -52,6 +53,7 @@ pub use ground::{
     summarize_ground_track, BoxRays, GroundObservation, GroundParams, GroundTrack,
     GroundTrackParams, GroundView, PathGround,
 };
+pub use ground_box::{fit_ground_box, size_prior, GroundBox, GroundBoxParams, SizePrior};
 pub use image::{ImageSizeError, RgbImage};
 pub use kalman::{BoxKalmanFilter, BoxKalmanState};
 pub use metric::{

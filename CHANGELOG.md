@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::fit_ground_box` (`ground_box`): a full upright box
+  (centre, length, width, height, heading, and velocity when moving) for an
+  object on the ground. The box is fitted so that it projects tightly into
+  every frame's 2D box, with a size prior per class.
+  `objects_metric_offline` writes it in `ground_objects.csv` (`box_*`), and
+  `evaluate_kitti_objects.py` scores it. On KITTI cars within 20 m (stereo +
+  IMU): median BEV IoU 0.47, centre 0.6 m off, width and height within a
+  few percent, heading 11 degrees. Beyond 20 m the ground-contact distance
+  is too coarse (docs/object_pipeline_plan.md, Phase 1).
 - `docs/object_pipeline_plan.md`: a four-stage object pipeline
   (trajectory, candidates, verification, structure). Phase 0 scores the
   current pipeline as a 3D detector on seven KITTI raw drives. With stereo

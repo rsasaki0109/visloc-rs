@@ -1,8 +1,11 @@
 # Detect, verify, measure: a four-stage object pipeline (plan)
 
-**Status:** Phase 0 done: the current pipeline scored as a 3D detector on
-seven KITTI raw drives ([Phase 0 result](#phase-0-result)). Phases 1–6 not
-started.
+**Status:**
+- Phase 0 done: the current pipeline scored as a 3D detector on seven KITTI
+  raw drives ([Phase 0 result](#phase-0-result)).
+- Phase 1 in part: full boxes on the ground (`visloc_objects::ground_box`)
+  are good for cars within 20 m, not beyond ([Phase 1 result](#phase-1-result)).
+- Phases 2–6 not started.
 
 ## Goal
 
@@ -126,6 +129,58 @@ Fit an upright box (`UprightBox`) to each track on the ground:
 - **Measure:** length, width, heading and BEV IoU against Phase 0, on the
   same drives. **Done when** cars' length and width are within 10 %
   (today's triangulated boxes: 10–25 %).
+
+#### Phase 1 result
+
+`fit_ground_box` (`pipelines/objects/src/ground_box.rs`) fits an upright box
+standing on the ground found for the track:
+
+- **The fit:** each frame's 2D box gives four planes through the camera, one
+  per edge. The box is moved until its outermost corner lies on each plane,
+  in angles, with Huber weights (Levenberg-Marquardt, numerical Jacobian).
+  The fitted values are the centre, heading and size, and for a moving
+  track a constant velocity. A still track is started at four headings and
+  keeps the best fit.
+- **The size prior** (log-normal per side) decides the sides the views do
+  not show, such as a car's length seen only from behind.
+- **The outline:** YOLOX's boxes hug a car's silhouette, which is smaller
+  than KITTI's cuboid. With the whole cuboid projected, near cars came out
+  0.70–0.84 of their length (per drive), 0.95 of their width and 0.9 of
+  their height. The fit therefore projects a car's cuboid at (0.78, 0.95,
+  0.90) of its size and reports the full box. These constants were measured
+  on the same drives they are scored on.
+
+`objects_metric_offline` writes the box in `ground_objects.csv` (`box_*`),
+and `evaluate_kitti_objects.py` scores it against the tracklet at the box's
+time. Cars, by their distance (near edge, at the box's time):
+
+| Poses | Cars | BEV IoU: median | IoU >= 0.5 | Centre error | Length (signed) / width / height error | Heading error |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stereo + IMU | within 20 m (73) | 0.47 | 32 | 0.60 m | −17 % / 0 % / +2 % | 11 deg |
+| | beyond 20 m (41) | 0.00 | 7 | 4.05 m | −3 % / +1 % / −7 % | 18 deg |
+| OXTS | within 20 m (73) | 0.50 | 37 | 0.60 m | −12 % / 0 % / +1 % | 11 deg |
+| | beyond 20 m (41) | 0.00 | 5 | 3.58 m | +4 % / +4 % / −3 % | 9 deg |
+
+For comparison, the triangulated (static) boxes of Phase 0: median IoU 0.40
+(stereo + IMU, 25 boxes) and 0.44 (OXTS, 13).
+
+- **Within 20 m** the boxes meet the target: median IoU 0.47–0.50 against
+  0.44, half of them at 0.5 or more, for almost every car rather than the
+  few that can be triangulated. Width and height are right to a few
+  percent; length is still 12–17 % short.
+- **Beyond 20 m** they do not. The distance comes from where the box's
+  bottom edge meets the ground, and there a pixel moves the foot by about
+  `d² / (f h)`: 0.8 m at 30 m for KITTI's camera (f = 721 px, h = 1.65 m).
+  The centres land 3.6–4 m off, and the boxes miss.
+- **Pedestrians:** centre 0.7 m off, height within 5 %, but a heading error
+  of 40–50 degrees. A person's footprint is nearly square, so its heading
+  is not defined by a 2D box. With footprints 0.6–0.8 m across, IoU is
+  near 0.
+
+**Next for Phase 1:** a distance that does not come from the ground far
+away. KITTI is stereo: the disparity of the VIO's points inside the box, or
+the stereo tracks the triangulation already uses, would fix the depth where
+ground contact cannot.
 
 ### Phase 2: the verifier
 

@@ -38,6 +38,11 @@ KITTI class:
   The run's trajectory is aligned to the ground truth (SE(3), no scale) over
   the object's own frames and `--align-margin` s around them, so the score
   is the object's error, not the drift since the start.
+- **Boxes on the ground** (the `box_*` columns of `--ground`, Phase 1):
+  with the trajectories, the bird's-eye-view IoU with the tracklet's box at
+  the box's time, the centre error, the length, width and height errors,
+  the heading error (modulo 180 degrees), and the near-edge position error
+  as above with the box's near edge in place of the contact point.
 - **Static boxes** (`--static`): with the trajectories, also the
   bird's-eye-view IoU of the upright box with the tracklet's, and the
   heading error (modulo 180 degrees).
@@ -369,6 +374,9 @@ def detection_scores(args, gt_rows, tracks, matched) -> None:
         if errors:
             position[gt_class[gt_id]].append(statistics.median(errors))
 
+    if run is not None:
+        ground_boxes(args, ground, matched, gt_rows, gt_class, feet, run, gt)
+
     print(f"\nas a 3D detector (tracklets seen well: >= {args.min_frames} frames, box >= "
           f"{args.min_box_height:.0f} px, <= {args.max_distance:.0f} m, occlusion <= 1)")
     print(f"{'class':<11} {'objects':>7} {'TP':>4} {'FP':>4} {'precision':>9}  {'tracklets':>9} "
@@ -400,6 +408,66 @@ def detection_scores(args, gt_rows, tracks, matched) -> None:
             for cls, n, tp, fp, want, found, found_2d, pos in summary:
                 errs = " ".join(f"{e:.3f}" for e in pos)
                 f.write(f"{args.label},{cls},{n},{tp},{fp},{want},{found},{found_2d},{errs}\n")
+
+
+def ground_boxes(args, ground, matched, gt_rows, gt_class, feet, run, gt) -> None:
+    """The fitted boxes of the objects on the ground against the tracklets."""
+    rows = []
+    for r in ground:
+        if r["object_id"] not in matched or not r.get("box_x"):
+            continue
+        gt_id, times = matched[r["object_id"]]
+        m = local_alignment(run, gt, min(times), max(times), int(args.align_margin * 1e9))
+        if m is None:
+            continue
+        t_box = int(r["box_timestamp_ns"])
+        t_gt = min(gt_rows[gt_id], key=lambda t: abs(t - t_box))
+        g = gt_rows[gt_id][t_gt]
+        c = m @ np.array([float(r["box_x"]), float(r["box_y"]), float(r["box_z"]), 1.0])
+        rot = m[:3, :3]
+        v = rot[:2, :2] @ np.array([float(r["box_vx"]), float(r["box_vy"])])
+        yaw = float(r["box_yaw"]) + np.arctan2(m[1, 0], m[0, 0])
+        size = [float(r["box_length"]), float(r["box_width"]), float(r["box_height"])]
+        center = c[:2] + v * (t_gt - t_box) * 1e-9
+        ours = footprint(center[0], center[1], yaw, size[0], size[1])
+        gl, gw = max(float(g["l"]), float(g["w"])), min(float(g["l"]), float(g["w"]))
+        theirs = footprint(float(g["x"]), float(g["y"]), float(g["yaw"]), float(g["l"]), float(g["w"]))
+        d = (yaw - float(g["yaw"])) % np.pi
+        # The near edge, frame by frame, as for the contact points.
+        near = []
+        for f in feet.get(r["object_id"], []):
+            gf = gt_rows[gt_id].get(int(f["timestamp_ns"]))
+            if gf is None:
+                continue
+            cam = m @ np.array([float(f["camera_x"]), float(f["camera_y"]), float(f["camera_z"]), 1.0])
+            ct = c[:2] + v * (int(f["timestamp_ns"]) - t_box) * 1e-9
+            fp_ours = footprint(ct[0], ct[1], yaw, size[0], size[1])
+            fp_gt = footprint(float(gf["x"]), float(gf["y"]), float(gf["yaw"]), float(gf["l"]), float(gf["w"]))
+            near.append(float(np.linalg.norm(nearest_point(fp_ours, cam[:2]) - nearest_point(fp_gt, cam[:2]))))
+        rows.append({
+            "class": gt_class[gt_id], "iou": bev_iou(ours, theirs),
+            "center": float(np.linalg.norm(center - [float(g["x"]), float(g["y"])])),
+            "length": size[0] / gl - 1, "width": size[1] / gw - 1, "height": size[2] / float(g["h"]) - 1,
+            "heading": float(np.degrees(min(d, np.pi - d))),
+            "near": statistics.median(near) if near else float("nan"),
+            "distance": float(g["near_distance"]),
+        })
+    if args.summary and rows:
+        path = args.summary.with_name(args.summary.stem + "_groundbox.csv")
+        new = not path.exists()
+        with open(path, "a") as f:
+            keys = list(rows[0].keys())
+            if new:
+                f.write("label," + ",".join(keys) + "\n")
+            for x in rows:
+                f.write(args.label + "," + ",".join(str(x[k]) if k == "class" else f"{x[k]:.4f}" for k in keys) + "\n")
+    for cls in sorted({x["class"] for x in rows}):
+        xs = [x for x in rows if x["class"] == cls]
+        med = lambda k, f=abs: statistics.median(f(x[k]) for x in xs)  # noqa: E731
+        print(f"ground boxes, {cls}: n = {len(xs)}, BEV IoU median {med('iou', float):.2f}, centre "
+              f"{med('center'):.2f} m, |length| {100 * med('length'):.0f} %, |width| {100 * med('width'):.0f} %, "
+              f"|height| {100 * med('height'):.0f} %, heading {med('heading'):.0f} deg, near edge "
+              f"{med('near', float):.2f} m")
 
 
 def static_boxes(args, gt_rows, matched) -> None:

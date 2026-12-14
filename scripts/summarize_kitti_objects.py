@@ -40,6 +40,23 @@ def main() -> int:
                   f"{t['tracklets']} | {pct(t['found'], t['tracklets'])} | {pct(t['found_2d'], t['tracklets'])} | "
                   f"{pos} |")
     print()
+    print("| Run | Class | Ground boxes | BEV IoU: median | IoU >= 0.5 | Centre error | Length / width / height error | "
+          "Heading error | Near-edge error |")
+    print("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for path in args.summaries:
+        boxes = path.with_name(path.stem + "_groundbox.csv")
+        if not boxes.exists():
+            continue
+        rows = list(csv.DictReader(open(boxes)))
+        for cls in sorted({r["class"] for r in rows}):
+            xs = [r for r in rows if r["class"] == cls]
+            med = lambda k, f=abs: float(np.median([f(float(r[k])) for r in xs]))  # noqa: E731
+            near = [float(r["near"]) for r in xs if r["near"] != "nan"]
+            print(f"| {path.stem.removeprefix('summary_')} | {cls} | {len(xs)} | {med('iou', float):.2f} | "
+                  f"{sum(float(r['iou']) >= 0.5 for r in xs)} | {med('center'):.2f} m | "
+                  f"{100 * med('length'):.0f} / {100 * med('width'):.0f} / {100 * med('height'):.0f} % | "
+                  f"{med('heading'):.0f} deg | {np.median(near) if near else float('nan'):.2f} m |")
+    print()
     print("| Run | Static boxes | BEV IoU: median | IoU >= 0.5 | Heading error: median |")
     print("| --- | ---: | ---: | ---: | ---: |")
     for path in args.summaries:
