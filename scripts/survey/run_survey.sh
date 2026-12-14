@@ -5,15 +5,22 @@
 #          [--gps-priors FILE (NAME LAT LON ALT, WGS 84)] \
 #          [--gcps FILE --marks FILE] [--epsg CODE --offset X,Y,Z] \
 #          [--image-suffix .jpg] [--dense-size 1218] [--mesh-voxel-pixels 4] \
-#          [--slope 0.4] [--title TEXT] [--refine-distortion] [--skip-build]
+#          [--slope 0.4] [--title TEXT] [--refine-distortion] [--skip-build] \
+#          [--gps-std H,V (1,2)] [--refine-intrinsics]
 #
-# The images must be undistorted (pinhole), as mvs and ortho need.
+# The images must be undistorted (pinhole), as mvs and ortho need, unless
+# --refine-intrinsics is given: SfM then also fits the focal length,
+# principal point and lens distortion, and an undistort stage writes
+# pinhole images and model for the later stages. --gps-std sets the GPS
+# priors' standard deviations in metres (0.1,0.2 for RTK positions).
+# Without --gcps the model stays in SfM's frame (local ENU from the GPS).
 # --refine-distortion lets georeference fit lens distortion, which then
 # needs undistorted images rewritten before dense matching: off by default.
 #
 # Stages (each one existing visloc-rs command, run in order):
 #   sfm        unordered_sfm_demo with the speed flags of docs/odm_baseline.md
 #   georef     georeference to the control points (with --gcps / --marks)
+#   undistort  pinhole images and model (with --refine-intrinsics)
 #   dense      mvs at --dense-size px with the light schedule, plus a TSDF mesh
 #              and a looser second fusion (fused_loose.ply) for DSM holes
 #   texture    texture_mesh on that mesh -> textured/textured.obj
@@ -29,6 +36,7 @@ set -euo pipefail
 
 images= camera= out= priors= gcps= marks= epsg= offset=0,0,0 suffix=.jpg
 dense_size=1218 voxel_pixels=4 slope=0.4 title="visloc-rs survey" build=1 refine=()
+gps_std=1,2 intrinsics=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --images) images=$2; shift 2 ;;
@@ -46,6 +54,8 @@ while [ $# -gt 0 ]; do
     --title) title=$2; shift 2 ;;
     --refine-distortion) refine=(--refine-distortion); shift ;;
     --skip-build) build=0; shift ;;
+    --gps-std) gps_std=$2; shift 2 ;;
+    --refine-intrinsics) intrinsics=1; shift ;;
     -h|--help) awk 'NR>1 && /^#/{print; next} NR>1{exit}' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -60,7 +70,7 @@ if [ "$build" = 1 ]; then
   if grep -q avx512vnni /proc/cpuinfo 2>/dev/null; then feats=image-io,simd-avx512; fi
   (cd "$repo" && cargo build --release --features "$feats" --example unordered_sfm_demo --example georeference \
      && cargo build --release -p visloc-mvs --features laz --example mvs --example texture_mesh \
-          --example ortho --example ground --example las --example quality_report)
+          --example ortho --example ground --example las --example quality_report --example undistort)
 fi
 
 mkdir -p "$out/logs"
@@ -79,16 +89,23 @@ stage() {  # stage NAME command...
 }
 
 gps=(); [ -n "$priors" ] && gps=(--gps-priors "$priors" --gps-priors-format wgs84 \
-  --gps-prior-std 1 --gps-prior-std-vertical 2 --pair-source spatial --spatial-max-neighbors 20)
+  --gps-prior-std "${gps_std%,*}" --gps-prior-std-vertical "${gps_std#*,}" \
+  --pair-source spatial --spatial-max-neighbors 20)
+calib=(); [ "$intrinsics" = 1 ] && calib=(--refine-intrinsics --refine-distortion)
 stage sfm "$bin/unordered_sfm_demo" --feature-extractor sift --images-dir "$images" \
   --image-suffix "$suffix" --width "$W" --height "$H" --fx "$FX" --fy "$FY" --cx "$CX" --cy "$CY" \
   --sift-max-keypoints 8192 --verification-mode full --min-matches 15 --min-pnp-inliers 10 \
-  --periodic-ba-growth-ratio 1.5 "${gps[@]}" --out-colmap "$out/sfm/"
+  --periodic-ba-growth-ratio 1.5 "${gps[@]}" "${calib[@]}" --out-colmap "$out/sfm/"
 model=$out/sfm
 if [ -n "$gcps" ]; then
   stage georef "$bin/georeference" --sparse "$out/sfm" --gcps "$gcps" --marks "$marks" \
     "${refine[@]}" --out "$out/georef/"
   model=$out/georef
+fi
+if [ "$intrinsics" = 1 ]; then
+  stage undistort "$bin/undistort" --sparse "$model" --images "$images" --out "$out/undistorted"
+  model=$out/undistorted/sparse
+  images=$out/undistorted/images
 fi
 stage dense "$bin/mvs" --sparse "$model" --images "$images" --out "$out/dense" \
   --max-image-size "$dense_size" --scales 1 --geom-passes 0 --sources 6 --iterations 2 \
