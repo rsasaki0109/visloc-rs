@@ -43,6 +43,13 @@ visloc-basalt = { path = "../../pipelines/basalt", features = ["basalt-lm-worksp
 visloc-core = { path = "../../crates/core" }
 visloc-localization = { path = "../../pipelines/localization" }
 visloc-map-localize = { path = "../../pipelines/map-localize" }
+visloc-objects = { path = "../../pipelines/objects" }
+visloc-vision = { path = "../../crates/vision" }
+
+[features]
+# `YoloxPeopleTask` with ONNX Runtime (loaded at run time from
+# ORT_DYLIB_PATH); without it, the task fails to load its model.
+people = ["visloc-objects/onnx-inference"]
 
 [build-dependencies]
 cu29-build = "1.4"

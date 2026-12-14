@@ -8,6 +8,8 @@
 //! | [`MapLocalizeTask`] | `CuTask` | [`CameraFrame`], [`VioPose`] -> [`MapPose`] |
 //! | [`MapLocalizeFusionTask`] | `CuTask` | [`CameraFrame`], [`VioPose`], [`WheelOdometry`] -> [`MapPose`], [`VioFeedback`] |
 //! | [`WheelCalibrationTask`] | `CuTask` | [`WheelOdometry`], [`ImuBatch`], [`VioPose`], [`VioFeedback`] -> [`WheelOdometry`] (calibrated) |
+//! | [`ColmapLocalizeTask`] | `CuTask` | [`CameraFrame`] -> [`CameraLocalization`] |
+//! | [`PeopleTask`] ([`YoloxPeopleTask`]) | `CuTask` | [`CameraFrame`], [`MapPose`] -> [`PeopleInMap`] |
 //! | [`NoWheelOdometry`] | `CuSrcTask` | -> [`WheelOdometry`] (never a payload) |
 //! | [`crate::feedback::VioFeedbackLoopSink`] | `CuSinkTask` | [`VioFeedback`] -> the next cycle's loop source |
 //! | [`crate::feedback::VioFeedbackLoopSource`] | `CuSrcTask` | -> [`VioFeedback`] |
@@ -30,7 +32,7 @@ use crate::map_localize::{MapLocalizeCounters, MapLocalizeSession, SessionOption
 use crate::mapper::{MapperOptions, VioMapper};
 use crate::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement, MapPose, VioPose};
 #[cfg(doc)]
-use crate::msgs::{VioFeedback, WheelOdometry};
+use crate::msgs::{CameraLocalization, PeopleInMap, VioFeedback, WheelOdometry};
 use crate::pipeline::{ThreadedVio, VioEvent, VioPipeline};
 use crate::vio::{VioOptions, VioSetup};
 
@@ -1039,9 +1041,13 @@ impl CuSinkTask for TumMapPoseSink {
     }
 }
 
+mod colmap_localize;
 mod fusion;
+mod people;
 mod wheel_calibration;
+pub use colmap_localize::*;
 pub use fusion::*;
+pub use people::*;
 pub use wheel_calibration::*;
 
 // Every task is `Send + Sync`, as Copper's `reflect` feature (its monitors
@@ -1056,6 +1062,8 @@ const _: () = {
     send_sync::<EurocSource>();
     send_sync::<NoWheelOdometry>();
     send_sync::<WheelCalibrationTask>();
+    send_sync::<ColmapLocalizeTask>();
+    send_sync::<YoloxPeopleTask>();
     send_sync::<TumTrajectorySink>();
     send_sync::<TumMapPoseSink>();
     send_sync::<crate::feedback::VioFeedbackLoopSink>();

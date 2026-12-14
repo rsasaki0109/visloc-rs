@@ -25,7 +25,13 @@
 //! `visloc_map_localize_node` (`ros2/visloc-ros2`, which re-exports it as
 //! `visloc_ros2::map_localize`) and of the Copper task
 //! (`copper/visloc-copper`).
+//!
+//! The other nodes' cores shared by the ROS 2 and Copper integrations:
+//! [`colmap_localize`] (single images in a COLMAP map), [`people`] (people
+//! placed in the map) and [`wheel_odom`] (wheel odometry calibration).
 
+pub mod colmap_localize;
+pub mod people;
 pub mod wheel_odom;
 
 use std::collections::VecDeque;

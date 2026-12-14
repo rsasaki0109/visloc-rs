@@ -3,11 +3,11 @@
 [Copper](https://github.com/copper-project/copper-rs) (`cu29`) tasks for
 visloc-rs: the repository's Basalt stereo-inertial VIO port
 (`pipelines/basalt`), the VIO with Basalt's online mapper (loop closure and
-global BA, the ROS 2 node's `mapper:=true`), and map localization correcting
-the VIO into a saved map (the ROS 2 node's core, `pipelines/map-localize`)
-as Copper tasks, plus a
-EuRoC playback source and TUM trajectory sinks for running them on recorded
-data.
+global BA, the ROS 2 node's `mapper:=true`), map localization correcting
+the VIO into a saved map (the ROS 2 node's core, `pipelines/map-localize`),
+single images localized in a COLMAP map, and people placed in the map, as
+Copper tasks, plus a EuRoC playback source and TUM trajectory sinks for
+running them on recorded data.
 
 | task | Copper kind | inputs → outputs |
 |---|---|---|
@@ -16,6 +16,8 @@ data.
 | `visloc_copper::tasks::MapLocalizeTask` | `CuTask` | `CameraFrame`, `VioPose` → `MapPose` |
 | `visloc_copper::tasks::BasaltVioFusionTask` | `CuTask` | `ImuBatch`, `CameraFrame`, `WheelOdometry`, `VioFeedback` → `VioPose` |
 | `visloc_copper::tasks::MapLocalizeFusionTask` | `CuTask` | `CameraFrame`, `VioPose`, `WheelOdometry` → `MapPose`, `VioFeedback` |
+| `visloc_copper::tasks::ColmapLocalizeTask` | `CuTask` | `CameraFrame` → `CameraLocalization` |
+| `visloc_copper::tasks::YoloxPeopleTask` (`PeopleTask<D>`) | `CuTask` | `CameraFrame`, `MapPose` → `PeopleInMap` |
 | `visloc_copper::tasks::WheelCalibrationTask` | `CuTask` | `WheelOdometry`, `ImuBatch`, `VioPose`, `VioFeedback` → `WheelOdometry` (calibrated) |
 | `visloc_copper::tasks::NoWheelOdometry` | `CuSrcTask` | → `WheelOdometry` (never sent) |
 | `visloc_copper::feedback::VioFeedbackLoopSink` | `CuSinkTask` | `VioFeedback` → loop channel |
@@ -79,6 +81,17 @@ The tests run real Copper graphs (`#[copper_runtime]`):
   no jump where the estimate takes over. The saved calibration applies from
   the first pose of the next run. The test graph (`tests/fusion_graph.ron`)
   also runs it, between the loop and map localization.
+- `tests/colmap_localize.rs`: `ColmapLocalizeTask` on a COLMAP text model
+  and descriptor store written to disk (three slabs at 4, 6 and 8 m): a
+  query image taken 16 cm along x is localized there, failures (no right
+  image, a wrong image size) are reported, frames are skipped by
+  `localize_every`, and a Copper graph localizes every other frame
+  (`tests/colmap_localize_graph.ron`).
+- `tests/people.rs`: `PeopleTask` with a detector that sees one person
+  3 m in front of a camera 1 m above the floor. The person is placed in the
+  map with the body's map pose at the image's stamp, keeps one ID, waits
+  for a map pose that comes later, and is dropped without one; a Copper
+  graph whose map poses come a frame late (`tests/people_graph.ron`).
 
 ## Run on EuRoC
 
@@ -277,6 +290,94 @@ time and travel since the newest fix). Only one image is localized at a
 time; with `threaded`, a picked image waits while the worker is busy and is
 replaced by newer picks. A VIO reset (`VioPose::reset_count`) restarts the
 correction.
+
+## Localizing single images in a COLMAP map
+
+`ColmapLocalizeTask` is the ROS 2 node `visloc_localize_node`'s core (now
+`visloc_map_localize::colmap_localize`): each picked image is localized on
+its own, with no odometry: SIFT (the repository's pure-Rust SIFT), matching
+against the map's landmark descriptors, PnP RANSAC.
+
+```ron
+(id: "localize", type: "visloc_copper::tasks::ColmapLocalizeTask",
+ config: {"map": "/path/to/colmap/sparse/0",
+          "descriptors": "/path/to/landmark_descriptors.txt"}),
+// ...
+(src: "camera", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
+(src: "localize", dst: "...", msg: "visloc_copper::msgs::CameraLocalization"),
+```
+
+| key | default | meaning |
+|---|---|---|
+| `map` | required | COLMAP model directory (`cameras/images/points3D`, `.bin` or `.txt`) |
+| `descriptors` | unset | landmark descriptor store (`<landmark_id> <floats...>` per line); unset: descriptors embedded in the map (a COLMAP model has none) |
+| `camera_id` | smallest | map camera the images are localized with |
+| `camera` | `0` | image of the frame (0: left, 1: right) |
+| `localize_every` | `1` | localize every N-th frame |
+| `min_inliers` | `12` | |
+| `ransac_iterations` | `128` | |
+| `reprojection_threshold` | `4.0` | PnP inlier threshold (px) |
+| `ratio` | `0.8` | descriptor ratio test (<= 0 disables) |
+| `sift_max_keypoints` | `4000` | |
+| `sift_root` | `false` | RootSIFT descriptors |
+
+Each localized image gives a `CameraLocalization`: the camera's pose in
+the map (`T_map_camera`, identity when not localized), the feature, match
+and inlier counts, the reprojection error, and the failure reason. The
+map's descriptors must come from a compatible extractor (128-D SIFT, L2 or
+RootSIFT as `sift_root` says). The image must have the map camera's size;
+it is not rescaled. Localization runs inline (SIFT on a full image takes a
+while: use `localize_every`, or give it its own Copper thread).
+
+## People in the map
+
+`PeopleTask` is the ROS 2 node `visloc_people_node`'s core (now
+`visloc_map_localize::people`): camera-0 images go through a person
+detector and ByteTrack, and each tracked person is placed on the floor
+with the body's pose in the map at the image's stamp. The floor is found
+in the saved map (`map`) or set by the camera's height
+(`camera_height_m`). People keep an ID in the map over image track
+changes, and when seen again within `reid_forget_s`.
+
+`YoloxPeopleTask` runs YOLOX with ONNX Runtime. Build with the crate's
+`people` feature (`ORT_DYLIB_PATH` names the ONNX Runtime library at run
+time):
+
+```ron
+(id: "people", type: "visloc_copper::tasks::YoloxPeopleTask",
+ config: {"model": "/path/to/yolox_nano.onnx",
+          "calibration": "/path/to/calibration.json",
+          "map": "/path/to/saved_map"}),
+// ...
+(src: "camera", dst: "people", msg: "visloc_copper::msgs::CameraFrame"),
+(src: "localize", dst: "people", msg: "visloc_copper::msgs::MapPose"),
+(src: "people", dst: "...", msg: "visloc_copper::msgs::PeopleInMap"),
+```
+
+| key | default | meaning |
+|---|---|---|
+| `model` | required | YOLOX ONNX model |
+| `input_size` | `416` | the model's input size: 416 (nano, tiny) or 640 (s, m, l, x) |
+| `calibration` | required | Basalt calibration JSON (camera 0 and `T_imu_cam`) |
+| `map` | unset | saved map directory: the floor from its points |
+| `camera_height_m` | unset | without `map`: the camera's height above the floor (m) |
+| `min_score` | `0.5` | place tracked people scored at least this |
+| `keep_head_cut` | `true` | keep boxes cut only by the top of the image |
+| `body_radius_m` | `0.15` | put the person this far beyond the box's bottom |
+| `reid_forget_s`, `reid_gate_m` | `60`, `0.4` | IDs in the map (`reid_forget_s` 0: the image tracks' IDs) |
+| `detect_every` | `1` | detect in every N-th frame |
+| `max_pose_gap_ms` | `60` | the map pose used is within this of the image's stamp |
+| `pose_wait_ms` | `300` | an image waits for its map pose until frames this much later (sensor time) have come |
+
+Each image placed gives a `PeopleInMap`: each person's ID in the map, the
+image track's ID, where they stand (map frame, z up), their height and
+distance, and the score. Images are placed in order, one per cycle, once
+the map pose at their stamp has come. Detection runs inline.
+
+Another detector: implement `PeopleDetector` (`visloc_objects::ObjectDetector`,
+built from the task's configuration, plus `cu29::reflect::TypePath`) and
+name `PeopleTask<YourDetector>` through a type alias in the graph, as the
+test does.
 
 ## Using the VIO + online mapper task
 

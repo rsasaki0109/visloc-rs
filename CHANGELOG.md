@@ -4,6 +4,30 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Added
+
+- Copper `ColmapLocalizeTask` (`CameraFrame` → `CameraLocalization`): the
+  ROS 2 `visloc_localize_node` as a Copper task. Each picked image is
+  localized on its own in a COLMAP map (SIFT, matching against the map's
+  landmark descriptors, PnP RANSAC), with the node's parameters as keys.
+- Copper `PeopleTask` (`CameraFrame`, `MapPose` → `PeopleInMap`): the ROS 2
+  `visloc_people_node` as a Copper task. People are detected, tracked and
+  placed in the map with the body's map pose at the image's stamp, and keep
+  an ID in the map. `YoloxPeopleTask` runs YOLOX through ONNX Runtime (the
+  crate's new `people` feature); any detector can be plugged in through
+  `PeopleDetector`.
+
+### Changed
+
+- The transport-agnostic cores of `visloc_localize_node` and
+  `visloc_people_node` moved from the ROS 2 crate to
+  `visloc_map_localize::colmap_localize` and `visloc_map_localize::people`,
+  which `visloc_ros2::localize` and `visloc_ros2::people` re-export.
+  `visloc-map-localize` now depends on `visloc-objects` (without ONNX).
+  `LocalizeCore::localize` takes `(width, height, pixels in [0, 1], camera)`
+  as `localize_unit`; the ROS 2 `LocalizeRos` trait keeps `localize` on a
+  `LumaImage`, and `pose_msg`.
+
 ## 0.6.0 - 2026-12-14
 
 ### Added
