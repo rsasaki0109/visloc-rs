@@ -4,13 +4,18 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
 //! (the online demo's 100 corrects a robot's pose too seldom).
 //! `--pose-graph`: correct the answers from a 4-DoF pose graph solved on every
 //! accepted loop (below) instead of from the background optimizations.
+//! `--loop-depth M` (8): the farthest stereo point a loop's rigid fit for
+//! the pose graph uses; a drone over a street needs about 30.
+//! `--loop-sigma M` (0.2): a loop's position noise in the pose graph (m);
+//! a loop is dropped past three of it. Fits to points 10-30 m away are
+//! looser than the room-scale default.
 //! `--periodic-iterations N`, `--loop-factors` and `--propagate-merge` set the
 //! online mapper's `periodic_iterations`, `loop_closure_factors` and
 //! `propagate_merge_correction`.
@@ -107,6 +112,8 @@ struct Args {
     loop_factors: bool,
     propagate: bool,
     pose_graph: bool,
+    loop_depth: Option<f64>,
+    loop_sigma: Option<f64>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -119,6 +126,8 @@ fn parse_args() -> Result<Args, String> {
     let mut loop_factors = false;
     let mut propagate = false;
     let mut pose_graph = false;
+    let mut loop_depth = None;
+    let mut loop_sigma = None;
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -146,6 +155,20 @@ fn parse_args() -> Result<Args, String> {
             "--loop-factors" => loop_factors = true,
             "--propagate-merge" => propagate = true,
             "--pose-graph" => pose_graph = true,
+            "--loop-sigma" => {
+                loop_sigma = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--loop-sigma takes metres")?,
+                );
+            }
+            "--loop-depth" => {
+                loop_depth = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--loop-depth takes metres")?,
+                );
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -159,6 +182,8 @@ fn parse_args() -> Result<Args, String> {
         loop_factors,
         propagate,
         pose_graph,
+        loop_depth,
+        loop_sigma,
     })
 }
 
@@ -215,6 +240,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loop_closure_factors: args.loop_factors,
             propagate_merge_correction: args.propagate,
             pose_graph_loops: args.pose_graph,
+            pose_graph_max_depth_m: args
+                .loop_depth
+                .unwrap_or(OnlineMapperConfig::default().pose_graph_max_depth_m),
             ..OnlineMapperConfig::default()
         },
     );
@@ -223,6 +251,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let anchor: Anchor = Arc::new(Mutex::new(None));
     let anchor_for_mapper = Arc::clone(&anchor);
     let pose_graph = args.pose_graph;
+    let mut pose_graph_config = PoseGraphConfig::default();
+    if let Some(sigma) = args.loop_sigma {
+        pose_graph_config.loop_position_sigma = sigma;
+        pose_graph_config.max_loop_position_residual = 3.0 * sigma;
+    }
     let mapper_handle = thread::spawn(move || {
         let mut mapper = online_mapper;
         let mut pose_graph_loops = 0usize;
@@ -238,7 +271,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         // held at its VIO pose, so the gauge is the VIO's).
                         pose_graph_loops = mapper.pose_graph_edges().len();
                         let started = std::time::Instant::now();
-                        let solution = mapper.solve_pose_graph(&PoseGraphConfig::default());
+                        let solution = mapper.solve_pose_graph(&pose_graph_config);
                         if let (Some((&key, pose)), Some((&first, first_pose))) = (
                             solution.poses.iter().next_back(),
                             solution.poses.iter().next(),

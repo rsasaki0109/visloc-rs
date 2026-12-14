@@ -406,6 +406,10 @@ pub struct OnlineMapperConfig {
     pub pose_graph_loops: bool,
     /// Stereo points a loop's rigid fit needs to enter the pose graph.
     pub pose_graph_min_points: usize,
+    /// Farthest stereo point (m) a loop's rigid fit for the pose graph
+    /// uses. The default suits rooms; a camera flying 10-30 m over a street
+    /// sees few points that near and needs a longer reach.
+    pub pose_graph_max_depth_m: f64,
     /// Minimum number of 3D-3D correspondences required before a loop factor is
     /// accepted. Guards against fitting a relative pose from a handful of
     /// outliers.
@@ -482,6 +486,7 @@ impl Default for OnlineMapperConfig {
             loop_closure_factors: false,
             pose_graph_loops: false,
             pose_graph_min_points: 12,
+            pose_graph_max_depth_m: STEREO_POINT_MAX_DEPTH_M,
             loop_closure_min_correspondences: 10,
             loop_closure_weight: 1.0,
             loop_closure_max_rotation_error_deg: 180.0,
@@ -1814,8 +1819,9 @@ impl OnlineNfrMapper {
         right_id: TimeCamId,
         inliers: &[(u64, u64)],
     ) -> Option<crate::mapper_pose_graph::LoopEdge> {
-        let left_points = self.stereo_points(left_id);
-        let right_points = self.stereo_points(right_id);
+        let reach = self.config.pose_graph_max_depth_m;
+        let left_points = self.stereo_points_within(left_id, reach);
+        let right_points = self.stereo_points_within(right_id, reach);
         let pairs = inliers
             .iter()
             .filter_map(|(l, r)| Some((*left_points.get(l)?, *right_points.get(r)?)))
