@@ -39,6 +39,7 @@ max_keypoints="${KITTI_MS_MAX_KEYPOINTS:-2048}"
 python_bin="${KITTI_MS_PYTHON:-python3}"
 ba_max_init_residual="${KITTI_MS_BA_MAX_INIT_RESIDUAL:-}"
 ba_step_consistency_max_px="${KITTI_MS_BA_STEP_CONSISTENCY_MAX_PX:-}"
+loop_sequential_sigmas="${KITTI_MS_LOOP_SEQUENTIAL_SIGMAS:-0.05,0.002}"
 capture_retrieval_recall="${KITTI_MS_CAPTURE_RETRIEVAL_RECALL:-0}"
 retrieval_distance_threshold="${KITTI_MS_RETRIEVAL_DISTANCE_THRESHOLD:-10}"
 retrieval_ks="${KITTI_MS_RETRIEVAL_KS:-1 5 20}"
@@ -75,6 +76,10 @@ Options:
                          optional per-pair BA match filter (px): drop temporal
                          matches that disagree with their own pair's relative
                          pose (moving objects) — see the doc
+  --loop-sequential-sigmas <t_m>,<r_rad>
+                         per-axis noise of the odometry edges in the
+                         loop-closure pose graph (default 0.05,0.002; "none"
+                         restores identity information) — see the doc
   --python <bin>         python with torch+lightglue (default python3)
   --skip-export          reuse already-exported features
   --capture-retrieval-recall
@@ -122,6 +127,7 @@ while [ "$#" -gt 0 ]; do
     --device) device="$2"; shift 2 ;;
     --ba-max-init-residual) ba_max_init_residual="$2"; shift 2 ;;
     --ba-step-consistency-max-px) ba_step_consistency_max_px="$2"; shift 2 ;;
+    --loop-sequential-sigmas) loop_sequential_sigmas="$2"; shift 2 ;;
     --python) python_bin="$2"; shift 2 ;;
     --skip-export) skip_export=1; shift ;;
     --capture-retrieval-recall) capture_retrieval_recall=1; shift ;;
@@ -191,6 +197,12 @@ if [ -n "$ba_max_init_residual" ]; then
 fi
 if [ -n "$ba_step_consistency_max_px" ]; then
   set -- "$@" --ba-step-consistency-max-px "$ba_step_consistency_max_px"
+fi
+if [ "$loop_sequential_sigmas" = "none" ]; then
+  loop_sequential_sigmas=""
+fi
+if [ -n "$loop_sequential_sigmas" ]; then
+  set -- "$@" --loop-sequential-sigmas "$loop_sequential_sigmas"
 fi
 if [ -n "$loop_matches_dir" ]; then
   set -- "$@" --loop-matches-dir "$loop_matches_dir"
@@ -278,6 +290,7 @@ if [ "$capture_run_registry" -eq 1 ]; then
   if [ -n "$ba_step_consistency_max_px" ]; then
     run_registry_command="$run_registry_command --ba-step-consistency-max-px $ba_step_consistency_max_px"
   fi
+  run_registry_command="$run_registry_command --loop-sequential-sigmas ${loop_sequential_sigmas:-none}"
   if [ -n "$loop_matches_dir" ]; then
     run_registry_command="$run_registry_command --loop-matches-dir $loop_matches_dir"
   fi
@@ -304,6 +317,7 @@ if [ "$capture_run_registry" -eq 1 ]; then
     --config "skip_export=$skip_export" \
     --config "ba_max_init_residual=${ba_max_init_residual:-null}" \
     --config "ba_step_consistency_max_px=${ba_step_consistency_max_px:-null}" \
+    --config "loop_sequential_sigmas=${loop_sequential_sigmas:-none}" \
     --config "loop_matches_dir=${loop_matches_dir:-null}" \
     --config "loop_pnp_essential_inliers=$loop_pnp_essential_inliers" \
     --config "loop_pnp_confidence_weights=$loop_pnp_confidence_weights"
