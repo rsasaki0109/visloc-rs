@@ -156,18 +156,10 @@ fn parse_args() -> Result<Args, String> {
             "--propagate-merge" => propagate = true,
             "--pose-graph" => pose_graph = true,
             "--loop-sigma" => {
-                loop_sigma = Some(
-                    value()?
-                        .parse()
-                        .map_err(|_| "--loop-sigma takes metres")?,
-                );
+                loop_sigma = Some(value()?.parse().map_err(|_| "--loop-sigma takes metres")?);
             }
             "--loop-depth" => {
-                loop_depth = Some(
-                    value()?
-                        .parse()
-                        .map_err(|_| "--loop-depth takes metres")?,
-                );
+                loop_depth = Some(value()?.parse().map_err(|_| "--loop-depth takes metres")?);
             }
             other => return Err(format!("unknown option {other}")),
         }
