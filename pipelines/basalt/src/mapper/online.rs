@@ -1850,11 +1850,35 @@ impl OnlineNfrMapper {
         let calibration = self.mapper.calibration.as_ref()?;
         let t_i_cl = calibration.camera_to_imu(left_id.cam_id)?;
         let t_i_cr = calibration.camera_to_imu(right_id.cam_id)?;
+        // T_il_ir = T_i_cl * T_cl_cr * T_i_cr^-1.
+        let relative = t_i_cl.compose(&t_cl_cr).compose(&t_i_cr.inverse());
+        if mapper_trace_enabled() {
+            let stamp = |id: TimeCamId| {
+                self.mapper
+                    .frame_timestamps
+                    .get(&id.frame_id)
+                    .copied()
+                    .unwrap_or(-1)
+            };
+            let q = relative.rotation;
+            let t = relative.translation;
+            eprintln!(
+                "[pose-graph-edge] {} {} {} {} {} {} {} {} {}",
+                stamp(left_id),
+                stamp(right_id),
+                t.x,
+                t.y,
+                t.z,
+                q.i,
+                q.j,
+                q.k,
+                q.w
+            );
+        }
         Some(crate::mapper_pose_graph::LoopEdge {
             left: left_id.frame_id,
             right: right_id.frame_id,
-            // T_il_ir = T_i_cl * T_cl_cr * T_i_cr^-1.
-            relative: t_i_cl.compose(&t_cl_cr).compose(&t_i_cr.inverse()),
+            relative,
         })
     }
 
