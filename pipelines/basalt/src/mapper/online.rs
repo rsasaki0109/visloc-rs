@@ -1826,10 +1826,19 @@ impl OnlineNfrMapper {
             .iter()
             .filter_map(|(l, r)| Some((*left_points.get(l)?, *right_points.get(r)?)))
             .collect::<Vec<_>>();
+        let fit = fit_rigid_ransac(&pairs);
+        mapper_trace!(
+            "pose-graph edge {}/{}: {} inliers, {} stereo pairs, {} agree",
+            left_id.frame_id,
+            right_id.frame_id,
+            inliers.len(),
+            pairs.len(),
+            fit.as_ref().map_or(0, |(_, count)| *count)
+        );
         if pairs.len() < self.config.pose_graph_min_points {
             return None;
         }
-        let (t_cl_cr, count) = fit_rigid_ransac(&pairs)?;
+        let (t_cl_cr, count) = fit?;
         if count < self.config.pose_graph_min_points {
             return None;
         }
