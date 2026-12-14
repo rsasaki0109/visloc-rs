@@ -30,6 +30,10 @@ path = "examples/copper_euroc_vio.rs"
 name = "copper_euroc_map_localize"
 path = "examples/copper_euroc_map_localize.rs"
 
+[[example]]
+name = "copper_euroc_slam"
+path = "examples/copper_euroc_slam.rs"
+
 [dependencies]
 cu29 = "1.4"
 serde = { version = "1", features = ["derive"] }

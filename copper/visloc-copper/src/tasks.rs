@@ -3,6 +3,7 @@
 //! | task | kind | inputs -> outputs |
 //! |---|---|---|
 //! | [`BasaltVioTask`] | `CuTask` | [`ImuBatch`], [`CameraFrame`] -> [`VioPose`] |
+//! | [`BasaltVioMapperTask`] | `CuTask` | [`ImuBatch`], [`CameraFrame`] -> [`VioPose`], [`MapPose`] |
 //! | [`MapLocalizeTask`] | `CuTask` | [`CameraFrame`], [`VioPose`] -> [`MapPose`] |
 //! | [`EurocSource`] | `CuSrcTask` | -> [`ImuBatch`], [`CameraFrame`] (EuRoC playback) |
 //! | [`TumTrajectorySink`] | `CuSinkTask` | [`VioPose`] -> TUM trajectory file |
@@ -11,6 +12,7 @@
 //! Their configuration comes from the task's `config: {...}` map in the
 //! Copper RON file; see each task's `*Config` struct for the keys.
 
+use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::PathBuf;
 
@@ -19,6 +21,7 @@ use serde::Deserialize;
 use visloc_basalt::EurocSensorDataset;
 
 use crate::map_localize::{MapLocalizeCounters, MapLocalizeSession, SessionOptions};
+use crate::mapper::{MapperOptions, VioMapper};
 use crate::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement, MapPose, VioPose};
 use crate::pipeline::{ThreadedVio, VioEvent, VioPipeline};
 use crate::vio::{VioOptions, VioSetup};
@@ -100,6 +103,12 @@ impl Default for BasaltVioConfig {
 
 impl BasaltVioConfig {
     pub fn build_pipeline(&self) -> Result<VioPipeline, String> {
+        self.build_pipeline_with(false)
+    }
+
+    /// [`Self::build_pipeline`], optionally retaining mapper packets
+    /// ([`VioOptions::retain_marg_data`]).
+    pub fn build_pipeline_with(&self, retain_marg_data: bool) -> Result<VioPipeline, String> {
         let calibration = self
             .calibration
             .as_ref()
@@ -110,6 +119,7 @@ impl BasaltVioConfig {
             imu_seed_klt: self.imu_seed_klt,
             max_iterations: self.max_iterations,
             mono_camera: self.mono_camera,
+            retain_marg_data,
         };
         let setup = VioSetup::from_files(calibration, config, &options)?;
         VioPipeline::new(setup, self.max_queued_frames, self.imu_capacity)
@@ -134,42 +144,33 @@ pub struct VioCounters {
     pub invalid_imu: u64,
 }
 
-/// Stereo- (or mono-) inertial VIO: the repository's Basalt port.
-///
-/// Inputs, in connection order: the IMU readings ([`ImuBatch`]) and the
-/// camera frames ([`CameraFrame`]); either may be absent in a cycle. Each
-/// cycle it runs every frame whose IMU interval is complete and outputs one
-/// estimate, the oldest not yet output (no payload when none is waiting):
-/// estimates that finish together (a threaded estimator catching up, or two
-/// frames released by one IMU batch) come out in the following cycles, so
-/// every estimate reaches the graph and in order. Basalt's state cannot be
-/// frozen, so Copper keyframes do not capture it: a replay re-runs the
-/// estimator from the start of the log.
-#[derive(Reflect)]
-#[reflect(from_reflect = false)]
-pub struct BasaltVioTask {
-    #[reflect(ignore)]
+/// The estimator of a VIO task, inline or threaded, with its input
+/// conversion and counters.
+struct VioDriver {
     runner: Option<Runner>,
-    #[reflect(ignore)]
     counters: VioCounters,
-    #[reflect(ignore)]
-    queued: std::collections::VecDeque<VioPose>,
 }
 
-/// Finished poses kept for output at most; the oldest is dropped beyond.
-pub const MAX_QUEUED_POSES: usize = 64;
-
-impl Freezable for BasaltVioTask {}
-
-impl BasaltVioTask {
-    pub const fn counters(&self) -> VioCounters {
-        self.counters
+impl VioDriver {
+    fn new(config: &BasaltVioConfig, pipeline: VioPipeline, task: &str) -> CuResult<Self> {
+        let runner = if config.threaded {
+            Runner::Threaded(
+                ThreadedVio::spawn(pipeline).map_err(|error| config_error(task, error))?,
+            )
+        } else {
+            Runner::Inline(Box::new(pipeline))
+        };
+        Ok(Self {
+            runner: Some(runner),
+            counters: VioCounters::default(),
+        })
     }
 
-    /// Feeds one cycle's inputs; returns the oldest finished pose not yet
-    /// returned.
-    pub fn feed(&mut self, imu: Option<&ImuBatch>, frame: Option<&CameraFrame>) -> Option<VioPose> {
-        let runner = self.runner.as_mut()?;
+    /// Feeds one cycle's inputs; returns the events finished so far.
+    fn feed(&mut self, imu: Option<&ImuBatch>, frame: Option<&CameraFrame>) -> Vec<VioEvent> {
+        let Some(runner) = self.runner.as_mut() else {
+            return Vec::new();
+        };
         let samples: Vec<_> = imu
             .map(|batch| batch.samples.iter())
             .into_iter()
@@ -211,18 +212,89 @@ impl BasaltVioTask {
                 worker.drain()
             }
         };
-        self.absorb(events)
+        self.count(&events);
+        events
+    }
+
+    /// Stops a threaded estimator after it has processed every input fed so
+    /// far; returns its remaining events.
+    fn finish(&mut self) -> Vec<VioEvent> {
+        let events = match self.runner.take() {
+            Some(Runner::Threaded(worker)) => worker.finish(),
+            other => {
+                self.runner = other;
+                Vec::new()
+            }
+        };
+        self.count(&events);
+        events
+    }
+
+    fn count(&mut self, events: &[VioEvent]) {
+        for event in events {
+            match event {
+                VioEvent::Pose(_) => self.counters.poses += 1,
+                VioEvent::Skipped(_) => self.counters.skipped += 1,
+                VioEvent::Reset(_) => self.counters.resets += 1,
+                VioEvent::MapperPacket(_) => {}
+            }
+        }
+    }
+}
+
+/// Finished poses kept for output, oldest first; beyond
+/// [`MAX_QUEUED_POSES`] the oldest is dropped and counted.
+fn queue_pose<T>(queue: &mut VecDeque<T>, item: T, counters: &mut VioCounters) {
+    queue.push_back(item);
+    if queue.len() > MAX_QUEUED_POSES {
+        queue.pop_front();
+        counters.poses_dropped += 1;
+    }
+}
+
+/// Stereo- (or mono-) inertial VIO: the repository's Basalt port.
+///
+/// Inputs, in connection order: the IMU readings ([`ImuBatch`]) and the
+/// camera frames ([`CameraFrame`]); either may be absent in a cycle. Each
+/// cycle it runs every frame whose IMU interval is complete and outputs one
+/// estimate, the oldest not yet output (no payload when none is waiting):
+/// estimates that finish together (a threaded estimator catching up, or two
+/// frames released by one IMU batch) come out in the following cycles, so
+/// every estimate reaches the graph and in order. Basalt's state cannot be
+/// frozen, so Copper keyframes do not capture it: a replay re-runs the
+/// estimator from the start of the log.
+#[derive(Reflect)]
+#[reflect(from_reflect = false)]
+pub struct BasaltVioTask {
+    #[reflect(ignore)]
+    driver: VioDriver,
+    #[reflect(ignore)]
+    queued: VecDeque<VioPose>,
+}
+
+/// Finished poses kept for output at most; the oldest is dropped beyond.
+pub const MAX_QUEUED_POSES: usize = 64;
+
+impl Freezable for BasaltVioTask {}
+
+impl BasaltVioTask {
+    pub const fn counters(&self) -> VioCounters {
+        self.driver.counters
+    }
+
+    /// Feeds one cycle's inputs; returns the oldest finished pose not yet
+    /// returned.
+    pub fn feed(&mut self, imu: Option<&ImuBatch>, frame: Option<&CameraFrame>) -> Option<VioPose> {
+        let events = self.driver.feed(imu, frame);
+        self.absorb(events);
+        self.queued.pop_front()
     }
 
     /// Stops a threaded estimator after it has processed every input fed so
     /// far, returning every pose not yet output, oldest first.
     pub fn flush(&mut self) -> Vec<VioPose> {
-        if let Some(Runner::Threaded(_)) = &self.runner {
-            if let Some(Runner::Threaded(worker)) = self.runner.take() {
-                let events = worker.finish();
-                self.absorb(events);
-            }
-        }
+        let events = self.driver.finish();
+        self.absorb(events);
         self.queued.drain(..).collect()
     }
 
@@ -231,23 +303,12 @@ impl BasaltVioTask {
         self.queued.len()
     }
 
-    /// Queues the finished poses; returns the oldest waiting one.
-    fn absorb(&mut self, events: Vec<VioEvent>) -> Option<VioPose> {
+    fn absorb(&mut self, events: Vec<VioEvent>) {
         for event in events {
-            match event {
-                VioEvent::Pose(pose) => {
-                    self.counters.poses += 1;
-                    self.queued.push_back(pose);
-                    if self.queued.len() > MAX_QUEUED_POSES {
-                        self.queued.pop_front();
-                        self.counters.poses_dropped += 1;
-                    }
-                }
-                VioEvent::Skipped(_) => self.counters.skipped += 1,
-                VioEvent::Reset(_) => self.counters.resets += 1,
+            if let VioEvent::Pose(pose) = event {
+                queue_pose(&mut self.queued, pose, &mut self.driver.counters);
             }
         }
-        self.queued.pop_front()
     }
 }
 
@@ -261,18 +322,9 @@ impl CuTask for BasaltVioTask {
         let pipeline = config
             .build_pipeline()
             .map_err(|error| config_error("BasaltVioTask", error))?;
-        let runner = if config.threaded {
-            Runner::Threaded(
-                ThreadedVio::spawn(pipeline)
-                    .map_err(|error| config_error("BasaltVioTask", error))?,
-            )
-        } else {
-            Runner::Inline(Box::new(pipeline))
-        };
         Ok(Self {
-            runner: Some(runner),
-            counters: VioCounters::default(),
-            queued: std::collections::VecDeque::new(),
+            driver: VioDriver::new(&config, pipeline, "BasaltVioTask")?,
+            queued: VecDeque::new(),
         })
     }
 
@@ -288,6 +340,231 @@ impl CuTask for BasaltVioTask {
             None => output.clear_payload(),
         }
         Ok(())
+    }
+}
+
+/// [`BasaltVioMapperTask`]'s mapper keys, next to every
+/// [`BasaltVioConfig`] key.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapperConfig {
+    /// Mapper packets queued before new ones are dropped (default 64).
+    pub mapper_queue: Option<usize>,
+    /// New keyframes between background global BA passes (default 100).
+    pub mapper_optimize_every_k: Option<usize>,
+    /// TUM file the loop-closed trajectory is written to when the task
+    /// stops (after the mapper's final global optimization). Unset: the
+    /// final optimization is skipped.
+    pub mapper_trajectory_out: Option<PathBuf>,
+}
+
+impl MapperConfig {
+    pub fn options(&self) -> MapperOptions {
+        let defaults = MapperOptions::default();
+        MapperOptions {
+            queue_capacity: self.mapper_queue.unwrap_or(defaults.queue_capacity),
+            optimize_every_k: self
+                .mapper_optimize_every_k
+                .unwrap_or(defaults.optimize_every_k),
+        }
+    }
+}
+
+/// Splits a [`BasaltVioMapperTask`] config into its VIO and mapper keys
+/// (the `mapper_*` ones).
+pub fn split_mapper_config(
+    config: Option<&ComponentConfig>,
+) -> CuResult<(BasaltVioConfig, MapperConfig)> {
+    const TASK: &str = "BasaltVioMapperTask";
+    let Some(config) = config else {
+        return Ok(Default::default());
+    };
+    let mut vio = ComponentConfig::new();
+    let mut mapper = ComponentConfig::new();
+    for (key, value) in config.entries() {
+        let part = if key.starts_with("mapper_") {
+            &mut mapper
+        } else {
+            &mut vio
+        };
+        part.set(key, value.into_owned());
+    }
+    Ok((
+        task_config(TASK, Some(&vio))?,
+        task_config(TASK, Some(&mapper))?,
+    ))
+}
+
+/// Diagnostics of a [`BasaltVioMapperTask`].
+#[derive(Clone, Debug, Default)]
+pub struct VioMapperCounters {
+    pub vio: VioCounters,
+    pub mapper: visloc_basalt::mapper_live::MapperStatus,
+    /// Mapper restarts after VIO resets.
+    pub mapper_restarts: u64,
+}
+
+/// [`BasaltVioTask`] plus Basalt's online mapper (loop closure + global
+/// BA), as `visloc_vio_node`'s `mapper:=true`.
+///
+/// Inputs as [`BasaltVioTask`]'s. Outputs, in connection order: the VIO
+/// pose ([`VioPose`], in the VIO's odometry frame, exactly as
+/// [`BasaltVioTask`] outputs it) and the same pose in the map frame
+/// ([`MapPose`]), by the mapper's latest `map -> odom` correction (identity
+/// until the first optimized keyframe; then
+/// `T_map_odom = T_mapper(k) * T_vio(k)^-1` for the newest optimized
+/// keyframe `k`, which [`MapPose::seconds_since_fix`] and
+/// [`MapPose::metres_since_fix`] count from).
+///
+/// The VIO retains MargData; each frame's mapper packet goes to the mapper
+/// thread through a bounded queue that drops packets when the mapper falls
+/// behind (`mapper_queue`) rather than stalling the graph. A VIO reset
+/// restarts the mapper. When the task stops, with `mapper_trajectory_out`
+/// set, the mapper runs its final global optimization and the loop-closed
+/// trajectory of every VIO frame is written there.
+///
+/// Configuration: every [`BasaltVioConfig`] key plus [`MapperConfig`]'s.
+#[derive(Reflect)]
+#[reflect(from_reflect = false)]
+pub struct BasaltVioMapperTask {
+    #[reflect(ignore)]
+    driver: VioDriver,
+    #[reflect(ignore)]
+    mapper: VioMapper,
+    /// Finished poses with their odometry path length.
+    #[reflect(ignore)]
+    queued: VecDeque<(VioPose, f64)>,
+    #[reflect(ignore)]
+    trajectory_out: Option<PathBuf>,
+}
+
+impl Freezable for BasaltVioMapperTask {}
+
+impl BasaltVioMapperTask {
+    /// Builds the task outside a Copper runtime.
+    pub fn open(vio: &BasaltVioConfig, mapper: &MapperConfig) -> Result<Self, String> {
+        let pipeline = vio.build_pipeline_with(true)?;
+        let mapper_core = VioMapper::new(pipeline.setup().clone(), mapper.options())?;
+        let driver = VioDriver::new(vio, pipeline, "BasaltVioMapperTask")
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            driver,
+            mapper: mapper_core,
+            queued: VecDeque::new(),
+            trajectory_out: mapper.mapper_trajectory_out.clone(),
+        })
+    }
+
+    pub fn counters(&self) -> VioMapperCounters {
+        VioMapperCounters {
+            vio: self.driver.counters,
+            mapper: self.mapper.status(),
+            mapper_restarts: self.mapper.restarts(),
+        }
+    }
+
+    /// Feeds one cycle's inputs; returns the oldest finished pose not yet
+    /// returned, in the odometry and the map frame.
+    pub fn feed(
+        &mut self,
+        imu: Option<&ImuBatch>,
+        frame: Option<&CameraFrame>,
+    ) -> Result<Option<(VioPose, MapPose)>, String> {
+        let events = self.driver.feed(imu, frame);
+        self.absorb(events)?;
+        Ok(self.pop())
+    }
+
+    /// Stops a threaded estimator after it has processed every input fed so
+    /// far, returning every pose not yet output, oldest first.
+    pub fn flush(&mut self) -> Result<Vec<(VioPose, MapPose)>, String> {
+        let events = self.driver.finish();
+        self.absorb(events)?;
+        Ok(std::iter::from_fn(|| self.pop()).collect())
+    }
+
+    /// [`Self::flush`]es, then runs the mapper's final global optimization:
+    /// the loop-closed trajectory of every VIO frame since the last reset.
+    /// `None` once finished.
+    pub fn finish(&mut self) -> Option<Result<visloc_basalt::mapper_live::FinishedMap, String>> {
+        if let Err(error) = self.flush() {
+            return Some(Err(error));
+        }
+        self.mapper.finish()
+    }
+
+    fn pop(&mut self) -> Option<(VioPose, MapPose)> {
+        let (pose, path) = self.queued.pop_front()?;
+        let map_pose = self.mapper.map_pose(&pose, path);
+        Some((pose, map_pose))
+    }
+
+    fn absorb(&mut self, events: Vec<VioEvent>) -> Result<(), String> {
+        for event in events {
+            match event {
+                VioEvent::Pose(pose) => {
+                    let path = self.mapper.add_pose(&pose);
+                    queue_pose(&mut self.queued, (pose, path), &mut self.driver.counters);
+                }
+                VioEvent::MapperPacket(packet) => {
+                    self.mapper.add_packet(*packet);
+                }
+                VioEvent::Reset(_) => self.mapper.restart()?,
+                VioEvent::Skipped(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+impl CuTask for BasaltVioMapperTask {
+    type Resources<'r> = ();
+    type Input<'m> = input_msg!('m, ImuBatch, CameraFrame);
+    type Output<'m> = output_msg!(VioPose, MapPose);
+
+    fn new(config: Option<&ComponentConfig>, _resources: ()) -> CuResult<Self> {
+        let (vio, mapper) = split_mapper_config(config)?;
+        Self::open(&vio, &mapper).map_err(|error| config_error("BasaltVioMapperTask", error))
+    }
+
+    fn process(
+        &mut self,
+        _ctx: &CuContext,
+        input: &Self::Input<'_>,
+        output: &mut Self::Output<'_>,
+    ) -> CuResult<()> {
+        let (imu, frame) = *input;
+        let (vio_out, map_out) = output;
+        match self
+            .feed(imu.payload(), frame.payload())
+            .map_err(|error| config_error("BasaltVioMapperTask", error))?
+        {
+            Some((pose, map_pose)) => {
+                vio_out.set_payload(pose);
+                map_out.set_payload(map_pose);
+            }
+            None => {
+                vio_out.clear_payload();
+                map_out.clear_payload();
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self, _ctx: &CuContext) -> CuResult<()> {
+        const TASK: &str = "BasaltVioMapperTask";
+        let Some(path) = self.trajectory_out.clone() else {
+            return Ok(());
+        };
+        let finished = match self.finish() {
+            Some(result) => result.map_err(|error| config_error(TASK, error))?,
+            None => return Ok(()),
+        };
+        std::fs::write(
+            &path,
+            visloc_basalt::mapper_correction::tum_string(&finished.trajectory),
+        )
+        .map_err(|error| config_error(TASK, format!("{}: {error}", path.display())))
     }
 }
 

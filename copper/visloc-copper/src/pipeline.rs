@@ -12,7 +12,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
-use visloc_basalt::{ImuSample, RawU16Image};
+use visloc_basalt::{vio::MargData, ImuSample, RawU16Image};
 
 use crate::msgs::VioPose;
 use crate::sync::{InputStats, VioInputs};
@@ -22,6 +22,9 @@ use crate::vio::{VioCore, VioError, VioSetup};
 #[derive(Debug, Clone)]
 pub enum VioEvent {
     Pose(VioPose),
+    /// The mapper packet of the frame whose [`VioEvent::Pose`] precedes it
+    /// (only with [`crate::vio::VioOptions::retain_marg_data`]).
+    MapperPacket(Box<MargData>),
     /// A frame was skipped (e.g. wrong resolution); the estimator is intact.
     Skipped(String),
     /// The estimator failed and was reset; the next frame starts a new world
@@ -44,6 +47,10 @@ impl VioPipeline {
         })
     }
 
+    pub const fn setup(&self) -> &VioSetup {
+        self.core.setup()
+    }
+
     pub fn push_imu(&mut self, sample: ImuSample) -> bool {
         self.inputs.push_imu(sample)
     }
@@ -61,7 +68,12 @@ impl VioPipeline {
         let mut events = Vec::new();
         while let Some(packet) = self.inputs.pop_ready() {
             match self.core.process(packet) {
-                Ok(pose) => events.push(VioEvent::Pose(pose)),
+                Ok((pose, marg_data)) => {
+                    events.push(VioEvent::Pose(pose));
+                    if let Some(packet) = marg_data {
+                        events.push(VioEvent::MapperPacket(Box::new(packet)));
+                    }
+                }
                 Err(VioError {
                     message,
                     needs_reset: false,
