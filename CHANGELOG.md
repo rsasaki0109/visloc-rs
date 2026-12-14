@@ -4,6 +4,19 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Changed
+
+- CPU PatchMatch (`visloc-mvs`) projects a window's points in one
+  vectorised loop, then interpolates, then sums in the same order. The
+  outputs are bit-identical.
+  - The dense stage of `run_survey.sh` drops from 3340.6 to 2575.6 s on
+    the gravel block and from 1245.3 to 903.9 s on Helenenschacht
+    (684 px).
+  - End to end, gravel takes 49.4 min against ODM's 73.5 and
+    Helenenschacht 24.7 against 36.2. These totals add the rerun dense
+    stage to the earlier runs' other stages
+    ([notes](docs/mvs.md#cpu-cost-evaluation)).
+
 ### Added
 
 - The `undistort` example (`visloc-mvs`) resamples a model's images with

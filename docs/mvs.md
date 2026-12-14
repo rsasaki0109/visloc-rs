@@ -188,6 +188,34 @@ shaders did not change, but that pod had another NVIDIA driver (580.178
 instead of 595.91), and the clouds differ slightly: 77.75 million fused
 points instead of 77.66 million with one scale.
 
+## CPU cost evaluation
+
+On the CPU, the bilateral NCC of one plane in one source view is about
+90 % of the time. It projects the window points (36 at the default 11 × 11
+window and stride 2), interpolates them, and sums them. It now does each
+in its own loop. The projection loop has no branch and no early exit, so
+the compiler vectorises it, divisions included. The sums keep their
+order, so the operations are the same and the outputs bit-identical.
+
+| Run (4 CPU cores) | Before | After | Outputs |
+|---|---:|---:|---|
+| Gravel subset, 16 views at 1218 px, light schedule: photometric pass | 287.3 s | **216.1 s** | `fused.ply` identical |
+| Gravel block, 158 views at 1218 px (`run_survey.sh` dense stage) | 3340.6 s | **2575.6 s** | `fused.ply`, `fused_loose.ply` identical; the mesh holds the same triangles in another order |
+| Helenenschacht, 176 views at 684 px (same) | 1245.3 s | **903.9 s** | same |
+
+Tried and not kept, both bit-identical:
+
+- Splitting the interpolation's index arithmetic from its loads: no
+  gain (57.4 against 57.5 s on a 6-view set).
+- Taking the products in a separate loop: no gain (56.7 s).
+- Evaluating several source views per loop, one per lane: slower (113 s
+  against 72 s on the 6-view set).
+- Reusing the cost of a candidate plane that repeats: 0.6 %.
+
+The mesh's triangle order already varied from run to run: the TSDF keeps
+its blocks in a hash map with a random seed
+(`visloc_gsplat_core::mesh::Tsdf`).
+
 ## Loose fusion
 
 `--loose-fusion` fuses the same depth maps a second time into
