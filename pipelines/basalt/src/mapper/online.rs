@@ -410,6 +410,12 @@ pub struct OnlineMapperConfig {
     /// uses. The default suits rooms; a camera flying 10-30 m over a street
     /// sees few points that near and needs a longer reach.
     pub pose_graph_max_depth_m: f64,
+    /// When positive, a loop's relative pose for the pose graph is fitted
+    /// to the angles between each stereo point and its ray in the other
+    /// keyframe (inliers within this many degrees) rather than rigidly to
+    /// the two keyframes' points: far points' depth errors hardly move the
+    /// angles, so it holds where the points are tens of metres away.
+    pub pose_graph_pointwise_deg: f64,
     /// Minimum number of 3D-3D correspondences required before a loop factor is
     /// accepted. Guards against fitting a relative pose from a handful of
     /// outliers.
@@ -487,6 +493,7 @@ impl Default for OnlineMapperConfig {
             pose_graph_loops: false,
             pose_graph_min_points: 12,
             pose_graph_max_depth_m: STEREO_POINT_MAX_DEPTH_M,
+            pose_graph_pointwise_deg: 0.0,
             loop_closure_min_correspondences: 10,
             loop_closure_weight: 1.0,
             loop_closure_max_rotation_error_deg: 180.0,
@@ -1735,10 +1742,29 @@ impl OnlineNfrMapper {
         right_id: TimeCamId,
         inliers: &[(u64, u64)],
     ) -> Option<(Vec<(u64, u64)>, usize, Matrix3<f64>, Vector3<f64>)> {
+        self.pointwise_fit(
+            left_id,
+            right_id,
+            inliers,
+            POINTWISE_MAX_DEPTH_M,
+            self.config.loop_pointwise_check_deg.to_radians(),
+        )
+    }
+
+    /// [`Self::loop_pointwise_matches`] with stereo points up to
+    /// `max_depth` metres and inliers within `threshold` radians.
+    fn pointwise_fit(
+        &self,
+        left_id: TimeCamId,
+        right_id: TimeCamId,
+        inliers: &[(u64, u64)],
+        max_depth: f64,
+        threshold: f64,
+    ) -> Option<(Vec<(u64, u64)>, usize, Matrix3<f64>, Vector3<f64>)> {
         let left_features = self.mapper.feature_corners.get(&left_id)?;
         let right_features = self.mapper.feature_corners.get(&right_id)?;
-        let left_points = self.stereo_points_within(left_id, POINTWISE_MAX_DEPTH_M);
-        let right_points = self.stereo_points_within(right_id, POINTWISE_MAX_DEPTH_M);
+        let left_points = self.stereo_points_within(left_id, max_depth);
+        let right_points = self.stereo_points_within(right_id, max_depth);
         let left_pose = self.mapper.frame_poses.get(&left_id.frame_id)?;
         let right_pose = self.mapper.frame_poses.get(&right_id.frame_id)?;
         let prior = self
@@ -1776,7 +1802,6 @@ impl OnlineNfrMapper {
             .map(|o| o.match_index)
             .collect::<BTreeSet<_>>()
             .len();
-        let threshold = self.config.loop_pointwise_check_deg.to_radians();
         let (rotation, translation) = fit_pose_pointwise(&observations, &prior, threshold)?;
         // A match passes when every stereo point it has projects onto its
         // observation.
@@ -1826,7 +1851,26 @@ impl OnlineNfrMapper {
             .iter()
             .filter_map(|(l, r)| Some((*left_points.get(l)?, *right_points.get(r)?)))
             .collect::<Vec<_>>();
-        let fit = fit_rigid_ransac(&pairs);
+        let fit = if self.config.pose_graph_pointwise_deg > 0.0 {
+            self.pointwise_fit(
+                left_id,
+                right_id,
+                inliers,
+                reach,
+                self.config.pose_graph_pointwise_deg.to_radians(),
+            )
+            .map(|(kept, _, rotation, translation)| {
+                (
+                    SE3::new(
+                        nalgebra::UnitQuaternion::from_matrix(&rotation),
+                        translation,
+                    ),
+                    kept.len(),
+                )
+            })
+        } else {
+            fit_rigid_ransac(&pairs)
+        };
         mapper_trace!(
             "pose-graph edge {}/{} (cams {}/{}): {} inliers, stereo points {}/{}, {} stereo pairs, {} agree",
             left_id.frame_id,
@@ -1839,7 +1883,9 @@ impl OnlineNfrMapper {
             pairs.len(),
             fit.as_ref().map_or(0, |(_, count)| *count)
         );
-        if pairs.len() < self.config.pose_graph_min_points {
+        if self.config.pose_graph_pointwise_deg <= 0.0
+            && pairs.len() < self.config.pose_graph_min_points
+        {
             return None;
         }
         let (t_cl_cr, count) = fit?;

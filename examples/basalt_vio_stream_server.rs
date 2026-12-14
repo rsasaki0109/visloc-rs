@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-pointwise DEG] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -16,6 +16,9 @@
 //! `--loop-sigma M` (0.2): a loop's position noise in the pose graph (m);
 //! a loop is dropped past three of it. Fits to points 10-30 m away are
 //! looser than the room-scale default.
+//! `--loop-pointwise DEG`: fit a loop's relative pose for the pose graph to
+//! the angles between stereo points and rays (inliers within DEG) instead of
+//! rigidly to the points; for points tens of metres away.
 //! `--periodic-iterations N`, `--loop-factors` and `--propagate-merge` set the
 //! online mapper's `periodic_iterations`, `loop_closure_factors` and
 //! `propagate_merge_correction`.
@@ -114,6 +117,7 @@ struct Args {
     pose_graph: bool,
     loop_depth: Option<f64>,
     loop_sigma: Option<f64>,
+    loop_pointwise: Option<f64>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -128,6 +132,7 @@ fn parse_args() -> Result<Args, String> {
     let mut pose_graph = false;
     let mut loop_depth = None;
     let mut loop_sigma = None;
+    let mut loop_pointwise = None;
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -155,6 +160,13 @@ fn parse_args() -> Result<Args, String> {
             "--loop-factors" => loop_factors = true,
             "--propagate-merge" => propagate = true,
             "--pose-graph" => pose_graph = true,
+            "--loop-pointwise" => {
+                loop_pointwise = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--loop-pointwise takes degrees")?,
+                );
+            }
             "--loop-sigma" => {
                 loop_sigma = Some(value()?.parse().map_err(|_| "--loop-sigma takes metres")?);
             }
@@ -176,6 +188,7 @@ fn parse_args() -> Result<Args, String> {
         pose_graph,
         loop_depth,
         loop_sigma,
+        loop_pointwise,
     })
 }
 
@@ -235,6 +248,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             pose_graph_max_depth_m: args
                 .loop_depth
                 .unwrap_or(OnlineMapperConfig::default().pose_graph_max_depth_m),
+            pose_graph_pointwise_deg: args.loop_pointwise.unwrap_or(0.0),
             ..OnlineMapperConfig::default()
         },
     );
