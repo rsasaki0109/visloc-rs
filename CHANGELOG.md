@@ -440,6 +440,16 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- The Copper tasks now compile with cu29's `reflect` feature, which Copper's
+  monitors and debugger use. That feature requires tasks to be
+  `Send + Sync`, and the threaded VIO's and map localization's result
+  channels were not `Sync`. A compile-time check now keeps every task
+  `Send + Sync`. `ThreadedVio::drain` takes `&mut self`.
+- The Copper README claimed `--log` could be replayed. The graphs do not
+  log their copperlists, so `--log` holds only the text log. The README
+  now says how to record a graph for replay. A new test records the map
+  feedback loop and replays it from the log, and the replay matches the
+  recording byte for byte (`tests/replay.rs`).
 - `basalt_vio_stream_server` answers corrections in the VIO world of the
   mapper's first keyframe (its yaw and position): the mapper leaves the
   gauge free, and a merge that turned the map's start moved no answer.

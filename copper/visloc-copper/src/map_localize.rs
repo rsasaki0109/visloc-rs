@@ -17,7 +17,7 @@
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use visloc_basalt::RawU16Image;
@@ -84,8 +84,18 @@ struct Job {
 
 struct Worker {
     tx: Option<SyncSender<Job>>,
-    rx: Receiver<(i64, Fix)>,
+    /// In a `Mutex` only to make the task `Sync` (cu29's `reflect` feature
+    /// needs it); reached through `get_mut`, never locked.
+    rx: Mutex<Receiver<(i64, Fix)>>,
     handle: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    /// The fixes finished so far.
+    fn finished(&mut self) -> Vec<(i64, Fix)> {
+        let rx = self.rx.get_mut().unwrap_or_else(|e| e.into_inner());
+        rx.try_iter().collect()
+    }
 }
 
 impl Drop for Worker {
@@ -158,7 +168,7 @@ impl MapLocalizeSession {
             })?;
         self.worker = Some(Worker {
             tx: Some(tx),
-            rx,
+            rx: Mutex::new(rx),
             handle: Some(handle),
         });
         Ok(())
@@ -255,8 +265,8 @@ impl MapLocalizeSession {
     pub fn step(&mut self) {
         let finished: Vec<_> = self
             .worker
-            .as_ref()
-            .map(|worker| worker.rx.try_iter().collect())
+            .as_mut()
+            .map(|worker| worker.finished())
             .unwrap_or_default();
         for (stamp_ns, fix) in finished {
             self.apply(stamp_ns, &fix);
@@ -309,7 +319,7 @@ impl MapLocalizeSession {
             if let Some(handle) = worker.handle.take() {
                 let _ = handle.join();
             }
-            let finished: Vec<_> = worker.rx.try_iter().collect();
+            let finished = worker.finished();
             for (stamp_ns, fix) in finished {
                 self.apply(stamp_ns, &fix);
             }

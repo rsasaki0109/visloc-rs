@@ -1040,3 +1040,20 @@ impl CuSinkTask for TumMapPoseSink {
 
 mod fusion;
 pub use fusion::*;
+
+// Every task is `Send + Sync`, as Copper's `reflect` feature (its monitors
+// and debugger) requires of tasks, whichever cu29 features are enabled.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<BasaltVioTask>();
+    send_sync::<BasaltVioMapperTask>();
+    send_sync::<BasaltVioFusionTask>();
+    send_sync::<MapLocalizeTask>();
+    send_sync::<MapLocalizeFusionTask>();
+    send_sync::<EurocSource>();
+    send_sync::<NoWheelOdometry>();
+    send_sync::<TumTrajectorySink>();
+    send_sync::<TumMapPoseSink>();
+    send_sync::<crate::feedback::VioFeedbackLoopSink>();
+    send_sync::<crate::feedback::VioFeedbackLoopSource>();
+};

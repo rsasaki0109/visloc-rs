@@ -2,6 +2,8 @@
 //! textured stereo rig as `ros2/visloc-ros2`'s tests).
 #![allow(dead_code)]
 
+pub mod fusion_rig;
+
 use std::path::PathBuf;
 
 use visloc_copper::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement};

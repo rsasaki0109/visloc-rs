@@ -10,6 +10,7 @@
 //! same estimates in the same cycles, which Copper's log replay relies on.
 
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 
 use visloc_basalt::{vio::MargData, ImuSample, RawU16Image};
@@ -162,11 +163,17 @@ enum Input {
 /// [`VioPipeline`] on its own thread.
 pub struct ThreadedVio {
     tx: Option<Sender<Input>>,
-    rx: Receiver<VioEvent>,
+    /// In a `Mutex` only to make the task `Sync` (cu29's `reflect` feature
+    /// needs it); reached through `get_mut`, never locked.
+    rx: Mutex<Receiver<VioEvent>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl ThreadedVio {
+    fn events(&mut self) -> &Receiver<VioEvent> {
+        self.rx.get_mut().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn spawn(pipeline: VioPipeline) -> std::io::Result<Self> {
         let (tx, input_rx) = mpsc::channel::<Input>();
         let (event_tx, rx) = mpsc::channel();
@@ -175,7 +182,7 @@ impl ThreadedVio {
             .spawn(move || worker_loop(pipeline, &input_rx, &event_tx))?;
         Ok(Self {
             tx: Some(tx),
-            rx,
+            rx: Mutex::new(rx),
             worker: Some(worker),
         })
     }
@@ -207,8 +214,8 @@ impl ThreadedVio {
     }
 
     /// The events the worker finished since the last call, without waiting.
-    pub fn drain(&self) -> Vec<VioEvent> {
-        self.rx.try_iter().collect()
+    pub fn drain(&mut self) -> Vec<VioEvent> {
+        self.events().try_iter().collect()
     }
 
     /// Waits for the worker to process every input sent so far and returns
@@ -218,7 +225,7 @@ impl ThreadedVio {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
-        self.rx.try_iter().collect()
+        self.events().try_iter().collect()
     }
 }
 

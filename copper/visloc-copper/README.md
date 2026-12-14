@@ -65,6 +65,12 @@ The tests run real Copper graphs (`#[copper_runtime]`):
   wheels left off); map fixes become pose priors and a recovery request
   resets the VIO; and a Copper graph closes the map feedback loop
   (`tests/fusion_graph.ron`).
+- `tests/replay.rs`: Copper log replay of that loop. The graph is recorded
+  with its copperlists, twice, and the two logs are identical. A
+  simulation build of the graph then re-runs the first log: the sources,
+  and so the fed-back fixes, come from the log; the VIO and map
+  localization run again; the sinks are suppressed. Every copperlist comes
+  out byte for byte as recorded.
 
 ## Run on EuRoC
 
@@ -400,3 +406,31 @@ parameters):
 | `fusion_source_check_s`, `fusion_seed_s`, `fusion_max_speed_m_s`, `fusion_adaptive_noise_s`, `fusion_drop_vio_after_gap_s`, `fusion_drop_vio_max_s` | the core's (off) | fusion tunables (`visloc_map_localize::FusionOptions`) |
 
 `VioFeedback` has no payload in cycles where nothing changed.
+
+## Log replay
+
+The graphs here (examples and tests) set `logging: (enable_task_logging:
+false)`: a copperlist holds a frame's stereo pair (about 1.5 MB), and a
+EuRoC sequence would log gigabytes. `--log` then holds only Copper's text
+log. To record a graph for replay, turn task logging on and make the log
+sections large enough for a copperlist:
+
+```ron
+logging: (enable_task_logging: true, section_size_mib: 16),
+```
+
+The same change can be made at run time on the `CuConfig` (`logging`),
+as `tests/replay.rs` does. Keyframe logging is compiled in only when both
+flags are on when the graph is built, so a graph compiled with task logging
+off has to set `enable_keyframe_logging: false` when it turns task logging
+on at run time. Keyframes would hold nothing anyway: Basalt's state is not
+serialized, so a replay re-runs the estimator from the start of the log.
+
+A replay reproduces the recording only with every task inline (the
+default): `threaded: true` makes the outputs depend on thread timing. The
+feedback loop is no exception: `VioFeedbackLoopSource` is a source, so a
+replay takes the feedback from the log.
+
+Every task is `Send + Sync` (checked at compile time), as cu29's `reflect`
+feature (used by Copper's monitors and debugger, and by `cu29-export`)
+requires.
