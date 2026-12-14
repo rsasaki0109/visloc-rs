@@ -22,7 +22,9 @@ All notable changes to `visloc-rs` will be documented here.
   `mapper:=true`: the odometry pose plus the same pose in the map frame by
   the mapper's live `map -> odom` correction, and the loop-closed trajectory
   after the final global optimization when the task stops. Example graph
-  `copper_euroc_slam`. The live mapper session (mapper thread, bounded packet
+  `copper_euroc_slam`; on EuRoC MH_01 its loop-closed trajectory scores the
+  same 1.53 cm rigid ATE as `basalt_euroc_online_slam_demo`'s (VIO alone:
+  4.78 cm). The live mapper session (mapper thread, bounded packet
   queue, correction tracking, final optimization) moved from the ROS 2 crate
   to `visloc_basalt::mapper_live`, shared by both; `visloc_ros2::vio_mapper`
   re-exports it.

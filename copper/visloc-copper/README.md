@@ -131,6 +131,21 @@ Other options: `--mapper-queue <n>` (64), `--optimize-every-k <n>` (100),
 `--threaded`, `--rate <hz>`, `--no-urgent-keyframes`, `--max-frames`,
 `--calibration`, `--config`, `--log`.
 
+On EuRoC MH_01 (all 3,682 frames, urgent-keyframe defaults, inline, played
+as fast as it runs), rigid ATE against ground truth:
+
+| trajectory | RMSE | max |
+|---|---|---|
+| VIO odometry (`--output`) | 4.78 cm | 11.6 cm |
+| live map-frame poses (`--map-output`) | 3.51 cm | 8.0 cm |
+| loop-closed, after the final optimization (`--final-output`) | 1.53 cm | 5.0 cm |
+| `basalt_euroc_online_slam_demo`'s `trajectory_online.tum` (reference) | 1.53 cm | 5.0 cm |
+
+The loop-closed trajectory matches the demo's to within 2.9 mm per pose. It
+is not bit-identical: the background global BA passes finish at different
+points of the run, and the mapper's RANSAC is seeded from the wall clock in
+both.
+
 ## Using the VIO task in your own graph
 
 ```ron
