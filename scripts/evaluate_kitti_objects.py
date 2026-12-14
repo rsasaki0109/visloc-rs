@@ -222,6 +222,9 @@ def main() -> int:
     parser.add_argument("--max-distance", type=float, default=40.0)
     parser.add_argument("--summary", type=Path, help="append this run's detection counts as CSV")
     parser.add_argument("--label", default="", help="the run's name in --summary")
+    parser.add_argument("--candidates", type=Path,
+                        help="append every object on the ground with its label (matched to a "
+                             "tracklet or not), for training a verifier")
     args = parser.parse_args()
 
     gt_by_time = defaultdict(list)
@@ -300,6 +303,8 @@ def main() -> int:
         print(f"{cls:<10} {len(rows):>3}  {height:>32}  {dtext:>22}  {stext:>18}")
 
     detection_scores(args, gt_rows, tracks, matched)
+    if args.candidates:
+        write_candidates(args, gt_rows, matched)
 
     if args.static:
         static = []
@@ -323,6 +328,24 @@ def main() -> int:
             for c, e, g in static:
                 f.write(f"{c},{e[0]:.3f},{e[1]:.3f},{e[2]:.3f},{g[0]:.3f},{g[1]:.3f},{g[2]:.3f}\n")
     return 0
+
+
+def write_candidates(args, gt_rows, matched) -> None:
+    """Every object on the ground of a scored class, its columns as
+    objects_metric_offline wrote them, with `real` = 1 if it matched a
+    tracklet (and the tracklet's type), else 0."""
+    rows = [r for r in csv.DictReader(open(args.ground)) if COCO.get(int(r["class_id"])) in SCORED_AS]
+    if not rows:
+        return
+    new = not args.candidates.exists()
+    with open(args.candidates, "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["drive", "real", "gt_type"] + list(rows[0].keys()))
+        if new:
+            writer.writeheader()
+        for r in rows:
+            m = matched.get(r["object_id"])
+            gt_type = next(iter(gt_rows[m[0]].values()))["type"] if m else ""
+            writer.writerow({"drive": args.label, "real": int(m is not None), "gt_type": gt_type, **r})
 
 
 def seen_well(rows: list[dict], args) -> bool:
