@@ -35,10 +35,10 @@ use visloc_rs::{
     DescriptorMatch, GravityPrior, KabschRansacConfig, LandmarkInit, LinearSolver,
     LoopCandidatePair, LoopCandidateVerificationDiagnostic, OnlineStereoVoBa,
     OnlineStereoVoBaConfig, PerPoseGravityObservation, PerPoseGravityPrior, Pose, PoseTrajectory,
-    PositionPrior, PositionPriorObservation, RobustKernel, StereoDepthGate,
+    PositionPrior, PositionPriorObservation, RobustKernel, SequentialEdgeSigmas, StereoDepthGate,
     StereoDepthGateDiagnostics, StereoRelativePoseMode, StereoVoBaConfig, StereoVoBaImuInput,
     StereoVoBaImuSample, StereoVoFrontend, StereoVoFrontendConfig, StereoVoPairDiagnostics,
-    TrackingEvent, TrackingState, TrajectorySample, VoLoopClosureConfig,
+    TrackingEvent, TrackingState, TrajectorySample, VoLoopClosureConfig, VoLoopClosureResult,
 };
 
 type LoopMatchesByPair = HashMap<(usize, usize), Vec<DescriptorMatch>>;
@@ -255,6 +255,7 @@ struct CliArgs {
     loop_max_verifications: Option<usize>,
     loop_two_view_ba: bool,
     loop_edge_information: bool,
+    loop_sequential_sigmas: Option<SequentialEdgeSigmas>,
     loop_global_descriptor_file: Option<PathBuf>,
     loop_matches_dir: Option<PathBuf>,
     loop_pnp_essential_inlier_filter: bool,
@@ -875,6 +876,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_verifications: args.loop_max_verifications,
             refine_loops_two_view: args.loop_two_view_ba,
             loop_edge_information: args.loop_edge_information,
+            sequential_edge_sigmas: args.loop_sequential_sigmas,
             pnp_essential_inlier_filter: args.loop_pnp_essential_inlier_filter,
             pnp_confidence_weighted_sampling: args.loop_pnp_confidence_weighted_sampling,
             verifier,
@@ -1001,6 +1003,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         result.candidate_count,
                     ),
                 }
+                let graph_txt = args.out_dir.join("loop_pose_graph.txt");
+                write_loop_pose_graph_txt(&graph_txt, &online_runner.frontend.poses, &result)?;
+                println!("wrote {}", graph_txt.display());
                 online_runner.frontend.poses = result.refined_poses;
             }
             Err(err) => {
@@ -1543,6 +1548,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
     let mut loop_closure: bool = false;
     let mut loop_two_view_ba: bool = false;
     let mut loop_edge_information: bool = false;
+    let mut loop_sequential_sigmas: Option<SequentialEdgeSigmas> = None;
     let mut loop_global_descriptor_file: Option<PathBuf> = None;
     let mut loop_matches_dir: Option<PathBuf> = None;
     let mut loop_pnp_essential_inlier_filter: bool = false;
@@ -1816,6 +1822,34 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
                 loop_edge_information = true;
                 args.remove(i);
             }
+            "--loop-sequential-sigmas" => {
+                args.remove(i);
+                let value = args.remove(i);
+                let parts: Vec<f64> = value
+                    .split(',')
+                    .map(|part| part.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|err| format!("--loop-sequential-sigmas {value}: {err}"))?;
+                let sigmas = match parts.as_slice() {
+                    [translation_m, rotation_rad] => SequentialEdgeSigmas {
+                        translation_m: *translation_m,
+                        rotation_rad: *rotation_rad,
+                    },
+                    _ => {
+                        return Err(format!(
+                            "--loop-sequential-sigmas expects <translation_m>,<rotation_rad>, got {value}"
+                        )
+                        .into())
+                    }
+                };
+                if sigmas.information().is_none() {
+                    return Err(format!(
+                        "--loop-sequential-sigmas {value}: both sigmas must be positive"
+                    )
+                    .into());
+                }
+                loop_sequential_sigmas = Some(sigmas);
+            }
             "--global-descriptor-file" => {
                 args.remove(i);
                 loop_global_descriptor_file = Some(PathBuf::from(args.remove(i)));
@@ -2069,6 +2103,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
         loop_closure,
         loop_two_view_ba,
         loop_edge_information,
+        loop_sequential_sigmas,
         loop_global_descriptor_file,
         loop_matches_dir,
         loop_pnp_essential_inlier_filter,
@@ -2258,6 +2293,10 @@ fn print_usage() {
          same total weight), so the PGO routes each loop correction into the \
          directions the loop actually observes instead of pulling all 6 DOF \
          equally\n \
+         [--loop-sequential-sigmas <t_m>,<r_rad>]  per-axis noise of the odometry \
+         edges in the loop-closure pose graph (default: identity information, \
+         1 rad priced like 1 m); e.g. 0.05,0.002 stops the PGO from absorbing \
+         loop misclosure by bending headings\n \
          \n  3DGS / NeRF export (after VO + optional BA):\n \
          [--colmap-export <dir>]      write COLMAP cameras.txt / images.txt / \
          points3D.txt under <dir>, suitable for gaussian-splatting / nerfstudio \
@@ -2333,6 +2372,48 @@ fn load_loop_matches_dir(dir: &Path) -> Result<LoopMatchesByPair, Box<dyn std::e
         out.insert((older, newer), matches);
     }
     Ok(out)
+}
+
+/// Dump the loop-closure pose graph as the optimizer saw it, for offline
+/// analysis: one `VERTEX id r00 r01 r02 t0 r10 .. t2` line per pre-PGO
+/// world-to-camera pose, then one `EDGE from to inliers <12 values>
+/// [<36 values of Ω, row-major>]` line per verified loop (measurement is
+/// `T_to · T_from⁻¹`, the same convention as the sequential edges).
+fn write_loop_pose_graph_txt(
+    path: &Path,
+    poses: &[Pose],
+    result: &VoLoopClosureResult,
+) -> Result<(), Box<dyn std::error::Error>> {
+    fn push_3x4(text: &mut String, m: &nalgebra::Matrix4<f64>) {
+        for r in 0..3 {
+            for c in 0..4 {
+                text.push_str(&format!(" {:.12e}", m[(r, c)]));
+            }
+        }
+    }
+    let mut text = String::new();
+    for (index, pose) in poses.iter().enumerate() {
+        text.push_str(&format!("VERTEX {index}"));
+        push_3x4(&mut text, &pose.world_to_camera.matrix());
+        text.push('\n');
+    }
+    for (index, constraint) in result.loop_constraints.iter().enumerate() {
+        text.push_str(&format!(
+            "EDGE {} {} {}",
+            constraint.from_keyframe_id, constraint.to_keyframe_id, constraint.inlier_count
+        ));
+        push_3x4(&mut text, &constraint.relative_pose.matrix());
+        if let Some(Some(omega)) = result.loop_edge_informations.get(index) {
+            for r in 0..6 {
+                for c in 0..6 {
+                    text.push_str(&format!(" {:.12e}", omega[(r, c)]));
+                }
+            }
+        }
+        text.push('\n');
+    }
+    fs::write(path, text)?;
+    Ok(())
 }
 
 fn write_trajectory_csv(

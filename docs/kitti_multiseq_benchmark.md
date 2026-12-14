@@ -265,9 +265,59 @@ odometry itself:
   the re-measured baseline differs most on 00 (1.23 → 3.99 m). Only rows
   within one table are comparable.
 
-The filter therefore stays opt-in. It is the first candidate for the uniform
-configuration once the EuRoC flights and seq02 are re-measured with it, and
-once the seq09 / seq06 pose-graph sensitivity is understood.
+The filter therefore stays opt-in. The 06 sensitivity came from the pose
+graph's odometry edges (next section); with those fixed, 3 px still helps
+05 (1.60 → 1.27 m) but costs 06 (0.89 → 1.01 m) and 09 (2.05 → 2.28 m), so
+it remains a candidate until the EuRoC flights and seq02 are re-measured
+with it.
+
+## The pose-graph stage: odometry edges that price rotation like translation
+
+The 06 row at 4 px above is a pose-graph problem, not a frontend one: the
+same odometry and the same 79 loops end at 1.6 m or 2.9 m. Every run now
+writes the graph its loop-closure pose graph solved to
+`full/loop_pose_graph.txt` (the pre-PGO VO poses, then each verified loop
+with its relative pose, inlier count and information matrix), and
+`examples/vo_loop_pose_graph_replay.rs` re-solves such a file in about a
+second, so the pose-graph stage can be studied on fixed inputs. Replaying the
+dumped graphs reproduces every run's final ATE to the millimetre.
+
+The cause is the odometry edge. Every sequential edge carried identity
+information, which prices 1 rad of rotation error like 1 m of translation
+error, while frame-to-frame VO rotation is good to about 1e-3 rad and its
+translation to centimetres. Loop misclosure is therefore cheapest to absorb
+by bending headings, and a heading bent early in the route moves every
+position after it — so small changes in which loops are verified move the
+result a lot. `--loop-sequential-sigmas <t_m>,<r_rad>`
+(`VoLoopClosureConfig::sequential_edge_sigmas`) gives each sequential edge
+`Ω = diag(1/σ_t² ×3, 1/σ_r² ×3)` instead.
+
+Replaying the dumped graphs (each column is one run's own VO poses and
+verified loops, re-solved; SE(3) ATE RMSE in metres; "s3"/"s4" are the
+`--ba-step-consistency-max-px 3`/`4` runs):
+
+| odometry edges | 06 | 06 s3 | 06 s4 | 05 | 05 s3 | 05 s4 | 09 | 09 s3 | 09 s4 | 07 | 07 s3 | 00 | 00 s3 |
+| --- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- |
+| identity (before) | 1.63 | 1.12 | 2.88 | 1.79 | 1.27 | 1.24 | 2.12 | 2.33 | 2.22 | 1.40 | 1.42 | 3.99 | 3.41 |
+| σ 0.05 m, 0.002 rad | **0.89** | **1.01** | **1.03** | **1.60** | 1.27 | 1.23 | **2.05** | **2.28** | **2.16** | 1.39 | 1.40 | **3.79** | **3.25** |
+| σ 0.5 m, 0.002 rad | 0.90 | 1.01 | 1.04 | 1.48 | 1.27 | 1.25 | 1.61 | 1.78 | 1.66 | 1.57 | 1.36 | 4.05 | 3.32 |
+
+- **The 06 swing is gone**: 1.6 / 1.1 / 2.9 m becomes 0.89 / 1.01 / 1.03 m.
+  Any rotation-to-translation ratio of about 10 or more does this; the 06
+  numbers barely move between σ_r 0.0005 and 0.005 rad.
+- **0.05 m, 0.002 rad is the default in the benchmark script** because it
+  is the one setting tried that makes no run worse (worst case +0.003 m) and
+  it lowers the mean over these 13 runs from 2.06 to 1.80 m. Loosening the
+  translation further helps 05 and 09 more (σ_t 0.5 m: 09 2.12 → 1.61 m) but
+  costs 07 0.17 m and 00 0.05 m. σ was chosen on 05/06/09; 07 and 00 were
+  held out, and the 00 columns are also end-to-end runs of the benchmark
+  script with the new default (3.79 / 3.25 m, identical to the replay).
+- With the new edges GNC starts doing outlier work. On the 05 baseline it
+  down-weights one odometry edge, 2358 → 2359: the broken step that makes
+  that run's odometry-only ATE 13.6 m. With identity edges no edge was ever
+  down-weighted on these graphs.
+- The library default stays identity information (σ depends on frame rate
+  and motion scale); pass the option explicitly outside this benchmark.
 
 ## Configuration
 
@@ -282,6 +332,7 @@ One configuration for all six sequences (the same stack as the
 --rescue-min-median-translation 0.5 --ba-exclude-rescued-pairs
 --motion-scale-rescue-max-inlier-ratio 0.45
 --loop-closure --loop-two-view-ba --loop-edge-information
+--loop-sequential-sigmas 0.05,0.002
 --loop-min-frame-gap 50 --loop-min-path-length 5 --loop-min-similarity 0.2
 --loop-vocab-k 64 --loop-max-candidates-per-frame 3 --loop-max-verifications 400
 ```
