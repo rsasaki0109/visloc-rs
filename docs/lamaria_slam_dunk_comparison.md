@@ -1029,3 +1029,37 @@ calibration the pinhole images were made with, a guess not checked). Kept for th
 recordings' `.vrs` being on the same server (`raw_data/test/`).
 With the default so (training-eval run 49019032953, the two recordings only): sequence_4_10 73.08 (the same as in
 run 48949039359), sequence_4_11 78.79 (79.89 there; 76.06 for the chain before).
+
+The guess checked, and the day's loss is not that. The device's factory calibration in the `.vrs` is the one in
+`aria_calibrations/` (sequence_4_11, identical), and SIFT on the same frame raw and mapped lands where SIFT on the
+pinhole image does (about 0.15 px at the centre, 0.2–0.5 px mid-field, about 1.6 px past radius 300 with few
+points). What the pinhole model does not hold is a focal change: a fisheye focal error e moves a mapped keypoint
+by about 2θ/sin 2θ · e against the r·e a pinhole focal scale models (2.4× at 60°, 5× at 75°: about 15 px at 75°
+for 0.4 %), and the raw keypoints reach 80°. So the raw keypoints solved on the fisheye radial model
+(`--ba-fisheye-model`, the sigma left in fisheye pixels: median 1.12 px as the pinhole keypoints'); on
+sequence_4_11's last solve alone, 78.89 against 78.80.
+On the thirteen (training-eval run 49161670896, the five that the data server's rate limit stopped there rerun in
+49259367747; against the default chain in the same job, which for the Low light track is the raw keypoints
+without the fisheye model):
+
+| Recording | Raw keypoints + fisheye model | Default | Δ | Δ raw keypoints alone (above) |
+|---|---:|---:|---:|---:|
+| R_11_5cp | 82.03 | 84.95 | −2.93 | −1.67 |
+| R_12_10cp | 71.64 | 76.96 | −5.32 | −6.86 |
+| R_13_15cp | 85.01 | 76.66 | +8.36 | +8.08 |
+| sequence_1_19 | 92.39 | 92.47 | −0.08 | +0.17 |
+| sequence_1_20 | 91.88 | 87.52 | +4.37 | −4.09 |
+| sequence_2_11 | 75.08 | 85.79 | −10.71 | +1.12 |
+| sequence_2_12 | 48.91 | 54.38 | −5.46 | −6.63 |
+| sequence_3_17 | 79.28 | 83.53 | −4.25 | −13.49 |
+| sequence_3_18 | 63.22 | 64.92 | −1.70 | −0.33 |
+| sequence_4_10 | 70.57 | 73.08 | −2.51 | (the default) |
+| sequence_4_11 | 77.17 | 78.79 | −1.62 | (the default) |
+| sequence_5_11 | 66.25 | 74.11 | −7.86 | −5.10 |
+| sequence_5_12 | 6.26 | 6.25 | +0.01 | −0.11 |
+
+By day −2.32 on average over the eleven (−2.63 without the fisheye model), two gaining; single recordings move by
+up to 12 either way, so the change is the recordings' spread, not a fix; on the Low light track the fisheye model
+costs 2.07. Not taken: the raw keypoints stay on the Low light track, on the pinhole model. The day's loss stays
+unexplained (not the calibration, not the weight, not the focal model). The data server answered 429 for hours
+while three jobs fetched; `lamaria_vrs_fetch.http_get` now asks again for about an hour.
