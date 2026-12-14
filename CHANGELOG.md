@@ -22,6 +22,21 @@ All notable changes to `visloc-rs` will be documented here.
   IMU): median BEV IoU 0.47, centre 0.6 m off, width and height within a
   few percent, heading 11 degrees. Beyond 20 m the ground-contact distance
   is too coarse (docs/object_pipeline_plan.md, Phase 1).
+- Pose-graph loops over a city (`OnlineMapperConfig::pose_graph_max_depth_m`,
+  `pose_graph_pointwise_deg`; `basalt_vio_stream_server --loop-depth`,
+  `--loop-pointwise`, `--loop-sigma`). A drone flying 10-30 m over Shibuya
+  (RNE example 165 `--city`) got no loop into the pose graph: the rigid fit
+  took stereo points within 8 m only, and its loops matched buildings
+  20-60 m away. With a longer reach the rigid fit was off by metres (depth
+  error grows with the square of the depth); fitting the loop to the angles
+  between one keyframe's stereo points and the other's rays instead brought
+  the loop edges to 0.1-0.4 m of the truth. With the drone flying back to
+  an earlier view every 150 m, the answered pose's error over a 550 m
+  flight was 0.56 m mean / 1.26 m max (0.26 m at the end), against
+  1.02 / 2.92 m (2.79 m) on the same mission without revisits.
+  `BASALT_ONLINE_MAPPER_TRACE` also traces each loop's stereo points and
+  pose-graph edge.
+
 - `docs/object_pipeline_plan.md`: a four-stage object pipeline
   (trajectory, candidates, verification, structure). Phase 0 scores the
   current pipeline as a 3D detector on seven KITTI raw drives. With stereo
