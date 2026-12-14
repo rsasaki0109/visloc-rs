@@ -296,20 +296,22 @@ Replaying the dumped graphs (each column is one run's own VO poses and
 verified loops, re-solved; SE(3) ATE RMSE in metres; "s3"/"s4" are the
 `--ba-step-consistency-max-px 3`/`4` runs):
 
-| odometry edges | 06 | 06 s3 | 06 s4 | 05 | 05 s3 | 05 s4 | 09 | 09 s3 | 09 s4 | 07 | 07 s3 |
-| --- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- |
-| identity (before) | 1.63 | 1.12 | 2.88 | 1.79 | 1.27 | 1.24 | 2.12 | 2.33 | 2.22 | 1.40 | 1.42 |
-| σ 0.05 m, 0.002 rad | **0.89** | **1.01** | **1.03** | **1.60** | 1.27 | 1.23 | **2.05** | **2.28** | **2.16** | 1.39 | 1.40 |
-| σ 0.5 m, 0.002 rad | 0.90 | 1.01 | 1.04 | 1.48 | 1.27 | 1.25 | 1.61 | 1.78 | 1.66 | 1.57 | 1.36 |
+| odometry edges | 06 | 06 s3 | 06 s4 | 05 | 05 s3 | 05 s4 | 09 | 09 s3 | 09 s4 | 07 | 07 s3 | 00 | 00 s3 |
+| --- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- |
+| identity (before) | 1.63 | 1.12 | 2.88 | 1.79 | 1.27 | 1.24 | 2.12 | 2.33 | 2.22 | 1.40 | 1.42 | 3.99 | 3.41 |
+| σ 0.05 m, 0.002 rad | **0.89** | **1.01** | **1.03** | **1.60** | 1.27 | 1.23 | **2.05** | **2.28** | **2.16** | 1.39 | 1.40 | **3.79** | **3.25** |
+| σ 0.5 m, 0.002 rad | 0.90 | 1.01 | 1.04 | 1.48 | 1.27 | 1.25 | 1.61 | 1.78 | 1.66 | 1.57 | 1.36 | 4.05 | 3.32 |
 
 - **The 06 swing is gone**: 1.6 / 1.1 / 2.9 m becomes 0.89 / 1.01 / 1.03 m.
   Any rotation-to-translation ratio of about 10 or more does this; the 06
   numbers barely move between σ_r 0.0005 and 0.005 rad.
 - **0.05 m, 0.002 rad is the default in the benchmark script** because it
   is the one setting tried that makes no run worse (worst case +0.003 m) and
-  it lowers the mean over these 11 runs from 1.76 to 1.48 m. Loosening the
+  it lowers the mean over these 13 runs from 2.06 to 1.80 m. Loosening the
   translation further helps 05 and 09 more (σ_t 0.5 m: 09 2.12 → 1.61 m) but
-  costs base 07 0.17 m; σ_t was chosen on 05/06/09 and 07 was held out.
+  costs 07 0.17 m and 00 0.05 m. σ was chosen on 05/06/09; 07 and 00 were
+  held out, and the 00 columns are also end-to-end runs of the benchmark
+  script with the new default (3.79 / 3.25 m, identical to the replay).
 - With the new edges GNC starts doing outlier work. On the 05 baseline it
   down-weights one odometry edge, 2358 → 2359: the broken step that makes
   that run's odometry-only ATE 13.6 m. With identity edges no edge was ever

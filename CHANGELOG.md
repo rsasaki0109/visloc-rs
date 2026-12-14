@@ -11,9 +11,9 @@ All notable changes to `visloc-rs` will be documented here.
   `0.05,0.002`, `none` restores the old edges; library default unchanged):
   per-axis noise for the odometry edges of the loop-closure pose graph,
   which carried identity information and so let the solver absorb loop
-  misclosure by bending headings. On fixed KITTI graphs (11 runs over
-  05/06/07/09) the mean SE(3) ATE drops 1.76 → 1.48 m with no run worse by
-  more than 3 mm, and seq06's 1.1–2.9 m swing between runs with the same
+  misclosure by bending headings. On fixed KITTI graphs (13 runs over
+  00/05/06/07/09) the mean SE(3) ATE drops 2.06 → 1.80 m with no run worse
+  by more than 3 mm, and seq06's 1.1–2.9 m swing between runs with the same
   odometry and loops becomes 0.9–1.0 m. `optimize_vo_loop_pose_graph` exposes
   the pose-graph stage on its own; every run writes the graph it solved to
   `loop_pose_graph.txt`, and `examples/vo_loop_pose_graph_replay.rs`
