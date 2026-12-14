@@ -21,6 +21,15 @@ All notable changes to `visloc-rs` will be documented here.
   `BASALT_ONLINE_MAPPER_TRACE` also traces each loop's stereo points and
   pose-graph edge.
 
+- `docs/object_pipeline_plan.md`: a four-stage object pipeline
+  (trajectory, candidates, verification, structure). Phase 0 scores the
+  current pipeline as a 3D detector on seven KITTI raw drives. With stereo
+  + IMU, cars are 99 % precise with 86 % recall, pedestrians 69 % and 33 %.
+  The near-edge position error is 1.6 m for cars and 0.8 m for pedestrians
+  (median); cyclists are not yet matched. `evaluate_kitti_objects.py` gains
+  precision, recall, the position against the tracklets (trajectory aligned
+  over each object's frames), and the static boxes' bird's-eye-view IoU and
+  heading. `scripts/summarize_kitti_objects.py` totals the drives.
 - `OnlineStereoVoBaConfig::step_consistency_max_px` (example
   `--ba-step-consistency-max-px`, benchmark script
   `--ba-step-consistency-max-px`; off by default): online BA builds tracks
@@ -31,6 +40,21 @@ All notable changes to `visloc-rs` will be documented here.
   (seq05 13.6 → 2.4 m, 06 4.4 → 2.9, 07 4.2 → 3.0, 09 4.3 → 3.5, 00 6.0 →
   5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
   ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
+
+- Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
+  stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
+  its own thread), map localization correcting it into a saved map
+  (`MapLocalizeTask`, the ROS 2 node's core), a EuRoC playback source and TUM
+  trajectory sinks, with example graphs (`copper_euroc_vio`,
+  `copper_euroc_map_localize`). On EuRoC MH_01 the Copper VIO trajectory is
+  identical to `basalt_euroc_vio_demo`'s (3.00 cm rigid ATE). Standalone
+  crate (own lockfile, Rust 1.98 pin), checked by a new CI job.
+
+- `visloc-map-localize` (`pipelines/map-localize`): the transport-agnostic
+  core of `visloc_map_localize_node` (map loading, `MapLocalizer`,
+  `OdomCorrector`, `ImageCadence`) moved out of `ros2/visloc-ros2` so the ROS 2
+  node and the Copper task share it; `visloc_ros2::map_localize` re-exports
+  it, so its paths are unchanged.
 
 - Online mapper 4-DoF pose graph (`OnlineMapperConfig::pose_graph_loops`,
   `OnlineNfrMapper::solve_pose_graph`, `mapper_pose_graph`): each accepted
