@@ -382,6 +382,55 @@ the feet.
   over pedestrians still come out at 6–17 m/s: tracks that jumped to a
   vehicle, or boxes of a passer-by.
 
+#### Candidates without a detector
+
+The tree pipeline finds candidates in the geometry alone and leaves the
+naming to a verifier. `visloc_objects::obstacles` does the same for road
+users. Stereo disparity on a 4-pixel grid (SAD, uniqueness, subpixel)
+gives 3D points out to 30 m. RANSAC fits the ground plane under the
+camera. The points 0.3–3 m above it go into a 0.25 m bird's-eye grid,
+whose 8-connected cells become clusters. Each cluster gets a box on the
+ground from PCA (5–95 % percentiles). `obstacles_offline` writes them per
+frame; `evaluate_kitti_obstacles.py` matches them to the tracklets in
+the same frame (a centre inside the other footprint grown by 0.5 m,
+within 25 m, occlusion at most 1).
+
+18 drives with OXTS poses, every second frame (2,924 frames), per-frame
+recall of the tracklets:
+
+| Car | Van | Truck | Cyclist | Pedestrian | Person (sitting) | Misc |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 84 % | 89 % | 86 % | 88 % | 70 % | 68 % | 65 % |
+
+There are 9.8 candidates a frame, of which 16 % lie on a tracklet; the
+rest are walls, poles, parked rows KITTI leaves unlabelled, and trees.
+It takes 172 ms a frame on 4 threads.
+
+`objects_verifier_eval --obstacles` trains the Phase 2 verifier on them,
+leaving one drive out (29,064 candidates, 4,538 real). The baseline
+thresholds the number of points.
+
+| Features | P / R / F1 |
+| --- | ---: |
+| Points threshold (baseline) | 22 % / 63 % / 0.33 |
+| Verifier, geometry (size, points, distance, density, shape) | 54 % / 64 % / 0.58 |
+| Verifier, geometry + YOLOX overlap (IoU, score, class) | 65 % / 74 % / 0.69 |
+| YOLOX overlap alone (IoU > 0.24, tuned on all drives) | 64 % / 74 % / 0.69 |
+
+- Unlike on YOLOX's own candidates, the verifier beats its baseline here:
+  geometry alone separates road users from the background at F1 0.58.
+- With the detector's overlap (`obstacles_offline --boxes`, each box
+  projected into the image), the verifier reaches F1 0.69, but the
+  overlap alone does as well. Once the detector has spoken, size and
+  point count add nothing on top of it.
+- So the two searches share their mistakes rather than cancel them. Of
+  the real candidates, 92 % touch a YOLOX box (IoU > 0); of the others,
+  33 %. The unlabelled objects that limit the precision are seen by both.
+  What the detector-free search adds is recall where the detector is
+  blind (8 % of the real candidates have no box at all) and a class-free
+  path for objects YOLOX does not name, which is the Phase 3 and Phase 6
+  case.
+
 ### Phase 3: more classes
 
 YOLOX's 80 COCO classes, and SAM 3's open vocabulary through the splat

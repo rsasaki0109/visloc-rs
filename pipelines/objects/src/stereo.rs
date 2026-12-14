@@ -66,7 +66,7 @@ impl Default for StereoParams {
 
 /// The disparity of one left-image point, or `None` if the window is flat,
 /// near the border, or the match is not unique.
-fn match_point(
+pub(crate) fn match_point(
     left: &GrayView,
     right: &GrayView,
     x: usize,
