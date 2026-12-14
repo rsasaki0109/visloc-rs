@@ -176,6 +176,7 @@ fn map_fixes_become_priors_and_a_recovery_resets_the_vio() {
             VioFeedback {
                 fixes,
                 recover_requests: if index >= 30 { 1 } else { 0 },
+                ..VioFeedback::default()
             }
         });
         poses.extend(task.feed(Some(&batch), Some(&frame), None, feedback.as_ref()));
@@ -310,6 +311,13 @@ fn copper_graph_closes_the_map_feedback_loop() {
         .map(|feedback| feedback.fixes.len())
         .sum();
     assert!(fed_back >= 3, "{fed_back} fixes fed back");
+    // ... and the wheel calibration the localizations themselves.
+    let localizations: usize = outputs
+        .iter()
+        .filter_map(|(_, _, feedback)| feedback.as_ref())
+        .map(|feedback| feedback.map_fixes.len())
+        .sum();
+    assert!(localizations >= 3, "{localizations} localizations fed back");
     for (vio, map, _) in &outputs {
         let vio = vio.as_ref().unwrap();
         assert_eq!(vio.reset_count, 0);

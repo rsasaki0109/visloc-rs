@@ -26,6 +26,8 @@
 //! `visloc_ros2::map_localize`) and of the Copper task
 //! (`copper/visloc-copper`).
 
+pub mod wheel_odom;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;

@@ -146,6 +146,7 @@ mod tests {
             VioFeedback {
                 fixes: vec![fix(1)],
                 recover_requests: 0,
+                ..VioFeedback::default()
             },
         );
         send(
@@ -153,6 +154,7 @@ mod tests {
             VioFeedback {
                 fixes: vec![fix(2)],
                 recover_requests: 1,
+                ..VioFeedback::default()
             },
         );
         let taken = receive(channel).unwrap();

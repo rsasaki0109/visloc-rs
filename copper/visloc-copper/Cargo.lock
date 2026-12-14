@@ -2090,6 +2090,7 @@ name = "visloc-map-localize"
 version = "0.5.0"
 dependencies = [
  "nalgebra",
+ "serde",
  "serde_json",
  "visloc-basalt",
  "visloc-core",

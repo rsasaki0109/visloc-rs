@@ -64,6 +64,16 @@ All notable changes to `visloc-rs` will be documented here.
   5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
   ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
 
+- Copper `WheelCalibrationTask`: `visloc_wheel_calibration_node` as a Copper
+  task. It fits where the wheel odometry is measured on the body (from the
+  VIO), and the body's lean and the map's scale (from map localization's
+  localizations), and outputs the wheel odometry as the body's pose for
+  `MapLocalizeFusionTask`'s `wheel_fusion`. The localizations reach it
+  through the feedback loop (`VioFeedback::map_fixes`, new), so the graph
+  stays acyclic. The transport-agnostic calibrator moved from the ROS 2
+  crate to `visloc_map_localize::wheel_odom`. `visloc_ros2::wheel_odom`
+  re-exports it, next to its `/tf` output.
+
 - Copper fusion tasks, covering what the ROS 2 nodes add around the VIO and
   map localization. `BasaltVioFusionTask` adds:
   - wheel odometry: its twist as a velocity factor (`wheel_velocity`), and

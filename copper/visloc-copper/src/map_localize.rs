@@ -27,7 +27,7 @@ use visloc_map_localize::{
     OdomLookup,
 };
 
-use crate::msgs::{se3_arrays, MapPose, OdomFix, VioFeedback, VioPose, WheelOdometry};
+use crate::msgs::{se3_arrays, MapFix, MapPose, OdomFix, VioFeedback, VioPose, WheelOdometry};
 
 /// Settings beyond [`MapLocalizeOptions`].
 #[derive(Clone, Debug)]
@@ -120,6 +120,8 @@ pub struct MapLocalizeSession {
     counters: MapLocalizeCounters,
     /// Recovery requests last reported by [`Self::take_feedback`].
     recover_reported: u32,
+    /// Localizations since the last [`Self::take_feedback`].
+    map_fixes: Vec<MapFix>,
 }
 
 impl MapLocalizeSession {
@@ -146,6 +148,7 @@ impl MapLocalizeSession {
             latest_camera_ns: None,
             counters: MapLocalizeCounters::default(),
             recover_reported: 0,
+            map_fixes: Vec::new(),
         })
     }
 
@@ -217,10 +220,11 @@ impl MapLocalizeSession {
         self.corrector.add_second_odom(wheel.stamp_ns, wheel.se3());
     }
 
-    /// The fixes the correction used since the last call (in the VIO's
-    /// output frame, at the VIO poses' camera stamps) and the recoveries
-    /// asked for so far ([`MapLocalizeOptions::recover_after`]); `None` when
-    /// neither changed.
+    /// Since the last call, the fixes the correction used (in the VIO's
+    /// output frame, at the VIO poses' camera stamps) and every localization
+    /// (in the map frame), and the recoveries asked for so far
+    /// ([`MapLocalizeOptions::recover_after`]); `None` when none of these
+    /// changed.
     pub fn take_feedback(&mut self) -> Option<VioFeedback> {
         let fixes: Vec<OdomFix> = self
             .corrector
@@ -235,13 +239,15 @@ impl MapLocalizeSession {
                 }
             })
             .collect();
+        let map_fixes = std::mem::take(&mut self.map_fixes);
         let requests = self.corrector.recovery_requests();
-        if fixes.is_empty() && requests == self.recover_reported {
+        if fixes.is_empty() && map_fixes.is_empty() && requests == self.recover_reported {
             return None;
         }
         self.recover_reported = requests;
         Some(VioFeedback {
             fixes,
+            map_fixes,
             recover_requests: u64::from(requests),
         })
     }
@@ -333,6 +339,13 @@ impl MapLocalizeSession {
         }
         if let Some(map_from_body) = &fix.map_from_body {
             self.counters.fixes += 1;
+            let (translation, rotation_xyzw) = se3_arrays(map_from_body);
+            self.map_fixes.push(MapFix {
+                stamp_ns,
+                translation,
+                rotation_xyzw,
+                inliers: fix.inliers as u32,
+            });
             self.corrector
                 .add_scored_fix(stamp_ns, map_from_body.clone(), fix.inliers);
         } else if let Some(map_from_body) = &fix.weak_map_from_body {
