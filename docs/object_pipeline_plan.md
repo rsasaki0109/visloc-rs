@@ -1,6 +1,8 @@
 # Detect, verify, measure: a four-stage object pipeline (plan)
 
-**Status:** plan. No phase started.
+**Status:** Phase 0 done: the current pipeline scored as a 3D detector on
+seven KITTI raw drives ([Phase 0 result](#phase-0-result)). Phases 1–6 not
+started.
 
 ## Goal
 
@@ -60,6 +62,55 @@ the current pipeline as a 3D detector, so every later phase has a baseline.
     error, and bird's-eye-view IoU.
 - Run it on the seven drives, for stereo + IMU and the OXTS poses.
 - CPU only.
+
+#### Phase 0 result
+
+`scripts/run_kitti_objects_eval.sh` on 0084, 0022, 0059 (from frame 245),
+0018 (170), 0029 (255), 0070 and 0091, then
+`scripts/summarize_kitti_objects.py WORK/summary_{mono,stereo,gt}.csv`. The
+whole run takes about ten minutes on four CPU cores (YOLOX-S on the CPU
+included). "Seen well" is at least 5 frames with a box 25 px tall or more,
+40 m away at most, occlusion 0 or 1. Mono + IMU leaves out 0091, whose
+moving start breaks its scale.
+
+| Poses | Class | Objects | Precision | Tracklets seen well | Recall | 2D recall | Position error: median / p90 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stereo + IMU | car | 112 | 99 % | 122 | 86 % | 93 % | 1.58 / 8.14 m |
+| | pedestrian | 26 | 69 % | 54 | 33 % | 52 % | 0.83 / 1.97 m |
+| | cyclist | 2 | 0 % | 11 | 0 % | 36 % | – |
+| OXTS | car | 112 | 99 % | 122 | 86 % | 93 % | 1.41 / 7.24 m |
+| | pedestrian | 26 | 69 % | 54 | 33 % | 52 % | 0.56 / 1.03 m |
+| Mono + IMU | car | 111 | 99 % | 120 | 86 % | 94 % | 2.95 / 8.65 m |
+
+- **Position** is measured where ground contact looks: in each frame, the
+  contact point against the point of the tracklet's footprint nearest the
+  camera. The run's trajectory is aligned to the ground truth over the
+  object's frames and 5 s around them (SE(3)), so drift since the start
+  does not count.
+- **Precision is already high for cars (99 %).** The ground stage keeps
+  only tracks that hold up, so the losses are in **recall**:
+  - **Cars:** 86 %. The 2D tracker finds 93 %; the ground stage drops the
+    rest.
+  - **Pedestrians:** 33 %. The detector and tracker find only 52 %, and the
+    ground stage keeps two thirds of those.
+  - **Cyclists:** none. YOLOX boxes the bicycle, KITTI the rider and the
+    bicycle, so the boxes do not overlap enough to match.
+- **Trucks** are left out of the table: two tracklets in all seven drives.
+  YOLOX's "truck" boxes mostly match KITTI's vans.
+- **The triangulated (static) boxes** have a median bird's-eye-view IoU of
+  0.40 (stereo + IMU, 25 boxes; 8 at 0.5 or more) and 0.44 (OXTS, 13), and a
+  heading error of 12–18 degrees. Only the faces the camera sees are
+  tracked, so the boxes come out short.
+
+**What it changes in the plan:**
+- Phase 2's verifier has few false positives to remove at today's
+  thresholds. Its use is to let the earlier stages keep more: a lower
+  detector score and a looser ground stage raise recall, and the verifier
+  holds precision.
+- Cyclists need a person and a bicycle merged into one rider box before
+  they can be scored.
+- Phase 1's target for cars: a near-edge position error below today's
+  1.4 m median with the OXTS poses, and a BEV IoU above 0.44.
 
 ### Phase 1: full boxes on the ground
 

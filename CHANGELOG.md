@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `docs/object_pipeline_plan.md`: a four-stage object pipeline
+  (trajectory, candidates, verification, structure). Phase 0 scores the
+  current pipeline as a 3D detector on seven KITTI raw drives. With stereo
+  + IMU, cars are 99 % precise with 86 % recall, pedestrians 69 % and 33 %.
+  The near-edge position error is 1.6 m for cars and 0.8 m for pedestrians
+  (median); cyclists are not yet matched. `evaluate_kitti_objects.py` gains
+  precision, recall, the position against the tracklets (trajectory aligned
+  over each object's frames), and the static boxes' bird's-eye-view IoU and
+  heading. `scripts/summarize_kitti_objects.py` totals the drives.
 - `splat_format_fidelity --spz-attributes` splits the `.spz` loss by
   attribute. On the 7,000-step courtyard it puts 0.71 of the 0.72 dB on the
   higher SH: SPZ's fixed 4-bit step (0.125) rounds most coefficients

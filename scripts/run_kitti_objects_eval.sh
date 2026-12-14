@@ -8,7 +8,8 @@
 # rest: pick START_FRAME at a stop (default 0). Needs release builds of
 # basalt_euroc_vio_demo, objects_metric_offline and yolox_track_demo
 # (features image-io,onnx-inference), YOLOX_MODEL (yolox_s.onnx) and
-# ORT_DYLIB_PATH. Writes WORK/<drive>/{euroc,run_*,objects_*}.
+# ORT_DYLIB_PATH. Writes WORK/<drive>/{euroc,run_*,objects_*}, and appends
+# each drive's 3D-detection counts to WORK/summary_<run>.csv.
 set -eu
 WORK=$1; DRIVE=$2; START=${3:-0}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,5 +42,6 @@ for run in mono stereo gt; do
   echo "== $DRIVE $run"
   python3 "$REPO/scripts/evaluate_kitti_objects.py" --gt "$D/euroc/gt_objects.csv" \
     --boxes "$D/objects_$run/boxes.csv" --ground "$D/objects_$run/ground_objects.csv" \
-    --out "$D/objects_$run/matches.csv"
+    --static "$D/objects_$run/objects.csv" --trajectory "$traj" --gt-trajectory "$D/euroc/gt_imu.tum" \
+    --summary "$WORK/summary_$run.csv" --label "$DRIVE" --out "$D/objects_$run/matches.csv"
 done
