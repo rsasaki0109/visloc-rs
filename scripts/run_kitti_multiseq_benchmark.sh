@@ -38,6 +38,7 @@ device="${KITTI_MS_DEVICE:-cuda}"
 max_keypoints="${KITTI_MS_MAX_KEYPOINTS:-2048}"
 python_bin="${KITTI_MS_PYTHON:-python3}"
 ba_max_init_residual="${KITTI_MS_BA_MAX_INIT_RESIDUAL:-}"
+ba_step_consistency_max_px="${KITTI_MS_BA_STEP_CONSISTENCY_MAX_PX:-}"
 capture_retrieval_recall="${KITTI_MS_CAPTURE_RETRIEVAL_RECALL:-0}"
 retrieval_distance_threshold="${KITTI_MS_RETRIEVAL_DISTANCE_THRESHOLD:-10}"
 retrieval_ks="${KITTI_MS_RETRIEVAL_KS:-1 5 20}"
@@ -70,6 +71,10 @@ Options:
                          optional BA track init-residual gate (px); filters
                          dynamic-object tracks that survive the frontend
                          (helps 00/05/07 + EuRoC, hurts 06/09 — see the doc)
+  --ba-step-consistency-max-px <px>
+                         optional per-pair BA match filter (px): drop temporal
+                         matches that disagree with their own pair's relative
+                         pose (moving objects) — see the doc
   --python <bin>         python with torch+lightglue (default python3)
   --skip-export          reuse already-exported features
   --capture-retrieval-recall
@@ -116,6 +121,7 @@ while [ "$#" -gt 0 ]; do
     --frames) frames="$2"; shift 2 ;;
     --device) device="$2"; shift 2 ;;
     --ba-max-init-residual) ba_max_init_residual="$2"; shift 2 ;;
+    --ba-step-consistency-max-px) ba_step_consistency_max_px="$2"; shift 2 ;;
     --python) python_bin="$2"; shift 2 ;;
     --skip-export) skip_export=1; shift ;;
     --capture-retrieval-recall) capture_retrieval_recall=1; shift ;;
@@ -182,6 +188,9 @@ set -- \
   --loop-vocab-k 64 --loop-max-candidates-per-frame 3 --loop-max-verifications 400
 if [ -n "$ba_max_init_residual" ]; then
   set -- "$@" --ba-max-init-residual "$ba_max_init_residual"
+fi
+if [ -n "$ba_step_consistency_max_px" ]; then
+  set -- "$@" --ba-step-consistency-max-px "$ba_step_consistency_max_px"
 fi
 if [ -n "$loop_matches_dir" ]; then
   set -- "$@" --loop-matches-dir "$loop_matches_dir"
@@ -266,6 +275,9 @@ if [ "$capture_run_registry" -eq 1 ]; then
   if [ -n "$ba_max_init_residual" ]; then
     run_registry_command="$run_registry_command --ba-max-init-residual $ba_max_init_residual"
   fi
+  if [ -n "$ba_step_consistency_max_px" ]; then
+    run_registry_command="$run_registry_command --ba-step-consistency-max-px $ba_step_consistency_max_px"
+  fi
   if [ -n "$loop_matches_dir" ]; then
     run_registry_command="$run_registry_command --loop-matches-dir $loop_matches_dir"
   fi
@@ -291,6 +303,7 @@ if [ "$capture_run_registry" -eq 1 ]; then
     --config "max_keypoints=$max_keypoints" \
     --config "skip_export=$skip_export" \
     --config "ba_max_init_residual=${ba_max_init_residual:-null}" \
+    --config "ba_step_consistency_max_px=${ba_step_consistency_max_px:-null}" \
     --config "loop_matches_dir=${loop_matches_dir:-null}" \
     --config "loop_pnp_essential_inliers=$loop_pnp_essential_inliers" \
     --config "loop_pnp_confidence_weights=$loop_pnp_confidence_weights"

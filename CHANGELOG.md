@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `OnlineStereoVoBaConfig::step_consistency_max_px` (example
+  `--ba-step-consistency-max-px`, benchmark script
+  `--ba-step-consistency-max-px`; off by default): online BA builds tracks
+  only from temporal matches that agree with their own pair's relative pose,
+  so matches on moving objects (rejected by the frontend's PnP RANSAC but
+  re-read by BA track building) no longer bend the trajectory. On KITTI with
+  3 px the odometry without loop closure improves on every sequence tried
+  (seq05 13.6 → 2.4 m, 06 4.4 → 2.9, 07 4.2 → 3.0, 09 4.3 → 3.5, 00 6.0 →
+  5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
+  ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
+
 - Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
   stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
   its own thread), map localization correcting it into a saved map
