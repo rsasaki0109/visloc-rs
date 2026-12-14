@@ -3,8 +3,10 @@
 //! | task | kind | inputs -> outputs |
 //! |---|---|---|
 //! | [`BasaltVioTask`] | `CuTask` | [`ImuBatch`], [`CameraFrame`] -> [`VioPose`] |
+//! | [`MapLocalizeTask`] | `CuTask` | [`CameraFrame`], [`VioPose`] -> [`MapPose`] |
 //! | [`EurocSource`] | `CuSrcTask` | -> [`ImuBatch`], [`CameraFrame`] (EuRoC playback) |
 //! | [`TumTrajectorySink`] | `CuSinkTask` | [`VioPose`] -> TUM trajectory file |
+//! | [`TumMapPoseSink`] | `CuSinkTask` | [`MapPose`] -> TUM trajectory file |
 //!
 //! Their configuration comes from the task's `config: {...}` map in the
 //! Copper RON file; see each task's `*Config` struct for the keys.
@@ -16,7 +18,8 @@ use cu29::prelude::*;
 use serde::Deserialize;
 use visloc_basalt::EurocSensorDataset;
 
-use crate::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement, VioPose};
+use crate::map_localize::{MapLocalizeCounters, MapLocalizeSession, SessionOptions};
+use crate::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement, MapPose, VioPose};
 use crate::pipeline::{ThreadedVio, VioEvent, VioPipeline};
 use crate::vio::{VioOptions, VioSetup};
 
@@ -65,6 +68,8 @@ pub struct BasaltVioConfig {
     /// Overrides `config.vio_max_iterations`.
     pub max_iterations: Option<u32>,
     /// Keep the online demo's urgent-keyframe defaults (config values win).
+    /// Also accepts 0/1.
+    #[serde(deserialize_with = "bool_or_int")]
     pub urgent_keyframes: bool,
     /// Frames waiting for IMU coverage before the oldest is dropped.
     pub max_queued_frames: usize,
@@ -461,5 +466,211 @@ impl CuSinkTask for TumTrajectorySink {
         self.writer
             .flush()
             .map_err(|error| config_error("TumTrajectorySink", error))
+    }
+}
+
+/// [`MapLocalizeTask`]'s configuration keys.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapLocalizeConfig {
+    /// Map directory saved by `basalt_euroc_online_slam_demo --save-map`.
+    /// Required.
+    pub map: Option<PathBuf>,
+    /// Map camera the images come from: 0 is the frame's left image, 1 the
+    /// right one.
+    pub camera: u16,
+    pub localize_every: u64,
+    pub initial_localize_every: u64,
+    pub initial_window_s: f64,
+    pub prior_wait_s: f64,
+    /// Localization tunables (`visloc_map_localize::MapLocalizeOptions`);
+    /// unset keeps the measured defaults.
+    pub min_inliers: Option<usize>,
+    pub max_hamming: Option<u32>,
+    pub projection_radius_px: Option<f64>,
+    pub match_threads: Option<usize>,
+    /// Localize on its own thread (an attempt takes tens of milliseconds).
+    /// Also accepts 0/1.
+    #[serde(deserialize_with = "bool_or_int")]
+    pub threaded: bool,
+}
+
+impl Default for MapLocalizeConfig {
+    fn default() -> Self {
+        let session = SessionOptions::default();
+        Self {
+            map: None,
+            camera: session.camera,
+            localize_every: session.localize_every,
+            initial_localize_every: session.initial_localize_every,
+            initial_window_s: session.initial_window_s,
+            prior_wait_s: session.prior_wait_s,
+            min_inliers: None,
+            max_hamming: None,
+            projection_radius_px: None,
+            match_threads: None,
+            threaded: false,
+        }
+    }
+}
+
+impl MapLocalizeConfig {
+    pub fn open_session(&self) -> Result<MapLocalizeSession, String> {
+        let map = self.map.as_ref().ok_or("`map` is required")?;
+        let mut options = visloc_map_localize::MapLocalizeOptions::default();
+        if let Some(value) = self.min_inliers {
+            options.min_inliers = value;
+        }
+        if let Some(value) = self.max_hamming {
+            options.max_hamming = value;
+        }
+        if let Some(value) = self.projection_radius_px {
+            options.projection_radius_px = Some(value);
+        }
+        if let Some(value) = self.match_threads {
+            options.match_threads = value;
+        }
+        let session = SessionOptions {
+            camera: self.camera,
+            localize_every: self.localize_every,
+            initial_localize_every: self.initial_localize_every,
+            initial_window_s: self.initial_window_s,
+            prior_wait_s: self.prior_wait_s,
+        };
+        let mut session = MapLocalizeSession::open(map, &options, session)?;
+        if self.threaded {
+            session
+                .spawn_worker()
+                .map_err(|error| format!("worker thread: {error}"))?;
+        }
+        Ok(session)
+    }
+}
+
+/// Map localization: the VIO odometry corrected into a saved map's frame.
+///
+/// Inputs, in connection order: the camera frames ([`CameraFrame`]) and the
+/// VIO's poses ([`VioPose`]). Each cycle it adds the VIO pose to the
+/// correction and outputs it in the map frame (no payload until the first
+/// fixes set the correction), then localizes the camera image if the
+/// cadence picks it (see [`crate::map_localize`]). A VIO reset
+/// (`VioPose::reset_count` changing) restarts the correction.
+#[derive(Reflect)]
+#[reflect(from_reflect = false)]
+pub struct MapLocalizeTask {
+    #[reflect(ignore)]
+    session: MapLocalizeSession,
+}
+
+impl Freezable for MapLocalizeTask {}
+
+impl MapLocalizeTask {
+    pub const fn counters(&self) -> MapLocalizeCounters {
+        self.session.counters()
+    }
+
+    /// Feeds one cycle's inputs; returns the VIO pose in the map frame.
+    pub fn feed(&mut self, frame: Option<&CameraFrame>, vio: Option<&VioPose>) -> Option<MapPose> {
+        feed_session(&mut self.session, frame, vio)
+    }
+}
+
+/// [`MapLocalizeTask::feed`] on a bare session.
+pub fn feed_session(
+    session: &mut MapLocalizeSession,
+    frame: Option<&CameraFrame>,
+    vio: Option<&VioPose>,
+) -> Option<MapPose> {
+    let map_pose = vio.and_then(|pose| session.add_odometry(pose));
+    if let Some(frame) = frame {
+        let image = match session.camera() {
+            0 => Some(&frame.left),
+            _ => frame.right.as_ref(),
+        };
+        if let Some(image) = image.and_then(|image| image.to_basalt().ok()) {
+            session.add_image(frame.stamp_ns, image);
+        }
+    }
+    session.step();
+    map_pose
+}
+
+impl CuTask for MapLocalizeTask {
+    type Resources<'r> = ();
+    type Input<'m> = input_msg!('m, CameraFrame, VioPose);
+    type Output<'m> = output_msg!(MapPose);
+
+    fn new(config: Option<&ComponentConfig>, _resources: ()) -> CuResult<Self> {
+        let config: MapLocalizeConfig = task_config("MapLocalizeTask", config)?;
+        let session = config
+            .open_session()
+            .map_err(|error| config_error("MapLocalizeTask", error))?;
+        Ok(Self { session })
+    }
+
+    fn process(
+        &mut self,
+        _ctx: &CuContext,
+        input: &Self::Input<'_>,
+        output: &mut Self::Output<'_>,
+    ) -> CuResult<()> {
+        let (frame, vio) = *input;
+        match self.feed(frame.payload(), vio.payload()) {
+            Some(pose) => output.set_payload(pose),
+            None => output.clear_payload(),
+        }
+        Ok(())
+    }
+}
+
+/// Writes every [`MapPose`] it receives as a TUM trajectory line (same
+/// configuration as [`TumTrajectorySink`]).
+#[derive(Reflect)]
+#[reflect(from_reflect = false)]
+pub struct TumMapPoseSink {
+    #[reflect(ignore)]
+    writer: std::io::BufWriter<std::fs::File>,
+    lines: u64,
+}
+
+impl Freezable for TumMapPoseSink {}
+
+impl TumMapPoseSink {
+    pub const fn lines(&self) -> u64 {
+        self.lines
+    }
+}
+
+impl CuSinkTask for TumMapPoseSink {
+    type Resources<'r> = ();
+    type Input<'m> = input_msg!(MapPose);
+
+    fn new(config: Option<&ComponentConfig>, _resources: ()) -> CuResult<Self> {
+        let config: TumTrajectorySinkConfig = task_config("TumMapPoseSink", config)?;
+        let path = config
+            .path
+            .ok_or_else(|| config_error("TumMapPoseSink", "`path` is required"))?;
+        let file = std::fs::File::create(&path).map_err(|error| {
+            config_error("TumMapPoseSink", format!("{}: {error}", path.display()))
+        })?;
+        Ok(Self {
+            writer: std::io::BufWriter::new(file),
+            lines: 0,
+        })
+    }
+
+    fn process(&mut self, _ctx: &CuContext, input: &Self::Input<'_>) -> CuResult<()> {
+        if let Some(pose) = input.payload() {
+            writeln!(self.writer, "{}", pose.tum_line())
+                .map_err(|error| config_error("TumMapPoseSink", error))?;
+            self.lines += 1;
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self, _ctx: &CuContext) -> CuResult<()> {
+        self.writer
+            .flush()
+            .map_err(|error| config_error("TumMapPoseSink", error))
     }
 }

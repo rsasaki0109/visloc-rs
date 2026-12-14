@@ -1998,6 +1998,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "visloc-map-localize"
+version = "0.5.0"
+dependencies = [
+ "nalgebra",
+ "serde_json",
+ "visloc-basalt",
+ "visloc-core",
+ "visloc-io",
+ "visloc-localization",
+ "visloc-vision",
+]
+
+[[package]]
 name = "visloc-navigation"
 version = "0.5.0"
 dependencies = [
@@ -2030,6 +2043,7 @@ dependencies = [
  "visloc-core",
  "visloc-io",
  "visloc-localization",
+ "visloc-map-localize",
  "visloc-navigation",
  "visloc-objects",
  "visloc-vision",

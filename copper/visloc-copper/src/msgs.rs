@@ -159,3 +159,48 @@ impl VioPose {
         )
     }
 }
+
+/// The body pose in the map frame, from the VIO odometry corrected by map
+/// localization (`map -> odom`, REP-105), at a [`VioPose`]'s camera stamp.
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct MapPose {
+    /// The camera stamp of the VIO frame ([`VioPose::camera_stamp_ns`]).
+    pub stamp_ns: i64,
+    /// Body (IMU) position in the map frame, m.
+    pub translation: [f64; 3],
+    /// Body-to-map rotation, quaternion `[x, y, z, w]`.
+    pub rotation_xyzw: [f64; 4],
+    /// The correction: the VIO world (odometry) frame in the map frame.
+    pub map_from_odom_translation: [f64; 3],
+    pub map_from_odom_rotation_xyzw: [f64; 4],
+    /// Time and odometry travel since the correction's newest fix.
+    pub seconds_since_fix: f64,
+    pub metres_since_fix: f64,
+}
+
+impl MapPose {
+    /// The pose as a TUM trajectory line (`t tx ty tz qx qy qz qw`, t in s).
+    pub fn tum_line(&self) -> String {
+        let [tx, ty, tz] = self.translation;
+        let [qx, qy, qz, qw] = self.rotation_xyzw;
+        format!(
+            "{:.9} {tx:.9} {ty:.9} {tz:.9} {qx:.9} {qy:.9} {qz:.9} {qw:.9}",
+            self.stamp_ns as f64 * 1e-9
+        )
+    }
+}
+
+/// `[x, y, z]` and `[x, y, z, w]` of an `SE3`.
+pub(crate) fn se3_arrays(pose: &visloc_core::geometry::SE3) -> ([f64; 3], [f64; 4]) {
+    let q = pose.rotation.quaternion();
+    let t = pose.translation;
+    ([t.x, t.y, t.z], [q.i, q.j, q.k, q.w])
+}
+
+impl VioPose {
+    /// The body-to-world pose as an `SE3`.
+    pub fn se3(&self) -> visloc_core::geometry::SE3 {
+        visloc_core::geometry::SE3::new(self.rotation(), Vector3::from(self.translation))
+    }
+}

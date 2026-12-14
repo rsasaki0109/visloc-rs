@@ -1,11 +1,14 @@
 //! Copper (copper-rs) tasks for visloc-rs.
 //!
 //! The Basalt stereo-inertial VIO port (`visloc-basalt`) as a Copper
-//! [`tasks::BasaltVioTask`], plus a EuRoC playback source and a TUM
-//! trajectory sink for running it on recorded data. Message payloads are in
-//! [`msgs`]; the Copper-independent parts ([`sync`], [`vio`], [`pipeline`])
+//! [`tasks::BasaltVioTask`], map localization correcting it into a saved
+//! map ([`tasks::MapLocalizeTask`], the ROS 2 node's core from
+//! `visloc-map-localize`), plus a EuRoC playback source and TUM trajectory
+//! sinks for running them on recorded data. Message payloads are in
+//! [`msgs`]; the Copper-independent parts ([`sync`], [`vio`], [`pipeline`], [`map_localize`])
 //! are usable and testable without a Copper runtime.
 
+pub mod map_localize;
 pub mod msgs;
 pub mod pipeline;
 pub mod sync;

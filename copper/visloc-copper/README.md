@@ -2,14 +2,18 @@
 
 [Copper](https://github.com/copper-project/copper-rs) (`cu29`) tasks for
 visloc-rs: the repository's Basalt stereo-inertial VIO port
-(`pipelines/basalt`) as a Copper task, plus a EuRoC playback source and a TUM
-trajectory sink for running it on recorded data.
+(`pipelines/basalt`) and map localization correcting it into a saved map
+(the ROS 2 node's core, `pipelines/map-localize`) as Copper tasks, plus a
+EuRoC playback source and TUM trajectory sinks for running them on recorded
+data.
 
 | task | Copper kind | inputs → outputs |
 |---|---|---|
 | `visloc_copper::tasks::BasaltVioTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose` |
+| `visloc_copper::tasks::MapLocalizeTask` | `CuTask` | `CameraFrame`, `VioPose` → `MapPose` |
 | `visloc_copper::tasks::EurocSource` | `CuSrcTask` | → `ImuBatch`, `CameraFrame` |
 | `visloc_copper::tasks::TumTrajectorySink` | `CuSinkTask` | `VioPose` → TUM file |
+| `visloc_copper::tasks::TumMapPoseSink` | `CuSinkTask` | `MapPose` → TUM file |
 
 The message types (`visloc_copper::msgs`) are plain data: a camera or IMU
 driver task can produce them without depending on visloc.
@@ -37,6 +41,10 @@ The tests run real Copper graphs (`#[copper_runtime]`):
   EuRoC layout. Its TUM trajectory is identical, line for line, to the
   repository's direct path (`EurocSensorDataset::frame` into the Basalt
   adapter, as `basalt_euroc_vio_demo` runs it).
+- `tests/map_localize_graph.rs`: a camera at the origin of a synthetic saved
+  map, with VIO odometry in an offset frame → `MapLocalizeTask`. Once the
+  fixes set the correction, every pose comes out at the map origin, inline
+  in a Copper graph and with localization on its own thread.
 
 ## Run on EuRoC
 
@@ -49,7 +57,36 @@ The graph is `examples/copperconfig.ron`; the example fills in its paths
 from the command line (`--calibration`, `--config` default to the
 repository's `configs/basalt/variants/official_euroc_ds/` pair). Other
 options: `--max-frames <n>`, `--threaded`, `--rate <hz>`,
-`--log <file.copper>` (the Copper log).
+`--log <file.copper>` (the Copper log), `--no-urgent-keyframes`.
+
+On EuRoC MH_01 (all 3,682 frames) with `--no-urgent-keyframes` the
+trajectory is identical to `basalt_euroc_vio_demo --no-marg-data` on the same
+sequence: 3.00 cm rigid ATE against ground truth. With the urgent-keyframe
+defaults (the online demo's and the ROS 2 node's) it is 4.78 cm.
+
+## Map localization on EuRoC
+
+`examples/map_localize.ron`: EuRoC playback → VIO → `MapLocalizeTask` →
+the VIO and the map-frame trajectories.
+
+```sh
+# A map of MH_01, once (from the repository root):
+cargo run --release --features basalt-lm-workspace-reuse \
+    --example basalt_euroc_online_slam_demo -- --euroc-dir $D/MH_01_easy \
+    --calibration configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json \
+    --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+    --out-dir runs/mh01_slam --save-map runs/mh01_map
+# MH_02 localized in it:
+cd copper/visloc-copper
+cargo run --release --example copper_euroc_map_localize -- \
+    --dataset $D/MH_02_easy --map ../../runs/mh01_map --output mh02_map.txt
+```
+
+Options: `--vio-output`, `--localize-every <n>` (5),
+`--initial-localize-every <n>` (1), `--projection-radius-px <px>` (20),
+`--threaded`, `--rate <hz>`, `--no-urgent-keyframes`, `--max-frames`,
+`--log`.
+
 
 ## Using the VIO task in your own graph
 
@@ -116,9 +153,43 @@ Behaviour:
   empty), so a Copper replay re-runs the estimator from the start of the log
   rather than resuming from a keyframe.
 
+## Using the map localization task
+
+Connect the camera first, then the VIO pose:
+
+```ron
+(id: "localize", type: "visloc_copper::tasks::MapLocalizeTask",
+ config: {"map": "/path/to/saved_map", "threaded": true}),
+// ...
+(src: "camera", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
+(src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
+(src: "localize", dst: "...", msg: "visloc_copper::msgs::MapPose"),
+```
+
+| key | default | meaning |
+|---|---|---|
+| `map` | required | map directory saved by `basalt_euroc_online_slam_demo --save-map` |
+| `camera` | `0` | map camera of the images (0: the frame's left image, 1: the right) |
+| `localize_every` | `5` | localize every N-th image once there is a map pose |
+| `initial_localize_every` | `1` | ... and every N-th before, or within `initial_window_s` of the latest localization |
+| `initial_window_s` | `30` | |
+| `prior_wait_s` | `0.3` | how long a picked image waits for the VIO pose at its stamp (the projection prior) |
+| `min_inliers`, `max_hamming`, `projection_radius_px`, `match_threads` | measured defaults | localization tunables (`visloc_map_localize::MapLocalizeOptions`) |
+| `threaded` | `false` | localize on its own thread |
+
+It is the ROS 2 node `visloc_map_localize_node`'s core (now the shared
+`visloc-map-localize` crate): each localized image gives a fix, paired with
+the VIO pose at its stamp to keep the `map -> odom` correction, and every
+VIO pose is output in the map frame (`MapPose`: body pose, the correction,
+time and travel since the newest fix). Only one image is localized at a
+time; with `threaded`, a picked image waits while the worker is busy and is
+replaced by newer picks. A VIO reset (`VioPose::reset_count`) restarts the
+correction.
+
 ## Not covered yet
 
-Map-based localization, the online mapper and external factors (wheel
-odometry, map fixes) are available as ROS 2 nodes
+The online mapper, a second odometry fused with the VIO (wheels), the
+VIO's external factors (map fixes and wheel velocity fed back into the
+estimator) and the recovery request are available in the ROS 2 nodes
 ([ros2/visloc-ros2](../../ros2/visloc-ros2/README.md)) but not yet as Copper
 tasks.

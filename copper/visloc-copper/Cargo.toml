@@ -26,6 +26,10 @@ path = "src/lib.rs"
 name = "copper_euroc_vio"
 path = "examples/copper_euroc_vio.rs"
 
+[[example]]
+name = "copper_euroc_map_localize"
+path = "examples/copper_euroc_map_localize.rs"
+
 [dependencies]
 cu29 = "1.4"
 serde = { version = "1", features = ["derive"] }
@@ -33,12 +37,14 @@ nalgebra = "0.33"
 serde_json = "1"
 visloc-basalt = { path = "../../pipelines/basalt", features = ["basalt-lm-workspace-reuse"] }
 visloc-core = { path = "../../crates/core" }
+visloc-map-localize = { path = "../../pipelines/map-localize" }
 
 [build-dependencies]
 cu29-build = "1.4"
 
 [dev-dependencies]
 tempfile = "3"
+visloc-io = { path = "../../crates/io" }
 # Writes the synthetic EuRoC sequence's PNGs; pinned to the Basalt reader's
 # image version.
 image = { version = "=0.25.5", default-features = false, features = ["png"] }

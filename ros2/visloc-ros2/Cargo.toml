@@ -58,6 +58,7 @@ visloc-basalt = { path = "../../pipelines/basalt", features = ["basalt-lm-worksp
 visloc-core = { path = "../../crates/core" }
 visloc-io = { path = "../../crates/io" }
 visloc-localization = { path = "../../pipelines/localization" }
+visloc-map-localize = { path = "../../pipelines/map-localize" }
 visloc-navigation = { path = "../../pipelines/navigation" }
 visloc-vision = { path = "../../crates/vision" }
 visloc-objects = { path = "../../pipelines/objects", optional = true }

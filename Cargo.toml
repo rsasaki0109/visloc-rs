@@ -48,6 +48,7 @@ members = [
     "pipelines/basalt",
     "pipelines/objects",
     "pipelines/navigation",
+    "pipelines/map-localize",
 ]
 # Standalone crates with their own Cargo.lock: the pyo3/maturin Python
 # bindings (an extension-module cdylib must not join `cargo test --workspace`
