@@ -42,7 +42,8 @@ pub use correspondence::{
     ProjectionCorrespondenceBuilder, RadiusLandmarkSelector,
 };
 pub use fusion::{
-    fixes_agree_under_a_source, fixes_move_as_one_source, MapFusion, MapFusionConfig, OdometryNoise,
+    fixes_agree_under_a_source, fixes_move_as_one_source, MapFusion, MapFusionConfig,
+    OdometryNoise, MAX_HOLD_S,
 };
 pub use keyframe_retrieval::KeyframeRetrieval;
 pub use map_merge::{

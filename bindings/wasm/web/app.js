@@ -23,6 +23,7 @@ const prefs = {
   width: Number(localStorage.getItem("visloc-vio-width") || 360),
   watchdog: localStorage.getItem("visloc-vio-watchdog") !== "0",
   stillStart: localStorage.getItem("visloc-vio-still") !== "0",
+  stillHold: localStorage.getItem("visloc-vio-hold") !== "0",
   // 60 fps, every frame tracked: on unless turned off. New keys: the
   // settings sheet saved every option under the old off default.
   fps60: localStorage.getItem("visloc-vio-60fps:v2") !== "0",
@@ -126,6 +127,7 @@ const diag = {
 let workerStats = null, workerBeatAt = 0;
 let stall = null; // { at, reason } while no results arrive
 let lastStatus = null;
+let lastHeld = false;
 let restartingWorker = false;
 
 // Recording.
@@ -641,7 +643,7 @@ function beginSession(reason) {
     : undefined;
   worker.postMessage({
     type: "start", rig, gpu: prefs.gpu, overrides, estimateEvery: light ? LIGHT.estimateEvery : 1,
-    watchdog: { enabled: prefs.watchdog, stillStart: prefs.stillStart },
+    watchdog: { enabled: prefs.watchdog, stillStart: prefs.stillStart, stillHold: prefs.stillHold },
   });
   if (!demo) {
     // The last 0.6 s of motion samples: the first frame's attitude averages
@@ -869,12 +871,13 @@ function onResult(m) {
     emit("unstall", { ms: Math.round(now - stall.at), reason: stall.reason });
     stall = null;
   }
-  if (diag.sessionResults <= 5 || m.status !== lastStatus) {
+  if (diag.sessionResults <= 5 || m.status !== lastStatus || Boolean(m.held) !== lastHeld) {
     emit("result", {
       n: diag.sessionResults, frameId: m.frameId, t: m.t, status: m.status, connected: m.connected, tracks: m.trackIds.length,
-      imuSamples: m.imuSamples, keyframe: m.keyframe, ms: Math.round(m.ms), resets: m.resets,
+      imuSamples: m.imuSamples, keyframe: m.keyframe, ms: Math.round(m.ms), resets: m.resets, held: Boolean(m.held),
     });
     lastStatus = m.status;
+    lastHeld = Boolean(m.held);
   }
   if (now - resultsWindow > 1000) {
     fps = (1000 * results) / (now - resultsWindow);
@@ -894,7 +897,7 @@ function onResult(m) {
   } else if (m.status === "coast") {
     setStatus("coast", "Coasting on IMU", "the camera lost its points: slow down");
   } else {
-    setStatus("track", "Tracking", `${m.connected} landmarks`);
+    setStatus("track", "Tracking", m.held ? `${m.connected} landmarks, held still` : `${m.connected} landmarks`);
     if (!cubePlaced) placeCube(m);
   }
   if (posed(m.status)) {
@@ -1633,6 +1636,7 @@ function fillSettings() {
   $("i-gyro").value = calib.gyroAxes;
   $("i-watchdog").checked = prefs.watchdog;
   $("i-still").checked = prefs.stillStart;
+  $("i-hold").checked = prefs.stillHold;
   $("i-fps60").checked = prefs.fps60;
   $("i-track60").checked = prefs.track60;
   $("i-gpu").checked = prefs.gpu;
@@ -1682,6 +1686,7 @@ $("b-apply").onclick = () => {
   prefs.width = Number($("i-width").value);
   prefs.watchdog = $("i-watchdog").checked;
   prefs.stillStart = $("i-still").checked;
+  prefs.stillHold = $("i-hold").checked;
   const fpsChanged = prefs.fps60 !== $("i-fps60").checked;
   prefs.fps60 = $("i-fps60").checked;
   prefs.track60 = $("i-track60").checked;
@@ -1693,6 +1698,7 @@ $("b-apply").onclick = () => {
   localStorage.setItem("visloc-vio-width", String(prefs.width));
   localStorage.setItem("visloc-vio-watchdog", prefs.watchdog ? "1" : "0");
   localStorage.setItem("visloc-vio-still", prefs.stillStart ? "1" : "0");
+  localStorage.setItem("visloc-vio-hold", prefs.stillHold ? "1" : "0");
   localStorage.setItem("visloc-vio-60fps:v2", prefs.fps60 ? "1" : "0");
   localStorage.setItem("visloc-vio-track60:v2", prefs.track60 ? "1" : "0");
   localStorage.setItem("visloc-vio-gpu", prefs.gpu ? "1" : "0");

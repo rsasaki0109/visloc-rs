@@ -1281,7 +1281,7 @@ rigid fit. "Camera only" is `--vio --vio-map-prior --init-warmup-s 3
   fool, or a view people do not fill (a camera looking up, a wider one).
 
 The wheels here are the simulator's (2% distance, 3% turn error on a level
-floor): better than a real base's, so the margin is optimistic.
+floor): better than a real base's. Worse wheels are below.
 
 The ROS 2 node does the same (`visloc_map_localize_node -p
 fusion_drop_vio_after_gap_s:=2`, on in `profile:=dynamic_indoor` with
@@ -1293,6 +1293,170 @@ fusion_drop_vio_after_gap_s:=2`, on in `profile:=dynamic_indoor` with
 | --- | --- | --- | --- |
 | `fusion_drop_vio_after_gap_s:=0` | 1.1 (3.4) cm | 1.3 (5.2) cm | **9.5 (55) cm** |
 | `fusion_drop_vio_after_gap_s:=2` | 1.1 (3.4) cm | 1.3 (5.2) cm | **2.0 (5.2) cm** |
+
+### Worse wheels
+
+The gate hands the pose to the wheels, and these are the simulator's.
+`scripts/degrade_wheel_odometry.py` re-integrates them with a distance scale
+error, a curvature bias (unequal wheel radii), yaw noise, slips (1 s losing
+60% of the motion) and bumps (heading jumps), all at fixed random times
+(seed 7):
+
+| Level | scale | bias | noise | slips, bumps |
+| --- | --- | --- | --- | --- |
+| L0 | the simulator's wheels | | | |
+| L1 | 1.03 | 1 deg/m | 0.5 deg/sqrt(m) | none |
+| L2 | 1.05 | 3 deg/m | 1 deg/sqrt(m) | 2, 2 deg |
+| L3 | 1.10 | 5 deg/m | 2 deg/sqrt(m) | 3, 5 deg |
+| L4 | 0.85 | 10 deg/m | 3 deg/sqrt(m) | 4, 10 deg |
+
+Offline, map pose RMSE (max), "camera + wheels" with the source check of
+`profile:=dynamic_indoor` (`--fusion-source-check-s 1 --fusion-seed-s 3`):
+
+| 64 people | L0 | L2 | L3 | L4 |
+| --- | --- | --- | --- | --- |
+| wheels alone, corrected by the fixes | 2.8 (8) cm | 8.2 (22) cm | 15.2 (37) cm | 35.5 (93) cm |
+| camera + wheels | 12.5 (69) cm | 15.8 (80) cm | 17.8 (85) cm | 23.9 (94) cm |
+| + `--fusion-drop-vio-after-gap-s 2` | **2.7 (10) cm** | **7.0 (21) cm** | **9.6 (27) cm** | 22.2 (60) cm |
+
+At 32 people the gate changes nothing at any level (1.1 to 2.5 cm, max
+3 to 9 cm): with the source check, even L4's wheels stay at 1.6 (4) cm
+there, against 7.5 (19) cm without it.
+
+- **Up to L3 (10% scale, 5 deg/m) the gate still roughly halves the error
+  and holds the worst under 30 cm**, where the dragged VIO takes it to
+  70-85 cm. What it holds degrades with the wheels: the pose through the
+  blind 6 s is the wheels' dead reckoning.
+- **At L4 nothing holds the blind stretch:** wheels and camera are both
+  wrong there (60 cm max, wheels alone 93 cm).
+- **The gate must not hand the pose to wheels caught lying.** At L4 the
+  fixes also stop for 3 s at 24-27 s, where the camera still sees (the bad
+  wheels' prediction turns right fixes down). The first version of the gate
+  dropped the VIO there too and the pose ran 1.1 m off on the wheels. Now
+  it leaves the VIO in while the source check has the wheels suspect
+  (`MapFusion::suspect_sources`): 4 cm there, and nothing else changes.
+
+Over DDS (the ROS 2 node, as above, once each):
+
+| 64 people, `profile:=dynamic_indoor fusion:=true` | L0 | L3 | L4 |
+| --- | --- | --- | --- |
+| `fusion_drop_vio_after_gap_s:=0` | 9.5 (55) cm | 12.1 (62) cm | 14.9 (69) cm |
+| `fusion_drop_vio_after_gap_s:=2` | **2.0 (5.2) cm** | **4.5 (14) cm** | **10.7 (29) cm** |
+
+```sh
+scripts/degrade_wheel_odometry.py WORK/in64/wheel_odom.tum WORK/in64_L3.tum \
+  --scale 1.10 --yaw-per-m 5 --yaw-noise 2 --slips 3 --bump-deg 5
+```
+
+### Off the map: the gate on real data
+
+A fix gap is not always people: walking off the map's edge gives one too,
+and there the VIO is fine. The RNE queries never leave their map, so this
+was tried on InCrowd-VI, with the Zurich airport ramp localized in the
+check-in loop's map (below). The ramp shares 14 s (164-178 s) with the map
+and then walks on for 94 s. Inside the overlap the fixes never stop for
+more than 0.5 s: that stretch is not crowded.
+
+Aria has no wheels, so the wheels are made from the ramp's MPS ground
+truth (`scripts/pseudo_wheels_from_groundtruth.py`): the planar errors of
+`degrade_wheel_odometry.py` (L0, L2, L3 as above) are put on it, keeping
+tilt and height. Aria's IMU x axis points
+almost straight down, and the fusion takes yaw from that axis. Wheels made
+as a flat pose (tilt dropped) disagree with the VIO by the head's every nod,
+and the source check then throws the VIO out (123 cm off in the overlap even
+with perfect wheels).
+
+The map poses were scored after one rigid fit on the overlap's fixes, RMSE
+(max), with `--fusion-source-check-s 1 --fusion-seed-s 3`:
+
+| Ramp | overlap | after the map, 178-200 s | 200-272 s |
+| --- | --- | --- | --- |
+| VIO only (no wheels) | 7 (30) cm | 89 (163) cm | 198 (211) cm |
+| L2 wheels, no gate | 7 (30) cm | 204 (432) cm | 741 (896) cm |
+| L2 wheels, gate as first built (no cap) | 7 (30) cm | 625 (1407) cm | **2659 (3363) cm** |
+| L2 wheels, gate now (`--fusion-drop-vio-max-s 10`, put back) | 7 (30) cm | 226 (432) cm | 741 (896) cm |
+| L3 wheels, no gate | 8 (30) cm | 347 (712) cm | 1177 (1410) cm |
+| L3 wheels, gate as first built | 8 (30) cm | 1034 (2257) cm | **4084 (5149) cm** |
+| L3 wheels, gate now | 8 (30) cm | 395 (712) cm | 1177 (1410) cm |
+| perfect wheels (L0), no gate | 8 (30) cm | 53 (95) cm | 108 (119) cm |
+| perfect wheels, gate now | 8 (30) cm | 50 (95) cm | 108 (119) cm |
+
+- **The first gate ran 27-41 m off past the map's end.** It kept the VIO out
+  for as long as no fix came: the whole 94 s, on wheels drifting 3-5 deg/m.
+- **A cap alone is not enough.** Even 8 s on the wheels at the map's edge
+  leaves a heading error that no fix comes to correct (16.6 m at L2).
+- **So the hold is put back.** `MapFusion::hold_out` keeps the held VIO's
+  poses but leaves its edges out, and the window grows meanwhile (up to
+  60 s, `MAX_HOLD_S`). Where the hold ends with no fix since it began,
+  `MapFusion::release` with restore puts the edges back, as if the VIO had
+  never been left out. A hold ends at the cap (`--fusion-drop-vio-max-s`,
+  `fusion_drop_vio_max_s`, 10 s) or when the wheels turn suspect. Past the
+  map the pose then ends exactly where it would without the gate. The cost
+  is the 10 s on the wheels (L2: 226 against 204 cm there).
+- **The cap must outlast the people.** With L3 wheels at 64 people the fixes
+  stop for 8.5 s. A 6 s cap ended the hold just before they came back and
+  put the dragged VIO back (85 cm max). At 10 s, all the RNE results above
+  are unchanged (in64 L0 2.6 (6) cm, L3 9.7 (27) cm).
+- **Off the map, fused wheels cost more than the VIO alone** (7.4 m against
+  2 m at L2), gate or not. That is the fusion trusting wheels it cannot
+  check without fixes; it is not about the gate. Measuring their drift
+  narrows that (next).
+
+#### Weighing the wheels by their measured drift
+
+With `--fusion-adaptive-noise-s 10` (`MapFusionConfig::adaptive_noise_window_s`,
+ROS `fusion_adaptive_noise_s`) the fusion measures, at every fix, each
+source's drift since the oldest fix in the last 10 s. It measures position
+and yaw error per metre of the path along the fixes, once that path is at
+least 3 m, less what the two fixes' own noise accounts for, as a running
+mean. It then weighs the source by what was measured, never by less than
+its model. Yaw is raised as soon as it is measured above the model.
+Position is raised only past three times the model (a scale error,
+slips): measured against fixes noisier than 3 cm, and with a VIO pulled
+toward them by map priors, it reads a few percent per metre for every
+source. Raising it there costs perfect wheels the one stretch off the
+map: 196 cm at 200-272 s, against 108 cm.
+
+The ramp, with the gate (2 s, cap 10 s), RMSE (max):
+
+| Ramp | wheels' measured yaw drift | after the map, 178-200 s | 200-272 s |
+| --- | --- | --- | --- |
+| VIO only (no wheels) | | 89 (163) cm | 198 (211) cm |
+| L0 wheels | 0.3 deg/m | 50 (95) cm → 54 (89) cm | 108 (119) cm → 112 (120) cm |
+| L2 wheels (3 deg/m bias) | 1.8 deg/m | 226 (432) cm → 118 (211) cm | 741 (896) cm → **250 (266) cm** |
+| L3 wheels (5 deg/m bias) | 3.4 deg/m | 395 (712) cm → 198 (460) cm | 1177 (1410) cm → **325 (342) cm** |
+
+The measured drift is printed at the run's end; the VIO's stays at its
+model or below (0.1-0.4 deg/m).
+
+- **It cuts the off-map cost of bad wheels by 3-4 times,** but they still
+  cost more than the VIO alone (2.5-3.3 m against 2 m). A fix every 10 s
+  measures a heading bias only roughly, and the turn at the map's exit
+  carries what is left of it for 70 s.
+- **Perfect wheels keep what they gave** (112 against 108 cm).
+- **In RNE nothing is lost.** There the fixes' path reaches 3 m in 10 s,
+  so the drift is measured (wheels: L3 3.1 deg/m, L4 8.2 deg/m). The
+  results: in64 L0 2.6 (6) cm, unchanged; L3 9.7 (27) → 9.2 (27) cm; L4
+  22.2 (60) cm, unchanged; in32 L3 2.4 (9) → 1.3 (5) cm.
+- **It stays off by default** (and out of `profile:=dynamic_indoor`): it
+  has been tried on one real sequence only.
+
+```sh
+# pseudo-wheels: the ramp's ground truth with L2's planar errors
+scripts/pseudo_wheels_from_groundtruth.py \
+  WORK/ic/ramp_checkin2/mav0/state_groundtruth_estimate0/data.csv WORK/ic/sL2.tum \
+  --scale 1.05 --yaw-per-m 3 --yaw-noise 1 --slips 2 --bump-deg 2
+# the ramp in the loop's map, with the gate and its cap
+target/release/examples/basalt_euroc_localize_demo --map WORK/ic/loop_map_ref \
+  --euroc-dir WORK/ic/ramp_checkin2 --out-dir WORK/ic/ramp_L2 --localize-every 2 \
+  --vio --calibration WORK/ic/ramp_checkin2/calibration.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+  --vio-map-prior --init-warmup-s 3 --map-pose-needs-full --fusion --fusion-max-speed 1.5 \
+  --reset-speed 1.0 --speed-reset-after 1 --fusion-source-check-s 1 --fusion-seed-s 3 \
+  --odometry WORK/ic/sL2.tum --imu-from-body 0,0,0,0,0,0,1 \
+  --fusion-drop-vio-after-gap-s 2 --fusion-drop-vio-max-s 10 \
+  --fusion-adaptive-noise-s 10   # weigh the wheels by their measured drift
+```
 
 ```sh
 # RNE: the query with silhouettes; N = 32 (drjohnson_crowd), 48, 64 (drjohnson_crowdN)
@@ -1372,6 +1536,29 @@ drifts 1.7-2.9 m. In a map that is right, a day-old session localizes to
 not measured on real data: that needs a pair that shares a crowded stretch.
 The real-data problem it shows is the map: a SLAM map built through the
 crowd is bent by metres (F3).
+
+### Winterthur HB: a companion who walks along, and a pair walked in reverse
+
+A pair with a crowded stretch in common was looked for, to measure how long
+real crowds stop the fixes. No crowded sequence revisits its own path. By
+path shape, "Cafe exit" (110 s, 120 m) is the stretch G8_cafe walks at
+94-188 s: after a 2D fit the paths lie 8 cm apart (median).
+
+- **A companion walking alongside stops the VIO.** In Cafe exit a second
+  person walks at the wearer's shoulder the whole way, filling the lower
+  right third of camera 0, and moves with the camera. The VIO tracks them
+  and stands still: from 20 s on it moves 1-2 m per 10 s while the wearer
+  walks 11 m. Its SLAM map was 34 m off the ground truth (RMSE). A fixed
+  mask over that corner (`--object-masks`, one image for every frame; now
+  also taken by `basalt_euroc_online_slam_demo`) gives back a VIO that
+  follows the path (61 cm RMSE over 120 m after a rigid fit) and a map
+  63 cm off before it is put on the ground truth. Cafe exit then localizes
+  in its own map 333 times out of 333.
+- **G8_cafe walks that stretch the other way,** so neither camera sees what
+  the map's camera 0 saw from the same side: no fix in 2,575 attempts,
+  with either camera. Its VIO also runs off from the first seconds, mask
+  or not (cause not found). The pair cannot measure the fix gaps. A map
+  from both cameras, or a pair walked the same way, is still needed.
 
 ### Why the crowded SLAM map is bent
 

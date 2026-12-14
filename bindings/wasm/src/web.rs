@@ -175,13 +175,14 @@ impl Vio {
 
     /// Tracks one 8-bit grey frame. Returns `{ frameId, t, camera, imu,
     /// velocity, accelBias, gyroBias, keyframe, trackIds, trackXY,
-    /// connected, imuSamples, status, resets }`: `camera` / `imu` are
+    /// connected, imuSamples, status, held, resets }`: `camera` / `imu` are
     /// `T_w_c` / `T_w_i` as `[qw, qx, qy, qz, tx, ty, tz]` in a
     /// gravity-aligned world (+z up); `status` is `"wait"`, `"init"`,
     /// `"track"`, `"coast"` (no landmark connected for two frames after some
     /// were: the pose is the IMU's alone) or `"reset:<reason>"` (the watchdog
     /// restarted the estimator after this frame; the next poses continue
-    /// from the last good one).
+    /// from the last good one); `held` is true while the phone is held still
+    /// and the frame got a zero velocity (`StillHold` in `src/vio.rs`).
     pub fn process(&mut self, t_ns: f64, gray: &[u8]) -> Result<Object, JsError> {
         let u = self
             .session
@@ -299,6 +300,7 @@ fn update_object(u: &FrameUpdate) -> Object {
             Status::Reset(reason) => format!("reset:{}", reason.name()),
         };
         set(&obj, "status", status);
+        set(&obj, "held", u.held);
         set(&obj, "resets", u.resets);
         obj
     }
@@ -313,9 +315,11 @@ impl Vio {
     }
 
     /// Watchdog settings, any of `{ enabled, maxSpeed, maxGyroBias,
-    /// maxAccelBias, maxUnconnectedSeconds, stillStart }` (`stillStart`:
-    /// wait for the phone to be held still before each (re)start, while the
-    /// status reads `"wait"`).
+    /// maxAccelBias, maxUnconnectedSeconds, stillStart, stillHold }`
+    /// (`stillStart`: wait for the phone to be held still before each
+    /// (re)start, while the status reads `"wait"`; `stillHold`: zero velocity
+    /// while the phone is held still, so things moving in the view cannot
+    /// drag the pose).
     #[wasm_bindgen(js_name = setWatchdog)]
     pub fn set_watchdog(&mut self, options: JsValue) {
         let w = &mut self.session.watchdog;
@@ -336,6 +340,9 @@ impl Vio {
         }
         if let Some(v) = get(&options, "stillStart").as_bool() {
             self.session.still_start.enabled = v;
+        }
+        if let Some(v) = get(&options, "stillHold").as_bool() {
+            self.session.still_hold.enabled = v;
         }
     }
 

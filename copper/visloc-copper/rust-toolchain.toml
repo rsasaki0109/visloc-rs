@@ -1,0 +1,7 @@
+# Copper (`cu29` 1.4) requires Rust 1.98, newer than the repository-wide pin
+# (1.94, see the root `rust-toolchain.toml`). This standalone crate pins its
+# own toolchain so the root builds keep their reproducibility pin.
+[toolchain]
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

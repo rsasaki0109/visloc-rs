@@ -4,11 +4,16 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K]
+//!     [--optimize-every K] [--pose-graph] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
 //! (the online demo's 100 corrects a robot's pose too seldom).
+//! `--pose-graph`: correct the answers from a 4-DoF pose graph solved on every
+//! accepted loop (below) instead of from the background optimizations.
+//! `--periodic-iterations N`, `--loop-factors` and `--propagate-merge` set the
+//! online mapper's `periodic_iterations`, `loop_closure_factors` and
+//! `propagate_merge_correction`.
 //!
 //! stdin, one message a line:
 //!
@@ -31,10 +36,22 @@
 //! while the optimization ran keep their VIO pose in the mapper, so only the
 //! optimized ones are used.
 //!
-//! On `Q`, like `basalt_euroc_online_slam_demo`: `trajectory_online.tum` (every
-//! frame, the final keyframe corrections interpolated), `trajectory_vio.tum`,
-//! `trajectory_online_kf.tum`, `trajectory_causal.tum` (what was answered) and
-//! with `--save-map` the localization map.
+//! The mapper leaves the gauge free (as upstream Basalt does): its whole map
+//! can drift in position and yaw away from the VIO world. So the correction
+//! is taken back to the VIO world at the mapper's first keyframe: with
+//! `G` the yaw and translation of `T_vio(0) * T_mapper(0)^-1` (gravity is
+//! observable, so roll and pitch are left to the mapper), the answer is
+//! `G * C * T_vio`.
+//!
+//! The background optimization corrects late: in RNE example 165 (a drone
+//! in a ReplicaCAD apartment, about 1000 keyframes) one took 50-60 s on its
+//! single thread, so a loop closed at 184 s reached the answers at 235 s.
+//! With `--pose-graph` every accepted loop instead adds the relative pose of
+//! a rigid fit of the two keyframes' stereo points to a 4-DoF pose graph
+//! over the keyframes' VIO poses (`mapper_pose_graph`, about 90 ms for 1000
+//! keyframes), and `C` comes from its newest keyframe. Replaying that
+//! flight, the answers' error fell from 0.23 m mean, 0.85 m max to 0.09 m
+//! mean, 0.30 m max (no alignment).
 
 #[path = "basalt_map/map_files.rs"]
 mod map_files;
@@ -48,20 +65,37 @@ use std::{
     thread,
 };
 
-use nalgebra::Vector3;
+use nalgebra::{UnitQuaternion, Vector3};
 use serde_json::json;
 use visloc_basalt::{
     config::BasaltConfig,
     euroc::read_camera_image,
     mapper_correction::{propagate_interpolated, tum_string},
     mapper_online::{OnlineMapperConfig, OnlineNfrMapper, SentImageFilter},
+    mapper_pose_graph::PoseGraphConfig,
     vio::MargData,
     BasaltCalibration, BasaltVioEstimatorAdapter, EurocSensorFrame, ImuSample,
 };
 use visloc_core::geometry::SE3;
 
-/// The newest keyframe of the last merged optimization and its pose.
-type Anchor = Arc<Mutex<Option<(u64, SE3, usize)>>>;
+/// The last merged optimization: its newest keyframe and that keyframe's
+/// pose, its first keyframe and that keyframe's pose, and the merge count.
+type Anchor = Arc<Mutex<Option<MergedAnchor>>>;
+
+struct MergedAnchor {
+    newest: (u64, SE3),
+    first: (u64, SE3),
+    merges: usize,
+}
+
+/// The yaw (about the gravity-aligned z axis) and translation of `pose`.
+fn yaw_and_translation(pose: &SE3) -> SE3 {
+    let (_, _, yaw) = pose.rotation.euler_angles();
+    SE3 {
+        rotation: UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw),
+        translation: pose.translation,
+    }
+}
 
 struct Args {
     calibration: PathBuf,
@@ -69,6 +103,10 @@ struct Args {
     out_dir: PathBuf,
     save_map: Option<PathBuf>,
     optimize_every_k: usize,
+    periodic_iterations: Option<usize>,
+    loop_factors: bool,
+    propagate: bool,
+    pose_graph: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -77,6 +115,10 @@ fn parse_args() -> Result<Args, String> {
     let mut out_dir = None;
     let mut save_map = None;
     let mut optimize_every_k = 20;
+    let mut periodic_iterations = None;
+    let mut loop_factors = false;
+    let mut propagate = false;
+    let mut pose_graph = false;
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -94,6 +136,16 @@ fn parse_args() -> Result<Args, String> {
                     .parse()
                     .map_err(|_| "--optimize-every takes a keyframe count")?;
             }
+            "--periodic-iterations" => {
+                periodic_iterations = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--periodic-iterations takes a count")?,
+                );
+            }
+            "--loop-factors" => loop_factors = true,
+            "--propagate-merge" => propagate = true,
+            "--pose-graph" => pose_graph = true,
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -103,6 +155,10 @@ fn parse_args() -> Result<Args, String> {
         out_dir: out_dir.ok_or("--out-dir is required")?,
         save_map,
         optimize_every_k,
+        periodic_iterations,
+        loop_factors,
+        propagate,
+        pose_graph,
     })
 }
 
@@ -153,6 +209,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         OnlineMapperConfig {
             imu_samples: Arc::from([]),
             optimize_every_k: args.optimize_every_k,
+            periodic_iterations: args
+                .periodic_iterations
+                .unwrap_or(OnlineMapperConfig::default().periodic_iterations),
+            loop_closure_factors: args.loop_factors,
+            propagate_merge_correction: args.propagate,
+            pose_graph_loops: args.pose_graph,
             ..OnlineMapperConfig::default()
         },
     );
@@ -160,20 +222,54 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (sender, receiver) = mpsc::sync_channel::<MargData>(64);
     let anchor: Anchor = Arc::new(Mutex::new(None));
     let anchor_for_mapper = Arc::clone(&anchor);
+    let pose_graph = args.pose_graph;
     let mapper_handle = thread::spawn(move || {
         let mut mapper = online_mapper;
+        let mut pose_graph_loops = 0usize;
         let mut pending: Option<u64> = None;
         let mut merges = 0usize;
         let mut errors = Vec::new();
         while let Ok(mut packet) = receiver.recv() {
             match mapper.ingest_packet(&mut packet, None) {
                 Ok(report) => {
-                    if report.optimize_merge.is_some() {
+                    if pose_graph && mapper.pose_graph_edges().len() > pose_graph_loops {
+                        // A new loop: solve the 4-DoF pose graph and answer
+                        // from its newest keyframe (the first keyframe is
+                        // held at its VIO pose, so the gauge is the VIO's).
+                        pose_graph_loops = mapper.pose_graph_edges().len();
+                        let started = std::time::Instant::now();
+                        let solution = mapper.solve_pose_graph(&PoseGraphConfig::default());
+                        if let (Some((&key, pose)), Some((&first, first_pose))) = (
+                            solution.poses.iter().next_back(),
+                            solution.poses.iter().next(),
+                        ) {
+                            merges += 1;
+                            *anchor_for_mapper.lock().expect("lock") = Some(MergedAnchor {
+                                newest: (key, pose.clone()),
+                                first: (first, first_pose.clone()),
+                                merges,
+                            });
+                        }
+                        eprintln!(
+                            "pose graph: {} keyframes, {} loops used, {} dropped, {:.1} ms",
+                            solution.poses.len(),
+                            solution.loops_used,
+                            solution.loops_dropped,
+                            started.elapsed().as_secs_f64() * 1e3
+                        );
+                    }
+                    if report.optimize_merge.is_some() && !pose_graph {
                         if let Some(key) = pending.take() {
-                            if let Some(pose) = mapper.inner().frame_poses.get(&key) {
+                            let poses = &mapper.inner().frame_poses;
+                            if let (Some(pose), Some((first, first_pose))) =
+                                (poses.get(&key), poses.iter().next())
+                            {
                                 merges += 1;
-                                *anchor_for_mapper.lock().expect("lock") =
-                                    Some((key, pose.clone(), merges));
+                                *anchor_for_mapper.lock().expect("lock") = Some(MergedAnchor {
+                                    newest: (key, pose.clone()),
+                                    first: (*first, first_pose.clone()),
+                                    merges,
+                                });
                             }
                         }
                     }
@@ -250,12 +346,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     sender.send(marg).map_err(|_| "the mapper thread ended")?;
                 }
                 let (corrected, corrections) = match &*anchor.lock().expect("lock") {
-                    Some((key, mapper_pose, count)) => match vio_trajectory.get(key) {
-                        Some((_, vio_at_key)) => (
-                            mapper_pose.compose(&vio_at_key.inverse()).compose(&vio),
-                            *count,
-                        ),
-                        None => (vio.clone(), 0),
+                    Some(merged) => match (
+                        vio_trajectory.get(&merged.newest.0),
+                        vio_trajectory.get(&merged.first.0),
+                    ) {
+                        (Some((_, vio_at_key)), Some((_, vio_at_first))) => {
+                            let gauge = yaw_and_translation(
+                                &vio_at_first.compose(&merged.first.1.inverse()),
+                            );
+                            (
+                                gauge
+                                    .compose(&merged.newest.1)
+                                    .compose(&vio_at_key.inverse())
+                                    .compose(&vio),
+                                merged.merges,
+                            )
+                        }
+                        _ => (vio.clone(), 0),
                     },
                     None => (vio.clone(), 0),
                 };

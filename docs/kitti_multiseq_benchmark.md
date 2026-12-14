@@ -216,6 +216,59 @@ Sim(3) column barely moves while SE(3) degrades). The KITTI table above
 therefore reports the un-gated uniform configuration; the gate is an
 explicit, documented trade-off, not a default.
 
+## The per-pair consistency filter: dynamic objects without a whole-track gate
+
+The init-residual gate above judges a *whole track* against one stereo seed,
+so a long static track whose seed depth is slightly off fails far down the
+track and is dropped entirely — which is why it hurts 06/09. A narrower test
+removes the same dynamic-object matches without that cost:
+`--ba-step-consistency-max-px <px>` checks every temporal match against **its
+own pair's** relative pose. For each pair `i -> i+1` in the online-BA window,
+the match's stereo point in frame `i` is moved by the current relative pose
+and projected into frame `i+1`; a match landing more than `<px>` from its
+keypoint is left out of BA track building. This is the test the frontend's
+PnP RANSAC already applies when it estimates the pose — BA track building
+simply re-read every match afterwards. The test is per step, so a static
+track is never penalised for drift accumulated along it, and while the
+vehicle is stopped (relative pose ≈ identity) it reduces to "drop matches
+that move in the image" — on seq05 the 69-frame junction stop drifted
+10.7 m in the final trajectory without the filter and 0.24 m with it.
+
+Re-measured on the current `main` (stride 1, the uniform configuration
+below, features re-exported on one machine; SE(3) ATE RMSE in metres):
+
+| run | 00 | 05 | 06 | 07 | 09 |
+| --- | -- | -- | -- | -- | -- |
+| uniform configuration | 3.99 | 1.79 | 1.63 | **1.40** | **2.12** |
+| `--ba-step-consistency-max-px 3` | 3.41 | 1.26 | **1.12** | 1.42 | 2.33 |
+| `--ba-step-consistency-max-px 4` | **2.97** | **1.24** | 2.88 | **1.37** | 2.22 |
+| `--ba-max-init-residual 10` (for reference) | — | 1.35 | 2.23 | — | — |
+
+The same runs with loop closure off isolate what the filter does to the
+odometry itself:
+
+| run (no loop closure) | 00 | 05 | 06 | 07 | 09 |
+| --- | -- | -- | -- | -- | -- |
+| uniform configuration | 5.99 | 13.57 | 4.44 | 4.20 | 4.28 |
+| `--ba-step-consistency-max-px 3` | **5.53** | **2.45** | **2.85** | **2.96** | **3.50** |
+
+- **The odometry improves on every sequence**, most on seq05 (13.6 → 2.4 m),
+  where vehicles cross a stopped camera and drive alongside it.
+- **With loop closure the gain is not uniform.** 3 px helps 00/05/06 by
+  15–31 % and leaves 07 flat, but seq09 (8 loops, all at the end of the
+  route) ends 0.2 m worse even though its odometry is 0.8 m better. 06 at
+  4 px shows how sensitive the final number is to the pose-graph stage: its
+  odometry is unchanged from the baseline (4.43 vs 4.44 m), the same 79 loops
+  are verified, and the final ATE still moves 1.6 → 2.9 m.
+- The uniform-configuration row is *not* the table at the top of this page:
+  that table was measured on an older `main` and other feature exports, and
+  the re-measured baseline differs most on 00 (1.23 → 3.99 m). Only rows
+  within one table are comparable.
+
+The filter therefore stays opt-in. It is the first candidate for the uniform
+configuration once the EuRoC flights and seq02 are re-measured with it, and
+once the seq09 / seq06 pose-graph sensitivity is understood.
+
 ## Configuration
 
 One configuration for all six sequences (the same stack as the

@@ -226,6 +226,7 @@ struct CliArgs {
     motion_scale_rescue_max_inlier_ratio: Option<f64>,
     min_depth_m: Option<f64>,
     ba_exclude_rescued_pairs: bool,
+    ba_step_consistency_max_px: Option<f64>,
     min_stereo_confidence: Option<f32>,
     min_temporal_confidence: Option<f32>,
     enable_ba: bool,
@@ -535,6 +536,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         local_map_history: args.online_ba_history,
         exclude_rescued_pair_matches: args.ba_exclude_rescued_pairs,
+        step_consistency_max_px: args.ba_step_consistency_max_px,
     };
     if args.online_ba {
         println!(
@@ -1518,6 +1520,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
     let mut motion_scale_rescue_max_inlier_ratio: Option<f64> = None;
     let mut min_depth_m: Option<f64> = None;
     let mut ba_exclude_rescued_pairs = false;
+    let mut ba_step_consistency_max_px: Option<f64> = None;
     let mut min_stereo_confidence: Option<f32> = Some(0.5);
     let mut min_temporal_confidence: Option<f32> = Some(0.5);
     let mut enable_ba: bool = false;
@@ -1700,6 +1703,10 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
             }
             "--ba-exclude-rescued-pairs" => {
                 ba_exclude_rescued_pairs = true;
+                args.remove(i);
+            }
+            "--ba-step-consistency-max-px" => {
+                ba_step_consistency_max_px = Some(args.remove(i + 1).parse()?);
                 args.remove(i);
             }
             "--motion-scale-rescue-max-inlier-ratio" => {
@@ -2039,6 +2046,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
         motion_scale_rescue_max_inlier_ratio,
         min_depth_m,
         ba_exclude_rescued_pairs,
+        ba_step_consistency_max_px,
         min_stereo_confidence,
         min_temporal_confidence,
         enable_ba,
@@ -2144,6 +2152,9 @@ fn print_usage() {
          rotation-spike / rotation-vector); the default 1.5 m/frame only arms \
          them at highway speed, 0.5 also covers low-speed urban driving where \
          a crossing vehicle can capture the PnP consensus \
+         [--ba-step-consistency-max-px <px>]  drop online-BA temporal matches \
+         whose stereo point, moved by the pair's relative pose, lands more than \
+         <px> from its keypoint in the next frame (moving objects) \
          [--ba-exclude-rescued-pairs]  drop the temporal matches of rescued \
          pairs from online-BA track building, so the optimiser cannot re-impose \
          the rejected (dynamic-object) motion onto the clamped poses \

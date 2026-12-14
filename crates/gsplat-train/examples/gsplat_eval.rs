@@ -2,13 +2,23 @@
 //!
 //! ```text
 //! cargo run --release -p visloc-gsplat-train --features gpu --example gsplat_eval -- \
-//!     --ply export_30000.ply --data <colmap_root> [--eval-every 8] [--save-dir renders]
+//!     --ply export_30000.ply --data <colmap_root> [--eval-every 8] [--save-dir renders] \
+//!     [--ref-data <reference_colmap_root>]
 //! ```
 //!
 //! Renders every eval view (sorted by name, every Nth; brush / Inria split)
 //! with the wgpu renderer on a black background and reports PSNR against the
 //! ground-truth image. Any trainer's Inria-format `.ply` can be scored this
 //! way, so methods are compared with one renderer, split and metric.
+//!
+//! `--ref-data <colmap_root>` also scores each eval view at a **reference
+//! pose** (GNSS/INS, motion capture, ...: a COLMAP model with the same image
+//! names, in any frame and scale; no images needed). One similarity transform
+//! is fitted from the reference to the splat on the training views' camera
+//! centres, and each eval view is rendered where the reference puts it. The
+//! usual score renders at the pose source's own poses, which the splat has
+//! been fitted to, errors and all; the reference score is what a robot or a
+//! simulator at the true pose sees (see `visloc_gsplat_train::reference`).
 
 use std::path::PathBuf;
 
@@ -16,6 +26,7 @@ use visloc_gsplat_core::ply::load_ply;
 use visloc_gsplat_render::{GpuContext, Renderer};
 use visloc_gsplat_train::dataset::{load_colmap_dataset, load_view_rgb};
 use visloc_gsplat_train::metrics::{psnr, ssim};
+use visloc_gsplat_train::reference::map_reference_views;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -26,6 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut sh_degree: Option<u32> = None;
     let mut sh_rest_coef_major = false;
     let mut renders_dir: Option<PathBuf> = None;
+    let mut ref_data: Option<PathBuf> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--ply" => ply = args.next().map(PathBuf::from),
@@ -45,6 +57,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Score another renderer's saved eval images (<stem>.png) with
             // the same metrics and split instead of rendering a PLY here.
             "--renders-dir" => renders_dir = args.next().map(PathBuf::from),
+            // Also score the eval views at these reference poses (see the
+            // module docs).
+            "--ref-data" => ref_data = args.next().map(PathBuf::from),
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -110,12 +125,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(dir) = &save_dir {
         std::fs::create_dir_all(dir)?;
     }
+    let reference = match &ref_data {
+        Some(root) => {
+            let all = load_colmap_dataset(root, None)?.train;
+            let fit = map_reference_views(&dataset.train, &dataset.eval, &all)
+                .ok_or("--ref-data: fewer than 3 training views have a reference pose")?;
+            println!(
+                "reference: similarity fitted on {} training views, scale {:.4}, \
+                 camera-centre rmse {:.3} (reference units)",
+                fit.fitted, fit.sim.scale, fit.train_rmse
+            );
+            Some(fit)
+        }
+        None => None,
+    };
 
     let mut renderer: Option<(u32, u32, Renderer)> = None;
     let mut sum = 0.0f64;
     let mut ssim_sum = 0.0f64;
+    let (mut ref_sum, mut ref_ssim_sum, mut ref_n) = (0.0f64, 0.0f64, 0usize);
     let bg = [0.0, 0.0, 0.0];
-    for view in &dataset.eval {
+    for (i, view) in dataset.eval.iter().enumerate() {
         let (w, h) = (view.camera.camera.width, view.camera.camera.height);
         // One renderer per resolution (datasets are usually single-camera).
         if renderer.as_ref().map(|r| (r.0, r.1)) != Some((w, h)) {
@@ -134,8 +164,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let s = ssim(&image.rgb, &gt, w as usize, h as usize);
         ssim_sum += s;
         sum += score;
-        println!("{:<24} psnr {score:6.2}  ssim {s:.4}", view.name);
+        let at_ref = reference
+            .as_ref()
+            .and_then(|f| f.eval[i].as_ref())
+            .map(|rv| r.render(&rv.camera, bg));
+        match &at_ref {
+            Some(img) => {
+                let rs = psnr(&img.rgb, &gt);
+                let rss = ssim(&img.rgb, &gt, w as usize, h as usize);
+                ref_sum += rs;
+                ref_ssim_sum += rss;
+                ref_n += 1;
+                println!(
+                    "{:<24} psnr {score:6.2}  ssim {s:.4}  | at reference pose psnr {rs:6.2}  ssim {rss:.4}",
+                    view.name
+                );
+            }
+            None => println!("{:<24} psnr {score:6.2}  ssim {s:.4}", view.name),
+        }
         if let Some(dir) = &save_dir {
+            if let Some(img) = &at_ref {
+                let stem = std::path::Path::new(&view.name)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| view.name.clone());
+                let bytes: Vec<u8> = img
+                    .rgb
+                    .iter()
+                    .flat_map(|p| p.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8))
+                    .collect();
+                image::save_buffer(
+                    dir.join(format!("{stem}_ref.png")),
+                    &bytes,
+                    w,
+                    h,
+                    image::ColorType::Rgb8,
+                )?;
+            }
             let bytes: Vec<u8> = image
                 .rgb
                 .iter()
@@ -161,5 +226,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ssim_sum / n,
         dataset.eval.len()
     );
+    if ref_n > 0 {
+        println!(
+            "at reference poses: mean psnr {:.3}  ssim {:.4} over {} views",
+            ref_sum / ref_n as f64,
+            ref_ssim_sum / ref_n as f64,
+            ref_n
+        );
+    }
     Ok(())
 }

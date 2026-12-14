@@ -112,10 +112,17 @@ PARAMETERS (--name value  or  -p name:=value):
   fusion_max_speed_m_s   leave out an odometry moving faster than this (m/s) while
                          the other moves slower: a runaway VIO before a second fix
                          can show it                                             [0: off]
+  fusion_adaptive_noise_s  measure each odometry's drift against the fixes over this
+                         window (s) and weigh one drifting more than its model by
+                         what was measured: wheels that slip or bias their heading
+                         pull the pose less past the map's end; 10 tried  [0: off]
   fusion_drop_vio_after_gap_s  leave odom (the VIO) out of the fusion while the newest
                          fix is older than this (s), so odom2 (wheels) carries the pose
                          where people fill the view: no fix, and the VIO tracks only
                          them; 2 was measured in RNE with 64 people           [0: off]
+  fusion_drop_vio_max_s  ... for at most this long (s) per gap; a hold that ends with no
+                         fix since it began (the map's end, not people) puts the VIO
+                         back retroactively                                        [10]
   max_hamming            largest ORB Hamming distance of a match                      [70]
   ratio                  nearest / second-nearest ratio (<= 0 disables)               [0.8]
   ransac_iterations      P3P RANSAC iterations                                        [1000]
@@ -317,10 +324,27 @@ fn run() -> Result<(), String> {
         if !(fusion.max_speed_m_s >= 0.0 && fusion.max_speed_m_s.is_finite()) {
             return Err("fusion_max_speed_m_s must be a non-negative number".into());
         }
+        fusion.adaptive_noise_window_s =
+            args.parsed_or("fusion_adaptive_noise_s", fusion.adaptive_noise_window_s)?;
+        if !(fusion.adaptive_noise_window_s >= 0.0 && fusion.adaptive_noise_window_s.is_finite()) {
+            return Err("fusion_adaptive_noise_s must be a non-negative number".into());
+        }
         fusion.drop_first_after_gap_s =
             args.parsed_or("fusion_drop_vio_after_gap_s", fusion.drop_first_after_gap_s)?;
         if !(fusion.drop_first_after_gap_s >= 0.0 && fusion.drop_first_after_gap_s.is_finite()) {
             return Err("fusion_drop_vio_after_gap_s must be a non-negative number".into());
+        }
+        fusion.drop_first_max_s =
+            args.parsed_or("fusion_drop_vio_max_s", fusion.drop_first_max_s)?;
+        if !(fusion.drop_first_max_s > 0.0
+            && fusion.drop_first_after_gap_s + fusion.drop_first_max_s
+                <= visloc_localization::MAX_HOLD_S)
+        {
+            return Err(format!(
+                "fusion_drop_vio_max_s must be positive, with fusion_drop_vio_after_gap_s, \
+                 at most {} s",
+                visloc_localization::MAX_HOLD_S
+            ));
         }
         options.fusion = Some(fusion);
     } else {
@@ -331,7 +355,9 @@ fn run() -> Result<(), String> {
             "fusion_source_check_s",
             "fusion_seed_s",
             "fusion_max_speed_m_s",
+            "fusion_adaptive_noise_s",
             "fusion_drop_vio_after_gap_s",
+            "fusion_drop_vio_max_s",
         ] {
             if args.string(key).is_some() {
                 return Err(format!("{key} needs fusion:=true"));

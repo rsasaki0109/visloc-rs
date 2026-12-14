@@ -15,6 +15,87 @@ All notable changes to `visloc-rs` will be documented here.
   precision, recall, the position against the tracklets (trajectory aligned
   over each object's frames), and the static boxes' bird's-eye-view IoU and
   heading. `scripts/summarize_kitti_objects.py` totals the drives.
+- `OnlineStereoVoBaConfig::step_consistency_max_px` (example
+  `--ba-step-consistency-max-px`, benchmark script
+  `--ba-step-consistency-max-px`; off by default): online BA builds tracks
+  only from temporal matches that agree with their own pair's relative pose,
+  so matches on moving objects (rejected by the frontend's PnP RANSAC but
+  re-read by BA track building) no longer bend the trajectory. On KITTI with
+  3 px the odometry without loop closure improves on every sequence tried
+  (seq05 13.6 → 2.4 m, 06 4.4 → 2.9, 07 4.2 → 3.0, 09 4.3 → 3.5, 00 6.0 →
+  5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
+  ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
+
+- Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
+  stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
+  its own thread), map localization correcting it into a saved map
+  (`MapLocalizeTask`, the ROS 2 node's core), a EuRoC playback source and TUM
+  trajectory sinks, with example graphs (`copper_euroc_vio`,
+  `copper_euroc_map_localize`). On EuRoC MH_01 the Copper VIO trajectory is
+  identical to `basalt_euroc_vio_demo`'s (3.00 cm rigid ATE). Standalone
+  crate (own lockfile, Rust 1.98 pin), checked by a new CI job.
+
+- `visloc-map-localize` (`pipelines/map-localize`): the transport-agnostic
+  core of `visloc_map_localize_node` (map loading, `MapLocalizer`,
+  `OdomCorrector`, `ImageCadence`) moved out of `ros2/visloc-ros2` so the ROS 2
+  node and the Copper task share it; `visloc_ros2::map_localize` re-exports
+  it, so its paths are unchanged.
+
+- Online mapper 4-DoF pose graph (`OnlineMapperConfig::pose_graph_loops`,
+  `OnlineNfrMapper::solve_pose_graph`, `mapper_pose_graph`): each accepted
+  loop keeps a relative pose from a rigid fit of the two keyframes' stereo
+  points, and a pose graph over the keyframes' VIO poses (position and yaw;
+  linear in two stages, loops that disagree dropped) is solved in about
+  90 ms for 1000 keyframes. `basalt_vio_stream_server --pose-graph` answers
+  each frame corrected by it on every accepted loop, instead of when the
+  background global BA merges (50-60 s later at that size). On an RNE
+  example 165 drone flight in a ReplicaCAD apartment the answered pose's
+  error went from 0.19 m mean / 0.83 m max to 0.08 / 0.17 m with the drone
+  flying on it. The server also takes `--periodic-iterations`,
+  `--loop-factors` and `--propagate-merge`.
+
+- `basalt_euroc_online_slam_demo --object-masks DIR`: camera-0 masks for the
+  VIO, as in the localize demo. On InCrowd-VI "Cafe exit" a fixed mask over
+  a companion walking alongside turns a VIO that stood still into one 61 cm
+  off over 120 m (docs/dynamic_obstacle_localization.md, "Winterthur HB").
+
+- `MapFusionConfig::adaptive_noise_window_s` (demo
+  `--fusion-adaptive-noise-s`, ROS `fusion_adaptive_noise_s`; off by
+  default): at each fix the fusion measures every source's drift per metre
+  against the fixes and weighs a source that drifts more than its model by
+  what was measured (`MapFusion::measured_drift`, `effective_noise`). Past
+  the map's end on the InCrowd-VI ramp, wheels biased 3-5 deg/m end
+  2.5-3.3 m off instead of 7.4-11.8 m (the VIO alone: 2 m); perfect wheels
+  and RNE are unchanged or better. See docs/dynamic_obstacle_localization.md
+  ("Weighing the wheels by their measured drift").
+
+- Browser VIO (`bindings/wasm`): a still hold (`StillHold`). While the phone
+  is held still (the tracked points' median motion after the gyroscope's
+  rotation, the angular rate and the accelerometer's spread all small), each
+  frame gets a zero-velocity factor, so people walking through the view no
+  longer drag the displayed position (#614). On synthetic recordings of a
+  still phone with 4 to 8 people walking past, the drift goes from 0.7–2.5 cm
+  to 0.3–1.1 cm and the wandering halves. Walking is never held (advio-02
+  unchanged). ⚙ → "Hold the position while the phone is held still" (on by
+  default), `Vio.setWatchdog({ stillHold })`, `replay --no-still-hold`. See
+  `bindings/wasm/README.md` ("Holding still among people").
+
+- `gsplat_train --pose-lr <lr> [--pose-start <step>]`
+  (`visloc_gsplat_train::pose_opt`) refines the training views' poses
+  during training, through the gradient of the projected means, and writes
+  them to `<out>.images.txt`. It removes part of an added 0.3 m / 1 degree
+  noise. It does not fix the SfM scale jumps on KITTI raw 0018: at the
+  GPS/INS poses those splats still score 8.4 and 11.6 dB. See
+  docs/splat_reference_poses.md.
+
+- `gsplat_eval --ref-data <colmap_root>` (`visloc_gsplat_train::reference`)
+  also scores each held-out view at a reference pose (GNSS/INS, motion
+  capture; any frame and scale). One similarity is fitted on the training
+  views' camera centres. On KITTI raw 0018, splats trained on LiDAR-inertial,
+  visual-inertial and camera-only SfM poses all score about 19 dB the usual
+  way. At the GPS/INS poses they score 15.1, 14.8 and 8.4-11.4 dB. See
+  docs/splat_reference_poses.md.
+
 - `splat_format_fidelity --spz-attributes` splits the `.spz` loss by
   attribute. On the 7,000-step courtyard it puts 0.71 of the 0.72 dB on the
   higher SH: SPZ's fixed 4-bit step (0.125) rounds most coefficients
@@ -35,6 +116,23 @@ All notable changes to `visloc-rs` will be documented here.
   leaves `odom` (the VIO) out of the fusion while the newest fix is older than S s, so
   `odom2` (wheels) carries the pose. `profile:=dynamic_indoor` sets 2 s with `fusion:=true`.
   Replayed over DDS with 64 people: 9.5 (55) cm -> 2.0 (5.2) cm; 32 and 48 people unchanged.
+
+- `scripts/degrade_wheel_odometry.py`: re-integrates a planar wheel odometry with a scale
+  error, a curvature bias, yaw noise, slips and bumps. The fix-gap gate
+  (`--fusion-drop-vio-after-gap-s`, `fusion_drop_vio_after_gap_s`) no longer drops the VIO
+  while the source check has the wheels suspect: with slipping, bumped wheels (10 deg/m
+  bias) it had handed them the pose through a fix gap and run 1.1 m off. With 64 people
+  and wheels 10% off with a 5 deg/m bias, the gate holds 9.6 (27) cm against 17.8 (85) cm
+  without it (`docs/dynamic_obstacle_localization.md`, Worse wheels).
+
+- `MapFusion::hold_out` / `release` (`visloc_localization::MAX_HOLD_S`): a held source's
+  poses are kept but its edges are left out, and the window grows meanwhile; a release
+  with restore puts them back. The fix-gap gate now holds the VIO out for at most
+  `--fusion-drop-vio-max-s` / `fusion_drop_vio_max_s` (10 s) per gap, and puts it back
+  where no fix came during the hold: walking past the map's end (InCrowd-VI Zurich
+  airport, pseudo-wheels 5% / 3 deg/m off) the first gate ran 27 m off, against 7.4 m
+  without it; now 7.4 m. `scripts/pseudo_wheels_from_groundtruth.py` makes wheels for
+  data without them (`docs/dynamic_obstacle_localization.md`, Off the map).
 
 - The web viewer (`bindings/splat-web`, the site's `/splat/` page) reads
   `.ply`, `.spz` and `.sog` as well as `.splat`, told apart by their first
@@ -267,6 +365,12 @@ All notable changes to `visloc-rs` will be documented here.
   on the AQUALOC mean.
 
 ### Fixed
+
+- `basalt_vio_stream_server` answers corrections in the VIO world of the
+  mapper's first keyframe (its yaw and position): the mapper leaves the
+  gauge free, and a merge that turned the map's start moved no answer.
+- The online mapper's background optimize passes the loop-closure factors
+  under `loop_closure_factors`; only `finalize` used them before.
 
 - `.ply` reading: a header whose vertex count overflows (`element vertex
   99999999999999999999` or 2^64-1 times the row size) is an error, not an
