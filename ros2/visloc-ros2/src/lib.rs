@@ -30,15 +30,14 @@ pub mod localize;
 pub mod map_localize;
 pub mod msgs;
 pub mod nav_sim;
-pub mod odom_bridge;
 pub mod params;
 #[cfg(feature = "people")]
 pub mod people;
 pub mod queue;
 pub mod sync;
 pub mod tf_tree;
-pub mod tracking;
 pub mod vio;
-pub mod vio_external;
 pub mod vio_mapper;
 pub mod wheel_odom;
+// Transport-agnostic, shared with the Copper tasks.
+pub use visloc_basalt::vio_live::{external as vio_external, odom_bridge, tracking};

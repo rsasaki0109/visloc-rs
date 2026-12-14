@@ -1798,6 +1798,7 @@ dependencies = [
  "visloc-basalt",
  "visloc-core",
  "visloc-io",
+ "visloc-localization",
  "visloc-map-localize",
 ]
 

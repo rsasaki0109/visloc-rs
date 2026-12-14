@@ -606,7 +606,7 @@ frontend, the estimator and the DDS transport.
 
 By default the map only corrects the VIO's output (`map -> odom`); the VIO
 itself never hears of it. Two options of `visloc_vio_node` feed the
-estimator directly ([`visloc_ros2::vio_external`](src/vio_external.rs)):
+estimator directly ([`visloc_ros2::vio_external`](../../pipelines/basalt/src/vio_live/external.rs)):
 
 - `map_prior:=true` subscribes `odom_fix` and puts each used fix into the
   VIO's sliding window as a pose prior on the frame of its stamp, so the

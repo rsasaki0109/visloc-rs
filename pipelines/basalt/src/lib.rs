@@ -62,6 +62,7 @@ pub mod timing;
 pub mod types;
 pub mod update;
 pub mod vio;
+pub mod vio_live;
 
 pub use adapter::{
     direct_klt_config, vio_estimator_from_calibration, BasaltAdapterError, BasaltAdapterOutput,
