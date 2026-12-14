@@ -1063,3 +1063,31 @@ up to 12 either way, so the change is the recordings' spread, not a fix; on the 
 costs 2.07. Not taken: the raw keypoints stay on the Low light track, on the pinhole model. The day's loss stays
 unexplained (not the calibration, not the weight, not the focal model). The data server answered 429 for hours
 while three jobs fetched; `lamaria_vrs_fetch.http_get` now asks again for about an hour.
+
+## sequence_2_12: what the gap to SLAM Dunk is made of
+
+The default chain (training-eval run 49161670896's baseline, 54.38) against SLAM Dunk's full run (73.39) on
+sequence_2_12, the largest gap on the training recordings. Horizontal error per control point after the
+evaluator's alignment: SLAM Dunk 0.09–1.51 m, visloc-rs 0.28–3.57 m, growing from the walk's first third on.
+The two trajectories after one similarity (28 min, 2.1 km, 61 m of height): 1.40 m rms horizontally, 0.12 m
+vertically. Per 120 s window:
+
+| From (s) | Local scale | Heading of the positions (°) | Heading of the rotations (°) | After the global fit (m) | After a local fit (m) |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 1.0091 | +0.77 | +0.35 | 1.38 | 0.38 |
+| 240 | 0.9937 | −0.30 | −0.51 | 0.95 | 0.06 |
+| 360 | 1.0174 | −0.07 | −0.33 | 1.17 | 0.12 |
+| 600 | 1.0145 | +0.52 | +0.26 | 0.99 | 0.12 |
+| 840 | 1.0149 | −0.32 | −1.10 | 1.19 | 0.34 |
+| 960 | 0.9891 | −1.02 | −1.40 | 1.66 | 0.05 |
+| 1440 | 0.9895 | −0.79 | −1.10 | 1.02 | 0.04 |
+| 1560 | 0.9967 | −1.06 | −1.24 | 2.58 | 0.07 |
+
+Within two minutes the two agree to 0.04–0.38 m; what separates them is a local scale that wanders by ±1.5 %
+from window to window and a heading that bends by about 2° over the walk, the same kind of drift as on
+R_12_10cp. The scale shows no direction of its own (fitted against the direction of travel per 60 s: 0.8 %
+anisotropy, the spread 1.5 % either way), and the height agrees (0.12 m rms, the vertical scale within 0.3 %).
+The chain's first second jumps 1.9 m where SLAM Dunk moves 0.5 m, but scoring without the first 1, 3 or 5 s
+changes nothing (54.38). Which part of the objective holds a local scale is the accelerometer's; the paper fuses
+both IMUs' accelerometers, and visloc-rs's fusion (`--ba-fuse-accelerometers`, lever arm compensated, the right
+gyroscope kept) had not been scored on the thirteen: training-eval run 49385401376.
