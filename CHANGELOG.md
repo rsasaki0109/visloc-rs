@@ -17,6 +17,21 @@ All notable changes to `visloc-rs` will be documented here.
   5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
   ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
 
+- Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
+  stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
+  its own thread), map localization correcting it into a saved map
+  (`MapLocalizeTask`, the ROS 2 node's core), a EuRoC playback source and TUM
+  trajectory sinks, with example graphs (`copper_euroc_vio`,
+  `copper_euroc_map_localize`). On EuRoC MH_01 the Copper VIO trajectory is
+  identical to `basalt_euroc_vio_demo`'s (3.00 cm rigid ATE). Standalone
+  crate (own lockfile, Rust 1.98 pin), checked by a new CI job.
+
+- `visloc-map-localize` (`pipelines/map-localize`): the transport-agnostic
+  core of `visloc_map_localize_node` (map loading, `MapLocalizer`,
+  `OdomCorrector`, `ImageCadence`) moved out of `ros2/visloc-ros2` so the ROS 2
+  node and the Copper task share it; `visloc_ros2::map_localize` re-exports
+  it, so its paths are unchanged.
+
 - Online mapper 4-DoF pose graph (`OnlineMapperConfig::pose_graph_loops`,
   `OnlineNfrMapper::solve_pose_graph`, `mapper_pose_graph`): each accepted
   loop keeps a relative pose from a rigid fit of the two keyframes' stereo

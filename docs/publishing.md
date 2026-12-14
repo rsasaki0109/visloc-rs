@@ -27,13 +27,14 @@ To publish crate by crate instead, use this order:
 10. `visloc-basalt`
 11. `visloc-objects`
 12. `visloc-navigation`
-13. `visloc-gsplat-core`
-14. `visloc-gsplat-render`
-15. `visloc-sift-gpu`
-16. `visloc-ba-gpu`
-17. `visloc-mvs`
-18. `visloc-gsplat-train`
-19. `visloc-rs`
+13. `visloc-map-localize`
+14. `visloc-gsplat-core`
+15. `visloc-gsplat-render`
+16. `visloc-sift-gpu`
+17. `visloc-ba-gpu`
+18. `visloc-mvs`
+19. `visloc-gsplat-train`
+20. `visloc-rs`
 
 The order follows internal dependencies (optional ones marked `?`):
 
@@ -47,6 +48,7 @@ The order follows internal dependencies (optional ones marked `?`):
 - `visloc-basalt` depends on `visloc-core`.
 - `visloc-objects` has no internal dependencies.
 - `visloc-navigation` depends on `visloc-core`, `visloc-vision`, and `visloc-localization`.
+- `visloc-map-localize` depends on `visloc-core`, `visloc-vision`, `visloc-localization`, `visloc-io`, and `visloc-basalt`.
 - `visloc-gsplat-core` depends on `visloc-core` and `visloc-io?`.
 - `visloc-gsplat-render` depends on `visloc-gsplat-core`.
 - `visloc-sift-gpu` depends on `visloc-vision` and `visloc-gsplat-render`.
