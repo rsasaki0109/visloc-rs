@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use visloc_rs::objects::{
-    ByteTrackConfig, ByteTracker, ObjectDetector, RgbImage, TrackedObject, YoloxConfig,
-    YoloxOnnxDetector, COCO_CLASSES, MOVABLE_COCO_CLASSES,
+    ByteTrackConfig, ByteTracker, ObjectDetector, RgbImage, TiledDetector, TrackedObject,
+    YoloxConfig, YoloxOnnxDetector, COCO_CLASSES, MOVABLE_COCO_CLASSES,
 };
 
 struct Args {
@@ -50,6 +50,10 @@ struct Args {
     /// (ByteTrack's `track_thresh`, 0.5); a new track needs S + 0.1. Lower
     /// it for candidates that a verifier then sorts out.
     track_score: f64,
+    /// `--tiles N`: also detect on N overlapping vertical strips (1: the
+    /// whole image only). Two strips bring a KITTI frame to nearly full
+    /// size in YOLOX's 640 x 640 input, for small, far objects.
+    tiles: usize,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -75,7 +79,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         input_height: args.input_size,
         ..YoloxConfig::default()
     };
-    let mut detector = YoloxOnnxDetector::load_from_path(&args.model, config)?;
+    let nms = config.nms_threshold;
+    let mut detector = TiledDetector::new(
+        YoloxOnnxDetector::load_from_path(&args.model, config)?,
+        args.tiles,
+        0.2,
+        nms,
+    );
     let defaults = ByteTrackConfig::default();
     let mut tracker = ByteTracker::new(ByteTrackConfig {
         high_score_threshold: args.track_score,
@@ -194,7 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: yolox_track_demo --model <onnx> --images <dir> [--out-dir <dir>] \
                  [--input-size 640] [--rotate 0|90|180|270] [--max-frames N] [--draw] \
-                 [--boxes-csv FILE] [--all-classes] [--track-score 0.5]";
+                 [--boxes-csv FILE] [--all-classes] [--track-score 0.5] [--tiles 1]";
     let mut model = None;
     let mut images = None;
     let mut out_dir = PathBuf::from("target/yolox_track");
@@ -205,6 +215,7 @@ fn parse_args() -> Result<Args, String> {
     let mut boxes_csv = None;
     let mut all_classes = false;
     let mut track_score = 0.5;
+    let mut tiles = 1;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -226,6 +237,7 @@ fn parse_args() -> Result<Args, String> {
             "--draw" => draw = true,
             "--boxes-csv" => boxes_csv = Some(PathBuf::from(value()?)),
             "--all-classes" => all_classes = true,
+            "--tiles" => tiles = value()?.parse().map_err(|_| usage.to_string())?,
             "--track-score" => track_score = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}")),
         }
@@ -241,6 +253,7 @@ fn parse_args() -> Result<Args, String> {
         boxes_csv,
         all_classes,
         track_score,
+        tiles,
     })
 }
 

@@ -43,6 +43,7 @@ pub mod metric;
 pub mod mot_eval;
 pub mod riders;
 pub mod stereo;
+pub mod tiles;
 pub mod verifier;
 pub mod yolox;
 pub mod yolox_onnx;
@@ -69,6 +70,7 @@ pub use metric::{
 pub use mot_eval::{MotAccumulator, MotSummary};
 pub use riders::{find_riders, merge_riders, TrackBox};
 pub use stereo::{box_disparity, GrayView, StereoParams};
+pub use tiles::TiledDetector;
 pub use verifier::{Verifier, VerifierParams};
 pub use yolox::{YoloxConfig, COCO_CLASSES, MOVABLE_COCO_CLASSES};
 pub use yolox_onnx::{YoloxOnnxDetector, YoloxOnnxError};
