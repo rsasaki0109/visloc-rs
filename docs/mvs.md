@@ -211,6 +211,18 @@ Tried and not kept, both bit-identical:
 - Evaluating several source views per loop, one per lane: slower (113 s
   against 72 s on the 6-view set).
 - Reusing the cost of a candidate plane that repeats: 0.6 %.
+- The same passes for the deformable anchor windows (9 points each):
+  bit-identical, no gain. With `--deformable --scales 2` on the 6-view
+  set, 128.7 against 125.1 s.
+- Grey levels as 16-bit fixed point (`round(256 g)`), half the memory:
+  slower (49.7–51.9 against 46.3–47.1 s), and the cloud changes. So
+  the loads are not limited by memory traffic.
+
+A test (`the_cost_passes_match_the_scalar_loop_bit_for_bit`) compares the
+cost against the one-point-at-a-time loop, bit for bit, at 2,112 pixel
+and plane pairs per source, with and without anchor windows. It fails
+when the centre window's sums change order, or when an anchor window's
+sums change by one rounding step.
 
 The mesh's triangle order already varied from run to run: the TSDF keeps
 its blocks in a hash map with a random seed

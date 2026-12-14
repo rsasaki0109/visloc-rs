@@ -8,7 +8,8 @@ All notable changes to `visloc-rs` will be documented here.
 
 - CPU PatchMatch (`visloc-mvs`) projects a window's points in one
   vectorised loop, then interpolates, then sums in the same order. The
-  outputs are bit-identical.
+  outputs are bit-identical; a test compares the cost bit for bit with
+  the one-point-at-a-time loop.
   - The dense stage of `run_survey.sh` drops from 3340.6 to 2575.6 s on
     the gravel block and from 1245.3 to 903.9 s on Helenenschacht
     (684 px).

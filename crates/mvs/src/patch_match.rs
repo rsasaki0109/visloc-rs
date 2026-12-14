@@ -2116,6 +2116,179 @@ pub(crate) fn plane_scene_truth(ws: &Workspace, view: usize) -> DepthMap {
 mod tests {
     use super::*;
 
+    /// The cost loop as it was before the projection pass: one point at a
+    /// time (the reference for bit-identity).
+    fn scalar_photometric_cost(
+        ctx: &Context<'_>,
+        patch: &RefPatch,
+        source: &Source<'_>,
+        ray: [f32; 3],
+        plane: &Plane,
+    ) -> f32 {
+        let Some((a, bx, by)) = ctx.warp(source, ray, plane) else {
+            return MAX_COST;
+        };
+        let sample = |dx: f32, dy: f32| -> Option<f32> {
+            let p = [
+                a[0] + dx * bx[0] + dy * by[0],
+                a[1] + dx * bx[1] + dy * by[1],
+                a[2] + dx * bx[2] + dy * by[2],
+            ];
+            if p[2] <= 0.0 {
+                return None;
+            }
+            let u = source.fx * p[0] / p[2] + source.cx;
+            let v = source.fy * p[1] / p[2] + source.cy;
+            Some(bilinear(
+                &source.gray,
+                source.view.width,
+                source.view.height,
+                u,
+                v,
+            ))
+        };
+        let center = if patch.var < 1e-5 {
+            MAX_COST
+        } else {
+            let (mut s_w, mut s_ww, mut s_rw) = (0.0f32, 0.0f32, 0.0f32);
+            let mut ok = true;
+            for k in 0..patch.n {
+                let (dx, dy) = patch.offsets[k];
+                let Some(gray) = sample(dx, dy) else {
+                    ok = false;
+                    break;
+                };
+                let value = gray - patch.center;
+                let weight = patch.weights[k];
+                s_w += weight * value;
+                s_ww += weight * value * value;
+                s_rw += weight * patch.values[k] * value;
+            }
+            let mean = s_w / patch.sum_w;
+            let var = s_ww / patch.sum_w - mean * mean;
+            if !ok || var < 1e-5 {
+                MAX_COST
+            } else {
+                let cov = s_rw / patch.sum_w - patch.mean * mean;
+                (1.0 - cov / (patch.var * var).sqrt()).clamp(0.0, MAX_COST)
+            }
+        };
+        let Some(anchors) = &patch.anchors else {
+            return center;
+        };
+        let (w, h) = (source.view.width as f32, source.view.height as f32);
+        let mut sum = 0.0f32;
+        for k in 0..anchors.count {
+            let (mut s, mut ss, mut sr) = (0.0f32, 0.0f32, 0.0f32);
+            let mut cost = MAX_COST;
+            let mut ok = anchors.vars[k] >= 1e-5;
+            for (m, &(dx, dy)) in anchors.offsets[k].iter().enumerate() {
+                if !ok {
+                    break;
+                }
+                // An anchor window leaving the source image costs the
+                // maximum.
+                let p = [
+                    a[0] + dx * bx[0] + dy * by[0],
+                    a[1] + dx * bx[1] + dy * by[1],
+                    a[2] + dx * bx[2] + dy * by[2],
+                ];
+                let (u, v) = if p[2] > 0.0 {
+                    (
+                        source.fx * p[0] / p[2] + source.cx,
+                        source.fy * p[1] / p[2] + source.cy,
+                    )
+                } else {
+                    (-1.0, -1.0)
+                };
+                if !(0.0..w).contains(&u) || !(0.0..h).contains(&v) {
+                    ok = false;
+                    break;
+                }
+                let value = bilinear(&source.gray, source.view.width, source.view.height, u, v)
+                    - anchors.centers[k];
+                s += value;
+                ss += value * value;
+                sr += anchors.values[k][m] * value;
+            }
+            if ok {
+                let n = ANCHOR_SAMPLES as f32;
+                let mean = s / n;
+                let var = ss / n - mean * mean;
+                if var >= 1e-5 {
+                    let cov = sr / n - anchors.means[k] * mean;
+                    cost = (1.0 - cov / (anchors.vars[k] * var).sqrt()).clamp(0.0, MAX_COST);
+                }
+            }
+            sum += cost;
+        }
+        if anchors.count == 0 {
+            return center;
+        }
+        anchors.center_weight * center
+            + (1.0 - anchors.center_weight) * (sum / anchors.count as f32).min(MAX_COST)
+    }
+
+    /// The vectorised cost is bit-identical to the one-point-at-a-time
+    /// loop, for planes in and out of the source images and behind them,
+    /// with and without anchor windows.
+    #[test]
+    fn the_cost_passes_match_the_scalar_loop_bit_for_bit() {
+        let ws = plane_scene();
+        let options = PatchMatchOptions::default();
+        let ctx = Context::new(
+            &ws.views[0],
+            ws.views[0]
+                .sources
+                .iter()
+                .map(|&s| Source::new(&ws.views[0], &ws.views[s], None))
+                .collect(),
+            &options,
+            0,
+            false,
+        );
+        let mut rng = Rng::new(7, 0, 0, 0, 0);
+        let (w, h) = (ws.views[0].width, ws.views[0].height);
+        let (mut compared, mut finite) = (0, 0);
+        for y in (0..h).step_by(3) {
+            for x in (0..w).step_by(3) {
+                let ray = ctx.ray(x, y);
+                let mut patch = ctx.ref_patch(x, y);
+                if (x + y) % 2 == 0 {
+                    let anchors: Vec<u32> = (0..4)
+                        .map(|_| {
+                            let ax = (rng.uniform() * w as f32) as usize % w;
+                            let ay = (rng.uniform() * h as f32) as usize % h;
+                            (ay * w + ax) as u32
+                        })
+                        .collect();
+                    patch.anchors = Some(Box::new(ctx.anchor_patches(x, y, &anchors, 0.5)));
+                }
+                for _ in 0..6 {
+                    let depth = 0.5 + 10.0 * rng.uniform();
+                    let n = [
+                        rng.uniform() - 0.5,
+                        rng.uniform() - 0.5,
+                        -0.2 - rng.uniform(),
+                    ];
+                    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                    let plane = Plane::from_depth(depth, n.map(|c| c / len), ray);
+                    for source in &ctx.sources {
+                        let new = ctx.photometric_cost(&patch, source, ray, &plane);
+                        let old = scalar_photometric_cost(&ctx, &patch, source, ray, &plane);
+                        assert_eq!(new.to_bits(), old.to_bits(), "({x}, {y}): {new} vs {old}");
+                        compared += 1;
+                        finite += usize::from(new < MAX_COST);
+                    }
+                }
+            }
+        }
+        assert!(
+            finite > compared / 4,
+            "{finite} of {compared} below the maximum"
+        );
+    }
+
     #[test]
     fn the_true_plane_matches_best() {
         let ws = plane_scene();
