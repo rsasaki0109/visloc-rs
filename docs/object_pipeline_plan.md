@@ -350,6 +350,38 @@ boxes are then merged:
 
 `--tiles` stays off by default; it suits offline runs that want recall.
 
+#### Speed from stereo
+
+A pedestrian's speed was as likely wrong as right. Against the tracklets,
+the median error was about 1 m/s, and "moving" agreed with the truth for
+half the people. The OXTS poses did no better, so the noise was in the
+feet, not the trajectory: a person's box changes at every step, and the
+foot moves with its bottom edge.
+`summarize_ground_track_with_ranges` therefore fits the velocity to the
+stereo points of the box (`RangeSample`, the same distances as the box
+fit) when there are three or more over `min_seconds`. Each point counts
+with its range noise along the ray. The size and the path still come from
+the feet.
+
+19 drives, matched objects, error against the tracklet's speed:
+
+| Poses | Class | Speed error: median / p90 | "Moving" right |
+| --- | --- | ---: | ---: |
+| Stereo + IMU | pedestrian (28) | 0.97 → 0.14 / 2.55 → 1.22 m/s | 14 → 17 of 28 |
+| | car (414) | 0.31 → 0.15 / 5.59 → 2.43 m/s | 294 → 349 of 414 |
+| OXTS | pedestrian (28) | 1.04 → 0.15 / 2.29 → 1.22 m/s | 9 → 17 of 28 |
+| | car (412) | 0.36 → 0.15 / 4.88 → 2.32 m/s | 288 → 339 of 412 |
+
+("Moving" right: estimated moving where the tracklet moves faster than
+0.5 m/s, still where it does not.)
+- The boxes gain a little: for cars, centre error 0.84 → 0.80 m and BEV
+  IoU at 0.5 or more 113 → 121. For pedestrians with the OXTS poses, the
+  centre error falls 0.32 → 0.22 m.
+- Telling a rider from a walker by speed does not work yet. Two of the
+  five people over KITTI cyclists move at 3.5–3.9 m/s, but a few people
+  over pedestrians still come out at 6–17 m/s: tracks that jumped to a
+  vehicle, or boxes of a passer-by.
+
 ### Phase 3: more classes
 
 YOLOX's 80 COCO classes, and SAM 3's open vocabulary through the splat
