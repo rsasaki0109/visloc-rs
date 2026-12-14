@@ -1,0 +1,51 @@
+# Copper (copper-rs, `cu29`) tasks for visloc-rs.
+#
+# Like `ros2/visloc-ros2`, this crate is deliberately OUTSIDE the root
+# workspace (listed in the root `[workspace] exclude`, and it declares its own
+# empty `[workspace]` below). It has its own `Cargo.lock` and its own
+# toolchain pin (Copper needs Rust 1.98); the root `cargo metadata`,
+# `cargo deny`, MSRV and packaging checks never see its dependency tree.
+# Build it with `cargo build --manifest-path copper/visloc-copper/Cargo.toml`.
+[package]
+name = "visloc-copper"
+version = "0.5.0"
+edition = "2021"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+description = "Copper (copper-rs) tasks for visloc-rs: the Basalt stereo-inertial VIO as a Copper task."
+repository = "https://github.com/rsasaki0109/visloc-rs"
+publish = false
+
+[workspace]
+
+[lib]
+name = "visloc_copper"
+path = "src/lib.rs"
+
+[[example]]
+name = "copper_euroc_vio"
+path = "examples/copper_euroc_vio.rs"
+
+[dependencies]
+cu29 = "1.4"
+serde = { version = "1", features = ["derive"] }
+nalgebra = "0.33"
+serde_json = "1"
+visloc-basalt = { path = "../../pipelines/basalt", features = ["basalt-lm-workspace-reuse"] }
+visloc-core = { path = "../../crates/core" }
+
+[build-dependencies]
+cu29-build = "1.4"
+
+[dev-dependencies]
+tempfile = "3"
+# Writes the synthetic EuRoC sequence's PNGs; pinned to the Basalt reader's
+# image version.
+image = { version = "=0.25.5", default-features = false, features = ["png"] }
+
+# The Basalt estimator is far too slow unoptimized for the end-to-end tests.
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2

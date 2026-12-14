@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
+  stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
+  its own thread), a EuRoC playback source and a TUM trajectory sink, with an
+  example graph (`copper_euroc_vio`). Its trajectory on a EuRoC-layout
+  sequence matches the direct `EurocSensorDataset` + Basalt adapter path line
+  for line. Standalone crate (own lockfile, Rust 1.98 pin), checked by a new
+  CI job.
+
 - Online mapper 4-DoF pose graph (`OnlineMapperConfig::pose_graph_loops`,
   `OnlineNfrMapper::solve_pose_graph`, `mapper_pose_graph`): each accepted
   loop keeps a relative pose from a rigid fit of the two keyframes' stereo
