@@ -4,6 +4,8 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-14
+
 ### Added
 
 - `visloc_objects::summarize_ground_track_with_ranges` (`RangeSample`):
@@ -484,91 +486,6 @@ All notable changes to `visloc-rs` will be documented here.
   land/air accuracy unchanged. It is off by default because it is worse
   on the AQUALOC mean.
 
-### Fixed
-
-- The Copper tasks now compile with cu29's `reflect` feature, which Copper's
-  monitors and debugger use. That feature requires tasks to be
-  `Send + Sync`, and the threaded VIO's and map localization's result
-  channels were not `Sync`. A compile-time check now keeps every task
-  `Send + Sync`. `ThreadedVio::drain` takes `&mut self`.
-- The Copper README claimed `--log` could be replayed. The graphs do not
-  log their copperlists, so `--log` holds only the text log. The README
-  now says how to record a graph for replay. A new test records the map
-  feedback loop and replays it from the log, and the replay matches the
-  recording byte for byte (`tests/replay.rs`).
-- `basalt_vio_stream_server` answers corrections in the VIO world of the
-  mapper's first keyframe (its yaw and position): the mapper leaves the
-  gauge free, and a merge that turned the map's start moved no answer.
-- The online mapper's background optimize passes the loop-closure factors
-  under `loop_closure_factors`; only `finalize` used them before.
-
-- `.ply` reading: a header whose vertex count overflows (`element vertex
-  99999999999999999999` or 2^64-1 times the row size) is an error, not an
-  overflow panic in debug or a wrapped size check in release; a count that
-  is not a number is an error instead of an empty scene; and a vertex
-  property that is not `float` is refused instead of shifting every column
-  after it.
-
-- SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
-  largest gaussians' scales: the 256-entry codebooks were started at the
-  quantiles, so a sparse tail shared one entry and came back up to about 3x
-  too big or small. Half the starting entries are now spread evenly over
-  the range. On a trained courtyard splat (210k gaussians) the worst view
-  against the original render goes from 25.1 to 41.5 dB, and the cost
-  against the photos from -1.85 to -0.23 dB, at the same size. The new
-  `splat_format_fidelity` example measures this on any trained splat.
-
-- `gsplat_render_server --depth`, `gsplat_train` and every other user of the
-  host rasterizer (`Renderer::set_cpu_raster`, the default on a software
-  adapter) could panic in `bytemuck::cast_slice`
-  (`TargetAlignmentGreaterAndInputNotAligned`): the read-back helpers
-  returned `Vec<u8>`, which is only byte-aligned, and their callers viewed it
-  as `u32` / `f32`. They now return 4-byte words. The same reads in
-  `sift-gpu`'s matcher and `ba-gpu`'s solver copy instead of casting. Seen on
-  a 608k-gaussian KITTI splat, every render.
-- `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
-  `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
-  other equidistant models): the depth files hold camera z, but a fisheye
-  view's depth channel is the distance from the camera centre, so the prior
-  pulled the depth short by `cos θ` off the axis. A fisheye view's map is now
-  turned into distances when it is read
-  (`PinholeCamera::depth_z_to_render`); pinhole views are unchanged.
-- `basalt_euroc_localize_demo --fusion` now feeds its fusion as
-  `visloc_map_localize_node` does (gated on its own prediction, restarted
-  from fixes that move as one odometry, weak fixes left out, the
-  correction's pose until it has one). It used to take only the fixes the
-  correction accepted, so a runaway VIO kept it from every fix: RNE outdoors
-  with people ahead, 15.5 m -> 2.2 cm after the start. Office1-7 unchanged.
-  `visloc_localization::fixes_move_as_one_source` is shared by both.
-- `visloc_map_localize_node` with `fusion:=true`: three faults that kept a
-  runaway VIO in the map pose (RNE outdoors with people ahead, through the
-  nodes: 1756 m to 2.2 cm after the start):
-  - the fusion never started when the correction had started from weak
-    fixes and then rejected every full fix against the VIO; it now starts
-    from three fixes that agree under one odometry;
-  - `MapFusion`'s source check cleared a runaway source's verdict at the
-    first fix after a gap longer than its window, and at a fix that every
-    source disagreed with; such checks now leave the verdicts as they were.
-- The mapper drops detector corners that the Double Sphere model cannot
-  unproject instead of failing the map (OpenLORIS market's right fisheye).
-- `scripts/openloris_to_euroc.py`: the Double Sphere fit keeps only the
-  Kannala-Brandt rays that invert cleanly and holds alpha below 1 (market's
-  right lens: 159 px to 0.149 px RMS).
-- `visloc_map_localize_node` with `fusion:=true`: a fusion carried more
-  than 15 cm off (fixes missing while the VIO ran off) never took a fix
-  again. It now restarts from three consecutive rejected fixes that move as
-  one odometry did. RNE a4 with a lighter VIO config on one core: 7.6 m ->
-  4.4 cm.
-- `visloc_vio_node` with `mono:=true` now matches the offline demo. It reads
-  `config.vio_init_accel_average_s` and starts the stream as the EuRoC
-  reader does, levelled by the mean IMU sample over that span instead of
-  one sample. `max_iterations` now defaults to the config's with `mono`
-  (stereo stays at 3). On OpenLORIS office1-6 with a monocular map,
-  replayed over DDS, the error goes from 57.8 to 7.87 cm, and from 1.88 to
-  1.30 cm with `map_prior` and `wheel_velocity`. See the ROS 2 README.
-
-### Added
-
 - `scripts/aria_vrs_to_euroc.py --online-calibration`: take the IMU and SLAM cameras'
   calibration from MPS's `online_calibration.jsonl` (middle record) instead of the factory one.
   On InCrowd-VI's Zurich loop the SLAM map's error halves (2.97 -> 1.42 m; scale 1.05 -> 1.02).
@@ -902,6 +819,87 @@ All notable changes to `visloc-rs` will be documented here.
   7,000 steps: brush 1,413 to 1,184 s, Inria 1,156 to 1,043 s.
 
 ### Fixed
+
+- The Copper tasks now compile with cu29's `reflect` feature, which Copper's
+  monitors and debugger use. That feature requires tasks to be
+  `Send + Sync`, and the threaded VIO's and map localization's result
+  channels were not `Sync`. A compile-time check now keeps every task
+  `Send + Sync`. `ThreadedVio::drain` takes `&mut self`.
+- The Copper README claimed `--log` could be replayed. The graphs do not
+  log their copperlists, so `--log` holds only the text log. The README
+  now says how to record a graph for replay. A new test records the map
+  feedback loop and replays it from the log, and the replay matches the
+  recording byte for byte (`tests/replay.rs`).
+- `basalt_vio_stream_server` answers corrections in the VIO world of the
+  mapper's first keyframe (its yaw and position): the mapper leaves the
+  gauge free, and a merge that turned the map's start moved no answer.
+- The online mapper's background optimize passes the loop-closure factors
+  under `loop_closure_factors`; only `finalize` used them before.
+
+- `.ply` reading: a header whose vertex count overflows (`element vertex
+  99999999999999999999` or 2^64-1 times the row size) is an error, not an
+  overflow panic in debug or a wrapped size check in release; a count that
+  is not a number is an error instead of an empty scene; and a vertex
+  property that is not `float` is refused instead of shifting every column
+  after it.
+
+- SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
+  largest gaussians' scales: the 256-entry codebooks were started at the
+  quantiles, so a sparse tail shared one entry and came back up to about 3x
+  too big or small. Half the starting entries are now spread evenly over
+  the range. On a trained courtyard splat (210k gaussians) the worst view
+  against the original render goes from 25.1 to 41.5 dB, and the cost
+  against the photos from -1.85 to -0.23 dB, at the same size. The new
+  `splat_format_fidelity` example measures this on any trained splat.
+
+- `gsplat_render_server --depth`, `gsplat_train` and every other user of the
+  host rasterizer (`Renderer::set_cpu_raster`, the default on a software
+  adapter) could panic in `bytemuck::cast_slice`
+  (`TargetAlignmentGreaterAndInputNotAligned`): the read-back helpers
+  returned `Vec<u8>`, which is only byte-aligned, and their callers viewed it
+  as `u32` / `f32`. They now return 4-byte words. The same reads in
+  `sift-gpu`'s matcher and `ba-gpu`'s solver copy instead of casting. Seen on
+  a 608k-gaussian KITTI splat, every render.
+- `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
+  `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
+  other equidistant models): the depth files hold camera z, but a fisheye
+  view's depth channel is the distance from the camera centre, so the prior
+  pulled the depth short by `cos θ` off the axis. A fisheye view's map is now
+  turned into distances when it is read
+  (`PinholeCamera::depth_z_to_render`); pinhole views are unchanged.
+- `basalt_euroc_localize_demo --fusion` now feeds its fusion as
+  `visloc_map_localize_node` does (gated on its own prediction, restarted
+  from fixes that move as one odometry, weak fixes left out, the
+  correction's pose until it has one). It used to take only the fixes the
+  correction accepted, so a runaway VIO kept it from every fix: RNE outdoors
+  with people ahead, 15.5 m -> 2.2 cm after the start. Office1-7 unchanged.
+  `visloc_localization::fixes_move_as_one_source` is shared by both.
+- `visloc_map_localize_node` with `fusion:=true`: three faults that kept a
+  runaway VIO in the map pose (RNE outdoors with people ahead, through the
+  nodes: 1756 m to 2.2 cm after the start):
+  - the fusion never started when the correction had started from weak
+    fixes and then rejected every full fix against the VIO; it now starts
+    from three fixes that agree under one odometry;
+  - `MapFusion`'s source check cleared a runaway source's verdict at the
+    first fix after a gap longer than its window, and at a fix that every
+    source disagreed with; such checks now leave the verdicts as they were.
+- The mapper drops detector corners that the Double Sphere model cannot
+  unproject instead of failing the map (OpenLORIS market's right fisheye).
+- `scripts/openloris_to_euroc.py`: the Double Sphere fit keeps only the
+  Kannala-Brandt rays that invert cleanly and holds alpha below 1 (market's
+  right lens: 159 px to 0.149 px RMS).
+- `visloc_map_localize_node` with `fusion:=true`: a fusion carried more
+  than 15 cm off (fixes missing while the VIO ran off) never took a fix
+  again. It now restarts from three consecutive rejected fixes that move as
+  one odometry did. RNE a4 with a lighter VIO config on one core: 7.6 m ->
+  4.4 cm.
+- `visloc_vio_node` with `mono:=true` now matches the offline demo. It reads
+  `config.vio_init_accel_average_s` and starts the stream as the EuRoC
+  reader does, levelled by the mean IMU sample over that span instead of
+  one sample. `max_iterations` now defaults to the config's with `mono`
+  (stereo stays at 3). On OpenLORIS office1-6 with a monocular map,
+  replayed over DDS, the error goes from 57.8 to 7.87 cm, and from 1.88 to
+  1.30 cm with `map_prior` and `wheel_velocity`. See the ROS 2 README.
 
 - `visloc-gsplat-cpu`: the dense Adam path (brush, `--dense-adam`) left
   each gaussian's last-updated step stale, so every refine and evaluation

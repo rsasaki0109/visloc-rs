@@ -1948,7 +1948,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "visloc-basalt"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64",
  "image",
@@ -1962,14 +1962,14 @@ dependencies = [
 
 [[package]]
 name = "visloc-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
 ]
 
 [[package]]
 name = "visloc-fusion"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
  "visloc-core",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-io"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
  "thiserror 2.0.21",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-localization"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
  "visloc-core",
@@ -1999,7 +1999,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-map-localize"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
  "serde",
@@ -2013,7 +2013,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-navigation"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
  "visloc-core",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-objects"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
  "ort",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-ros2"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ctrlc",
  "futures",
@@ -2052,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-vision"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "nalgebra",
  "rand 0.8.8",
