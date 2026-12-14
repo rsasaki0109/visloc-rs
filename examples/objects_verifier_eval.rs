@@ -180,9 +180,26 @@ impl Counts {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let paths: Vec<String> = std::env::args().skip(1).collect();
+    let usage = "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] \
+                 CANDIDATES.csv...";
+    let mut params = VerifierParams::default();
+    let mut paths = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut number = || -> Result<f64, String> {
+            args.next()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| format!("{arg} needs a number\n{usage}"))
+        };
+        match arg.as_str() {
+            "--hidden" => params.hidden = number()? as usize,
+            "--epochs" => params.epochs = number()? as usize,
+            "--weight-decay" => params.weight_decay = number()?,
+            _ => paths.push(arg),
+        }
+    }
     if paths.is_empty() {
-        return Err("usage: objects_verifier_eval CANDIDATES.csv...".into());
+        return Err(usage.into());
     }
     let mut all = Vec::new();
     for p in &paths {
@@ -197,7 +214,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         all.len() - real
     );
 
-    let params = VerifierParams::default();
     let mut base: BTreeMap<&str, Counts> = BTreeMap::new();
     let mut mlp: BTreeMap<&str, Counts> = BTreeMap::new();
     for held in &drives {
