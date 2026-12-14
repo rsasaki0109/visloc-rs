@@ -23,18 +23,20 @@
 //! temporal-match vector so far. For long real-time use, callers would
 //! eventually need to evict old keyframes — that is out of scope here.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
 use visloc_vision::features::{FeatureExtractor, FeatureSet, GrayscaleImage};
 use visloc_vision::matching::{DescriptorMatch, Matcher};
-use visloc_vision::stereo_vo::{StereoVoError, StereoVoFrontend};
+use visloc_vision::stereo_vo::{StereoFeature, StereoVoError, StereoVoFrontend};
 
 use crate::stereo_vo_ba::{
     refine_stereo_vo_with_ba, StereoVoBaConfig, StereoVoBaError, StereoVoBaImuInput,
     StereoVoBaRefinement,
 };
 use visloc_core::geometry::Pose;
+use visloc_core::types::Camera;
 
 /// Configuration for [`OnlineStereoVoBa`].
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +98,20 @@ pub struct OnlineStereoVoBaConfig {
     /// matches: its tracks break at the contaminated pair and the clamped
     /// odometry carries the trajectory through the event.
     pub exclude_rescued_pair_matches: bool,
+    /// Keep only temporal matches consistent with their own pair's motion.
+    /// For each pair `i -> i + 1` in the window, the stereo point of a match
+    /// in frame `i` is moved by the pair's current relative pose and
+    /// projected into frame `i + 1`; a match landing more than `Some(px)` from
+    /// its keypoint there is dropped from BA track building. The frontend's
+    /// PnP RANSAC rejects such matches when it estimates the pose, but BA
+    /// track building re-reads every match and has no RANSAC, so without this
+    /// filter matches on moving objects (a car crossing the view, a vehicle
+    /// driving alongside) still form tracks that BA reconciles by bending the
+    /// trajectory. The test is per step, so a long static track is never
+    /// penalised for drift accumulated along it (unlike the whole-track
+    /// `StereoVoBaConfig::max_init_residual_px` gate). Matches without a
+    /// stereo point in frame `i` are kept. `None` (default) keeps every match.
+    pub step_consistency_max_px: Option<f64>,
 }
 
 impl Default for OnlineStereoVoBaConfig {
@@ -107,6 +123,7 @@ impl Default for OnlineStereoVoBaConfig {
             imu_input: None,
             local_map_history: 0,
             exclude_rescued_pair_matches: false,
+            step_consistency_max_px: None,
         }
     }
 }
@@ -246,19 +263,32 @@ where
         // `ext_start..end` is `temporal_matches_per_pair[ext_start..end-1]`.
         // `pair_diagnostics[i]` describes the same pair, so rescued pairs can
         // be blanked index-aligned.
+        let step_max_px = self.config.step_consistency_max_px;
         let temporal_owned: Option<Vec<Vec<DescriptorMatch>>> =
-            if self.config.exclude_rescued_pair_matches {
+            if self.config.exclude_rescued_pair_matches || step_max_px.is_some() {
                 Some(
                     (ext_start..end - 1)
                         .map(|i| {
                             let d = &self.frontend.pair_diagnostics[i];
-                            if d.translation_direction_rescued
-                                || d.rotation_spike_rescued
-                                || d.rotation_vector_rescued
+                            if self.config.exclude_rescued_pair_matches
+                                && (d.translation_direction_rescued
+                                    || d.rotation_spike_rescued
+                                    || d.rotation_vector_rescued)
                             {
-                                Vec::new()
-                            } else {
-                                self.frontend.temporal_matches_per_pair[i].clone()
+                                return Vec::new();
+                            }
+                            let matches = &self.frontend.temporal_matches_per_pair[i];
+                            match step_max_px {
+                                Some(max_px) => retain_step_consistent_matches(
+                                    matches,
+                                    &self.frontend.camera,
+                                    &self.frontend.poses[i],
+                                    &self.frontend.poses[i + 1],
+                                    &self.frontend.stereo_per_frame[i],
+                                    &self.frontend.left_features[i + 1],
+                                    max_px,
+                                ),
+                                None => matches.clone(),
                             }
                         })
                         .collect(),
@@ -346,6 +376,48 @@ where
             result,
         }
     }
+}
+
+/// Matches `from -> to` whose stereo point in `from`, moved by the relative
+/// pose `to_pose · from_poseⁱ`, projects within `max_px` of its keypoint in
+/// `to`. Matches without a stereo point in `from` are kept; matches that
+/// project behind the camera or outside the image, or whose train index is
+/// out of range, are dropped.
+fn retain_step_consistent_matches(
+    matches: &[DescriptorMatch],
+    camera: &Camera,
+    from_pose: &Pose,
+    to_pose: &Pose,
+    from_stereo: &[StereoFeature],
+    to_left: &FeatureSet,
+    max_px: f64,
+) -> Vec<DescriptorMatch> {
+    let relative = Pose {
+        world_to_camera: to_pose
+            .world_to_camera
+            .compose(&from_pose.world_to_camera.inverse()),
+    };
+    let stereo_by_left: HashMap<usize, &StereoFeature> =
+        from_stereo.iter().map(|s| (s.left_index, s)).collect();
+    matches
+        .iter()
+        .filter(|m| {
+            let Some(stereo) = stereo_by_left.get(&m.query_index) else {
+                return true;
+            };
+            let Some(observed) = to_left.keypoints.get(m.train_index) else {
+                return false;
+            };
+            let in_to = relative.transform_world_point(&stereo.point_cam);
+            if in_to.z <= 0.0 {
+                return false;
+            }
+            camera
+                .project(&in_to)
+                .is_some_and(|predicted| (predicted - observed).norm() <= max_px)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Per-(trigger, keyframe) summary of the streaming IMU refinement
@@ -620,6 +692,7 @@ mod tests {
                 imu_input: None,
                 local_map_history: 0,
                 exclude_rescued_pair_matches: false,
+                step_consistency_max_px: None,
             },
         );
 
@@ -676,6 +749,7 @@ mod tests {
                 imu_input: None,
                 local_map_history: 0,
                 exclude_rescued_pair_matches: false,
+                step_consistency_max_px: None,
             },
         );
         for i in 0..left.len() {
@@ -724,6 +798,7 @@ mod tests {
                 imu_input,
                 local_map_history: 0,
                 exclude_rescued_pair_matches: false,
+                step_consistency_max_px: None,
             },
         );
         for i in 0..left.len() {
@@ -989,6 +1064,7 @@ mod tests {
                     imu_input: None,
                     local_map_history: 5,
                     exclude_rescued_pair_matches: true,
+                    step_consistency_max_px: None,
                 },
             );
             for i in 0..left.len() {
@@ -1042,5 +1118,101 @@ mod tests {
             "blanking an in-window rescued pair splits tracks without dropping \
              observations (clean {clean_obs}, rescued {rescued_obs})"
         );
+    }
+
+    #[test]
+    fn retain_step_consistent_matches_drops_matches_off_the_pair_motion() {
+        let camera = synthetic_camera(640, 480);
+        let from_pose = Pose::identity();
+        // The camera moves 1 m forward (+z) between the two frames.
+        let to_pose = Pose {
+            world_to_camera: SE3 {
+                rotation: UnitQuaternion::identity(),
+                translation: Vector3::new(0.0, 0.0, -1.0),
+            },
+        };
+        let point = Point3::new(0.5, 0.2, 10.0);
+        let static_px = camera
+            .project(&Point3::new(0.5, 0.2, 9.0))
+            .expect("point projects into the second frame");
+        // Left features 0 and 1 of frame `from` have stereo; 2 does not.
+        let stereo = |left_index| StereoFeature {
+            left_index,
+            right_index: left_index,
+            disparity: 25.0,
+            point_cam: point,
+        };
+        let from_stereo = vec![stereo(0), stereo(1)];
+        let to_left = FeatureSet::new(
+            vec![
+                // Where the static point lands.
+                static_px,
+                // The same point, but it moved on its own by 9 px.
+                Point2::new(static_px.x + 9.0, static_px.y),
+                // Anything: there is no stereo point to check it against.
+                Point2::new(10.0, 10.0),
+            ],
+            vec![vec![0.0], vec![1.0], vec![2.0]],
+        )
+        .unwrap();
+        let matches = vec![
+            descriptor_match(0, 0, 0.9),
+            descriptor_match(1, 1, 0.9),
+            descriptor_match(2, 2, 0.9),
+            descriptor_match(0, 9, 0.9), // out-of-range train index
+        ];
+        let kept = retain_step_consistent_matches(
+            &matches,
+            &camera,
+            &from_pose,
+            &to_pose,
+            &from_stereo,
+            &to_left,
+            3.0,
+        );
+        assert_eq!(
+            kept,
+            vec![descriptor_match(0, 0, 0.9), descriptor_match(2, 2, 0.9)]
+        );
+    }
+
+    #[test]
+    fn step_consistency_filter_keeps_a_clean_trajectory_unchanged() {
+        let run = |step_consistency_max_px: Option<f64>| {
+            let (camera, baseline, left, right, stereo, temporal) =
+                build_synthetic_sequence(15, 0.4);
+            let frontend = StereoVoFrontend::new_with(
+                camera,
+                baseline,
+                StereoVoFrontendConfig::default(),
+                CornerFeatureExtractor::new(CornerFeatureConfig::default()),
+                BruteForceMatcher { ratio: Some(0.8) },
+            );
+            let mut online = OnlineStereoVoBa::new(
+                frontend,
+                OnlineStereoVoBaConfig {
+                    trigger_every_frames: 3,
+                    window_size: 5,
+                    step_consistency_max_px,
+                    ..OnlineStereoVoBaConfig::default()
+                },
+            );
+            for i in 0..left.len() {
+                let temp = (i > 0).then(|| temporal[i - 1].as_slice());
+                online
+                    .process_pair_with_matches(
+                        left[i].clone(),
+                        right[i].clone(),
+                        Some(stereo[i].as_slice()),
+                        temp,
+                    )
+                    .expect("frontend processes synthetic pair");
+            }
+            assert!(!online.trigger_history.is_empty());
+            online.frontend.poses
+        };
+        // Noise-free synthetic data: every match agrees with the pair motion,
+        // so the filter drops nothing and BA sees the same tracks.
+        assert_eq!(run(None), run(Some(3.0)));
     }
 }

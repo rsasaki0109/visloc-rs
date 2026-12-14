@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `OnlineStereoVoBaConfig::step_consistency_max_px` (example
+  `--ba-step-consistency-max-px`, benchmark script
+  `--ba-step-consistency-max-px`; off by default): online BA builds tracks
+  only from temporal matches that agree with their own pair's relative pose,
+  so matches on moving objects (rejected by the frontend's PnP RANSAC but
+  re-read by BA track building) no longer bend the trajectory. On KITTI with
+  3 px the odometry without loop closure improves on every sequence tried
+  (seq05 13.6 → 2.4 m, 06 4.4 → 2.9, 07 4.2 → 3.0, 09 4.3 → 3.5, 00 6.0 →
+  5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
+  ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
+
 - Online mapper 4-DoF pose graph (`OnlineMapperConfig::pose_graph_loops`,
   `OnlineNfrMapper::solve_pose_graph`, `mapper_pose_graph`): each accepted
   loop keeps a relative pose from a rigid fit of the two keyframes' stereo
