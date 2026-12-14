@@ -125,6 +125,9 @@ enum Runner {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VioCounters {
     pub poses: u64,
+    /// Finished poses dropped from a full output queue (never, unless the
+    /// graph stops reading them for [`MAX_QUEUED_POSES`] cycles).
+    pub poses_dropped: u64,
     pub skipped: u64,
     pub resets: u64,
     pub invalid_frames: u64,
@@ -135,8 +138,11 @@ pub struct VioCounters {
 ///
 /// Inputs, in connection order: the IMU readings ([`ImuBatch`]) and the
 /// camera frames ([`CameraFrame`]); either may be absent in a cycle. Each
-/// cycle it runs every frame whose IMU interval is complete and outputs the
-/// newest estimate (no payload when none finished). Basalt's state cannot be
+/// cycle it runs every frame whose IMU interval is complete and outputs one
+/// estimate, the oldest not yet output (no payload when none is waiting):
+/// estimates that finish together (a threaded estimator catching up, or two
+/// frames released by one IMU batch) come out in the following cycles, so
+/// every estimate reaches the graph and in order. Basalt's state cannot be
 /// frozen, so Copper keyframes do not capture it: a replay re-runs the
 /// estimator from the start of the log.
 #[derive(Reflect)]
@@ -146,7 +152,12 @@ pub struct BasaltVioTask {
     runner: Option<Runner>,
     #[reflect(ignore)]
     counters: VioCounters,
+    #[reflect(ignore)]
+    queued: std::collections::VecDeque<VioPose>,
 }
+
+/// Finished poses kept for output at most; the oldest is dropped beyond.
+pub const MAX_QUEUED_POSES: usize = 64;
 
 impl Freezable for BasaltVioTask {}
 
@@ -155,7 +166,8 @@ impl BasaltVioTask {
         self.counters
     }
 
-    /// Feeds one cycle's inputs; returns the newest pose finished.
+    /// Feeds one cycle's inputs; returns the oldest finished pose not yet
+    /// returned.
     pub fn feed(&mut self, imu: Option<&ImuBatch>, frame: Option<&CameraFrame>) -> Option<VioPose> {
         let runner = self.runner.as_mut()?;
         let samples: Vec<_> = imu
@@ -203,33 +215,39 @@ impl BasaltVioTask {
     }
 
     /// Stops a threaded estimator after it has processed every input fed so
-    /// far, returning the newest pose it still finished.
-    pub fn flush(&mut self) -> Option<VioPose> {
-        match self.runner.take() {
-            Some(Runner::Threaded(worker)) => {
+    /// far, returning every pose not yet output, oldest first.
+    pub fn flush(&mut self) -> Vec<VioPose> {
+        if let Some(Runner::Threaded(_)) = &self.runner {
+            if let Some(Runner::Threaded(worker)) = self.runner.take() {
                 let events = worker.finish();
-                self.absorb(events)
-            }
-            other => {
-                self.runner = other;
-                None
+                self.absorb(events);
             }
         }
+        self.queued.drain(..).collect()
     }
 
+    /// Poses finished but not yet output.
+    pub fn queued_poses(&self) -> usize {
+        self.queued.len()
+    }
+
+    /// Queues the finished poses; returns the oldest waiting one.
     fn absorb(&mut self, events: Vec<VioEvent>) -> Option<VioPose> {
-        let mut newest = None;
         for event in events {
             match event {
                 VioEvent::Pose(pose) => {
                     self.counters.poses += 1;
-                    newest = Some(pose);
+                    self.queued.push_back(pose);
+                    if self.queued.len() > MAX_QUEUED_POSES {
+                        self.queued.pop_front();
+                        self.counters.poses_dropped += 1;
+                    }
                 }
                 VioEvent::Skipped(_) => self.counters.skipped += 1,
                 VioEvent::Reset(_) => self.counters.resets += 1,
             }
         }
-        newest
+        self.queued.pop_front()
     }
 }
 
@@ -254,6 +272,7 @@ impl CuTask for BasaltVioTask {
         Ok(Self {
             runner: Some(runner),
             counters: VioCounters::default(),
+            queued: std::collections::VecDeque::new(),
         })
     }
 

@@ -88,6 +88,24 @@ Options: `--vio-output`, `--localize-every <n>` (5),
 `--log`.
 
 
+MH_02 localized in a map of MH_01 (a different flight), scored like
+[docs/basalt_map_localization.md](../../docs/basalt_map_localization.md)
+(`scripts/evaluate_map_localization.py --mode fixed`, the map-to-ground-truth
+transform fitted once on the SLAM run that built the map), all with
+`--no-urgent-keyframes`:
+
+| run | map poses | RMSE | median | max |
+|---|---|---|---|---|
+| `basalt_euroc_localize_demo --vio` (reference) | 3,039 / 3,040 | 1.94 cm | 1.55 cm | 5.0 cm |
+| Copper, inline (as fast as it runs, ~15.5 frames/s) | 3,038 / 3,040 | 1.97 cm | 1.58 cm | 5.0 cm |
+| Copper, `--threaded`, played at 20 Hz | 2,916 / 3,040 | 2.45 cm | 1.59 cm | 7.4 cm |
+
+The inline run is not bit-identical to the demo (which has its own
+localization loop) but matches it to 0.3 mm RMSE. In the threaded run on a
+4-core VM, the VIO could not always keep up with 20 Hz while the playback's
+PNG decoding and the localization shared the CPU, and dropped 120 frames
+(gaps of at most 0.2 s) as designed.
+
 ## Using the VIO task in your own graph
 
 ```ron
@@ -138,8 +156,10 @@ Behaviour:
   camera clock; the task adds the calibration's `cam_time_offset_ns`. A frame
   is estimated once the IMU reaches its stamp, with the same IMU intervals as
   the EuRoC reader and the ROS 2 node.
-- **Output.** The newest estimate finished in the cycle (no payload when
-  none): body (IMU) pose in Basalt's gravity-aligned world frame, velocity,
+- **Output.** One estimate per cycle, the oldest not yet output (no payload
+  when none is waiting): estimates that finish together come out in the
+  following cycles, so every one reaches the graph, in order. Each holds the
+  body (IMU) pose in Basalt's gravity-aligned world frame, velocity,
   biases. `reset_count` increases when the estimator failed and restarted
   (a new world frame).
 - **Inline or threaded.** A Basalt step takes milliseconds to tens of
