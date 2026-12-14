@@ -161,7 +161,7 @@ fn threaded_estimator_matches_inline() {
         inline_events.extend(inline.step());
     }
     let mut rig = SyntheticStereo::new();
-    let threaded = ThreadedVio::spawn(config.build_pipeline().unwrap()).unwrap();
+    let mut threaded = ThreadedVio::spawn(config.build_pipeline().unwrap()).unwrap();
     let mut threaded_events = Vec::new();
     for index in 0..frames {
         let (batch, frame) = rig.frame(index);

@@ -7,6 +7,7 @@
 //! | [`BasaltVioFusionTask`] | `CuTask` | [`ImuBatch`], [`CameraFrame`], [`WheelOdometry`], [`VioFeedback`] -> [`VioPose`] |
 //! | [`MapLocalizeTask`] | `CuTask` | [`CameraFrame`], [`VioPose`] -> [`MapPose`] |
 //! | [`MapLocalizeFusionTask`] | `CuTask` | [`CameraFrame`], [`VioPose`], [`WheelOdometry`] -> [`MapPose`], [`VioFeedback`] |
+//! | [`WheelCalibrationTask`] | `CuTask` | [`WheelOdometry`], [`ImuBatch`], [`VioPose`], [`VioFeedback`] -> [`WheelOdometry`] (calibrated) |
 //! | [`NoWheelOdometry`] | `CuSrcTask` | -> [`WheelOdometry`] (never a payload) |
 //! | [`crate::feedback::VioFeedbackLoopSink`] | `CuSinkTask` | [`VioFeedback`] -> the next cycle's loop source |
 //! | [`crate::feedback::VioFeedbackLoopSource`] | `CuSrcTask` | -> [`VioFeedback`] |
@@ -1039,4 +1040,24 @@ impl CuSinkTask for TumMapPoseSink {
 }
 
 mod fusion;
+mod wheel_calibration;
 pub use fusion::*;
+pub use wheel_calibration::*;
+
+// Every task is `Send + Sync`, as Copper's `reflect` feature (its monitors
+// and debugger) requires of tasks, whichever cu29 features are enabled.
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<BasaltVioTask>();
+    send_sync::<BasaltVioMapperTask>();
+    send_sync::<BasaltVioFusionTask>();
+    send_sync::<MapLocalizeTask>();
+    send_sync::<MapLocalizeFusionTask>();
+    send_sync::<EurocSource>();
+    send_sync::<NoWheelOdometry>();
+    send_sync::<WheelCalibrationTask>();
+    send_sync::<TumTrajectorySink>();
+    send_sync::<TumMapPoseSink>();
+    send_sync::<crate::feedback::VioFeedbackLoopSink>();
+    send_sync::<crate::feedback::VioFeedbackLoopSource>();
+};

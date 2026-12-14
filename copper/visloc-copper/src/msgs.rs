@@ -253,15 +253,37 @@ impl OdomFix {
     }
 }
 
-/// What map localization sends back to the VIO
-/// ([`crate::tasks::MapLocalizeTask`] -> [`crate::tasks::BasaltVioFusionTask`],
-/// through a [`crate::feedback`] loop): the fixes used since the previous
-/// message, for the VIO's `map_prior`, and the recoveries asked for so far,
-/// for its `map_recover`.
+/// A localization in the map: the body (IMU) pose in the map frame at a
+/// camera stamp, as `visloc_map_localize_node` publishes on `map_fix`.
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct MapFix {
+    /// Camera stamp of the localized image.
+    pub stamp_ns: i64,
+    pub translation: [f64; 3],
+    pub rotation_xyzw: [f64; 4],
+    /// RANSAC inliers.
+    pub inliers: u32,
+}
+
+impl MapFix {
+    pub fn se3(&self) -> visloc_core::geometry::SE3 {
+        se3_from_arrays(self.translation, self.rotation_xyzw)
+    }
+}
+
+/// What map localization sends back through a [`crate::feedback`] loop
+/// ([`crate::tasks::MapLocalizeFusionTask`] ->
+/// [`crate::tasks::BasaltVioFusionTask`] and
+/// [`crate::tasks::WheelCalibrationTask`]): since the previous message, the
+/// fixes the correction used (for the VIO's `map_prior`) and every
+/// localization in the map frame (for the wheel calibration), and the
+/// recoveries asked for so far (for the VIO's `map_recover`).
 #[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
 #[bincode(crate = "cu29::bincode")]
 pub struct VioFeedback {
     pub fixes: Vec<OdomFix>,
+    pub map_fixes: Vec<MapFix>,
     /// Recoveries asked for so far (grows by one per request): the map's
     /// fixes show the VIO left the map, so it should reset.
     pub recover_requests: u64,
@@ -270,12 +292,13 @@ pub struct VioFeedback {
 impl VioFeedback {
     /// Whether it carries anything.
     pub fn is_empty(&self) -> bool {
-        self.fixes.is_empty() && self.recover_requests == 0
+        self.fixes.is_empty() && self.map_fixes.is_empty() && self.recover_requests == 0
     }
 
     /// Merges a later message into this one.
     pub fn merge(&mut self, later: Self) {
         self.fixes.extend(later.fixes);
+        self.map_fixes.extend(later.map_fixes);
         self.recover_requests = self.recover_requests.max(later.recover_requests);
     }
 }

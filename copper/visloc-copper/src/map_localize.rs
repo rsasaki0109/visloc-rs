@@ -17,7 +17,7 @@
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use visloc_basalt::RawU16Image;
@@ -27,7 +27,7 @@ use visloc_map_localize::{
     OdomLookup,
 };
 
-use crate::msgs::{se3_arrays, MapPose, OdomFix, VioFeedback, VioPose, WheelOdometry};
+use crate::msgs::{se3_arrays, MapFix, MapPose, OdomFix, VioFeedback, VioPose, WheelOdometry};
 
 /// Settings beyond [`MapLocalizeOptions`].
 #[derive(Clone, Debug)]
@@ -84,8 +84,18 @@ struct Job {
 
 struct Worker {
     tx: Option<SyncSender<Job>>,
-    rx: Receiver<(i64, Fix)>,
+    /// In a `Mutex` only to make the task `Sync` (cu29's `reflect` feature
+    /// needs it); reached through `get_mut`, never locked.
+    rx: Mutex<Receiver<(i64, Fix)>>,
     handle: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    /// The fixes finished so far.
+    fn finished(&mut self) -> Vec<(i64, Fix)> {
+        let rx = self.rx.get_mut().unwrap_or_else(|e| e.into_inner());
+        rx.try_iter().collect()
+    }
 }
 
 impl Drop for Worker {
@@ -110,6 +120,8 @@ pub struct MapLocalizeSession {
     counters: MapLocalizeCounters,
     /// Recovery requests last reported by [`Self::take_feedback`].
     recover_reported: u32,
+    /// Localizations since the last [`Self::take_feedback`].
+    map_fixes: Vec<MapFix>,
 }
 
 impl MapLocalizeSession {
@@ -136,6 +148,7 @@ impl MapLocalizeSession {
             latest_camera_ns: None,
             counters: MapLocalizeCounters::default(),
             recover_reported: 0,
+            map_fixes: Vec::new(),
         })
     }
 
@@ -158,7 +171,7 @@ impl MapLocalizeSession {
             })?;
         self.worker = Some(Worker {
             tx: Some(tx),
-            rx,
+            rx: Mutex::new(rx),
             handle: Some(handle),
         });
         Ok(())
@@ -207,10 +220,11 @@ impl MapLocalizeSession {
         self.corrector.add_second_odom(wheel.stamp_ns, wheel.se3());
     }
 
-    /// The fixes the correction used since the last call (in the VIO's
-    /// output frame, at the VIO poses' camera stamps) and the recoveries
-    /// asked for so far ([`MapLocalizeOptions::recover_after`]); `None` when
-    /// neither changed.
+    /// Since the last call, the fixes the correction used (in the VIO's
+    /// output frame, at the VIO poses' camera stamps) and every localization
+    /// (in the map frame), and the recoveries asked for so far
+    /// ([`MapLocalizeOptions::recover_after`]); `None` when none of these
+    /// changed.
     pub fn take_feedback(&mut self) -> Option<VioFeedback> {
         let fixes: Vec<OdomFix> = self
             .corrector
@@ -225,13 +239,15 @@ impl MapLocalizeSession {
                 }
             })
             .collect();
+        let map_fixes = std::mem::take(&mut self.map_fixes);
         let requests = self.corrector.recovery_requests();
-        if fixes.is_empty() && requests == self.recover_reported {
+        if fixes.is_empty() && map_fixes.is_empty() && requests == self.recover_reported {
             return None;
         }
         self.recover_reported = requests;
         Some(VioFeedback {
             fixes,
+            map_fixes,
             recover_requests: u64::from(requests),
         })
     }
@@ -255,8 +271,8 @@ impl MapLocalizeSession {
     pub fn step(&mut self) {
         let finished: Vec<_> = self
             .worker
-            .as_ref()
-            .map(|worker| worker.rx.try_iter().collect())
+            .as_mut()
+            .map(|worker| worker.finished())
             .unwrap_or_default();
         for (stamp_ns, fix) in finished {
             self.apply(stamp_ns, &fix);
@@ -309,7 +325,7 @@ impl MapLocalizeSession {
             if let Some(handle) = worker.handle.take() {
                 let _ = handle.join();
             }
-            let finished: Vec<_> = worker.rx.try_iter().collect();
+            let finished = worker.finished();
             for (stamp_ns, fix) in finished {
                 self.apply(stamp_ns, &fix);
             }
@@ -323,6 +339,13 @@ impl MapLocalizeSession {
         }
         if let Some(map_from_body) = &fix.map_from_body {
             self.counters.fixes += 1;
+            let (translation, rotation_xyzw) = se3_arrays(map_from_body);
+            self.map_fixes.push(MapFix {
+                stamp_ns,
+                translation,
+                rotation_xyzw,
+                inliers: fix.inliers as u32,
+            });
             self.corrector
                 .add_scored_fix(stamp_ns, map_from_body.clone(), fix.inliers);
         } else if let Some(map_from_body) = &fix.weak_map_from_body {

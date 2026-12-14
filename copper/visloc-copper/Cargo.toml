@@ -49,6 +49,8 @@ cu29-build = "1.4"
 
 [dev-dependencies]
 tempfile = "3"
+# Reads Copper logs back for the replay test.
+cu29-export = { version = "1.4", default-features = false }
 visloc-io = { path = "../../crates/io" }
 # Writes the synthetic EuRoC sequence's PNGs; pinned to the Basalt reader's
 # image version.

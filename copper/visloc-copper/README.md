@@ -16,6 +16,7 @@ data.
 | `visloc_copper::tasks::MapLocalizeTask` | `CuTask` | `CameraFrame`, `VioPose` → `MapPose` |
 | `visloc_copper::tasks::BasaltVioFusionTask` | `CuTask` | `ImuBatch`, `CameraFrame`, `WheelOdometry`, `VioFeedback` → `VioPose` |
 | `visloc_copper::tasks::MapLocalizeFusionTask` | `CuTask` | `CameraFrame`, `VioPose`, `WheelOdometry` → `MapPose`, `VioFeedback` |
+| `visloc_copper::tasks::WheelCalibrationTask` | `CuTask` | `WheelOdometry`, `ImuBatch`, `VioPose`, `VioFeedback` → `WheelOdometry` (calibrated) |
 | `visloc_copper::tasks::NoWheelOdometry` | `CuSrcTask` | → `WheelOdometry` (never sent) |
 | `visloc_copper::feedback::VioFeedbackLoopSink` | `CuSinkTask` | `VioFeedback` → loop channel |
 | `visloc_copper::feedback::VioFeedbackLoopSource` | `CuSrcTask` | loop channel → `VioFeedback` |
@@ -65,6 +66,19 @@ The tests run real Copper graphs (`#[copper_runtime]`):
   wheels left off); map fixes become pose priors and a recovery request
   resets the VIO; and a Copper graph closes the map feedback loop
   (`tests/fusion_graph.ron`).
+- `tests/replay.rs`: Copper log replay of that loop. The graph is recorded
+  with its copperlists, twice, and the two logs are identical. A
+  simulation build of the graph then re-runs the first log: the sources,
+  and so the fed-back fixes, come from the log; the VIO and map
+  localization run again; the sinks are suppressed. Every copperlist comes
+  out byte for byte as recorded.
+- `tests/wheel_calibration.rs`: `WheelCalibrationTask` on a synthetic drive
+  (1 m, a turn in place, 1 m back) with the body 5 cm off the wheels' point,
+  a VIO 2% long and a map 1% long. It passes the wheels through, then takes
+  the offset from the VIO and the scale from the map's localizations, with
+  no jump where the estimate takes over. The saved calibration applies from
+  the first pose of the next run. The test graph (`tests/fusion_graph.ron`)
+  also runs it, between the loop and map localization.
 
 ## Run on EuRoC
 
@@ -323,8 +337,8 @@ connect a `NoWheelOdometry` source: Copper needs every input connected.
 The VIO's priors come from map localization, which runs after it, and a
 Copper graph must be acyclic. So the feedback goes around the graph through
 a named in-process channel: `VioFeedbackLoopSink` puts map localization's
-`VioFeedback` (the fixes the correction used, and the count of recovery
-requests) into the channel at the end of a cycle, and
+`VioFeedback` (the fixes the correction used, every localization in the map
+frame, and the count of recovery requests) into the channel at the end of a cycle, and
 `VioFeedbackLoopSource` takes it out at the start of the next, before the
 VIO runs. Feedback that has not been taken is merged. The channel name
 (`channel`, default `"vio_feedback"`) must match on both ends and be unique
@@ -400,3 +414,74 @@ parameters):
 | `fusion_source_check_s`, `fusion_seed_s`, `fusion_max_speed_m_s`, `fusion_adaptive_noise_s`, `fusion_drop_vio_after_gap_s`, `fusion_drop_vio_max_s` | the core's (off) | fusion tunables (`visloc_map_localize::FusionOptions`) |
 
 `VioFeedback` has no payload in cycles where nothing changed.
+
+### `WheelCalibrationTask`
+
+`visloc_wheel_calibration_node` as a Copper task (the shared calibrator is
+`visloc_map_localize::wheel_odom`). Wheel odometry reports the point the
+robot turns about, in a level frame, at the wheels' scale; the body
+(`base_link`) may sit centimetres from that point and a degree or two off
+level, and the map may be a few percent off the wheels' scale. The task fits
+the offset from the VIO (once the wheels have turned and travelled enough)
+and the lean and the scale from map localization's localizations, and outputs
+each wheel pose as the body's: levelled, at the map's scale, continuous
+wherever a new estimate takes over. Until then it passes the wheels through.
+With an IMU, the wheels' heading comes from the gyro (wheels slip in turns).
+See the [ROS 2 README](../../ros2/visloc-ros2/README.md#visloc_wheel_calibration_node)
+for the method and its results on OpenLORIS-Scene.
+
+Inputs, in order: the raw `WheelOdometry`, `ImuBatch` (any IMU on the robot,
+on the wheels' clock), `VioPose` (poses bridged on the wheels are left out)
+and `VioFeedback` from the loop source (its `map_fixes`). The output goes to
+`MapLocalizeFusionTask`'s wheel input; the VIO's `wheel_velocity` keeps the
+raw wheels. Connected this way the graph stays acyclic:
+
+```ron
+(src: "wheels", dst: "calibrate", msg: "visloc_copper::msgs::WheelOdometry"),
+(src: "imu", dst: "calibrate", msg: "visloc_copper::msgs::ImuBatch"),
+(src: "vio", dst: "calibrate", msg: "visloc_copper::msgs::VioPose"),
+(src: "feedback_in", dst: "calibrate", msg: "visloc_copper::msgs::VioFeedback"),
+(src: "calibrate", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
+```
+
+| key | default | meaning |
+|---|---|---|
+| `calibration_file` | unset | JSON calibration (the node's format): applied from the start if it exists, written at each new estimate |
+| `min_turn_deg`, `min_travel_m`, `min_pairs` | `180`, `1.0`, `200` | the VIO's offset once the wheels have turned and travelled this much over this many pairs; the map's scale once its localizations span `min_travel_m` |
+| `min_fixes` | `20` | map localizations for the lean (and the scale) |
+| `refine_s` | `5` | refit this often (s); `0` keeps the first estimate, or the saved one |
+| `window_s` | `120` | fit over this many seconds of pairs; `0` keeps them all |
+| `segment_s`, `fix_segment_s` | `5`, `30` | each stretch of this many seconds of VIO pairs, or of localizations, gets its own heading |
+| `level`, `gyro_heading`, `apply_scale`, `publish_uncalibrated` | `true` | as the node's parameters |
+| `imu_from_wheel_translation`, `imu_from_wheel_rotation_xyzw` | identity | `T_imu_wheel`, the body in the IMU (VIO) frame, as in the fusion tasks |
+
+The VIO's world frame is assumed not to reset; with the wheel bridge,
+`BasaltVioFusionTask`'s output frame does not.
+
+## Log replay
+
+The graphs here (examples and tests) set `logging: (enable_task_logging:
+false)`: a copperlist holds a frame's stereo pair (about 1.5 MB), and a
+EuRoC sequence would log gigabytes. `--log` then holds only Copper's text
+log. To record a graph for replay, turn task logging on and make the log
+sections large enough for a copperlist:
+
+```ron
+logging: (enable_task_logging: true, section_size_mib: 16),
+```
+
+The same change can be made at run time on the `CuConfig` (`logging`),
+as `tests/replay.rs` does. Keyframe logging is compiled in only when both
+flags are on when the graph is built, so a graph compiled with task logging
+off has to set `enable_keyframe_logging: false` when it turns task logging
+on at run time. Keyframes would hold nothing anyway: Basalt's state is not
+serialized, so a replay re-runs the estimator from the start of the log.
+
+A replay reproduces the recording only with every task inline (the
+default): `threaded: true` makes the outputs depend on thread timing. The
+feedback loop is no exception: `VioFeedbackLoopSource` is a source, so a
+replay takes the feedback from the log.
+
+Every task is `Send + Sync` (checked at compile time), as cu29's `reflect`
+feature (used by Copper's monitors and debugger, and by `cu29-export`)
+requires.

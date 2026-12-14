@@ -1,6 +1,8 @@
 // Test graph: VIO and map localization closed into a loop. Map
-// localization's fixes go back into the VIO through the feedback channel,
-// one cycle later. The paths are filled in by the test.
+// localization's fixes go back into the VIO, and its localizations into the
+// wheel calibration, through the feedback channel, one cycle later. The
+// calibrated wheel odometry goes into map localization. The paths are
+// filled in by the test.
 (
     tasks: [
         (id: "rig", type: "MapStereoRig"),
@@ -14,6 +16,7 @@
              "imu_from_wheel_translation": [0.0, 0.0, 0.0],
              "imu_from_wheel_rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
          }),
+        (id: "calibrate", type: "visloc_copper::tasks::WheelCalibrationTask"),
         (id: "localize", type: "visloc_copper::tasks::MapLocalizeFusionTask",
          config: {"wheel_fusion": true}),
         (id: "feedback_out", type: "visloc_copper::feedback::VioFeedbackLoopSink",
@@ -26,10 +29,15 @@
         (src: "rig", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
         (src: "rig", dst: "vio", msg: "visloc_copper::msgs::WheelOdometry"),
         (src: "feedback_in", dst: "vio", msg: "visloc_copper::msgs::VioFeedback"),
-        // Map localization's: camera, VIO pose, wheels.
+        // The wheel calibration's: raw wheels, IMU, VIO pose, feedback.
+        (src: "rig", dst: "calibrate", msg: "visloc_copper::msgs::WheelOdometry"),
+        (src: "rig", dst: "calibrate", msg: "visloc_copper::msgs::ImuBatch"),
+        (src: "vio", dst: "calibrate", msg: "visloc_copper::msgs::VioPose"),
+        (src: "feedback_in", dst: "calibrate", msg: "visloc_copper::msgs::VioFeedback"),
+        // Map localization's: camera, VIO pose, calibrated wheels.
         (src: "rig", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
         (src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
-        (src: "rig", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
+        (src: "calibrate", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
         // Map localization's outputs in order: map pose, feedback.
         (src: "vio", dst: "out", msg: "visloc_copper::msgs::VioPose"),
         (src: "localize", dst: "out", msg: "visloc_copper::msgs::MapPose"),
