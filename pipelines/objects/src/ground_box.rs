@@ -93,6 +93,11 @@ pub struct GroundBox {
     pub velocity: Vector2<f64>,
     /// RMS of the edge residuals (rad).
     pub rms: f64,
+    /// Frames with a measured range, and the RMS of their residuals in
+    /// sigmas (NaN without ranges): an object that is not where its 2D
+    /// boxes on the ground put it shows here.
+    pub ranges: usize,
+    pub range_rms: f64,
     /// Frames used.
     pub frames: usize,
 }
@@ -428,6 +433,11 @@ pub fn fit_ground_box_with_ranges(
     let r = residuals(&p, &planes, &rays, ground_z, &prior, params.angular_noise);
     let rms = (r.rows(0, planes.len()).norm_squared() / planes.len().max(1) as f64).sqrt()
         * params.angular_noise;
+    let range_rms = if rays.is_empty() {
+        f64::NAN
+    } else {
+        (r.rows(planes.len(), rays.len()).norm_squared() / rays.len() as f64).sqrt()
+    };
     let (mut length, mut width, height) = (p[3].exp(), p[4].exp(), p[5].exp());
     let mut yaw = p[2];
     if width > length {
@@ -455,6 +465,8 @@ pub fn fit_ground_box_with_ranges(
         timestamp_ns: t_ref,
         velocity,
         rms,
+        ranges: rays.len(),
+        range_rms,
         frames: views.len(),
     })
 }

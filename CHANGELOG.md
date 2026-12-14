@@ -6,6 +6,28 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::riders` (`find_riders`, `merge_riders`): a person's
+  track and a bicycle's or motorcycle's track become one cyclist track,
+  with the union of their boxes. `objects_metric_offline` merges riders
+  before placing objects on the ground, and writes `boxes_merged.csv`.
+  `--min-ground-seconds` defaults to 0.5 s, down from 1 s.
+  `evaluate_kitti_objects.py` now matches seated people
+  (`Person (sitting)`). On 19 KITTI drives (stereo + IMU), cyclists go
+  from 10 % precision and 4 % recall to 36 % and 29 %, pedestrians from
+  30 % to 39 % recall, and cars from 75 % to 83 % recall at 95 % precision.
+- `visloc_objects::verifier` (`Verifier`): a small two-layer perceptron
+  that scores a track as real or not. Alongside it:
+  - `objects_verifier_eval`: leave-one-drive-out against a threshold on
+    the detector score;
+  - `yolox_track_demo --track-score`;
+  - `objects_metric_offline --min-ground-score`, and the score and stereo
+    residual columns in `ground_objects.csv`;
+  - `evaluate_kitti_objects.py --candidates`.
+
+  On KITTI the verifier only ties the score threshold (F1 0.90). The
+  tracks KITTI leaves unlabelled are almost all real objects, so the labels
+  have no false objects to learn from (docs/object_pipeline_plan.md,
+  Phase 2).
 - `basalt_vio_stream_server --moving-tracks` turns on the estimator's
   box-free moving-track filter (`--moving-px`, `--moving-ratio`,
   `--moving-strikes` set its thresholds). RNE example 165 flying over

@@ -43,7 +43,7 @@ for run in mono stereo gt; do
     --calibration "$D/euroc/calibration.json" --boxes "$D/objects_$run/boxes.csv" $stereo > "$D/objects_$run/run.txt" 2>&1
   echo "== $DRIVE $run"
   python3 "$REPO/scripts/evaluate_kitti_objects.py" --gt "$D/euroc/gt_objects.csv" \
-    --boxes "$D/objects_$run/boxes.csv" --ground "$D/objects_$run/ground_objects.csv" \
+    --boxes "$D/objects_$run/boxes_merged.csv" --ground "$D/objects_$run/ground_objects.csv" \
     --static "$D/objects_$run/objects.csv" --trajectory "$traj" --gt-trajectory "$D/euroc/gt_imu.tum" \
     --summary "$WORK/summary_$run.csv" --label "$DRIVE" --out "$D/objects_$run/matches.csv"
 done

@@ -33,7 +33,7 @@
 //! rectified pair in `cam0/data` and `cam1/data`), each box's disparity also
 //! gives the fit a distance, which far away beats ground contact
 //! (`visloc_objects::stereo`). Boxes cut by the image border or scored below
-//! 0.5 are skipped (`--keep-head-cut` keeps those cut only at the top, for
+//! 0.5 (`--min-ground-score`) are skipped (`--keep-head-cut` keeps those cut only at the top, for
 //! the foot). The trajectory is the IMU pose (`T_w_i`), as `basalt_euroc_vio_demo` writes it; for
 //! `--mono-vo` runs, whose trajectory is the camera pose, pass
 //! `--trajectory-is-camera`. Writes `objects.csv` (static),
@@ -49,10 +49,10 @@ use nalgebra::{
     Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector2, Vector3,
 };
 use visloc_rs::objects::{
-    box_disparity, estimate_static_object, fit_ground_box_with_ranges, place_on_local_ground,
-    plausible_height, plausible_size, summarize_ground_track, triangulate, BBox,
-    BearingObservation, BoxFitParams, BoxRays, GrayView, GroundBoxParams, GroundParams,
-    GroundTrackParams, GroundView, ObjectEstimate, PathGround, RangeView, StereoParams,
+    box_disparity, estimate_static_object, find_riders, fit_ground_box_with_ranges, merge_riders,
+    place_on_local_ground, plausible_height, plausible_size, summarize_ground_track, triangulate,
+    BBox, BearingObservation, BoxFitParams, BoxRays, GrayView, GroundBoxParams, GroundParams,
+    GroundTrackParams, GroundView, ObjectEstimate, PathGround, RangeView, StereoParams, TrackBox,
     TriangulationParams, COCO_CLASSES, MOVABLE_COCO_CLASSES,
 };
 
@@ -73,6 +73,12 @@ struct Args {
     /// the right of camera 0). Each box's disparity then gives the box fit a
     /// distance, which far away beats ground contact.
     stereo: Option<PathBuf>,
+    /// `--min-ground-score S`: the detector score a box needs to be placed
+    /// on the ground (0.5). Lower it to collect candidates for a verifier.
+    min_ground_score: f64,
+    /// `--min-ground-seconds T`: how long an object must be placed on the
+    /// ground to be reported (0.5 s).
+    min_ground_seconds: f64,
 }
 
 /// Disparity's share of the range noise: the median of a box's matches is
@@ -112,17 +118,32 @@ const MIN_POINTS: usize = 12;
 /// for its ground height and the ground under it.
 const GROUND_WINDOW_NS: i64 = 10_000_000_000;
 
-/// Boxes placed on the ground: at least this score, at least this far from
-/// the image border (a cut box has no foot), over at least this long.
-const MIN_GROUND_SCORE: f64 = 0.5;
+/// Boxes placed on the ground: at least this far from the image border (a
+/// cut box has no foot), scored at least `--min-ground-score`, over at
+/// least `--min-ground-seconds`.
 const BORDER_PX: f64 = 2.0;
-const MIN_GROUND_SECONDS: f64 = 1.0;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = parse_args()?;
     let calibration = visloc_basalt::BasaltCalibration::from_path(&args.calibration)?;
     let poses = read_trajectory(&args.trajectory)?;
-    let boxes = read_boxes(&args.boxes)?;
+    let boxes = merge_rider_boxes(read_boxes(&args.boxes)?);
+    let merged_path = args.boxes.with_file_name("boxes_merged.csv");
+    let mut merged_csv =
+        String::from("timestamp_ns,object_id,class_id,score,x_min,y_min,x_max,y_max\n");
+    let mut times: Vec<&i64> = boxes.keys().collect();
+    times.sort_unstable();
+    for t in times {
+        for b in &boxes[t] {
+            writeln!(
+                merged_csv,
+                "{t},{},{},{:.3},{:.2},{:.2},{:.2},{:.2}",
+                b.object_id, b.class_id, b.score, b.x_min, b.y_min, b.x_max, b.y_max
+            )?;
+        }
+    }
+    fs::write(&merged_path, merged_csv)?;
+    println!("boxes with riders merged: {}", merged_path.display());
 
     // frame_id,timestamp_ns,camera_id,track_id,x,y
     let mut observations: Vec<(i64, u16, u64, Point2<f64>)> = Vec::new();
@@ -332,15 +353,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let out = out.with_file_name("ground_objects.csv");
-    let (csv, frames) = ground_objects(
-        &boxes,
-        &scene,
-        &poses,
-        &calibration,
-        &camera_pose,
-        args.keep_head_cut,
-        args.stereo.as_deref(),
-    )?;
+    let (csv, frames) = ground_objects(&boxes, &scene, &poses, &calibration, &camera_pose, &args)?;
     fs::write(&out, csv)?;
     println!("objects on the ground: {}", out.display());
     let out = out.with_file_name("ground_tracks.csv");
@@ -357,26 +370,32 @@ fn ground_objects(
     poses: &[(i64, Isometry3<f64>)],
     calibration: &visloc_basalt::BasaltCalibration,
     camera_pose: &dyn Fn(i64, u16) -> Option<Isometry3<f64>>,
-    keep_head_cut: bool,
-    stereo: Option<&std::path::Path>,
+    args: &Args,
 ) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let (keep_head_cut, stereo, min_ground_score) = (
+        args.keep_head_cut,
+        args.stereo.as_deref(),
+        args.min_ground_score,
+    );
     let camera = calibration.camera(0).ok_or("no camera 0")?;
     let (width, height) = calibration.resolutions[0];
     let (width, height) = (f64::from(width), f64::from(height));
     let mut per_object: PerObject = BTreeMap::new();
+    let mut scores: HashMap<u64, Vec<f64>> = HashMap::new();
     for (&timestamp_ns, frame) in boxes {
         for b in frame {
             let inside = b.x_min > BORDER_PX
                 && (keep_head_cut || b.y_min > BORDER_PX)
                 && b.x_max < width - BORDER_PX
                 && b.y_max < height - BORDER_PX;
-            if MOVABLE_COCO_CLASSES.contains(&b.class_id) && b.score >= MIN_GROUND_SCORE && inside {
+            if MOVABLE_COCO_CLASSES.contains(&b.class_id) && b.score >= min_ground_score && inside {
                 let entry = per_object
                     .entry(b.object_id)
                     .or_insert((b.class_id, Vec::new()));
                 entry
                     .1
                     .push((timestamp_ns, BBox::new(b.x_min, b.y_min, b.x_max, b.y_max)));
+                scores.entry(b.object_id).or_default().push(b.score);
             }
         }
     }
@@ -396,7 +415,7 @@ fn ground_objects(
         );
     }
     let mut csv = String::from(
-        "object_id,class_id,class,frames,seconds,camera_height,ground_shift,x,y,z,height,width,distance,speed,speed_sigma,moving,scale_source,plausible,box_timestamp_ns,box_x,box_y,box_z,box_length,box_width,box_height,box_yaw,box_vx,box_vy,box_rms\n",
+        "object_id,class_id,class,frames,seconds,camera_height,ground_shift,x,y,z,height,width,distance,speed,speed_sigma,moving,scale_source,plausible,box_timestamp_ns,box_x,box_y,box_z,box_length,box_width,box_height,box_yaw,box_vx,box_vy,box_rms,box_ranges,box_range_rms,score_mean,score_max\n",
     );
     let mut frames_csv = String::from(
         "object_id,class_id,timestamp_ns,x,y,z,camera_x,camera_y,camera_z,height,width,distance\n",
@@ -475,7 +494,7 @@ fn ground_objects(
             class_id,
             &placed,
             &GroundTrackParams {
-                min_seconds: MIN_GROUND_SECONDS,
+                min_seconds: args.min_ground_seconds,
                 ..GroundTrackParams::default()
             },
         ) else {
@@ -541,7 +560,7 @@ fn ground_objects(
             Some(b) => {
                 let u = b.upright;
                 format!(
-                    "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{:.5}",
+                    "{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{:.3},{:.3},{:.5},{},{:.3}",
                     b.timestamp_ns,
                     u.center.x,
                     u.center.y,
@@ -552,11 +571,19 @@ fn ground_objects(
                     u.yaw,
                     b.velocity.x,
                     b.velocity.y,
-                    b.rms
+                    b.rms,
+                    b.ranges,
+                    b.range_rms
                 )
             }
-            None => ",,,,,,,,,,".to_string(),
+            None => ",,,,,,,,,,,,".to_string(),
         };
+        let score = scores.get(&object_id).map_or((0.0, 0.0), |s| {
+            (
+                s.iter().sum::<f64>() / s.len() as f64,
+                s.iter().copied().fold(0.0, f64::max),
+            )
+        });
         let class = COCO_CLASSES.get(class_id as usize).copied().unwrap_or("?");
         println!(
             "{object_id:>6} {class:<12} {:>6} {seconds:>7.1}  {camera_height:>8.2}  {shift:>+6.2}  {:>5.2} x {:>5.2}  {:>8.1}  {:>7.2}  {plausible}",
@@ -568,7 +595,7 @@ fn ground_objects(
         );
         writeln!(
             csv,
-            "{object_id},{class_id},{class},{},{seconds:.2},{camera_height:.3},{shift:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.3},{:.3},{},ground_contact,{plausible},{box_text}",
+            "{object_id},{class_id},{class},{},{seconds:.2},{camera_height:.3},{shift:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.2},{:.3},{:.3},{},ground_contact,{plausible},{box_text},{:.3},{:.3}",
             placed.len(),
             position.x,
             position.y,
@@ -578,7 +605,9 @@ fn ground_objects(
             track.distance,
             track.speed,
             track.speed_sigma,
-            track.moving
+            track.moving,
+            score.0,
+            score.1
         )?;
     }
     Ok((csv, frames_csv))
@@ -632,6 +661,50 @@ fn read_trajectory(path: &PathBuf) -> Result<Vec<(i64, Isometry3<f64>)>, String>
 }
 
 /// `timestamp_ns,object_id,class_id,score,x_min,y_min,x_max,y_max`.
+/// People riding a bicycle or motorcycle become one track of the vehicle's
+/// class, with the union of both boxes (`visloc_objects::riders`), so a
+/// cyclist stands on its wheels. The score is the better of the two.
+fn merge_rider_boxes(boxes: HashMap<i64, Vec<ObjectBox>>) -> HashMap<i64, Vec<ObjectBox>> {
+    let mut list = Vec::new();
+    let mut scores: HashMap<(i64, u64), f64> = HashMap::new();
+    for (&t, frame) in &boxes {
+        for b in frame {
+            list.push(TrackBox {
+                timestamp_ns: t,
+                object_id: b.object_id,
+                class_id: b.class_id,
+                bbox: BBox::new(b.x_min, b.y_min, b.x_max, b.y_max),
+            });
+            scores.insert((t, b.object_id), b.score);
+        }
+    }
+    let riders = find_riders(&list, 0.5);
+    if riders.is_empty() {
+        return boxes;
+    }
+    println!("riders (person, vehicle): {riders:?}");
+    let partner: HashMap<u64, u64> = riders.iter().copied().collect();
+    let mut out: HashMap<i64, Vec<ObjectBox>> = HashMap::new();
+    for b in merge_riders(&list, &riders) {
+        let t = b.timestamp_ns;
+        let own = scores.get(&(t, b.object_id)).copied().unwrap_or(0.0);
+        let other = partner
+            .get(&b.object_id)
+            .and_then(|v| scores.get(&(t, *v)).copied())
+            .unwrap_or(0.0);
+        out.entry(t).or_default().push(ObjectBox {
+            object_id: b.object_id,
+            class_id: b.class_id,
+            score: own.max(other),
+            x_min: b.bbox.x_min,
+            y_min: b.bbox.y_min,
+            x_max: b.bbox.x_max,
+            y_max: b.bbox.y_max,
+        });
+    }
+    out
+}
+
 fn read_boxes(path: &PathBuf) -> Result<HashMap<i64, Vec<ObjectBox>>, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut boxes: HashMap<i64, Vec<ObjectBox>> = HashMap::new();
@@ -712,11 +785,14 @@ fn gray_view(img: &image::GrayImage) -> GrayView<'_> {
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: objects_metric_offline --tracks FILE --trajectory FILE --calibration FILE \
                  --boxes FILE [--out FILE] [--trajectory-is-camera] [--keep-head-cut] \
-                 [--stereo MAV0_DIR]";
+                 [--stereo MAV0_DIR] [--min-ground-score S] \
+                 [--min-ground-seconds T]";
     let (mut tracks, mut trajectory, mut calibration, mut boxes, mut out, mut stereo) =
         (None, None, None, None, None, None);
     let mut trajectory_is_camera = false;
     let mut keep_head_cut = false;
+    let mut min_ground_score = 0.5;
+    let mut min_ground_seconds = 0.5;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -731,6 +807,18 @@ fn parse_args() -> Result<Args, String> {
             "--boxes" => boxes = Some(value()?),
             "--out" => out = Some(value()?),
             "--stereo" => stereo = Some(value()?),
+            "--min-ground-seconds" => {
+                min_ground_seconds = value()?
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("--min-ground-seconds needs a number\n{usage}"))?;
+            }
+            "--min-ground-score" => {
+                min_ground_score = value()?
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| format!("--min-ground-score needs a number\n{usage}"))?;
+            }
             "--trajectory-is-camera" => trajectory_is_camera = true,
             "--keep-head-cut" => keep_head_cut = true,
             _ => return Err(format!("unknown argument {arg}\n{usage}")),
@@ -745,5 +833,7 @@ fn parse_args() -> Result<Args, String> {
         trajectory_is_camera,
         keep_head_cut,
         stereo,
+        min_ground_score,
+        min_ground_seconds,
     })
 }

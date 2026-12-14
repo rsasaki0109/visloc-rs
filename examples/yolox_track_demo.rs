@@ -31,8 +31,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use visloc_rs::objects::{
-    ByteTracker, ObjectDetector, RgbImage, TrackedObject, YoloxConfig, YoloxOnnxDetector,
-    COCO_CLASSES, MOVABLE_COCO_CLASSES,
+    ByteTrackConfig, ByteTracker, ObjectDetector, RgbImage, TrackedObject, YoloxConfig,
+    YoloxOnnxDetector, COCO_CLASSES, MOVABLE_COCO_CLASSES,
 };
 
 struct Args {
@@ -46,6 +46,10 @@ struct Args {
     draw: bool,
     boxes_csv: Option<PathBuf>,
     all_classes: bool,
+    /// `--track-score S`: the score a detection needs to be associated first
+    /// (ByteTrack's `track_thresh`, 0.5); a new track needs S + 0.1. Lower
+    /// it for candidates that a verifier then sorts out.
+    track_score: f64,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -72,7 +76,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..YoloxConfig::default()
     };
     let mut detector = YoloxOnnxDetector::load_from_path(&args.model, config)?;
-    let mut tracker = ByteTracker::default();
+    let defaults = ByteTrackConfig::default();
+    let mut tracker = ByteTracker::new(ByteTrackConfig {
+        high_score_threshold: args.track_score,
+        new_track_score_threshold: args.track_score + 0.1,
+        low_score_threshold: defaults.low_score_threshold.min(args.track_score),
+        ..defaults
+    });
     fs::create_dir_all(&args.out_dir)?;
     let drawn_dir = args.out_dir.join("frames");
     if args.draw {
@@ -184,7 +194,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn parse_args() -> Result<Args, String> {
     let usage = "usage: yolox_track_demo --model <onnx> --images <dir> [--out-dir <dir>] \
                  [--input-size 640] [--rotate 0|90|180|270] [--max-frames N] [--draw] \
-                 [--boxes-csv FILE] [--all-classes]";
+                 [--boxes-csv FILE] [--all-classes] [--track-score 0.5]";
     let mut model = None;
     let mut images = None;
     let mut out_dir = PathBuf::from("target/yolox_track");
@@ -194,6 +204,7 @@ fn parse_args() -> Result<Args, String> {
     let mut draw = false;
     let mut boxes_csv = None;
     let mut all_classes = false;
+    let mut track_score = 0.5;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -215,6 +226,7 @@ fn parse_args() -> Result<Args, String> {
             "--draw" => draw = true,
             "--boxes-csv" => boxes_csv = Some(PathBuf::from(value()?)),
             "--all-classes" => all_classes = true,
+            "--track-score" => track_score = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}")),
         }
     }
@@ -228,6 +240,7 @@ fn parse_args() -> Result<Args, String> {
         draw,
         boxes_csv,
         all_classes,
+        track_score,
     })
 }
 
