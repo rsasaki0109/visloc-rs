@@ -482,79 +482,102 @@ pub fn summarize_ground_track(
     observations: &[GroundObservation],
     params: &GroundTrackParams,
 ) -> Option<GroundTrack> {
+    summarize_ground_track_with_ranges(object_id, class_id, observations, &[], params)
+}
+
+/// A measured position of an object in one frame, as from a stereo pair:
+/// the point `range` m from `camera` along the unit ray `direction`, give or
+/// take `sigma` along the ray.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RangeSample {
+    pub timestamp_ns: i64,
+    pub camera: Point3<f64>,
+    pub direction: Vector3<f64>,
+    pub range: f64,
+    pub sigma: f64,
+}
+
+/// [`summarize_ground_track`], with the velocity from measured positions
+/// where there are enough of them (three or more, spanning `min_seconds`).
+///
+/// A foot from ground contact moves with the bottom edge of the 2D box,
+/// which jitters by pixels from frame to frame. Near, that is centimetres,
+/// but a pedestrian's feet and legs change the box every step. A
+/// still pedestrian then appears to move, and a walking one to stand. A
+/// stereo point on the object's surface does not depend on the box's
+/// edges. The samples' points are fitted the same way as the feet, with
+/// their own noise along the ray; the size and the path still come from
+/// the feet.
+pub fn summarize_ground_track_with_ranges(
+    object_id: u64,
+    class_id: u32,
+    observations: &[GroundObservation],
+    ranges: &[RangeSample],
+    params: &GroundTrackParams,
+) -> Option<GroundTrack> {
     if observations.len() < 3 {
         return None;
     }
     let t0 = observations.iter().map(|o| o.timestamp_ns).min()?;
-    let times: Vec<f64> = observations
-        .iter()
-        .map(|o| (o.timestamp_ns - t0) as f64 * 1e-9)
-        .collect();
-    if times.iter().copied().fold(0.0, f64::max) < params.min_seconds {
+    let seconds = |t: i64| (t - t0) as f64 * 1e-9;
+    let span = |ts: &mut dyn Iterator<Item = i64>| -> f64 {
+        let (lo, hi) = ts.fold((i64::MAX, i64::MIN), |(a, b), t| (a.min(t), b.max(t)));
+        (hi - lo) as f64 * 1e-9
+    };
+    if span(&mut observations.iter().map(|o| o.timestamp_ns)) < params.min_seconds {
         return None;
     }
     let mut widths: Vec<f64> = observations.iter().map(|o| o.width).collect();
     widths.sort_by(f64::total_cmp);
     let extent = (params.extent_noise * widths[widths.len() / 2]).max(params.min_extent_noise);
-    // Each foot's position and 2x2 information.
-    let feet: Vec<(Vector2<f64>, Matrix2<f64>)> = observations
-        .iter()
-        .map(|o| {
-            let foot = Vector2::new(o.contact.x, o.contact.y);
-            let ray = foot - Vector2::new(o.camera.x, o.camera.y);
-            let d = ray.norm();
-            let along = ray.try_normalize(1e-9).unwrap_or_else(Vector2::x);
-            let across = Vector2::new(-along.y, along.x);
-            let h = (o.camera.z - o.contact.z).max(0.3);
-            let sigma_along = params.angular_noise * (h * h + d * d) / h + extent;
-            let sigma_across = params.angular_noise * d + extent;
-            let information = along * along.transpose() / (sigma_along * sigma_along)
-                + across * across.transpose() / (sigma_across * sigma_across);
-            (foot, information)
-        })
-        .collect();
-    // p_i = p0 + v (t_i - mean_t) by weighted least squares; feet beyond
-    // `outlier_chi2` of the line (a 2D track that jumped to a neighbour) are
-    // dropped and the line fitted again, a few times.
-    let mut keep = vec![true; feet.len()];
-    let mut fit = None;
-    for _ in 0..4 {
-        let kept: Vec<usize> = (0..feet.len()).filter(|&i| keep[i]).collect();
-        let mean_t = kept.iter().map(|&i| times[i]).sum::<f64>() / kept.len() as f64;
-        let mut normal = Matrix4::<f64>::zeros();
-        let mut rhs = Vector4::<f64>::zeros();
-        for &i in &kept {
-            let (foot, information) = &feet[i];
-            let mut jacobian = Matrix2x4::<f64>::zeros();
-            jacobian
-                .fixed_view_mut::<2, 2>(0, 0)
-                .copy_from(&Matrix2::identity());
-            jacobian
-                .fixed_view_mut::<2, 2>(0, 2)
-                .copy_from(&(Matrix2::identity() * (times[i] - mean_t)));
-            normal += jacobian.transpose() * information * jacobian;
-            rhs += jacobian.transpose() * information * foot;
-        }
-        let covariance = normal.try_inverse()?;
-        let solution = covariance * rhs;
-        let inliers: Vec<bool> = (0..feet.len())
-            .map(|i| {
-                let (foot, information) = &feet[i];
-                let r = foot
-                    - Vector2::new(solution[0], solution[1])
-                    - Vector2::new(solution[2], solution[3]) * (times[i] - mean_t);
-                r.dot(&(information * r)) < params.outlier_chi2
+    // Each sample's time, horizontal position and 2x2 information, from the
+    // noise along and across the ray.
+    let information = |along: Vector2<f64>, sigma_along: f64, sigma_across: f64| {
+        let across = Vector2::new(-along.y, along.x);
+        along * along.transpose() / (sigma_along * sigma_along)
+            + across * across.transpose() / (sigma_across * sigma_across)
+    };
+    let use_ranges =
+        ranges.len() >= 3 && span(&mut ranges.iter().map(|r| r.timestamp_ns)) >= params.min_seconds;
+    let samples: Vec<(f64, Vector2<f64>, Matrix2<f64>)> = if use_ranges {
+        ranges
+            .iter()
+            .map(|r| {
+                let p = r.camera + r.direction * r.range;
+                let point = Vector2::new(p.x, p.y);
+                let ray = point - Vector2::new(r.camera.x, r.camera.y);
+                let along = ray.try_normalize(1e-9).unwrap_or_else(Vector2::x);
+                // The sigma is along the 3D ray; its horizontal share is
+                // nearly all of it for a camera looking ahead.
+                let sigma_along = r.sigma + extent;
+                let sigma_across = params.angular_noise * ray.norm() + extent;
+                (
+                    seconds(r.timestamp_ns),
+                    point,
+                    information(along, sigma_along, sigma_across),
+                )
             })
-            .collect();
-        fit = Some((covariance, solution));
-        if inliers == keep || inliers.iter().filter(|&&k| k).count() < 3 {
-            break;
-        }
-        keep = inliers;
-    }
-    let (covariance, solution) = fit?;
-    let velocity = Vector2::new(solution[2], solution[3]);
-    let velocity_covariance: Matrix2<f64> = covariance.fixed_view::<2, 2>(2, 2).into();
+            .collect()
+    } else {
+        observations
+            .iter()
+            .map(|o| {
+                let foot = Vector2::new(o.contact.x, o.contact.y);
+                let ray = foot - Vector2::new(o.camera.x, o.camera.y);
+                let d = ray.norm();
+                let along = ray.try_normalize(1e-9).unwrap_or_else(Vector2::x);
+                let h = (o.camera.z - o.contact.z).max(0.3);
+                let sigma_along = params.angular_noise * (h * h + d * d) / h + extent;
+                let sigma_across = params.angular_noise * d + extent;
+                (
+                    seconds(o.timestamp_ns),
+                    foot,
+                    information(along, sigma_along, sigma_across),
+                )
+            })
+            .collect()
+    };
+    let (velocity, velocity_covariance) = fit_line_velocity(&samples, params.outlier_chi2)?;
     let chi2 = velocity.dot(&(velocity_covariance.try_inverse()? * velocity));
     let direction = velocity.try_normalize(1e-12).unwrap_or_else(Vector2::x);
     let speed_sigma = direction
@@ -582,6 +605,57 @@ pub fn summarize_ground_track(
         moving,
         speed: if moving { velocity.norm() } else { 0.0 },
     })
+}
+
+/// `p_i = p0 + v (t_i - mean_t)` by weighted least squares over samples
+/// `(t, position, information)`; samples beyond `outlier_chi2` of the line
+/// (a 2D track that jumped to a neighbour) are dropped and the line fitted
+/// again, a few times. Returns the velocity and its covariance.
+fn fit_line_velocity(
+    samples: &[(f64, Vector2<f64>, Matrix2<f64>)],
+    outlier_chi2: f64,
+) -> Option<(Vector2<f64>, Matrix2<f64>)> {
+    let mut keep = vec![true; samples.len()];
+    let mut fit = None;
+    for _ in 0..4 {
+        let kept: Vec<usize> = (0..samples.len()).filter(|&i| keep[i]).collect();
+        let mean_t = kept.iter().map(|&i| samples[i].0).sum::<f64>() / kept.len() as f64;
+        let mut normal = Matrix4::<f64>::zeros();
+        let mut rhs = Vector4::<f64>::zeros();
+        for &i in &kept {
+            let (t, point, information) = &samples[i];
+            let mut jacobian = Matrix2x4::<f64>::zeros();
+            jacobian
+                .fixed_view_mut::<2, 2>(0, 0)
+                .copy_from(&Matrix2::identity());
+            jacobian
+                .fixed_view_mut::<2, 2>(0, 2)
+                .copy_from(&(Matrix2::identity() * (t - mean_t)));
+            normal += jacobian.transpose() * information * jacobian;
+            rhs += jacobian.transpose() * information * point;
+        }
+        let covariance = normal.try_inverse()?;
+        let solution = covariance * rhs;
+        let inliers: Vec<bool> = samples
+            .iter()
+            .map(|(t, point, information)| {
+                let r = point
+                    - Vector2::new(solution[0], solution[1])
+                    - Vector2::new(solution[2], solution[3]) * (t - mean_t);
+                r.dot(&(information * r)) < outlier_chi2
+            })
+            .collect();
+        fit = Some((covariance, solution));
+        if inliers == keep || inliers.iter().filter(|&&k| k).count() < 3 {
+            break;
+        }
+        keep = inliers;
+    }
+    let (covariance, solution) = fit?;
+    Some((
+        Vector2::new(solution[2], solution[3]),
+        covariance.fixed_view::<2, 2>(2, 2).into(),
+    ))
 }
 
 #[cfg(test)]
@@ -729,6 +803,41 @@ mod tests {
         assert!(track.moving, "{track:?}");
         assert!((track.speed - 5.0).abs() < 1.0, "{track:?}");
         assert!(track.speed_sigma < 1.0, "{track:?}");
+    }
+
+    /// A person standing 8 m ahead for 3 s whose feet creep away at 1 m/s
+    /// (the box's bottom edge rising step by step): the feet say walking, the
+    /// stereo points on the body say standing.
+    #[test]
+    fn stereo_points_hold_a_standing_person_still() {
+        let camera = Point3::new(0.0, 0.0, 1.5);
+        let observations: Vec<GroundObservation> = (0..30)
+            .map(|k| GroundObservation {
+                timestamp_ns: k * 100_000_000,
+                contact: Point3::new(0.0, 8.0 + 0.1 * k as f64, 0.0),
+                camera,
+                height: 1.75,
+                width: 0.5,
+                distance: 8.0,
+            })
+            .collect();
+        let body = Point3::new(0.0, 8.0, 1.0);
+        let ranges: Vec<RangeSample> = (0..30)
+            .map(|k| RangeSample {
+                timestamp_ns: k * 100_000_000,
+                camera,
+                direction: (body - camera).normalize(),
+                range: (body - camera).norm() + if k % 2 == 0 { 0.05 } else { -0.05 },
+                sigma: 0.25,
+            })
+            .collect();
+        let params = GroundTrackParams::default();
+        let feet = summarize_ground_track(1, 0, &observations, &params).unwrap();
+        assert!(feet.moving, "{feet:?}");
+        let stereo =
+            summarize_ground_track_with_ranges(1, 0, &observations, &ranges, &params).unwrap();
+        assert!(!stereo.moving, "{stereo:?}");
+        assert_eq!(stereo.path.len(), 30);
     }
 
     #[test]

@@ -54,8 +54,8 @@ pub use byte_track::{ByteTrackConfig, ByteTracker, TrackId, TrackedObject};
 pub use detector::{ObjectDetector, ReplayDetector, ReplayExhausted};
 pub use ground::{
     estimate_ground_height, place_on_ground, place_on_local_ground, plausible_height,
-    summarize_ground_track, BoxRays, GroundObservation, GroundParams, GroundTrack,
-    GroundTrackParams, GroundView, PathGround,
+    summarize_ground_track, summarize_ground_track_with_ranges, BoxRays, GroundObservation,
+    GroundParams, GroundTrack, GroundTrackParams, GroundView, PathGround, RangeSample,
 };
 pub use ground_box::{
     fit_ground_box, fit_ground_box_with_ranges, size_prior, GroundBox, GroundBoxParams, RangeView,

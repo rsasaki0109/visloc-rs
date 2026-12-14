@@ -50,10 +50,10 @@ use nalgebra::{
 };
 use visloc_rs::objects::{
     box_disparity, estimate_static_object, find_riders, fit_ground_box_with_ranges, merge_riders,
-    place_on_local_ground, plausible_height, plausible_size, summarize_ground_track, triangulate,
-    BBox, BearingObservation, BoxFitParams, BoxRays, GrayView, GroundBoxParams, GroundParams,
-    GroundTrackParams, GroundView, ObjectEstimate, PathGround, RangeView, StereoParams, TrackBox,
-    TriangulationParams, COCO_CLASSES, MOVABLE_COCO_CLASSES,
+    place_on_local_ground, plausible_height, plausible_size, summarize_ground_track_with_ranges,
+    triangulate, BBox, BearingObservation, BoxFitParams, BoxRays, GrayView, GroundBoxParams,
+    GroundParams, GroundTrackParams, GroundView, ObjectEstimate, PathGround, RangeSample,
+    RangeView, StereoParams, TrackBox, TriangulationParams, COCO_CLASSES, MOVABLE_COCO_CLASSES,
 };
 
 struct Args {
@@ -489,10 +489,44 @@ fn ground_objects(
         }
         let mut camera_heights: Vec<f64> =
             views.iter().map(|v| v.camera_center.z - ground).collect();
-        let Some(track) = summarize_ground_track(
+        let ranges: Vec<Option<RangeView>> = views
+            .iter()
+            .map(|v| {
+                let (u, w, d) = *disparities.get(&(object_id, v.timestamp_ns))?;
+                if focal_baseline <= 0.0 {
+                    return None;
+                }
+                let ray = camera.unproject(&Point2::new(u, w))?.try_normalize(1e-12)?;
+                let depth = focal_baseline / d;
+                let rotation = camera_pose(v.timestamp_ns, 0)?.rotation;
+                Some(RangeView {
+                    direction: rotation * ray,
+                    range: depth / ray.z,
+                    sigma: depth * depth / focal_baseline * DISPARITY_SIGMA_PX + RANGE_SIGMA_FLOOR,
+                })
+            })
+            .collect();
+        // Stereo points give the velocity where there are enough of them:
+        // they do not jitter with the box's bottom edge.
+        let samples: Vec<RangeSample> = views
+            .iter()
+            .zip(&ranges)
+            .filter_map(|(v, r)| {
+                let r = r.as_ref()?;
+                Some(RangeSample {
+                    timestamp_ns: v.timestamp_ns,
+                    camera: v.camera_center,
+                    direction: r.direction,
+                    range: r.range,
+                    sigma: r.sigma,
+                })
+            })
+            .collect();
+        let Some(track) = summarize_ground_track_with_ranges(
             object_id,
             class_id,
             &placed,
+            &samples,
             &GroundTrackParams {
                 min_seconds: args.min_ground_seconds,
                 ..GroundTrackParams::default()
@@ -533,23 +567,6 @@ fn ground_objects(
             None => "-",
         };
         // The full box, fitted to the 2D boxes on the ground found above.
-        let ranges: Vec<Option<RangeView>> = views
-            .iter()
-            .map(|v| {
-                let (u, w, d) = *disparities.get(&(object_id, v.timestamp_ns))?;
-                if focal_baseline <= 0.0 {
-                    return None;
-                }
-                let ray = camera.unproject(&Point2::new(u, w))?.try_normalize(1e-12)?;
-                let depth = focal_baseline / d;
-                let rotation = camera_pose(v.timestamp_ns, 0)?.rotation;
-                Some(RangeView {
-                    direction: rotation * ray,
-                    range: depth / ray.z,
-                    sigma: depth * depth / focal_baseline * DISPARITY_SIGMA_PX + RANGE_SIGMA_FLOOR,
-                })
-            })
-            .collect();
         let box_text = match fit_ground_box_with_ranges(
             &views,
             &ranges,
