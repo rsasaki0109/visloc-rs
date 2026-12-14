@@ -27,7 +27,7 @@ use visloc_map_localize::{
     OdomLookup,
 };
 
-use crate::msgs::{se3_arrays, MapPose, VioPose};
+use crate::msgs::{se3_arrays, MapPose, OdomFix, VioFeedback, VioPose, WheelOdometry};
 
 /// Settings beyond [`MapLocalizeOptions`].
 #[derive(Clone, Debug)]
@@ -108,6 +108,8 @@ pub struct MapLocalizeSession {
     last_reset_count: Option<u32>,
     latest_camera_ns: Option<i64>,
     counters: MapLocalizeCounters,
+    /// Recovery requests last reported by [`Self::take_feedback`].
+    recover_reported: u32,
 }
 
 impl MapLocalizeSession {
@@ -133,6 +135,7 @@ impl MapLocalizeSession {
             last_reset_count: None,
             latest_camera_ns: None,
             counters: MapLocalizeCounters::default(),
+            recover_reported: 0,
         })
     }
 
@@ -194,6 +197,42 @@ impl MapLocalizeSession {
                 seconds_since_fix: pose.seconds_since_fix,
                 metres_since_fix: pose.metres_since_fix,
             }
+        })
+    }
+
+    /// Adds a reading of the second odometry (wheels), fused with the VIO
+    /// and the fixes when [`MapLocalizeOptions::fusion`] is set (ignored
+    /// otherwise).
+    pub fn add_second_odometry(&mut self, wheel: &WheelOdometry) {
+        self.corrector.add_second_odom(wheel.stamp_ns, wheel.se3());
+    }
+
+    /// The fixes the correction used since the last call (in the VIO's
+    /// output frame, at the VIO poses' camera stamps) and the recoveries
+    /// asked for so far ([`MapLocalizeOptions::recover_after`]); `None` when
+    /// neither changed.
+    pub fn take_feedback(&mut self) -> Option<VioFeedback> {
+        let fixes: Vec<OdomFix> = self
+            .corrector
+            .take_odom_fixes()
+            .into_iter()
+            .map(|(stamp_ns, odom_from_body)| {
+                let (translation, rotation_xyzw) = se3_arrays(&odom_from_body);
+                OdomFix {
+                    stamp_ns,
+                    translation,
+                    rotation_xyzw,
+                }
+            })
+            .collect();
+        let requests = self.corrector.recovery_requests();
+        if fixes.is_empty() && requests == self.recover_reported {
+            return None;
+        }
+        self.recover_reported = requests;
+        Some(VioFeedback {
+            fixes,
+            recover_requests: u64::from(requests),
         })
     }
 

@@ -237,6 +237,13 @@ impl VioCore {
         Ok((pose, marg_data.is_mapper_packet().then_some(marg_data)))
     }
 
+    /// Queues a factor from outside the VIO (a map prior, a wheel
+    /// velocity) on an estimate's frame ([`VioPose::frame_id`]); it enters
+    /// the solves while that frame is in the window.
+    pub fn add_external_factor(&mut self, factor: visloc_basalt::vio::ExternalFactor) {
+        self.adapter.estimator.add_external_factor(factor);
+    }
+
     fn check_frame(&self, packet: &SensorPacket) -> Result<(), VioError> {
         if !self.setup.mono && packet.right.is_none() {
             return Err(VioError {
@@ -290,5 +297,6 @@ fn pose_from_output(
         is_keyframe: output.estimator.is_keyframe,
         observation_count: output.tracks.observations.len() as u32,
         reset_count,
+        on_wheels: false,
     }
 }

@@ -139,8 +139,15 @@ pub struct VioPose {
     pub is_keyframe: bool,
     /// Feature tracks the frontend observed in the frame.
     pub observation_count: u32,
-    /// Estimator resets so far; a change means a new world frame.
+    /// Resets of the output frame so far; a change means a new world frame.
+    /// (An estimator reset that [`crate::tasks::BasaltVioFusionTask`]
+    /// bridges on wheel odometry keeps the frame and does not count.)
     pub reset_count: u32,
+    /// Carried on wheel odometry while tracking is lost
+    /// ([`crate::tasks::BasaltVioFusionTask`]): no VIO estimate, so
+    /// `frame_id`, biases and `observation_count` are those of the last
+    /// estimate or zero.
+    pub on_wheels: bool,
 }
 
 impl VioPose {
@@ -203,4 +210,83 @@ impl VioPose {
     pub fn se3(&self) -> visloc_core::geometry::SE3 {
         visloc_core::geometry::SE3::new(self.rotation(), Vector3::from(self.translation))
     }
+}
+
+/// A wheel odometry reading (`nav_msgs/Odometry`'s content): the pose of the
+/// wheel odometry's body (its child frame) in its gravity-aligned odometry
+/// frame, and the body's twist in the body frame. `stamp_ns` is in the
+/// camera clock ([`CameraFrame::stamp_ns`]).
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct WheelOdometry {
+    pub stamp_ns: i64,
+    pub translation: [f64; 3],
+    /// Body-to-odometry rotation, quaternion `[x, y, z, w]`.
+    pub rotation_xyzw: [f64; 4],
+    /// Linear velocity of the body in the body frame, m/s.
+    pub linear_velocity_m_s: [f64; 3],
+    /// Angular velocity of the body in the body frame, rad/s.
+    pub angular_velocity_rad_s: [f64; 3],
+}
+
+impl WheelOdometry {
+    pub fn se3(&self) -> visloc_core::geometry::SE3 {
+        se3_from_arrays(self.translation, self.rotation_xyzw)
+    }
+}
+
+/// A map fix the correction used, as the body (IMU) pose in the VIO's
+/// output odometry frame at a VIO pose's camera stamp: what
+/// `visloc_map_localize_node` publishes on `odom_fix`.
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct OdomFix {
+    /// [`VioPose::camera_stamp_ns`] of the pose the fix was paired with.
+    pub stamp_ns: i64,
+    pub translation: [f64; 3],
+    pub rotation_xyzw: [f64; 4],
+}
+
+impl OdomFix {
+    pub fn se3(&self) -> visloc_core::geometry::SE3 {
+        se3_from_arrays(self.translation, self.rotation_xyzw)
+    }
+}
+
+/// What map localization sends back to the VIO
+/// ([`crate::tasks::MapLocalizeTask`] -> [`crate::tasks::BasaltVioFusionTask`],
+/// through a [`crate::feedback`] loop): the fixes used since the previous
+/// message, for the VIO's `map_prior`, and the recoveries asked for so far,
+/// for its `map_recover`.
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct VioFeedback {
+    pub fixes: Vec<OdomFix>,
+    /// Recoveries asked for so far (grows by one per request): the map's
+    /// fixes show the VIO left the map, so it should reset.
+    pub recover_requests: u64,
+}
+
+impl VioFeedback {
+    /// Whether it carries anything.
+    pub fn is_empty(&self) -> bool {
+        self.fixes.is_empty() && self.recover_requests == 0
+    }
+
+    /// Merges a later message into this one.
+    pub fn merge(&mut self, later: Self) {
+        self.fixes.extend(later.fixes);
+        self.recover_requests = self.recover_requests.max(later.recover_requests);
+    }
+}
+
+pub(crate) fn se3_from_arrays(
+    translation: [f64; 3],
+    rotation_xyzw: [f64; 4],
+) -> visloc_core::geometry::SE3 {
+    let [x, y, z, w] = rotation_xyzw;
+    visloc_core::geometry::SE3::new(
+        UnitQuaternion::from_quaternion(nalgebra::Quaternion::new(w, x, y, z)),
+        Vector3::from(translation),
+    )
 }

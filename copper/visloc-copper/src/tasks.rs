@@ -4,7 +4,12 @@
 //! |---|---|---|
 //! | [`BasaltVioTask`] | `CuTask` | [`ImuBatch`], [`CameraFrame`] -> [`VioPose`] |
 //! | [`BasaltVioMapperTask`] | `CuTask` | [`ImuBatch`], [`CameraFrame`] -> [`VioPose`], [`MapPose`] |
+//! | [`BasaltVioFusionTask`] | `CuTask` | [`ImuBatch`], [`CameraFrame`], [`WheelOdometry`], [`VioFeedback`] -> [`VioPose`] |
 //! | [`MapLocalizeTask`] | `CuTask` | [`CameraFrame`], [`VioPose`] -> [`MapPose`] |
+//! | [`MapLocalizeFusionTask`] | `CuTask` | [`CameraFrame`], [`VioPose`], [`WheelOdometry`] -> [`MapPose`], [`VioFeedback`] |
+//! | [`NoWheelOdometry`] | `CuSrcTask` | -> [`WheelOdometry`] (never a payload) |
+//! | [`crate::feedback::VioFeedbackLoopSink`] | `CuSinkTask` | [`VioFeedback`] -> the next cycle's loop source |
+//! | [`crate::feedback::VioFeedbackLoopSource`] | `CuSrcTask` | -> [`VioFeedback`] |
 //! | [`EurocSource`] | `CuSrcTask` | -> [`ImuBatch`], [`CameraFrame`] (EuRoC playback) |
 //! | [`TumTrajectorySink`] | `CuSinkTask` | [`VioPose`] -> TUM trajectory file |
 //! | [`TumMapPoseSink`] | `CuSinkTask` | [`MapPose`] -> TUM trajectory file |
@@ -23,14 +28,16 @@ use visloc_basalt::EurocSensorDataset;
 use crate::map_localize::{MapLocalizeCounters, MapLocalizeSession, SessionOptions};
 use crate::mapper::{MapperOptions, VioMapper};
 use crate::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement, MapPose, VioPose};
+#[cfg(doc)]
+use crate::msgs::{VioFeedback, WheelOdometry};
 use crate::pipeline::{ThreadedVio, VioEvent, VioPipeline};
 use crate::vio::{VioOptions, VioSetup};
 
-fn config_error(task: &str, error: impl std::fmt::Display) -> CuError {
+pub(crate) fn config_error(task: &str, error: impl std::fmt::Display) -> CuError {
     CuError::from(format!("{task}: {error}"))
 }
 
-fn task_config<T: for<'de> Deserialize<'de> + Default>(
+pub(crate) fn task_config<T: for<'de> Deserialize<'de> + Default>(
     task: &str,
     config: Option<&ComponentConfig>,
 ) -> CuResult<T> {
@@ -42,7 +49,9 @@ fn task_config<T: for<'de> Deserialize<'de> + Default>(
     }
 }
 
-fn bool_or_int<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+pub(crate) fn bool_or_int<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Flag {
@@ -139,6 +148,9 @@ pub struct VioCounters {
     /// graph stops reading them for [`MAX_QUEUED_POSES`] cycles).
     pub poses_dropped: u64,
     pub skipped: u64,
+    /// Estimates the lost-tracking monitor held back
+    /// ([`BasaltVioFusionTask`]).
+    pub held: u64,
     pub resets: u64,
     pub invalid_frames: u64,
     pub invalid_imu: u64,
@@ -146,13 +158,17 @@ pub struct VioCounters {
 
 /// The estimator of a VIO task, inline or threaded, with its input
 /// conversion and counters.
-struct VioDriver {
+pub(crate) struct VioDriver {
     runner: Option<Runner>,
     counters: VioCounters,
 }
 
 impl VioDriver {
-    fn new(config: &BasaltVioConfig, pipeline: VioPipeline, task: &str) -> CuResult<Self> {
+    pub(crate) fn new(
+        config: &BasaltVioConfig,
+        pipeline: VioPipeline,
+        task: &str,
+    ) -> CuResult<Self> {
         let runner = if config.threaded {
             Runner::Threaded(
                 ThreadedVio::spawn(pipeline).map_err(|error| config_error(task, error))?,
@@ -166,8 +182,40 @@ impl VioDriver {
         })
     }
 
+    /// Hands a wheel reading and map feedback to the estimator's fusion
+    /// (before [`Self::feed`] in the same cycle).
+    pub(crate) fn push_aux(
+        &mut self,
+        wheel: Option<&crate::msgs::WheelOdometry>,
+        feedback: Option<&crate::msgs::VioFeedback>,
+    ) {
+        match self.runner.as_mut() {
+            Some(Runner::Inline(pipeline)) => {
+                if let Some(wheel) = wheel {
+                    pipeline.push_wheel(wheel.clone());
+                }
+                if let Some(feedback) = feedback {
+                    pipeline.push_feedback(feedback.clone());
+                }
+            }
+            Some(Runner::Threaded(worker)) => {
+                if let Some(wheel) = wheel {
+                    worker.push_wheel(wheel.clone());
+                }
+                if let Some(feedback) = feedback {
+                    worker.push_feedback(feedback.clone());
+                }
+            }
+            None => {}
+        }
+    }
+
     /// Feeds one cycle's inputs; returns the events finished so far.
-    fn feed(&mut self, imu: Option<&ImuBatch>, frame: Option<&CameraFrame>) -> Vec<VioEvent> {
+    pub(crate) fn feed(
+        &mut self,
+        imu: Option<&ImuBatch>,
+        frame: Option<&CameraFrame>,
+    ) -> Vec<VioEvent> {
         let Some(runner) = self.runner.as_mut() else {
             return Vec::new();
         };
@@ -218,7 +266,7 @@ impl VioDriver {
 
     /// Stops a threaded estimator after it has processed every input fed so
     /// far; returns its remaining events.
-    fn finish(&mut self) -> Vec<VioEvent> {
+    pub(crate) fn finish(&mut self) -> Vec<VioEvent> {
         let events = match self.runner.take() {
             Some(Runner::Threaded(worker)) => worker.finish(),
             other => {
@@ -236,6 +284,7 @@ impl VioDriver {
                 VioEvent::Pose(_) => self.counters.poses += 1,
                 VioEvent::Skipped(_) => self.counters.skipped += 1,
                 VioEvent::Reset(_) => self.counters.resets += 1,
+                VioEvent::Held => self.counters.held += 1,
                 VioEvent::MapperPacket(_) => {}
             }
         }
@@ -244,7 +293,7 @@ impl VioDriver {
 
 /// Finished poses kept for output, oldest first; beyond
 /// [`MAX_QUEUED_POSES`] the oldest is dropped and counted.
-fn queue_pose<T>(queue: &mut VecDeque<T>, item: T, counters: &mut VioCounters) {
+pub(crate) fn queue_pose<T>(queue: &mut VecDeque<T>, item: T, counters: &mut VioCounters) {
     queue.push_back(item);
     if queue.len() > MAX_QUEUED_POSES {
         queue.pop_front();
@@ -375,23 +424,34 @@ impl MapperConfig {
 pub fn split_mapper_config(
     config: Option<&ComponentConfig>,
 ) -> CuResult<(BasaltVioConfig, MapperConfig)> {
-    const TASK: &str = "BasaltVioMapperTask";
+    split_config("BasaltVioMapperTask", config, |key| {
+        key.starts_with("mapper_")
+    })
+}
+
+/// Splits a task's config into the keys of a base task (`B`) and its own
+/// (`E`, those `is_own` picks), each still checked for unknown keys.
+pub(crate) fn split_config<B, E>(
+    task: &str,
+    config: Option<&ComponentConfig>,
+    is_own: impl Fn(&str) -> bool,
+) -> CuResult<(B, E)>
+where
+    B: for<'de> Deserialize<'de> + Default,
+    E: for<'de> Deserialize<'de> + Default,
+{
     let Some(config) = config else {
-        return Ok(Default::default());
+        return Ok((B::default(), E::default()));
     };
-    let mut vio = ComponentConfig::new();
-    let mut mapper = ComponentConfig::new();
+    let mut base = ComponentConfig::new();
+    let mut own = ComponentConfig::new();
     for (key, value) in config.entries() {
-        let part = if key.starts_with("mapper_") {
-            &mut mapper
-        } else {
-            &mut vio
-        };
+        let part = if is_own(key) { &mut own } else { &mut base };
         part.set(key, value.into_owned());
     }
     Ok((
-        task_config(TASK, Some(&vio))?,
-        task_config(TASK, Some(&mapper))?,
+        task_config(task, Some(&base))?,
+        task_config(task, Some(&own))?,
     ))
 }
 
@@ -510,7 +570,7 @@ impl BasaltVioMapperTask {
                     self.mapper.add_packet(*packet);
                 }
                 VioEvent::Reset(_) => self.mapper.restart()?,
-                VioEvent::Skipped(_) => {}
+                VioEvent::Skipped(_) | VioEvent::Held => {}
             }
         }
         Ok(())
@@ -812,8 +872,15 @@ impl Default for MapLocalizeConfig {
 
 impl MapLocalizeConfig {
     pub fn open_session(&self) -> Result<MapLocalizeSession, String> {
+        self.open_session_with(visloc_map_localize::MapLocalizeOptions::default())
+    }
+
+    /// [`Self::open_session`] from `options` instead of the defaults.
+    pub fn open_session_with(
+        &self,
+        mut options: visloc_map_localize::MapLocalizeOptions,
+    ) -> Result<MapLocalizeSession, String> {
         let map = self.map.as_ref().ok_or("`map` is required")?;
-        let mut options = visloc_map_localize::MapLocalizeOptions::default();
         if let Some(value) = self.min_inliers {
             options.min_inliers = value;
         }
@@ -970,3 +1037,6 @@ impl CuSinkTask for TumMapPoseSink {
             .map_err(|error| config_error("TumMapPoseSink", error))
     }
 }
+
+mod fusion;
+pub use fusion::*;

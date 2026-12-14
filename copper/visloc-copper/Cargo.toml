@@ -41,6 +41,7 @@ nalgebra = "0.33"
 serde_json = "1"
 visloc-basalt = { path = "../../pipelines/basalt", features = ["basalt-lm-workspace-reuse"] }
 visloc-core = { path = "../../crates/core" }
+visloc-localization = { path = "../../pipelines/localization" }
 visloc-map-localize = { path = "../../pipelines/map-localize" }
 
 [build-dependencies]

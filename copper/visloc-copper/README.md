@@ -14,6 +14,11 @@ data.
 | `visloc_copper::tasks::BasaltVioTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose` |
 | `visloc_copper::tasks::BasaltVioMapperTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose`, `MapPose` |
 | `visloc_copper::tasks::MapLocalizeTask` | `CuTask` | `CameraFrame`, `VioPose` → `MapPose` |
+| `visloc_copper::tasks::BasaltVioFusionTask` | `CuTask` | `ImuBatch`, `CameraFrame`, `WheelOdometry`, `VioFeedback` → `VioPose` |
+| `visloc_copper::tasks::MapLocalizeFusionTask` | `CuTask` | `CameraFrame`, `VioPose`, `WheelOdometry` → `MapPose`, `VioFeedback` |
+| `visloc_copper::tasks::NoWheelOdometry` | `CuSrcTask` | → `WheelOdometry` (never sent) |
+| `visloc_copper::feedback::VioFeedbackLoopSink` | `CuSinkTask` | `VioFeedback` → loop channel |
+| `visloc_copper::feedback::VioFeedbackLoopSource` | `CuSrcTask` | loop channel → `VioFeedback` |
 | `visloc_copper::tasks::EurocSource` | `CuSrcTask` | → `ImuBatch`, `CameraFrame` |
 | `visloc_copper::tasks::TumTrajectorySink` | `CuSinkTask` | `VioPose` → TUM file |
 | `visloc_copper::tasks::TumMapPoseSink` | `CuSinkTask` | `MapPose` → TUM file |
@@ -54,6 +59,12 @@ The tests run real Copper graphs (`#[copper_runtime]`):
   map, with VIO odometry in an offset frame → `MapLocalizeTask`. Once the
   fixes set the correction, every pose comes out at the map origin, inline
   in a Copper graph and with localization on its own thread.
+- `tests/fusion.rs`: the fusion tasks. The wheel velocity and the static
+  hold go into the estimator; a 2 s blackout of the camera is bridged on
+  the wheel odometry (no output-frame reset, the VIO takes over where the
+  wheels left off); map fixes become pose priors and a recovery request
+  resets the VIO; and a Copper graph closes the map feedback loop
+  (`tests/fusion_graph.ron`).
 
 ## Run on EuRoC
 
@@ -94,7 +105,11 @@ cargo run --release --example copper_euroc_map_localize -- \
 Options: `--vio-output`, `--localize-every <n>` (5),
 `--initial-localize-every <n>` (1), `--projection-radius-px <px>` (20),
 `--threaded`, `--rate <hz>`, `--no-urgent-keyframes`, `--max-frames`,
-`--log`.
+`--log`. `--map-prior` runs `examples/map_localize_feedback.ron` instead:
+the localization's fixes go back into the VIO as pose priors through the
+feedback loop (see [the fusion tasks](#wheels-and-map-feedback-the-fusion-tasks)).
+`--recover-after <n>` (only with `--map-prior`) also has the localization
+ask the VIO to reset after `n` rejected full fixes in a row.
 
 
 MH_02 localized in a map of MH_01 (a different flight), scored like
@@ -108,12 +123,15 @@ transform fitted once on the SLAM run that built the map), all with
 | `basalt_euroc_localize_demo --vio` (reference) | 3,039 / 3,040 | 1.94 cm | 1.55 cm | 5.0 cm |
 | Copper, inline (as fast as it runs, ~15.5 frames/s) | 3,038 / 3,040 | 1.97 cm | 1.58 cm | 5.0 cm |
 | Copper, `--threaded`, played at 20 Hz | 2,916 / 3,040 | 2.45 cm | 1.59 cm | 7.4 cm |
+| Copper, inline, `--map-prior` | 3,038 / 3,040 | 1.77 cm | 1.38 cm | 4.9 cm |
 
 The inline run is not bit-identical to the demo (which has its own
 localization loop) but matches it to 0.3 mm RMSE. In the threaded run on a
 4-core VM, the VIO could not always keep up with 20 Hz while the playback's
 PNG decoding and the localization shared the CPU, and dropped 120 frames
-(gaps of at most 0.2 s) as designed.
+(gaps of at most 0.2 s) as designed. With `--map-prior` the fixes also
+pull the VIO itself toward the map: its own rigid ATE falls from 3.50 cm to
+3.29 cm.
 
 ## Online mapper (SLAM) on EuRoC
 
@@ -284,10 +302,101 @@ mapper ingests the queued packets, runs its final global optimization and
 corrects every VIO frame (interpolated between keyframes, as the demo's
 `trajectory_online.tum`). A VIO reset restarts the mapper.
 
-## Not covered yet
+## Wheels and map feedback: the fusion tasks
 
-A second odometry fused with the VIO (wheels), the
-VIO's external factors (map fixes and wheel velocity fed back into the
-estimator) and the recovery request are available in the ROS 2 nodes
-([ros2/visloc-ros2](../../ros2/visloc-ros2/README.md)) but not yet as Copper
-tasks.
+`BasaltVioFusionTask` and `MapLocalizeFusionTask` are `BasaltVioTask` and
+`MapLocalizeTask` with what the ROS 2 nodes (`visloc_vio_node`,
+`visloc_map_localize_node`) add around them: a second odometry (wheels),
+the VIO's external factors (map fixes as pose priors, the wheel velocity,
+the static hold), the lost-tracking monitor with the wheel bridge, and the
+recovery request. The shared, transport-agnostic parts are
+`visloc_basalt::vio_live` and `visloc_map_localize`; `visloc_copper::fusion`
+is the Copper-independent wrapper. Every feature is off by default, and
+with all of them off the tasks give exactly the plain tasks' poses.
+
+`WheelOdometry` is the wheel odometry's pose (in its own odometry frame)
+and twist (in its body frame), stamped on the camera clock. Without wheels,
+connect a `NoWheelOdometry` source: Copper needs every input connected.
+
+### The feedback loop
+
+The VIO's priors come from map localization, which runs after it, and a
+Copper graph must be acyclic. So the feedback goes around the graph through
+a named in-process channel: `VioFeedbackLoopSink` puts map localization's
+`VioFeedback` (the fixes the correction used, and the count of recovery
+requests) into the channel at the end of a cycle, and
+`VioFeedbackLoopSource` takes it out at the start of the next, before the
+VIO runs. Feedback that has not been taken is merged. The channel name
+(`channel`, default `"vio_feedback"`) must match on both ends and be unique
+per graph in a process.
+
+```ron
+(id: "wheels", type: "visloc_copper::tasks::NoWheelOdometry"),
+(id: "feedback_in", type: "visloc_copper::feedback::VioFeedbackLoopSource",
+ config: {"channel": "map_feedback"}),
+(id: "vio", type: "visloc_copper::tasks::BasaltVioFusionTask",
+ config: {"calibration": "...", "config": "...", "map_prior": true}),
+(id: "localize", type: "visloc_copper::tasks::MapLocalizeFusionTask",
+ config: {"map": "/path/to/saved_map"}),
+(id: "feedback_out", type: "visloc_copper::feedback::VioFeedbackLoopSink",
+ config: {"channel": "map_feedback"}),
+// ...
+// The VIO's inputs, in order: IMU, camera, wheels, feedback.
+(src: "euroc", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
+(src: "euroc", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
+(src: "wheels", dst: "vio", msg: "visloc_copper::msgs::WheelOdometry"),
+(src: "feedback_in", dst: "vio", msg: "visloc_copper::msgs::VioFeedback"),
+// The localization's: camera, VIO pose, wheels; outputs: map pose, then
+// the feedback.
+(src: "euroc", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
+(src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
+(src: "wheels", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
+(src: "localize", dst: "...", msg: "visloc_copper::msgs::MapPose"),
+(src: "localize", dst: "feedback_out", msg: "visloc_copper::msgs::VioFeedback"),
+```
+
+Without map feedback, connect `VioFeedbackLoopSource` on a channel nothing
+writes, and send `MapLocalizeFusionTask`'s feedback to `"__nc__"`. The
+whole graph is `examples/map_localize_feedback.ron`
+(`copper_euroc_map_localize --map-prior`).
+
+### `BasaltVioFusionTask`
+
+Every `BasaltVioTask` key, plus (named as `visloc_vio_node`'s parameters):
+
+| key | default | meaning |
+|---|---|---|
+| `wheel_velocity` | `false` | the wheel twist as a body-velocity factor on every frame (a wheel reading within 100 ms of it) |
+| `wheel_velocity_stddev` | `0.02` | its 1-sigma (m/s), plus 2% of the speed |
+| `wheel_bridge` | `false` | through lost tracking, carry the outputs on with the wheel odometry |
+| `imu_from_wheel_translation`, `imu_from_wheel_rotation_xyzw` | identity | `T_imu_wheel` (arrays: set them in RON) |
+| `lost_min_observations` | `0` (off) | lost tracking: fewer tracked observations per frame for `lost_after_s` resets the estimator and holds the outputs until tracking holds for `recover_after_s` |
+| `lost_after_s`, `recover_after_s` | `0.5`, `1.0` | |
+| `lost_max_speed` | `0` (off) | lost tracking: an estimated speed above this (m/s) |
+| `map_prior` | `false` | map localization's fixes as pose priors on the VIO frames at their stamps |
+| `map_prior_stddev_m`, `map_prior_stddev_deg` | `0.03`, `1` | their 1-sigma |
+| `map_prior_tilt_stddev_deg` | `1` (`0` for a monocular VIO without `wheel_velocity`) | roll/pitch 1-sigma (0: none) |
+| `map_recover` | `false` | reset the estimator when map localization asks |
+| `static_hold` | `false` | from a static start, a zero velocity on every frame until the IMU first shows motion |
+
+`VioPose::reset_count` counts the resets of the output frame: a reset
+bridged on the wheels keeps the frame (the poses carry on from the wheels,
+then from the restarted VIO aligned to them) and does not count; a reset
+without the bridge, or a recovery, does. Bridged poses have
+`VioPose::on_wheels` set. While tracking is lost and not bridged, nothing
+is output.
+
+### `MapLocalizeFusionTask`
+
+Every `MapLocalizeTask` key, plus (named as `visloc_map_localize_node`'s
+parameters):
+
+| key | default | meaning |
+|---|---|---|
+| `recover_after` | `0` (off) | after this many full fixes in a row are rejected, ask the VIO to reset |
+| `weak_reset_after`, `settle_gate_per_m` | the core's | correction tunables |
+| `wheel_fusion` | `false` | fuse the wheel odometry with the VIO and the fixes in a sliding-window pose graph (the node's `fusion`) |
+| `imu_from_wheel_translation`, `imu_from_wheel_rotation_xyzw` | identity | `T_imu_wheel` |
+| `fusion_source_check_s`, `fusion_seed_s`, `fusion_max_speed_m_s`, `fusion_adaptive_noise_s`, `fusion_drop_vio_after_gap_s`, `fusion_drop_vio_max_s` | the core's (off) | fusion tunables (`visloc_map_localize::FusionOptions`) |
+
+`VioFeedback` has no payload in cycles where nothing changed.

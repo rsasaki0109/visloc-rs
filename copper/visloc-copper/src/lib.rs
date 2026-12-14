@@ -10,6 +10,8 @@
 //! [`mapper`])
 //! are usable and testable without a Copper runtime.
 
+pub mod feedback;
+pub mod fusion;
 pub mod map_localize;
 pub mod mapper;
 pub mod msgs;
