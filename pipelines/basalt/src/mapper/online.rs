@@ -4802,6 +4802,54 @@ mod tests {
     }
 
     #[test]
+    fn pointwise_fit_holds_on_far_points_with_depth_error() {
+        // Points 20-60 m out whose stereo depth is off by up to 10%: the
+        // rigid point fit is pulled metres away, the angle fit is not.
+        let truth = SE3::new(
+            UnitQuaternion::from_euler_angles(0.01, 0.2, -0.02),
+            Vector3::new(1.5, -0.3, 0.8),
+        );
+        let rotation = truth.rotation.to_rotation_matrix().into_inner();
+        let mut state = 7_u64;
+        let mut uniform = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 10_000) as f64 / 10_000.0
+        };
+        let mut observations = Vec::new();
+        let mut pairs = Vec::new();
+        for k in 0..40 {
+            let right = Vector3::new(
+                uniform() * 30.0 - 15.0,
+                uniform() * 10.0 - 5.0,
+                20.0 + uniform() * 40.0,
+            );
+            let left = truth.transform_point(&Point3::from(right)).coords;
+            let noisy_right = right * (1.0 + 0.2 * (uniform() - 0.5));
+            let noisy_left = left * (1.0 + 0.2 * (uniform() - 0.5));
+            observations.push(PointwiseObservation {
+                match_index: k,
+                point: noisy_right,
+                bearing: left.normalize(),
+                point_in_left: false,
+            });
+            pairs.push((noisy_left, noisy_right));
+        }
+        let prior = nalgebra::Rotation3::from_euler_angles(0.0, 0.21, 0.0).into_inner();
+        let (r, t) =
+            fit_pose_pointwise(&observations, &prior, 0.5_f64.to_radians()).expect("pointwise fit");
+        let angle = nalgebra::Rotation3::from_matrix(&(r * rotation.transpose())).angle();
+        assert!((t - truth.translation).norm() < 0.3, "pointwise t {t}");
+        assert!(angle < 0.2_f64.to_radians(), "pointwise angle {angle}");
+        if let Some((rigid, _)) = fit_rigid_ransac(&pairs) {
+            assert!(
+                (rigid.translation - truth.translation).norm() > (t - truth.translation).norm()
+            );
+        }
+    }
+
+    #[test]
     fn fit_rigid_ransac_recovers_pose_with_outliers() {
         let truth = SE3::new(
             UnitQuaternion::from_euler_angles(0.05, -0.3, 0.1),
