@@ -1,0 +1,51 @@
+// visloc-rs on Copper: EuRoC playback -> Basalt stereo-inertial VIO with the
+// online mapper (loop closure + global BA) -> TUM trajectory files: the VIO
+// odometry, the live map-frame poses, and (when the graph stops) the
+// loop-closed trajectory. The paths below are placeholders that
+// `examples/copper_euroc_slam.rs` replaces from its command line.
+(
+    tasks: [
+        (
+            id: "euroc",
+            type: "visloc_copper::tasks::EurocSource",
+            config: {
+                "dataset": "/path/to/MH_01_easy",
+                "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
+                "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
+            },
+        ),
+        (
+            id: "slam",
+            type: "visloc_copper::tasks::BasaltVioMapperTask",
+            config: {
+                "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
+                "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
+                "threaded": false,
+                // Mapper packets queued before new ones are dropped.
+                "mapper_queue": 64,
+                // New keyframes between background global BA passes.
+                "mapper_optimize_every_k": 100,
+                // Written when the graph stops, after the final global BA.
+                "mapper_trajectory_out": "copper_slam_trajectory.txt",
+            },
+        ),
+        (
+            id: "odometry",
+            type: "visloc_copper::tasks::TumTrajectorySink",
+            config: {"path": "copper_vio_trajectory.txt"},
+        ),
+        (
+            id: "map_poses",
+            type: "visloc_copper::tasks::TumMapPoseSink",
+            config: {"path": "copper_map_poses.txt"},
+        ),
+    ],
+    cnx: [
+        (src: "euroc", dst: "slam", msg: "visloc_copper::msgs::ImuBatch"),
+        (src: "euroc", dst: "slam", msg: "visloc_copper::msgs::CameraFrame"),
+        // Output order: the odometry pose, then the same pose in the map frame.
+        (src: "slam", dst: "odometry", msg: "visloc_copper::msgs::VioPose"),
+        (src: "slam", dst: "map_poses", msg: "visloc_copper::msgs::MapPose"),
+    ],
+    logging: (enable_task_logging: false),
+)

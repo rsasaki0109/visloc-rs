@@ -1,0 +1,40 @@
+// Test graph: VIO and map localization closed into a loop. Map
+// localization's fixes go back into the VIO through the feedback channel,
+// one cycle later. The paths are filled in by the test.
+(
+    tasks: [
+        (id: "rig", type: "MapStereoRig"),
+        (id: "feedback_in", type: "visloc_copper::feedback::VioFeedbackLoopSource",
+         config: {"channel": "fusion-test-graph"}),
+        (id: "vio", type: "visloc_copper::tasks::BasaltVioFusionTask",
+         config: {
+             "map_prior": true,
+             "wheel_velocity": true,
+             // The wheels' body is the IMU here; array keys as in any RON config.
+             "imu_from_wheel_translation": [0.0, 0.0, 0.0],
+             "imu_from_wheel_rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
+         }),
+        (id: "localize", type: "visloc_copper::tasks::MapLocalizeFusionTask",
+         config: {"wheel_fusion": true}),
+        (id: "feedback_out", type: "visloc_copper::feedback::VioFeedbackLoopSink",
+         config: {"channel": "fusion-test-graph"}),
+        (id: "out", type: "Collector"),
+    ],
+    cnx: [
+        // The VIO's inputs in order: IMU, camera, wheels, feedback.
+        (src: "rig", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
+        (src: "rig", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
+        (src: "rig", dst: "vio", msg: "visloc_copper::msgs::WheelOdometry"),
+        (src: "feedback_in", dst: "vio", msg: "visloc_copper::msgs::VioFeedback"),
+        // Map localization's: camera, VIO pose, wheels.
+        (src: "rig", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
+        (src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
+        (src: "rig", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
+        // Map localization's outputs in order: map pose, feedback.
+        (src: "vio", dst: "out", msg: "visloc_copper::msgs::VioPose"),
+        (src: "localize", dst: "out", msg: "visloc_copper::msgs::MapPose"),
+        (src: "localize", dst: "feedback_out", msg: "visloc_copper::msgs::VioFeedback"),
+        (src: "feedback_in", dst: "out", msg: "visloc_copper::msgs::VioFeedback"),
+    ],
+    logging: (enable_task_logging: false),
+)

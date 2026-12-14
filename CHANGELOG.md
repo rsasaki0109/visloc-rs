@@ -28,6 +28,13 @@ All notable changes to `visloc-rs` will be documented here.
   tracks KITTI leaves unlabelled are almost all real objects, so the labels
   have no false objects to learn from (docs/object_pipeline_plan.md,
   Phase 2).
+- `basalt_vio_stream_server --moving-tracks` turns on the estimator's
+  box-free moving-track filter (`--moving-px`, `--moving-ratio`,
+  `--moving-strikes` set its thresholds). RNE example 165 flying over
+  Shibuya with 24 cars and 60 people in view: without it the answered
+  pose ran away at 60 s (162 m), with it the flight closed its loops at
+  1.08 m mean error (0.38 m without traffic).
+
 - `visloc_objects::stereo` (`box_disparity`): the median disparity in the
   middle of a 2D box on a rectified stereo pair.
   `fit_ground_box_with_ranges` fits the ground box to such distances as
@@ -78,6 +85,42 @@ All notable changes to `visloc-rs` will be documented here.
   (seq05 13.6 → 2.4 m, 06 4.4 → 2.9, 07 4.2 → 3.0, 09 4.3 → 3.5, 00 6.0 →
   5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
   ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
+
+- Copper fusion tasks, covering what the ROS 2 nodes add around the VIO and
+  map localization. `BasaltVioFusionTask` adds:
+  - wheel odometry: its twist as a velocity factor (`wheel_velocity`), and
+    the outputs carried on the wheels through lost tracking
+    (`wheel_bridge`);
+  - map fixes as pose priors (`map_prior`);
+  - recovery on request (`map_recover`);
+  - the static hold and the lost-tracking monitor.
+
+  `MapLocalizeFusionTask` adds the wheel odometry fused with the VIO
+  (`wheel_fusion`), and sends the fixes and recovery requests
+  (`recover_after`) back to the VIO. A Copper graph must be acyclic, so this
+  feedback goes through a named channel from the end of one cycle to the
+  start of the next (`VioFeedbackLoopSink` / `VioFeedbackLoopSource`).
+  `NoWheelOdometry` stands in for the wheels on a robot without them.
+  `copper_euroc_map_localize --map-prior` runs the loop on EuRoC. MH_02 in
+  the MH_01 map (`--no-urgent-keyframes`, `evaluate_map_localization.py
+  --mode fixed`) scores 1.77 cm RMSE against 1.97 cm without priors; the
+  VIO's own rigid ATE is 3.29 cm against 3.50 cm. The transport-agnostic
+  VIO parts (external factors, lost-tracking monitor, wheel bridge) moved
+  from the ROS 2 crate to `visloc_basalt::vio_live`. `visloc_ros2`
+  re-exports them under their old names (`vio_external`, `tracking`,
+  `odom_bridge`).
+
+- Copper `BasaltVioMapperTask`: the VIO with Basalt's online mapper (loop
+  closure + global BA) as a Copper task, like `visloc_vio_node`'s
+  `mapper:=true`: the odometry pose plus the same pose in the map frame by
+  the mapper's live `map -> odom` correction, and the loop-closed trajectory
+  after the final global optimization when the task stops. Example graph
+  `copper_euroc_slam`; on EuRoC MH_01 its loop-closed trajectory scores the
+  same 1.53 cm rigid ATE as `basalt_euroc_online_slam_demo`'s (VIO alone:
+  4.78 cm). The live mapper session (mapper thread, bounded packet
+  queue, correction tracking, final optimization) moved from the ROS 2 crate
+  to `visloc_basalt::mapper_live`, shared by both; `visloc_ros2::vio_mapper`
+  re-exports it.
 
 - Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
   stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
