@@ -11,6 +11,23 @@
   <img src="https://img.shields.io/badge/core-no%20mandatory%20ML%20runtime-35d0ba" alt="No mandatory ML runtime">
 </p>
 
+## Try the visual SLAM demo
+
+<p align="center">
+  <a href="https://rsasaki0109.github.io/visloc-rs/slam/"><img src="docs/assets/slam_demo_preview.jpg" alt="The browser visual-inertial SLAM demo tracking points in a video of a walk through a shopping mall, with the camera path drawn in a 3D map below" width="640"></a><br>
+  <sub>The browser demo on an ADVIO iPhone walk (Cortés et al., ECCV 2018, CC BY-NC 4.0).</sub>
+</p>
+
+**In your browser, nothing to install:**
+**[open the visual-inertial SLAM demo](https://rsasaki0109.github.io/visloc-rs/slam/)**.
+It is the same Rust VIO, compiled to WebAssembly and run on your device.
+On a phone, press **Start** to track the phone's own camera and motion
+sensors live; on any device, press **Watch a demo** to run it on a recorded
+iPhone walk.
+
+To run it on your own machine instead, see [Try it](#try-it). The GIFs
+below are this SLAM on real data, from smart glasses to underwater ROVs.
+
 <p align="center">
   <img src="docs/assets/hero_vislam_lamaria.gif" alt="Visual-inertial SLAM on LaMAria sequence_1_19 (Project Aria glasses, 1.0 km city walk). Left: both Aria SLAM cameras with the points the VIO is tracking. Right: top-down trajectories growing in time against the pseudo ground truth: visloc-rs (blue) and OpenVINS (orange) stay on the route, Basalt with its upstream configuration (red) drifts away." width="720"><br>
   <sub>Visual-inertial odometry on <a href="https://lamaria.ethz.ch">LaMAria</a> sequence_1_19: Project Aria glasses, 1.0 km city walk, 15 min, both SLAM cameras + IMU, no loop closure. LaMAria Score (official evaluator, higher is better): <b>visloc-rs 50.0</b>, OpenVINS 49.9 (estimate shipped with the LaMAria demo), Basalt with its upstream configuration 7.7 (run through this repository's parity-verified Basalt port). Trajectories are Sim(3)-aligned to the pseudo ground truth as the evaluator does. <a href="docs/lamaria_multicam.md">Details and the other training sequences</a>.</sub>
