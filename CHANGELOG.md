@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- docs/fomo_forest.md, "Trees": the KITTI-trained tree stages on two
+  minutes of FoMo's forest trail. The verifier accepts 7 of 2,857
+  candidates: the trail's edges cluster into walls, the crowns are out of
+  view and the 0.12 m stereo baseline is short.
 - `visloc_objects::oriented_gradients` (`GradientParams`): a histogram of
   oriented gradients of a box in the image (2 x 4 cells, 8 bins).
   `obstacles_offline` writes it for each candidate (`hog_*`), and
