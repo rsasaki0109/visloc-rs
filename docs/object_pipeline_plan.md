@@ -350,6 +350,53 @@ boxes are then merged:
 
 `--tiles` stays off by default; it suits offline runs that want recall.
 
+#### Where the people are lost
+
+After the riders, the 0.5 s floor and the tiles, pedestrians and cyclists
+are still found less than half the time without tiles. Each tracklet seen
+well that the pipeline misses (OXTS poses, no tiles) was put down to the
+first stage that loses it:
+
+| Cause | Cyclists (20 missed) | Pedestrians (42 missed) |
+| --- | ---: | ---: |
+| No YOLOX box over it in any frame | 10 | 14 |
+| Boxed in only a few of its frames (1–4 of 6–48) | 3 | 27 |
+| Placed on the ground as "person": a class error | 5 | 0 |
+| Other | 2 | 1 |
+
+- The losses are in detection, not in the stages after it. Linking broken
+  2D tracks would recover one pedestrian. A rider's footprint does not
+  tell a cyclist from a walker (median 1.04 m against 0.88 m, widely
+  overlapping); speed does better (3.6 m/s against at most about 2 m/s),
+  but would fix about two cyclists.
+- Most of the missed pedestrians are in drive 0091, a crowded street:
+  people in groups, partly hidden or small.
+
+So the detector's settings were compared on the per-frame coverage: the
+share of tracklet frames (box 25 px or taller, within 40 m, occlusion at
+most 1) that a box of a compatible class covers with IoU 0.5 or more.
+Then the full pipeline was scored on each (19 drives, stereo + IMU).
+
+| Detector | Per-frame coverage: car / pedestrian / cyclist | Unmatched road-user boxes per frame | Precision (as scored): car / pedestrian / cyclist | Recall: car / pedestrian / cyclist |
+| --- | ---: | ---: | ---: | ---: |
+| One pass | 68 / 35 / 16 % | 0.43 | 95 / 71 / 36 % | 83 / 39 / 29 % |
+| `--tiles 2` | 76 / 61 / 35 % | 1.32 | 79 / 55 / 35 % | 87 / 51 / 46 % |
+| `--tiles 2 --track-score 0.3` | 77 / 64 / 38 % | 2.11 | 72 / 47 / 32 % | 88 / 46 / 43 % |
+| `--tiles 3` | 77 / 68 / 38 % | 1.96 | 70 / 51 / 29 % | 88 / 58 / 50 % |
+
+- Three strips find the most: pedestrians 58 %, cyclists 50 %. Each strip
+  goes in at about 1.5 times the size.
+- Lowering the tracker's score threshold adds boxes, but not found
+  objects, and the pipeline loses recall: the extra low-score tracks
+  break or take over the good ones.
+- The precision falls with every step, and not only far away. Within 20 m,
+  the cars' precision goes 97 → 90 → 88 % and the pedestrians' 70 → 60
+  → 54 % (one pass → two strips → three).
+- So the detector is the limit, and YOLOX-S on a CPU is near the end of
+  what its settings give. A larger model is the next step, on a GPU.
+  `scripts/run_kitti_objects_eval.sh` now takes `TILES=N` to pick the
+  trade-off.
+
 #### Speed from stereo
 
 A pedestrian's speed was as likely wrong as right. Against the tracklets,
