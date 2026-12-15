@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::oriented_gradients` (`GradientParams`): a histogram of
+  oriented gradients of a box in the image (2 x 4 cells, 8 bins).
+  `obstacles_offline` writes it for each candidate (`hog_*`), and
+  `objects_verifier_eval --obstacles --gradients` uses it. The verifier's
+  F1 for trees on SemanticKITTI 06, 07 and 09 rises from 0.62 to 0.65;
+  poles and signs do not gain (docs/object_pipeline_plan.md, Phase 6).
 - `visloc_objects::appearance` (`Appearance`): grey-level statistics of a
   box in the image (edges by direction, how much the columns explain, mean
   and spread). `obstacles_offline` writes them for each candidate

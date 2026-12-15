@@ -95,15 +95,23 @@ fn features(get: &dyn Fn(&str) -> Option<f64>, class_id: u32) -> Vec<f64> {
 /// when they lie on a tracklet (`type`); the baseline thresholds their
 /// number of points.
 /// With `real_type`, only candidates of that type are real (e.g. `tree`
-/// from `evaluate_kitti_landmarks.py`); otherwise any type is.
+/// from `evaluate_kitti_landmarks.py`); otherwise any type is. With
+/// `gradients`, the `hog_*` columns are features too.
 fn read_obstacles(
     path: &str,
     real_type: Option<&str>,
+    gradients: bool,
 ) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().ok_or("empty file")?.split(',').collect();
     let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    let hog_columns: Vec<usize> = header
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| gradients && h.starts_with("hog_"))
+        .map(|(i, _)| i)
+        .collect();
     let mut out = Vec::new();
     // Per candidate: (drive, track), and what the track features need.
     let mut tracked: Vec<((String, String), TrackSample)> = Vec::new();
@@ -196,6 +204,12 @@ fn read_obstacles(
                 get("look_std") / 255.0,
             ]);
         }
+        // The box's histogram of oriented gradients (`hog_*`), with
+        // `--gradients`: it helps trees, not poles or signs.
+        out.last_mut()
+            .expect("just pushed")
+            .features
+            .extend(hog_columns.iter().map(|&i| cells[i].parse().unwrap_or(0.0)));
         if let Some(&i) = col.get("track_id") {
             tracked.push((
                 (cells[col["drive"]].to_string(), cells[i].to_string()),
@@ -374,13 +388,14 @@ impl Counts {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
-        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T]] \
+        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T] [--gradients]] \
                  [--predictions OUT.csv] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
     let mut predictions: Option<String> = None;
     let mut obstacles = false;
     let mut real_type: Option<String> = None;
+    let mut gradients = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || -> Result<f64, String> {
@@ -394,6 +409,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--weight-decay" => params.weight_decay = number()?,
             "--seed" => params.seed = number()? as u64,
             "--obstacles" => obstacles = true,
+            "--gradients" => gradients = true,
             "--real-type" => real_type = Some(args.next().ok_or(usage)?),
             "--predictions" => predictions = Some(args.next().ok_or(usage)?),
             _ => paths.push(arg),
@@ -405,7 +421,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut all = Vec::new();
     for p in &paths {
         all.extend(if obstacles {
-            read_obstacles(p, real_type.as_deref())?
+            read_obstacles(p, real_type.as_deref(), gradients)?
         } else {
             read(p)?
         });

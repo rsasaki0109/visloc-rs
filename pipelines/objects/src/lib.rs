@@ -51,7 +51,7 @@ pub mod verifier;
 pub mod yolox;
 pub mod yolox_onnx;
 
-pub use appearance::{appearance, Appearance};
+pub use appearance::{appearance, oriented_gradients, Appearance, GradientParams};
 pub use assignment::{assign_with_cost_limit, Assignment};
 pub use bbox::{BBox, Detection};
 pub use byte_track::{ByteTrackConfig, ByteTracker, TrackId, TrackedObject};
