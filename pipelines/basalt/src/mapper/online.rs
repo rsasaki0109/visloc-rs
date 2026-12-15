@@ -1943,6 +1943,26 @@ impl OnlineNfrMapper {
         crate::mapper_pose_graph::solve(&self.reference_poses, &self.pose_graph_edges, config)
     }
 
+    /// [`Self::solve_pose_graph`] with absolute pose measurements of
+    /// keyframes as well (see [`Self::pose_graph_keyframes`]).
+    pub fn solve_pose_graph_with_priors(
+        &self,
+        config: &crate::mapper_pose_graph::PoseGraphConfig,
+        priors: &[crate::mapper_pose_graph::PosePrior],
+    ) -> crate::mapper_pose_graph::PoseGraphSolution {
+        crate::mapper_pose_graph::solve_with_priors(
+            &self.reference_poses,
+            &self.pose_graph_edges,
+            priors,
+            config,
+        )
+    }
+
+    /// The pose graph's nodes: each keyframe's VIO pose `T_w_i` as ingested.
+    pub fn pose_graph_keyframes(&self) -> &std::collections::BTreeMap<u64, SE3> {
+        &self.reference_poses
+    }
+
     /// [`Self::loop_metric_offset`] with the two relative camera
     /// translations it compares: `(offset, count, t_fit, t_map)`, both in
     /// the left camera frame.

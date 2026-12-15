@@ -6,6 +6,31 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::oriented_gradients` (`GradientParams`): a histogram of
+  oriented gradients of a box in the image (2 x 4 cells, 8 bins).
+  `obstacles_offline` writes it for each candidate (`hog_*`), and
+  `objects_verifier_eval --obstacles --gradients` uses it. The verifier's
+  F1 for trees on SemanticKITTI 06, 07 and 09 rises from 0.62 to 0.65;
+  poles and signs do not gain (docs/object_pipeline_plan.md, Phase 6).
+- `visloc_objects::appearance` (`Appearance`): grey-level statistics of a
+  box in the image (edges by direction, how much the columns explain, mean
+  and spread). `obstacles_offline` writes them for each candidate
+  (`look_*`), and `objects_verifier_eval --obstacles` uses them and the
+  trunk width (whether one was found, its width, and the track's share and
+  median). Trained on SemanticKITTI 00, 05, 06, 07 and 09, the verifier's
+  F1 on 06, 07 and 09 rises from 0.53 to 0.62 for trees and from 0.46 to
+  0.50 for poles (docs/object_pipeline_plan.md, Phase 6).
+- `basalt_vio_stream_server` for several robots, each with its own
+  server: `M query.png peer.png peer_depth.png [guess]` matches the query
+  image's ORB corners to the peer frame's corners with depth (near where a
+  guess of the relative pose puts them, when given) and answers the query
+  camera's pose in the peer camera's frame by P3P RANSAC; `A t_ns sigma_m
+  sigma_deg pose` adds an absolute pose measurement of a frame to the
+  `--pose-graph` graph, on the nearest keyframe. `--match-depth` caps the
+  peer depths used (40 m).
+- `mapper_pose_graph::solve_with_priors` / `PosePrior`: the 4-DoF pose
+  graph with absolute keyframe pose measurements, each with its own noise,
+  dropped past three sigmas like a loop.
 - `visloc_objects::trunk_width` (`TrunkParams`, `TrunkWidth`): a trunk's
   width at breast height from the rectified stereo pair, with a left-right
   check. `obstacles_offline` writes it for candidates 1.6 m tall or more
@@ -15,6 +40,13 @@ All notable changes to `visloc-rs` will be documented here.
   writes each candidate's `landmark`. On SemanticKITTI 06, 07 and 09 the
   stereo width is 6–9 cm off in the median, but it hardly ranks trunk
   sizes (correlation 0.16–0.34) (docs/object_pipeline_plan.md, Phase 6).
+- docs/object_pipeline_plan.md, Phase 6: trunk widths combined over a
+  track (the median: relative error 50 % → 43 %), why the widest misses
+  are the reference's and the candidate's, and where the tree stages stand.
+- docs/object_pipeline_plan.md, Phase 6: SemanticKITTI sequences 00 and
+  05 added to the tree evaluation. Twice the training data raises the
+  verifier's F1 on 06, 07 and 09 from 0.50 to 0.53 for trees and from 0.42
+  to 0.45 for poles.
 - Copper `examples/copper_people_photo.rs`: `YoloxPeopleTask` with a real
   YOLOX model on a photo, next to the model on the colour photo. On a
   street photo, YOLOX nano finds the same four people in gray as in

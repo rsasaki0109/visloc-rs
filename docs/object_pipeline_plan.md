@@ -694,9 +694,137 @@ Against it, tree candidates of sequences 06, 07 and 09 (a width for 94 %):
   A 0.2 m trunk at 15 m is 10 pixels wide, so a pixel or two is 10–20 %.
   The reference is no better: the HDL-64's points are 2–4 cm apart at
   those distances.
-- Near trunks come out too thin. Close up, bark is smooth and its pixels
-  fail the texture and uniqueness tests, which splits the run.
+- Near trunks come out too thin: in pixels, the width levels off at 5–8 px
+  while the reference grows to 25 px. Part of it is the matcher (smooth
+  bark fails the texture and uniqueness tests, which splits the run), part
+  is the reference and the candidate (below).
 - It costs about 60 ms a frame on four cores (150 → 210 ms).
+
+#### Widths over a track
+
+A tree is seen in many frames, so the track's widths can be combined. Tree
+candidates of sequences 06, 07 and 09 against the LiDAR silhouette, per
+track (three frames or more):
+
+| Width | Widths | Median abs. error | Median relative error | Correlation |
+| --- | ---: | ---: | ---: | ---: |
+| Each frame | 2,015 | 0.079 m | 50 % | 0.17 |
+| Track median | 269 | 0.065 m | 43 % | 0.20 |
+| Track median, frames within 20 m, away from the image edge | 150 | 0.055 m | 38 % | 0.38 |
+
+- The median over the track helps a little. Weighting the near frames
+  (1/d, 1/d², the nearest three, the nearest one) does worse, as the near
+  frames are the thin ones.
+- The widest misses, looked at in the images, are seldom the matcher's:
+  - the reference takes in the stakes and ties of a young street tree (a
+    0.61 m "trunk" that the image shows 0.18 m wide, as the stereo
+    measured);
+  - the candidate's box holds the bushes beside the trunk, not the trunk;
+  - the trunk is cut off by the image's edge.
+- So the reference sets the ceiling. A better one would keep only the
+  densest group of trunk points in each scan, without the stakes.
+
+#### Where the tree stages stand
+
+| Stage | Result on SemanticKITTI 06, 07, 09 |
+| --- | --- |
+| Search: detector-free candidates | 56–90 % of tree frames; 185 of 271 trees |
+| Verification: verifier with the canopy | F1 0.50 for trees, 0.42 for poles; signs out of reach |
+| Structure: trunk width | 6–9 cm off in the median; does not rank trunk sizes |
+| Structure: height, crown | Not measured: the camera sees 2.6 m above itself at 10 m |
+
+The stages run end to end on the stereo pair alone. What would move them
+most looked like data, not method: more labelled sequences for the
+verifier, and a cleaner trunk reference for the width. The first of these
+was tried next.
+
+#### Two more sequences
+
+Sequences 00 (`2011_10_03_drive_0027`) and 05 (`2011_09_30_drive_0018`),
+suburban streets with trees and hedges, through the same steps (every
+second frame, every fifth labelled scan):
+
+| Sequence (raw drive) | Trees: frames found / landmarks found | Poles | Signs | Candidates per frame, on a landmark |
+| --- | ---: | ---: | ---: | ---: |
+| 00 (`2011_10_03_drive_0027`) | 65 % / 136 of 216 | 70 % / 172 of 223 | 73 % / 50 of 58 | 17.0, 12 % |
+| 05 (`2011_09_30_drive_0018`) | 58 % / 63 of 120 | 76 % / 74 of 96 | 72 % / 23 of 31 | 16.4, 8 % |
+
+With them the verifier has 4,803 tree candidates to learn from instead of
+2,217. Trained on four sequences and tested on the fifth, mean of five
+seeds, scored on 06, 07 and 09 so that the two runs compare:
+
+| Real type | Three sequences | Five sequences |
+| --- | ---: | ---: |
+| tree | 0.50 (P 49 %, R 51 %) | 0.53 (P 60 %, R 48 %) |
+| pole | 0.42 (P 43 %, R 41 %) | 0.45 (P 45 %, R 45 %) |
+| sign | 0.04 | 0.09 |
+
+- More data helps every class. For trees it is precision (49 → 60 %):
+  the verifier turns down more of the bushes and hedges.
+- The new sequences themselves are harder. Over all five, tree F1 is 0.36:
+  0.29 on 00 and 0.11 on 05, against 0.69 on 06. A sequence's F1 follows
+  how many of its candidates are trees (18 % on 06, 3–5 % on 00 and 05),
+  so F1s of different sequences do not compare.
+- Gains of 0.03 per doubling of the data are slow. The features, not the
+  amount of data, are what limit the verifier now.
+
+#### The trunk and the look of the box
+
+Two kinds of feature that the shape in the point cloud lacks:
+- **The trunk.** Whether `trunk_width` found one (92 % of the tree
+  candidates, 58 % of the others), its width, and over the track the share
+  of frames with a width and their median.
+- **The look.** `visloc_objects::appearance` sums up the grey levels inside
+  the box in camera 0's image, and `obstacles_offline` writes them
+  (`look_*`): the mean absolute difference between horizontal and between
+  vertical neighbours, the share of the edges that are vertical, the share
+  of the variance that the column means explain, the mean and the standard
+  deviation. A trunk or a pole is a band of vertical edges, a bush a
+  tangle. It costs nothing measurable per frame.
+
+Verifier F1, trained on four of the five sequences and tested on the
+fifth, mean of five seeds; scored on 06, 07 and 09 (on all five in
+brackets):
+
+| Features | Tree | Pole |
+| --- | ---: | ---: |
+| Shape, track, canopy | 0.53 (0.37) | 0.46 (0.40) |
+| + trunk | 0.55 (0.40) | 0.46 (0.40) |
+| + look | 0.59 (0.42) | 0.51 (0.45) |
+| + trunk + look | 0.62 (0.45) | 0.50 (0.44) |
+
+- Both help trees and add up: 0.53 → 0.62, with precision 59 → 65 % and
+  recall 49 → 59 %. This is the largest step since the canopy.
+- Poles gain from the look alone. Their trunk width says little: a pole
+  is as thin as a young tree.
+- Signs rise from 0.09 to 0.12, still out of reach.
+- Each of these grey-level statistics alone tells a tree or a pole from
+  the rest only weakly (AUC 0.52–0.69); together, and with the shape,
+  they count. Features learnt from the image patch would be the next step.
+
+#### Oriented gradients
+
+The look's six numbers sum up the whole box. A histogram of oriented
+gradients keeps where the edges are: `visloc_objects::oriented_gradients`
+cuts the box into 2 x 4 cells and adds each pixel's gradient magnitude to
+its cell's bin for the direction (8 bins over 180 degrees), normalised as
+in Dalal and Triggs' HOG. `obstacles_offline` writes the 64 values
+(`hog_*`; about 10 ms a frame), and `objects_verifier_eval --gradients`
+takes them.
+
+Same runs as above, all features and the gradients:
+
+| Real type | Without | With `--gradients` |
+| --- | ---: | ---: |
+| tree | 0.62 (0.45) | 0.65 (0.49) |
+| pole | 0.50 (0.44) | 0.49 (0.42) |
+| sign | 0.12 (0.12) | 0.08 (0.11) |
+
+- Trees gain again, in precision (65 → 69 %) and recall (59 → 61 %): the
+  verifier sees a trunk's vertical band under a crown's tangle.
+- Poles and signs do not: with 64 more inputs and few examples, the
+  verifier fits the training sequences. So the gradients are optional,
+  for trees.
 
 ## Decisions
 

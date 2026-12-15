@@ -14,10 +14,18 @@
 //! camera, and what stands on it is clustered into upright boxes. Writes
 //! one row per box: `timestamp_ns,x,y,z,length,width,height,yaw,points,
 //! camera_x,camera_y,camera_z,detector_iou,detector_score,detector_class,
-//! track_id,u_min,v_min,u_max,v_max,canopy_points,canopy_top,canopy_radius`.
+//! track_id,u_min,v_min,u_max,v_max,canopy_points,canopy_top,canopy_radius,
+//! trunk_width,look_gradient_x,look_gradient_y,look_vertical,look_columns,
+//! look_mean,look_std,hog_0..hog_63`.
 //! `u_min`..`v_max` is the box in camera 0's image, empty when a corner is
 //! behind the camera; the `canopy_*` columns sum up the stereo points 3–12 m
-//! above the ground over the box (`visloc_objects::canopy`). Boxes are
+//! above the ground over the box (`visloc_objects::canopy`), `trunk_width`
+//! is the trunk's width at breast height (`visloc_objects::trunk_width`,
+//! empty when none was found), and the `look_*` columns are the grey-level
+//! statistics of the box in camera 0's image (`visloc_objects::appearance`,
+//! empty when the box is not in it); `hog_*` is the box's histogram of
+//! oriented gradients there (`visloc_objects::oriented_gradients`, 2 x 4
+//! cells of 8 bins). Boxes are
 //! linked from frame to frame on the ground (`track_obstacles`), and
 //! `track_id` names the track a box belongs to.
 //!
@@ -34,9 +42,9 @@ use std::path::PathBuf;
 use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use visloc_rs::objects::{
-    canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, trunk_width,
-    BBox, Canopy, CanopyParams, GrayView, Obstacle, ObstacleParams, ObstacleTrackParams,
-    StereoParams, TrunkParams,
+    appearance, canopy, cluster_obstacles, disparity_points, fit_ground_plane, oriented_gradients,
+    track_obstacles, trunk_width, Appearance, BBox, Canopy, CanopyParams, GradientParams, GrayView,
+    Obstacle, ObstacleParams, ObstacleTrackParams, StereoParams, TrunkParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -196,25 +204,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .map(|w| w.metres(baseline))
                 })
                 .collect();
-            Some((t, pose, obstacles, canopies, trunks))
+            // What each box looks like in camera 0's image: grey-level
+            // statistics and oriented gradients.
+            let (looks, gradients) = obstacles
+                .iter()
+                .map(|o| {
+                    let Some(b) = projected_box(o, &pose, &camera) else {
+                        return (None, None);
+                    };
+                    let bounds = (b.x_min, b.y_min, b.x_max, b.y_max);
+                    (
+                        appearance(&l, bounds),
+                        oriented_gradients(&l, bounds, &GradientParams::default()),
+                    )
+                })
+                .unzip();
+            Some(Frame {
+                time: t,
+                pose,
+                obstacles,
+                canopies,
+                trunks,
+                looks,
+                gradients,
+            })
         })
         .collect();
     let seconds = started.elapsed().as_secs_f64();
     let track_input: Vec<(f64, &[Obstacle])> = per_frame
         .iter()
-        .map(|(t, _, o, _, _)| (*t as f64 * 1e-9, o.as_slice()))
+        .map(|f| (f.time as f64 * 1e-9, f.obstacles.as_slice()))
         .collect();
     let track_ids = track_obstacles(&track_input, &ObstacleTrackParams::default());
 
-    let mut csv = String::from(
+    let hog_len = GradientParams::default().len();
+    let mut header = String::from(
         "timestamp_ns,x,y,z,length,width,height,yaw,points,camera_x,camera_y,camera_z,\
          detector_iou,detector_score,detector_class,track_id,u_min,v_min,u_max,v_max,\
-         canopy_points,canopy_top,canopy_radius,trunk_width\n",
+         canopy_points,canopy_top,canopy_radius,trunk_width,look_gradient_x,look_gradient_y,\
+         look_vertical,look_columns,look_mean,look_std",
     );
+    for i in 0..hog_len {
+        write!(header, ",hog_{i}")?;
+    }
+    let mut csv = header + "\n";
     let mut count = 0;
-    for ((t, pose, obstacles, canopies, trunks), ids) in per_frame.iter().zip(&track_ids) {
+    for (frame, ids) in per_frame.iter().zip(&track_ids) {
+        let (t, pose) = (&frame.time, &frame.pose);
         let c = Point3::from(pose.translation.vector);
-        for (((o, id), above), trunk) in obstacles.iter().zip(ids).zip(canopies).zip(trunks) {
+        for (((((o, id), above), trunk), look), gradients) in frame
+            .obstacles
+            .iter()
+            .zip(ids)
+            .zip(&frame.canopies)
+            .zip(&frame.trunks)
+            .zip(&frame.looks)
+            .zip(&frame.gradients)
+        {
             count += 1;
             let image_box = projected_box(o, pose, &camera);
             let (iou, score, class) = image_box
@@ -229,7 +275,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or((0.0, 0.0, -1));
             writeln!(
                 csv,
-                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2},{}",
+                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2},{},{},{}",
                 o.center.x,
                 o.center.y,
                 o.center.z,
@@ -251,7 +297,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 above.points,
                 above.top,
                 above.radius,
-                trunk.map_or_else(String::new, |w| format!("{w:.3}"))
+                trunk.map_or_else(String::new, |w| format!("{w:.3}")),
+                look.map_or_else(
+                    || ",,,,,".to_string(),
+                    |a| format!(
+                        "{:.2},{:.2},{:.3},{:.3},{:.1},{:.1}",
+                        a.gradient_x, a.gradient_y, a.vertical, a.columns, a.mean, a.std
+                    )
+                ),
+                match gradients {
+                    Some(g) => g
+                        .iter()
+                        .map(|v| format!("{v:.3}"))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    None => ",".repeat(hog_len - 1),
+                }
             )?;
         }
     }
@@ -296,15 +357,21 @@ fn projected_box(
     Some(BBox::new(u0, v0, u1, v1))
 }
 
-/// One frame: time, camera 0's pose, its boxes, what stands over each and
-/// its trunk width (m).
-type Frame = (
-    i64,
-    Isometry3<f64>,
-    Vec<Obstacle>,
-    Vec<Canopy>,
-    Vec<Option<f64>>,
-);
+/// One frame's boxes and what was measured for each.
+struct Frame {
+    time: i64,
+    /// Camera 0's pose.
+    pose: Isometry3<f64>,
+    obstacles: Vec<Obstacle>,
+    /// What stands over each box.
+    canopies: Vec<Canopy>,
+    /// Each box's trunk width (m), when one was found.
+    trunks: Vec<Option<f64>>,
+    /// What each box looks like in camera 0's image.
+    looks: Vec<Option<Appearance>>,
+    /// Each box's histogram of oriented gradients in camera 0's image.
+    gradients: Vec<Option<Vec<f64>>>,
+}
 
 /// A detector's boxes by time: `(box, score, class)`.
 type Detections = HashMap<i64, Vec<(BBox, f64, u32)>>;

@@ -95,15 +95,23 @@ fn features(get: &dyn Fn(&str) -> Option<f64>, class_id: u32) -> Vec<f64> {
 /// when they lie on a tracklet (`type`); the baseline thresholds their
 /// number of points.
 /// With `real_type`, only candidates of that type are real (e.g. `tree`
-/// from `evaluate_kitti_landmarks.py`); otherwise any type is.
+/// from `evaluate_kitti_landmarks.py`); otherwise any type is. With
+/// `gradients`, the `hog_*` columns are features too.
 fn read_obstacles(
     path: &str,
     real_type: Option<&str>,
+    gradients: bool,
 ) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().ok_or("empty file")?.split(',').collect();
     let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    let hog_columns: Vec<usize> = header
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| gradients && h.starts_with("hog_"))
+        .map(|(i, _)| i)
+        .collect();
     let mut out = Vec::new();
     // Per candidate: (drive, track), and what the track features need.
     let mut tracked: Vec<((String, String), TrackSample)> = Vec::new();
@@ -171,6 +179,37 @@ fn read_obstacles(
                 get("canopy_radius"),
             ]);
         }
+        // The trunk's width at breast height (`obstacles_offline`'s
+        // `trunk_width`, empty when none was found): whether there is one,
+        // and how wide.
+        let trunk = col
+            .get("trunk_width")
+            .and_then(|&i| cells[i].parse::<f64>().ok());
+        if col.contains_key("trunk_width") {
+            out.last_mut().expect("just pushed").features.extend([
+                if trunk.is_some() { 1.0 } else { 0.0 },
+                trunk.unwrap_or(0.0),
+            ]);
+        }
+        // What the box looks like in the image (`obstacles_offline`'s
+        // appearance columns): a trunk or a pole is a band of vertical
+        // edges, a bush a tangle.
+        if col.contains_key("look_vertical") {
+            out.last_mut().expect("just pushed").features.extend([
+                get("look_gradient_x").ln_1p(),
+                get("look_gradient_y").ln_1p(),
+                get("look_vertical"),
+                get("look_columns"),
+                get("look_mean") / 255.0,
+                get("look_std") / 255.0,
+            ]);
+        }
+        // The box's histogram of oriented gradients (`hog_*`), with
+        // `--gradients`: it helps trees, not poles or signs.
+        out.last_mut()
+            .expect("just pushed")
+            .features
+            .extend(hog_columns.iter().map(|&i| cells[i].parse().unwrap_or(0.0)));
         if let Some(&i) = col.get("track_id") {
             tracked.push((
                 (cells[col["drive"]].to_string(), cells[i].to_string()),
@@ -180,6 +219,7 @@ fn read_obstacles(
                     y: get("y"),
                     size: [l.ln(), w.ln(), h.ln()],
                     canopy: get("canopy_points").ln_1p(),
+                    trunk,
                     iou: get("detector_iou"),
                     score: get("detector_score"),
                 },
@@ -207,6 +247,8 @@ struct TrackSample {
     size: [f64; 3],
     /// ln(1 + canopy points), 0 without the column.
     canopy: f64,
+    /// The trunk's width (m), when one was found.
+    trunk: Option<f64>,
     iou: f64,
     score: f64,
 }
@@ -234,6 +276,10 @@ fn track_features(track: &[&TrackSample]) -> Vec<f64> {
     } else {
         0.0
     };
+    // The trunk widths found along the track, sorted: their share and
+    // median.
+    let mut widths: Vec<f64> = track.iter().filter_map(|s| s.trunk).collect();
+    widths.sort_by(f64::total_cmp);
     vec![
         n.ln(),
         duration,
@@ -246,6 +292,8 @@ fn track_features(track: &[&TrackSample]) -> Vec<f64> {
         track.iter().map(|s| s.score).fold(0.0, f64::max),
         track.iter().map(|s| s.canopy).sum::<f64>() / n,
         track.iter().map(|s| s.canopy).fold(0.0, f64::max),
+        widths.len() as f64 / n,
+        widths.get(widths.len() / 2).copied().unwrap_or(0.0),
     ]
 }
 
@@ -340,13 +388,14 @@ impl Counts {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
-        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T]] \
+        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T] [--gradients]] \
                  [--predictions OUT.csv] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
     let mut predictions: Option<String> = None;
     let mut obstacles = false;
     let mut real_type: Option<String> = None;
+    let mut gradients = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || -> Result<f64, String> {
@@ -360,6 +409,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--weight-decay" => params.weight_decay = number()?,
             "--seed" => params.seed = number()? as u64,
             "--obstacles" => obstacles = true,
+            "--gradients" => gradients = true,
             "--real-type" => real_type = Some(args.next().ok_or(usage)?),
             "--predictions" => predictions = Some(args.next().ok_or(usage)?),
             _ => paths.push(arg),
@@ -371,7 +421,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut all = Vec::new();
     for p in &paths {
         all.extend(if obstacles {
-            read_obstacles(p, real_type.as_deref())?
+            read_obstacles(p, real_type.as_deref(), gradients)?
         } else {
             read(p)?
         });
