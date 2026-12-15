@@ -1725,6 +1725,7 @@ dependencies = [
  "thiserror",
  "visloc-gsplat-core",
  "visloc-gsplat-render",
+ "visloc-simd-kernels",
  "wgpu",
 ]
 

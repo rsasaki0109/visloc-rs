@@ -70,8 +70,11 @@ bin=$repo/target/release/examples
 if [ "$build" = 1 ]; then
   feats=image-io
   if grep -qw avx512_vnni /proc/cpuinfo 2>/dev/null; then feats=image-io,simd-avx512; fi
+  # PatchMatch's AVX-512 gathers need AVX-512 F only (same outputs).
+  mvs_feats=laz
+  if grep -qw avx512f /proc/cpuinfo 2>/dev/null; then mvs_feats=laz,simd-avx512; fi
   (cd "$repo" && cargo build --release --features "$feats" --example unordered_sfm_demo --example georeference \
-     && cargo build --release -p visloc-mvs --features laz --example mvs --example texture_mesh \
+     && cargo build --release -p visloc-mvs --features "$mvs_feats" --example mvs --example texture_mesh \
           --example ortho --example ground --example las --example quality_report --example undistort)
 fi
 

@@ -509,6 +509,19 @@ struct RefPatch {
 }
 
 impl RefPatch {
+    /// One minus the bilateral NCC from a warped window's weighted sums of
+    /// its values `Σ w v`, `Σ w v²` and `Σ w r v` (`r` the reference's).
+    fn ncc_cost(&self, s_w: f32, s_ww: f32, s_rw: f32) -> f32 {
+        let mean = s_w / self.sum_w;
+        let var = s_ww / self.sum_w - mean * mean;
+        if var < 1e-5 {
+            MAX_COST
+        } else {
+            let cov = s_rw / self.sum_w - self.mean * mean;
+            (1.0 - cov / (self.var * var).sqrt()).clamp(0.0, MAX_COST)
+        }
+    }
+
     /// The window uniformly weighted: APD-MVS sorts pixels with plain NCC,
     /// whose curve along the ray is smoother than the bilateral one (whose
     /// colour weights shrink a textured window to a few samples).
@@ -541,6 +554,86 @@ struct AnchorPatches {
     vars: [f32; MAX_ANCHORS],
     center_weight: f32,
 }
+
+/// Lanes of one vector of [`CostBatch`] sums.
+const COST_LANES: usize = 8;
+/// Vectors of [`CostBatch`] sums.
+const COST_VECTORS: usize = 4;
+/// Plane and view pairs whose window sums [`CostBatch`] takes at once.
+const COST_BATCH: usize = COST_LANES * COST_VECTORS;
+
+/// Warped windows waiting for their sums: up to [`COST_BATCH`] plane and
+/// view pairs, pair `i` in lane `i % COST_LANES` of vector `i /
+/// COST_LANES`.
+struct CostBatch {
+    /// `values[k][vector][lane]`: grey level minus the reference centre's
+    /// at window point `k`.
+    values: [[[f32; COST_LANES]; COST_VECTORS]; MAX_SAMPLES],
+    /// Each pair's plane and source view.
+    pairs: [(usize, usize); COST_BATCH],
+    len: usize,
+}
+
+impl CostBatch {
+    fn new() -> Self {
+        Self {
+            values: [[[0.0; COST_LANES]; COST_VECTORS]; MAX_SAMPLES],
+            pairs: [(0, 0); COST_BATCH],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, patch: &RefPatch, grays: &[f32; MAX_SAMPLES], pair: (usize, usize)) {
+        let (vector, lane) = (self.len / COST_LANES, self.len % COST_LANES);
+        for (values, &gray) in self.values.iter_mut().zip(&grays[..patch.n]) {
+            values[vector][lane] = gray - patch.center;
+        }
+        self.pairs[self.len] = pair;
+        self.len += 1;
+    }
+
+    /// The pairs' costs into `costs[plane][view]`; empties the batch.
+    fn flush(&mut self, patch: &RefPatch, costs: &mut [[f32; MAX_SOURCES]]) {
+        if self.len == 0 {
+            return;
+        }
+        let vectors = self.len.div_ceil(COST_LANES);
+        let sums = match vectors {
+            1 => self.sums::<1>(patch),
+            2 => self.sums::<2>(patch),
+            3 => self.sums::<3>(patch),
+            _ => self.sums::<4>(patch),
+        };
+        for (i, &(p, j)) in self.pairs[..self.len].iter().enumerate() {
+            let (vector, lane) = (i / COST_LANES, i % COST_LANES);
+            let [s_w, s_ww, s_rw] = sums[vector];
+            costs[p][j] = patch.ncc_cost(s_w[lane], s_ww[lane], s_rw[lane]);
+        }
+        self.len = 0;
+    }
+
+    /// `Σ w v`, `Σ w v²` and `Σ w r v` of the first `V` vectors, each lane
+    /// in the window's order (the one-pair loop's operations).
+    fn sums<const V: usize>(&self, patch: &RefPatch) -> [[[f32; COST_LANES]; 3]; COST_VECTORS] {
+        let mut sums = [[[0.0f32; COST_LANES]; 3]; COST_VECTORS];
+        for k in 0..patch.n {
+            let weight = patch.weights[k];
+            let reference = patch.values[k];
+            for (sums, values) in sums.iter_mut().zip(&self.values[k]).take(V) {
+                for l in 0..COST_LANES {
+                    let value = values[l];
+                    sums[0][l] += weight * value;
+                    sums[1][l] += weight * value * value;
+                    sums[2][l] += weight * reference * value;
+                }
+            }
+        }
+        sums
+    }
+}
+
+/// Planes [`Context::weighted_costs`] takes at once.
+const MAX_HYPOTHESES: usize = 8;
 
 /// Samples of an anchor window.
 const ANCHOR_SAMPLES: usize = 9;
@@ -793,45 +886,22 @@ impl<'a> Context<'a> {
             MAX_COST
         } else {
             // In passes with the same IEEE operations as one loop
-            // (bit-identical): project every window point (straight-line
-            // code the compiler vectorises), interpolate, then sum in
-            // order, so the loads no longer wait on the sums' chains.
-            let n = patch.n;
-            let mut us = [0.0f32; MAX_SAMPLES];
-            let mut vs = [0.0f32; MAX_SAMPLES];
-            let mut behind = false;
-            for k in 0..n {
-                let (dx, dy) = patch.offsets[k];
-                let p0 = a[0] + dx * bx[0] + dy * by[0];
-                let p1 = a[1] + dx * bx[1] + dy * by[1];
-                let p2 = a[2] + dx * bx[2] + dy * by[2];
-                behind |= p2 <= 0.0;
-                us[k] = source.fx * p0 / p2 + source.cx;
-                vs[k] = source.fy * p1 / p2 + source.cy;
-            }
-            let ok = !behind;
-            let (mut s_w, mut s_ww, mut s_rw) = (0.0f32, 0.0f32, 0.0f32);
-            if ok {
-                let (w, h) = (source.view.width, source.view.height);
-                let mut grays = [0.0f32; MAX_SAMPLES];
-                for k in 0..n {
-                    grays[k] = bilinear(&source.gray, w, h, us[k], vs[k]);
-                }
-                for (k, &gray) in grays[..n].iter().enumerate() {
+            // (bit-identical): project and interpolate every window point,
+            // then sum in order, so the loads no longer wait on the sums'
+            // chains.
+            let mut grays = [0.0f32; MAX_SAMPLES];
+            if self.window_grays(patch, source, (a, bx, by), &mut grays) {
+                let (mut s_w, mut s_ww, mut s_rw) = (0.0f32, 0.0f32, 0.0f32);
+                for (k, &gray) in grays[..patch.n].iter().enumerate() {
                     let value = gray - patch.center;
                     let weight = patch.weights[k];
                     s_w += weight * value;
                     s_ww += weight * value * value;
                     s_rw += weight * patch.values[k] * value;
                 }
-            }
-            let mean = s_w / patch.sum_w;
-            let var = s_ww / patch.sum_w - mean * mean;
-            if !ok || var < 1e-5 {
-                MAX_COST
+                patch.ncc_cost(s_w, s_ww, s_rw)
             } else {
-                let cov = s_rw / patch.sum_w - patch.mean * mean;
-                (1.0 - cov / (patch.var * var).sqrt()).clamp(0.0, MAX_COST)
+                MAX_COST
             }
         };
         let Some(anchors) = &patch.anchors else {
@@ -888,6 +958,101 @@ impl<'a> Context<'a> {
         }
         anchors.center_weight * center
             + (1.0 - anchors.center_weight) * (sum / anchors.count as f32).min(MAX_COST)
+    }
+
+    /// [`Self::photometric_cost`] of every plane `planes[p]` in every
+    /// source view `j` with `selected(j)` into `costs[p][j]` (the others are
+    /// left alone), bit for bit. A pixel with anchor windows takes the
+    /// one-pair path. The others sum up to [`COST_BATCH`] plane and view
+    /// pairs at once, one per lane, each lane in the window's order: the
+    /// sums' rounding chains run side by side instead of one after another.
+    fn photometric_costs(
+        &self,
+        patch: &RefPatch,
+        ray: [f32; 3],
+        planes: &[Plane],
+        selected: impl Fn(usize) -> bool,
+        costs: &mut [[f32; MAX_SOURCES]],
+    ) {
+        if patch.anchors.is_some() {
+            for (plane, costs) in planes.iter().zip(costs.iter_mut()) {
+                for (j, source) in self.sources.iter().enumerate() {
+                    if selected(j) {
+                        costs[j] = self.photometric_cost(patch, source, ray, plane);
+                    }
+                }
+            }
+            return;
+        }
+        let mut batch = CostBatch::new();
+        for (p, plane) in planes.iter().enumerate() {
+            for (j, source) in self.sources.iter().enumerate() {
+                if !selected(j) {
+                    continue;
+                }
+                costs[p][j] = MAX_COST;
+                if patch.var < 1e-5 {
+                    continue;
+                }
+                let Some(warp) = self.warp(source, ray, plane) else {
+                    continue;
+                };
+                let mut grays = [0.0f32; MAX_SAMPLES];
+                if self.window_grays(patch, source, warp, &mut grays) {
+                    batch.push(patch, &grays, (p, j));
+                    if batch.len == COST_BATCH {
+                        batch.flush(patch, costs);
+                    }
+                }
+            }
+        }
+        batch.flush(patch, costs);
+    }
+
+    /// The grey levels of `patch`'s window warped into `source` by the
+    /// homography `(a, bx, by)` ([`Self::warp`]), `false` when a window
+    /// point falls behind the source camera.
+    fn window_grays(
+        &self,
+        patch: &RefPatch,
+        source: &Source<'_>,
+        (a, bx, by): ([f32; 3], [f32; 3], [f32; 3]),
+        grays: &mut [f32; MAX_SAMPLES],
+    ) -> bool {
+        // Straight-line code the compiler vectorises: project every
+        // window point, then interpolate.
+        let n = patch.n;
+        let mut us = [0.0f32; MAX_SAMPLES];
+        let mut vs = [0.0f32; MAX_SAMPLES];
+        let mut behind = false;
+        for k in 0..n {
+            let (dx, dy) = patch.offsets[k];
+            let p0 = a[0] + dx * bx[0] + dy * by[0];
+            let p1 = a[1] + dx * bx[1] + dy * by[1];
+            let p2 = a[2] + dx * bx[2] + dy * by[2];
+            behind |= p2 <= 0.0;
+            us[k] = source.fx * p0 / p2 + source.cx;
+            vs[k] = source.fy * p1 / p2 + source.cy;
+        }
+        if behind {
+            return false;
+        }
+        let (w, h) = (source.view.width, source.view.height);
+        // Sixteen lookups at a time with AVX-512 gathers where the
+        // `simd-avx512` feature and the CPU allow, bit-identical.
+        if !visloc_simd_kernels::bilinear_x16(
+            &source.gray,
+            w,
+            h,
+            &us[..n],
+            &vs[..n],
+            &mut grays[..n],
+        ) {
+            for k in 0..n {
+                grays[k] = bilinear(&source.gray, w, h, us[k], vs[k]);
+            }
+        }
+        true
     }
 
     /// Forward-backward reprojection error of `plane` at pixel `(x, y)`
@@ -949,8 +1114,14 @@ impl<'a> Context<'a> {
         plane: &Plane,
         (photo, geo): (&mut [f32; MAX_SOURCES], &mut [f32; MAX_SOURCES]),
     ) {
+        self.photometric_costs(
+            patch,
+            ray,
+            std::slice::from_ref(plane),
+            |_| true,
+            std::slice::from_mut(photo),
+        );
         for (j, source) in self.sources.iter().enumerate() {
-            photo[j] = self.photometric_cost(patch, source, ray, plane);
             geo[j] = if self.geometric {
                 self.options.geom_lambda * self.reprojection_error(source, x, y, ray, plane)
             } else {
@@ -997,22 +1168,53 @@ impl<'a> Context<'a> {
         weights: &[f32; MAX_SOURCES],
         weight_sum: f32,
     ) -> f32 {
-        let geometric = |j: usize| {
-            if self.geometric {
-                let error = self.reprojection_error(&self.sources[j], x, y, ray, plane);
-                self.options.geom_lambda * error
-            } else {
-                0.0
-            }
-        };
-        (0..self.sources.len())
-            .filter(|&j| weights[j] > 0.0)
-            .map(|j| {
-                let photo = self.photometric_cost(patch, &self.sources[j], ray, plane);
-                weights[j] * (photo + geometric(j))
-            })
-            .sum::<f32>()
-            / weight_sum
+        let mut cost = [0.0f32];
+        self.weighted_costs(
+            patch,
+            (x, y),
+            ray,
+            std::slice::from_ref(plane),
+            (weights, weight_sum),
+            &mut cost,
+        );
+        cost[0]
+    }
+
+    /// [`Self::weighted_cost`] of every plane `planes[p]` into `out[p]`,
+    /// their photometric costs taken together.
+    fn weighted_costs(
+        &self,
+        patch: &RefPatch,
+        (x, y): (usize, usize),
+        ray: [f32; 3],
+        planes: &[Plane],
+        (weights, weight_sum): (&[f32; MAX_SOURCES], f32),
+        out: &mut [f32],
+    ) {
+        let mut photo = [[MAX_COST; MAX_SOURCES]; MAX_HYPOTHESES];
+        assert!(planes.len() <= MAX_HYPOTHESES);
+        self.photometric_costs(
+            patch,
+            ray,
+            planes,
+            |j| weights[j] > 0.0,
+            &mut photo[..planes.len()],
+        );
+        for ((plane, photo), out) in planes.iter().zip(&photo).zip(out.iter_mut()) {
+            let geometric = |j: usize| {
+                if self.geometric {
+                    let error = self.reprojection_error(&self.sources[j], x, y, ray, plane);
+                    self.options.geom_lambda * error
+                } else {
+                    0.0
+                }
+            };
+            *out = (0..self.sources.len())
+                .filter(|&j| weights[j] > 0.0)
+                .map(|j| weights[j] * (photo[j] + geometric(j)))
+                .sum::<f32>()
+                / weight_sum;
+        }
     }
 
     /// A random plane at the ray: depth uniform in the depth range, normal
@@ -1238,9 +1440,33 @@ impl<'a> Context<'a> {
         // Per-view costs of the candidates.
         let mut photo: CostRows = [[MAX_COST; MAX_SOURCES]; 8];
         let mut geo: CostRows = [[0.0; MAX_SOURCES]; 8];
-        for (row, candidate) in candidates.iter().enumerate() {
-            if let Some(plane) = candidate {
-                self.view_costs(&patch, (x, y), ray, plane, (&mut photo[row], &mut geo[row]));
+        {
+            // The candidates' photometric costs together, then their
+            // geometric terms.
+            let mut planes = [Plane {
+                n: [0.0; 3],
+                rho: 0.0,
+            }; 8];
+            let mut rows = [0usize; 8];
+            let mut count = 0;
+            for (row, candidate) in candidates.iter().enumerate() {
+                if let Some(plane) = candidate {
+                    planes[count] = *plane;
+                    rows[count] = row;
+                    count += 1;
+                }
+            }
+            let mut costs = [[MAX_COST; MAX_SOURCES]; 8];
+            self.photometric_costs(&patch, ray, &planes[..count], |_| true, &mut costs[..count]);
+            for ((&row, costs), plane) in rows[..count].iter().zip(&costs).zip(&planes) {
+                photo[row][..n].copy_from_slice(&costs[..n]);
+                for (j, source) in self.sources.iter().enumerate() {
+                    geo[row][j] = if self.geometric {
+                        self.options.geom_lambda * self.reprojection_error(source, x, y, ray, plane)
+                    } else {
+                        0.0
+                    };
+                }
             }
         }
         let current = state.plane[i];
@@ -1452,12 +1678,29 @@ impl<'a> Context<'a> {
                 }
             }
         }
+        // The hypotheses in range, their costs taken together, then ranked
+        // in order.
+        let mut planes = [Plane {
+            n: [0.0; 3],
+            rho: 0.0,
+        }; 6];
+        let mut count = 0;
         for (depth, normal) in hypotheses {
-            if !(self.depth_min..=self.depth_max).contains(&depth) {
-                continue;
+            if (self.depth_min..=self.depth_max).contains(&depth) {
+                planes[count] = Plane::from_depth(depth, normal, ray);
+                count += 1;
             }
-            let plane = Plane::from_depth(depth, normal, ray);
-            let cost = self.weighted_cost(&patch, (x, y), ray, &plane, &weights, weight_sum);
+        }
+        let mut costs = [0.0f32; 6];
+        self.weighted_costs(
+            &patch,
+            (x, y),
+            ray,
+            &planes[..count],
+            (&weights, weight_sum),
+            &mut costs[..count],
+        );
+        for (plane, cost) in planes[..count].iter().copied().zip(costs) {
             let hypothesis_score = score(cost, &plane);
             if hypothesis_score > best_score {
                 best_cost = cost;
@@ -2264,21 +2507,36 @@ mod tests {
                         .collect();
                     patch.anchors = Some(Box::new(ctx.anchor_patches(x, y, &anchors, 0.5)));
                 }
-                for _ in 0..6 {
-                    let depth = 0.5 + 10.0 * rng.uniform();
-                    let n = [
-                        rng.uniform() - 0.5,
-                        rng.uniform() - 0.5,
-                        -0.2 - rng.uniform(),
-                    ];
-                    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                    let plane = Plane::from_depth(depth, n.map(|c| c / len), ray);
-                    for source in &ctx.sources {
-                        let new = ctx.photometric_cost(&patch, source, ray, &plane);
-                        let old = scalar_photometric_cost(&ctx, &patch, source, ray, &plane);
-                        assert_eq!(new.to_bits(), old.to_bits(), "({x}, {y}): {new} vs {old}");
-                        compared += 1;
-                        finite += usize::from(new < MAX_COST);
+                // More plane and view pairs than one batch holds.
+                let planes: Vec<Plane> = (0..2 * COST_BATCH)
+                    .map(|_| {
+                        let depth = 0.5 + 10.0 * rng.uniform();
+                        let n = [
+                            rng.uniform() - 0.5,
+                            rng.uniform() - 0.5,
+                            -0.2 - rng.uniform(),
+                        ];
+                        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                        Plane::from_depth(depth, n.map(|c| c / len), ray)
+                    })
+                    .collect();
+                // Every view, then every other one (the rest left alone).
+                for every in [1, 2] {
+                    let mut batched = vec![[-1.0f32; MAX_SOURCES]; planes.len()];
+                    ctx.photometric_costs(&patch, ray, &planes, |j| j % every == 0, &mut batched);
+                    for (plane, batched) in planes.iter().zip(&batched) {
+                        for (j, source) in ctx.sources.iter().enumerate() {
+                            if j % every != 0 {
+                                assert_eq!(batched[j], -1.0);
+                                continue;
+                            }
+                            let new = ctx.photometric_cost(&patch, source, ray, plane);
+                            let old = scalar_photometric_cost(&ctx, &patch, source, ray, plane);
+                            assert_eq!(new.to_bits(), old.to_bits(), "({x}, {y}): {new} vs {old}");
+                            assert_eq!(batched[j].to_bits(), old.to_bits(), "({x}, {y}) batched");
+                            compared += 1;
+                            finite += usize::from(new < MAX_COST);
+                        }
                     }
                 }
             }

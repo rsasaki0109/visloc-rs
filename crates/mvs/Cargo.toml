@@ -27,6 +27,10 @@ gpu = ["dep:wgpu", "dep:bytemuck", "dep:visloc-gsplat-render", "visloc-gsplat-re
 cuda = ["dep:libloading"]
 # LAZ (LASzip-compressed LAS) output via the pure-Rust `laz` crate.
 laz = ["dep:laz"]
+# PatchMatch's bilinear lookups with AVX-512 gathers, chosen at run time on
+# CPUs that have AVX-512 F (`visloc-simd-kernels/avx512`, Rust >= 1.89).
+# Bit-identical results.
+simd-avx512 = ["visloc-simd-kernels/avx512"]
 
 [dependencies]
 bytemuck = { workspace = true, optional = true }
@@ -39,6 +43,7 @@ rayon = { workspace = true }
 thiserror = { workspace = true }
 visloc-gsplat-core = { path = "../gsplat-core", version = "0.5.0", features = ["mesh"] }
 visloc-gsplat-render = { path = "../gsplat-render", version = "0.5.0", optional = true }
+visloc-simd-kernels = { path = "../simd-kernels", version = "0.5.0" }
 wgpu = { workspace = true, optional = true }
 
 [lib]
