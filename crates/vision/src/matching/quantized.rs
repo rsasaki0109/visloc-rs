@@ -110,18 +110,69 @@ fn top2_with(
     // top-2 order depends on.
     if vnni {
         let n_padded = n_train.next_multiple_of(TRAIN_CHUNK);
-        let flat: Vec<i16> = train
-            .iter()
-            .flat_map(|row| row.iter().map(|value| (value * scale) as i16))
-            .collect();
-        let packed = visloc_simd_kernels::pack_i16_pairs_x16(&flat, dim, n_padded);
+        // Dimensions in quads take the byte kernel (64 products per
+        // instruction), others the 16-bit one; both exact, same dots.
+        let bytes = dim.is_multiple_of(4);
+        let quads = dim / 4;
+        let (packed16, packed8, query_quads, query_sums) = if bytes {
+            let flat: Vec<u8> = train
+                .iter()
+                .flat_map(|row| row.iter().map(|value| (value * scale) as u8))
+                .collect();
+            let n_query_padded = n_query.next_multiple_of(QUERY_TILE);
+            let mut quads_rows = vec![0u32; n_query_padded * quads];
+            let mut sums = vec![0i32; n_query_padded];
+            for ((row, out), sum) in query
+                .iter()
+                .zip(quads_rows.chunks_exact_mut(quads))
+                .zip(sums.iter_mut())
+            {
+                let byte = |k: usize| (row[k] * scale) as u8;
+                for (p, slot) in out.iter_mut().enumerate() {
+                    *slot = u32::from_le_bytes([
+                        byte(4 * p),
+                        byte(4 * p + 1),
+                        byte(4 * p + 2),
+                        byte(4 * p + 3),
+                    ]);
+                }
+                *sum = (0..dim).map(|k| i32::from(byte(k))).sum();
+            }
+            (
+                Vec::new(),
+                visloc_simd_kernels::pack_u8_quads_x16(&flat, dim, n_padded),
+                quads_rows,
+                sums,
+            )
+        } else {
+            let flat: Vec<i16> = train
+                .iter()
+                .flat_map(|row| row.iter().map(|value| (value * scale) as i16))
+                .collect();
+            (
+                visloc_simd_kernels::pack_i16_pairs_x16(&flat, dim, n_padded),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+        };
         let mut dots = vec![0i32; QUERY_TILE * TRAIN_CHUNK];
         for c0 in (0..n_train).step_by(TRAIN_CHUNK) {
-            let chunk = &packed[c0 * dim..(c0 + TRAIN_CHUNK) * dim];
             for q0 in (0..n_query).step_by(QUERY_TILE) {
-                let rows: [&[i32]; QUERY_TILE] =
-                    std::array::from_fn(|i| &query_rows[(q0 + i) * pairs..(q0 + i + 1) * pairs]);
-                let ran = visloc_simd_kernels::dots_x16(rows, chunk, pairs, &mut dots);
+                let ran = if bytes {
+                    let chunk = &packed8[c0 * dim..(c0 + TRAIN_CHUNK) * dim];
+                    let rows: [&[u32]; QUERY_TILE] = std::array::from_fn(|i| {
+                        &query_quads[(q0 + i) * quads..(q0 + i + 1) * quads]
+                    });
+                    let sums: [i32; QUERY_TILE] = std::array::from_fn(|i| query_sums[q0 + i]);
+                    visloc_simd_kernels::dots_u8_x16(rows, sums, chunk, quads, &mut dots)
+                } else {
+                    let chunk = &packed16[c0 * dim..(c0 + TRAIN_CHUNK) * dim];
+                    let rows: [&[i32]; QUERY_TILE] = std::array::from_fn(|i| {
+                        &query_rows[(q0 + i) * pairs..(q0 + i + 1) * pairs]
+                    });
+                    visloc_simd_kernels::dots_x16(rows, chunk, pairs, &mut dots)
+                };
                 assert!(ran, "the VNNI kernel was selected but is not available");
                 for t0 in (c0..(c0 + TRAIN_CHUNK).min(n_train)).step_by(TRAIN_TILE) {
                     for i in 0..QUERY_TILE {
