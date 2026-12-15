@@ -574,6 +574,10 @@ against ODM's 29.9 min. Its stages:
   scores are that run's.
 - visloc-rs's SfM is now 15 s faster than ODM's at its default
   keypoint count. Run alone it took 243.0 s, with matching 73.9 s.
+- Since then, [AVX-512 gathers and batched cost
+  sums](mvs.md#avx-512-gathers-and-side-by-side-sums-15-dec-2026) cut
+  the dense stage from 949.9 to 411.0 s on a later, slower host, with
+  the same outputs. The whole chain has not been rerun against ODM since.
 
 Tried and not kept: `unordered_sfm_demo --ba-relative-cost-tolerance T`
 (new, opt-in) stops each bundle adjustment once a step lowers the cost by

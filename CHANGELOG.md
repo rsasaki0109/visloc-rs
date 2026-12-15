@@ -14,6 +14,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- CPU PatchMatch (`visloc-mvs`) sums up to 32 plane and view pairs side by
+  side, one per lane, each in its window's order. With the new opt-in
+  `simd-avx512` feature it also interpolates with AVX-512 gathers
+  (`visloc-simd-kernels::bilinear_x16`, chosen at run time on CPUs with
+  AVX-512 F). Outputs are bit-identical, and `run_survey.sh` turns the
+  feature on where the CPU has AVX-512 F.
+  - Helenenschacht's dense stage takes 411.0 s instead of 949.9 s on one
+    host.
+  - The gravel block's takes 1077.9 s against 2395.5 s in the v4 run
+    ([notes](docs/mvs.md#avx-512-gathers-and-side-by-side-sums-15-dec-2026)).
+
 - The cross-checked SIFT matcher (`visloc-vision`, `visloc-simd-kernels`)
   inlines its top-2 scan, and takes AVX-512 VNNI's byte multiply-add
   (`vpdpbusd`, `dots_u8_x16`) for byte descriptors in quads. The matches

@@ -1,0 +1,123 @@
+{
+  "artifacts": [],
+  "benchmark": {
+    "docs": [
+      "docs/mvs.md"
+    ],
+    "id": "helenenschacht-dense-stage",
+    "name": "Helenenschacht (odm_data): run_survey.sh dense stage (PatchMatch, fusion, mesh) before and after the AVX-512 gathers and batched cost sums",
+    "protocol": null,
+    "script": null
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "8b1ba2e09ab27684283be98596b69de341df169165d1defc732107bfcfad0925",
+    "features": [
+      "laz",
+      "simd-avx512"
+    ],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "exploratory",
+  "command": {
+    "argv": [
+      "target/release/examples/mvs",
+      "--sparse",
+      "helen_v6/undistorted/sparse",
+      "--images",
+      "helen_v6/undistorted/images",
+      "--out",
+      "helen_dense_fast",
+      "--max-image-size",
+      "684",
+      "--scales",
+      "1",
+      "--geom-passes",
+      "0",
+      "--sources",
+      "6",
+      "--iterations",
+      "2",
+      "--no-planar-prior",
+      "--loose-fusion",
+      "--mesh",
+      "--mesh-voxel-pixels",
+      "4"
+    ],
+    "cwd": "/tmp/scratch",
+    "raw": "target/release/examples/mvs --sparse helen_v6/undistorted/sparse --images helen_v6/undistorted/images --out helen_dense_fast --max-image-size 684 --scales 1 --geom-passes 0 --sources 6 --iterations 2 --no-planar-prior --loose-fusion --mesh --mesh-voxel-pixels 4"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "cpu": "Xeon 2.1 GHz (Sapphire Rapids) with AVX-512 F; before and after on one host, one after the other",
+      "cpu_cores": 4
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-15T22:30:00Z",
+  "dataset": {
+    "checksum": null,
+    "checksum_method": null,
+    "name": "OpenDroneMap odm_data_helenenschacht (Autel Evo II Pro RTK)",
+    "path": "helen/",
+    "sequence": "176 images at 1/4 scale (1368 x 912), RTK EXIF positions, 5 GNSS-surveyed points (7 marks each)",
+    "version": "main, 2026-12-13"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/stoic-planck-aid1ei",
+    "commit": "1f4f5213a3f70524b137e500b0d0db535007ac7e",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": null,
+    "os": "Linux-6.18.44-fc-v1782-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": "visloc-rs",
+      "name": "dense_and_mesh_s",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 411.0
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "photometric_pass_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 379.0
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "dense_and_mesh_before_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 949.9
+    },
+    {
+      "implementation": "visloc-rs",
+      "name": "photometric_pass_before_s",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 928.2
+    }
+  ],
+  "models": [],
+  "notes": "Before: the previous commit (scalar bilinear loads, one plane and view at a time). fused.ply and fused_loose.ply byte-identical to the before run and to the 15 Dec one-host run (helen_v6); mesh holds the same 117942 triangles. This host was slower than on the one-host ODM day (the old binary took 949.9 s here against 681.4 s there). 16-view subset: 85.3 -> 29.6 s photometric (76.2 s without simd-avx512).",
+  "result_kind": "visloc_run",
+  "run_id": "helenenschacht-dense-avx512-20261215",
+  "schema_version": 1,
+  "status": "success"
+}

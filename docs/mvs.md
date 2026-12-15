@@ -209,7 +209,9 @@ Tried and not kept, both bit-identical:
   gain (57.4 against 57.5 s on a 6-view set).
 - Taking the products in a separate loop: no gain (56.7 s).
 - Evaluating several source views per loop, one per lane: slower (113 s
-  against 72 s on the 6-view set).
+  against 72 s on the 6-view set). That was with scalar loads. With
+  AVX-512 gathers, and the values transposed before the sums, it pays
+  ([below](#avx-512-gathers-and-side-by-side-sums-15-dec-2026)).
 - Reusing the cost of a candidate plane that repeats: 0.6 %.
 - The same passes for the deformable anchor windows (9 points each):
   bit-identical, no gain. With `--deformable --scales 2` on the 6-view
@@ -218,11 +220,55 @@ Tried and not kept, both bit-identical:
   slower (49.7–51.9 against 46.3–47.1 s), and the cloud changes. So
   the loads are not limited by memory traffic.
 
+### AVX-512 gathers and side-by-side sums (15 Dec 2026)
+
+A profile of the pass above put 90 % of the time in the cost, most of it
+in the interpolation's scalar loads, then in the sums, whose three
+rounding chains each wait on the previous add. Three changes, each
+bit-identical:
+
+- **AVX-512 gathers** (feature `simd-avx512` of `visloc-mvs`, which turns
+  on `visloc-simd-kernels/avx512`, Rust ≥ 1.89; chosen at run time on
+  CPUs with AVX-512 F). `bilinear_x16` interpolates 16 window points at
+  once with the scalar code's IEEE operations in its order, NaN and
+  signed zeros included. One 64-bit gather loads a pixel and its right
+  neighbour, so each row of the 2 × 2 cell is one load per lane.
+- **Plane and view pairs side by side.** The cost of one plane in one
+  view still sums its window in order, but up to 32 pairs (a pixel's
+  eight candidates in every view, or its six refinement hypotheses in
+  the views with weight) sum together, one per lane of four 8-lane
+  vectors. The chains run in parallel instead of one after another.
+  This needs no feature.
+- The one-view cost, the batched costs and the scalar reference share
+  one projection-and-interpolation function.
+
+| Run (4 CPU cores, one host) | Before | After | Outputs |
+|---|---:|---:|---|
+| Helenenschacht subset, 16 views at 684 px, light schedule: photometric pass | 85.3 s | **29.6 s** (AVX-512 gathers alone: 52.3 s; then the view lanes: 39.5 s; then pixel pairs: 36.8 s) | `fused.ply`, `fused_loose.ply` identical |
+| Same, without `simd-avx512` | 85.3 s | **76.2 s** | identical |
+| Helenenschacht, 176 views at 684 px (`run_survey.sh` dense stage) | 949.9 s (photometric 928.2 s) | **411.0 s** (photometric 379.0 s) | identical; mesh triangles equal |
+| Gravel block, 158 views at 1218 px (same) | 2395.5 s on the host of the [v4 run](odm_baseline.md) | **1077.9 s** | identical |
+
+The Helenenschacht before and after ran one after the other on one host.
+That host was slower than on the day of the [one-host comparison with
+ODM](odm_baseline.md#both-again-on-one-host-15-dec-2026): the same old
+binary took 949.9 s there against 681.4 s. The gravel "before" is the
+earlier host's, so its ratio is if anything an understatement.
+
+What the profile still shows is mostly gathers waiting on the cache: a
+random hypothesis plane reads its source view far from where its
+neighbours read.
+
 A test (`the_cost_passes_match_the_scalar_loop_bit_for_bit`) compares the
-cost against the one-point-at-a-time loop, bit for bit, at 2,112 pixel
-and plane pairs per source, with and without anchor windows. It fails
-when the centre window's sums change order, or when an anchor window's
-sums change by one rounding step.
+cost against the one-point-at-a-time loop, bit for bit, at 352 pixels
+and 64 planes each (more than one batch holds), with and without anchor
+windows. It compares both the one-view cost and the batched costs, the
+latter for every view and for every other one. The views not selected
+must stay untouched. It fails when the centre window's sums change
+order, or when an anchor window's sums change by one rounding step.
+`visloc-simd-kernels` checks `bilinear_x16` against the scalar lookup at
+1,000 random points, image edges, ±0, infinities and NaN, at every tail
+length.
 
 The mesh's triangle order already varied from run to run: the TSDF keeps
 its blocks in a hash map with a random seed
