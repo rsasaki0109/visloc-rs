@@ -6,6 +6,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server` for several robots, each with its own
+  server: `M query.png peer.png peer_depth.png [guess]` matches the query
+  image's ORB corners to the peer frame's corners with depth (near where a
+  guess of the relative pose puts them, when given) and answers the query
+  camera's pose in the peer camera's frame by P3P RANSAC; `A t_ns sigma_m
+  sigma_deg pose` adds an absolute pose measurement of a frame to the
+  `--pose-graph` graph, on the nearest keyframe. `--match-depth` caps the
+  peer depths used (40 m).
+- `mapper_pose_graph::solve_with_priors` / `PosePrior`: the 4-DoF pose
+  graph with absolute keyframe pose measurements, each with its own noise,
+  dropped past three sigmas like a loop.
 - Copper `ColmapLocalizeTask` (`CameraFrame` → `CameraLocalization`): the
   ROS 2 `visloc_localize_node` as a Copper task. Each picked image is
   localized on its own in a COLMAP map (SIFT, matching against the map's
