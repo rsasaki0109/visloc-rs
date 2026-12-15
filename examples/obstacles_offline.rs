@@ -14,8 +14,10 @@
 //! camera, and what stands on it is clustered into upright boxes. Writes
 //! one row per box: `timestamp_ns,x,y,z,length,width,height,yaw,points,
 //! camera_x,camera_y,camera_z,detector_iou,detector_score,detector_class,
-//! track_id`. Boxes are linked from frame to frame on the ground
-//! (`track_obstacles`), and `track_id` names the track a box belongs to.
+//! track_id,u_min,v_min,u_max,v_max` (the box in camera 0's image, empty
+//! when a corner is behind the camera). Boxes are linked from frame to
+//! frame on the ground (`track_obstacles`), and `track_id` names the track
+//! a box belongs to.
 //!
 //! With `--boxes` (a detector's boxes, as `yolox_track_demo --boxes-csv`
 //! writes them), each box is projected into camera 0 and the detector's
@@ -130,14 +132,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut csv = String::from(
         "timestamp_ns,x,y,z,length,width,height,yaw,points,camera_x,camera_y,camera_z,\
-         detector_iou,detector_score,detector_class,track_id\n",
+         detector_iou,detector_score,detector_class,track_id,u_min,v_min,u_max,v_max\n",
     );
     let mut count = 0;
     for ((t, pose, obstacles), ids) in per_frame.iter().zip(&track_ids) {
         let c = Point3::from(pose.translation.vector);
         for (o, id) in obstacles.iter().zip(ids) {
             count += 1;
-            let (iou, score, class) = projected_box(o, pose, &camera)
+            let image_box = projected_box(o, pose, &camera);
+            let (iou, score, class) = image_box
                 .and_then(|b| {
                     detections
                         .get(t)?
@@ -149,7 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or((0.0, 0.0, -1));
             writeln!(
                 csv,
-                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id}",
+                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{}",
                 o.center.x,
                 o.center.y,
                 o.center.z,
@@ -160,7 +163,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 o.points,
                 c.x,
                 c.y,
-                c.z
+                c.z,
+                image_box.map_or_else(
+                    || ",,,".to_string(),
+                    |b| format!(
+                        "{:.2},{:.2},{:.2},{:.2}",
+                        b.x_min, b.y_min, b.x_max, b.y_max
+                    )
+                )
             )?;
         }
     }

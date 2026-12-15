@@ -11,7 +11,7 @@ when within --max-distance too.
         [--summary summary.csv --label DRIVE] [--candidates out.csv]
 
 The trajectory obstacles_offline used must be gt_imu.tum (the tracklets'
-world). --candidates writes every candidate with the type it matched (empty
+world). --candidates writes every candidate with the type and gt_id it matched (empty
 for none): the labels of a verifier.
 """
 
@@ -80,7 +80,7 @@ def main() -> int:
         used_c, used_g = {}, set()
         for _, i, j in pairs:
             if i not in used_c and j not in used_g:
-                used_c[i] = tracklets[j]["type"]
+                used_c[i] = (tracklets[j]["type"], tracklets[j]["gt_id"])
                 used_g.add(j)
         for j, g in enumerate(tracklets):
             total[g["type"]] += 1
@@ -88,7 +88,8 @@ def main() -> int:
         n_candidates += len(cands)
         matched_candidates += len(used_c)
         for i, c in enumerate(cands):
-            labelled.append({"drive": args.label, "type": used_c.get(i, ""), **c})
+            kind, gt_id = used_c.get(i, ("", ""))
+            labelled.append({"drive": args.label, "type": kind, "gt_id": gt_id, **c})
 
     frames = len(obstacles)
     print(f"{frames} frames, {n_candidates / max(frames, 1):.1f} candidates per frame, "

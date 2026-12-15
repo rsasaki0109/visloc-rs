@@ -466,6 +466,38 @@ not.
   about one wrong box for each right one.
   (`objects_verifier_eval --predictions` writes the held-out verdicts.)
 
+#### Adding the obstacle tracks to the pipeline
+
+Does that recall reach the end of the pipeline?
+`scripts/evaluate_kitti_obstacle_fusion.py` adds to the YOLOX pipeline's objects (OXTS poses, no tiles) each obstacle
+track that the verifier accepts in half its frames and that is not within
+3 m of one of the pipeline's own objects. Its class is the detector class
+it overlaps most (a "person" 1.2 m long or more is a cyclist), or else a
+size rule. It is scored like the pipeline's objects: right if it lies on a
+tracklet of a compatible type in half its frames, and recall over the
+tracklets seen well (19 drives; the obstacles cover 18).
+
+| Class | Tracklets | Pipeline: P / R | Added, tracks ≥ 2 frames (right) | Fused: P / R | Added, ≥ 4 frames (right) | Fused: P / R |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| car | 458 | 94 % / 82 % | 198 (98) | 80 % / 85 % | 116 (64) | 86 % / 84 % |
+| pedestrian | 69 | 71 % / 39 % | 7 (1) | 62 % / 41 % | 7 (1) | 62 % / 41 % |
+| cyclist | 28 | 36 % / 29 % | 5 (1) | 33 % / 29 % | 2 (1) | 38 % / 29 % |
+| truck | 9 | 65 % / 67 % | 19 (6) | 55 % / 67 % | 13 (5) | 59 % / 67 % |
+
+- It does not pay. Cars gain 2–3 points of recall for 8–14 points of
+  precision, and pedestrians and cyclists gain next to nothing. Tiled
+  detection (car 87 %, pedestrian 51 %, cyclist 46 % recall) remains the
+  better way to recall more.
+- The people the pipeline misses are mostly not people YOLOX failed to
+  see. Accepted obstacle tracks lie on only 2 of the 42 pedestrians it
+  misses. On the missed cyclists, the obstacle track sits on a YOLOX
+  "person" whose rider was not merged with a bike, so it is dropped as a
+  duplicate: the error is the class, not the detection.
+- Many "right" additions repeat a tracklet the pipeline already found,
+  from a split track or a box whose foot is more than 3 m from the centre.
+- So the detector-free search stays a candidate source for what YOLOX does
+  not name (Phase 3, Phase 6), not a patch for its road users.
+
 ### Phase 3: more classes
 
 YOLOX's 80 COCO classes, and SAM 3's open vocabulary through the splat

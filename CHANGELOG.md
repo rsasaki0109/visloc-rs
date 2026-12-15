@@ -16,6 +16,14 @@ All notable changes to `visloc-rs` will be documented here.
   an ID in the map. `YoloxPeopleTask` runs YOLOX through ONNX Runtime (the
   crate's new `people` feature); any detector can be plugged in through
   `PeopleDetector`.
+- `scripts/evaluate_kitti_obstacle_fusion.py`: what verified obstacle
+  tracks add to the YOLOX object pipeline on KITTI. `obstacles_offline`
+  also writes each box's projection in the image (`u_min`..`v_max`), and
+  `evaluate_kitti_obstacles.py --candidates` the matched tracklet's
+  `gt_id`. On 19 drives, cars gain 2–3 points of recall for 8–14 points of
+  precision, and pedestrians and cyclists next to nothing; tiled
+  detection remains the better way to recall more
+  (docs/object_pipeline_plan.md, Phase 2).
 
 ### Changed
 
