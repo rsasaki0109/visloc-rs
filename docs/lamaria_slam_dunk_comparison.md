@@ -1144,3 +1144,34 @@ pseudo-GT, per 120 s window:
 | SLAM Dunk full | 0.35 m | −0.40° … +0.28° | 0.997 … 1.007 | 0.000°/min |
 
 SLAM Dunk's full config has no heading trend on sequence_3_18, and the scale wander is half of visloc-rs's.
+
+### SLAM Dunk's terms one at a time against the pseudo-GT (run 49633319987)
+
+SLAM Dunk's configs on both recordings, each scored locally against the control points and checked against
+the pseudo-GT (rms after one Sim(3); heading trend = slope in time of the per-60 s yaw error). `full` on
+sequence_2_12 is run 48494911750's, on sequence_3_18 run 49523301629's.
+
+| Config | 2_12 heading trend | 2_12 rms h | 2_12 CP | 3_18 heading trend | 3_18 rms h | 3_18 CP |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline | −0.082°/min | 2.18 m | 43.22 | +0.005°/min | 1.21 m | 63.11 |
+| gyro_only | −0.050 | 1.78 m | 52.36 | −0.018 | 1.13 m | 65.11 |
+| camera_only | −0.052 | 1.11 m | 58.64 | +0.018 | 0.38 m | 85.25 |
+| full | −0.034 | 0.71 m | 73.39 | −0.000 | 0.35 m | 88.77 |
+| full without the clock | −0.029 | 0.83 m | 68.53 | +0.032 | 0.47 m | 83.55 |
+| full without the accelerometer model | −0.015 | 0.77 m | 70.64 | +0.011 | 0.37 m | 86.06 |
+| full without the thermal term | −0.033 | 0.71 m | 73.45 | −0.007 | 0.45 m | 85.07 |
+| visloc-rs default chain | −0.10 | 1.63 m | 54.39 | +0.095 | 1.40 m | 62.61 |
+
+- sequence_2_12: SLAM Dunk's baseline drifts in heading as visloc-rs does. The gyroscope matrix and the camera
+  path each take away about 40 % of the trend, both together about 60 %; the clock and the thermal term do
+  nothing for the heading, and dropping the accelerometer model lowers the trend further but costs 3 points.
+- sequence_3_18: SLAM Dunk's baseline has **no** heading trend, and still scores only 63.11, like visloc-rs.
+  Its loss is a different one: the first 240 s run 5.0 %, 3.8 % and 1.3 % long in scale (per 120 s window),
+  and the camera path alone takes that out (1.002, 1.001, 1.000) and gives 85.25. visloc-rs's default chain
+  has the scale right at the start (1.013, 0.996) but the heading off by −1.97° at the start, +0.88° at the
+  end.
+
+So the heading trend visloc-rs shows on sequence_3_18 is not a term SLAM Dunk adds: SLAM Dunk's plain
+baseline (no G, no camera path, no clock, no thermal term) does not have it. It comes from something in
+visloc-rs's own chain that SLAM Dunk's baseline does differently. On sequence_2_12 the trend is shared, and
+it is the gyroscope matrix together with the camera path that halves it.
