@@ -350,6 +350,53 @@ boxes are then merged:
 
 `--tiles` stays off by default; it suits offline runs that want recall.
 
+#### Where the people are lost
+
+After the riders, the 0.5 s floor and the tiles, pedestrians and cyclists
+are still found less than half the time without tiles. Each tracklet seen
+well that the pipeline misses (OXTS poses, no tiles) was put down to the
+first stage that loses it:
+
+| Cause | Cyclists (20 missed) | Pedestrians (42 missed) |
+| --- | ---: | ---: |
+| No YOLOX box over it in any frame | 10 | 14 |
+| Boxed in only a few of its frames (1–4 of 6–48) | 3 | 27 |
+| Placed on the ground as "person": a class error | 5 | 0 |
+| Other | 2 | 1 |
+
+- The losses are in detection, not in the stages after it. Linking broken
+  2D tracks would recover one pedestrian. A rider's footprint does not
+  tell a cyclist from a walker (median 1.04 m against 0.88 m, widely
+  overlapping); speed does better (3.6 m/s against at most about 2 m/s),
+  but would fix about two cyclists.
+- Most of the missed pedestrians are in drive 0091, a crowded street:
+  people in groups, partly hidden or small.
+
+So the detector's settings were compared on the per-frame coverage: the
+share of tracklet frames (box 25 px or taller, within 40 m, occlusion at
+most 1) that a box of a compatible class covers with IoU 0.5 or more.
+Then the full pipeline was scored on each (19 drives, stereo + IMU).
+
+| Detector | Per-frame coverage: car / pedestrian / cyclist | Unmatched road-user boxes per frame | Precision (as scored): car / pedestrian / cyclist | Recall: car / pedestrian / cyclist |
+| --- | ---: | ---: | ---: | ---: |
+| One pass | 68 / 35 / 16 % | 0.43 | 95 / 71 / 36 % | 83 / 39 / 29 % |
+| `--tiles 2` | 76 / 61 / 35 % | 1.32 | 79 / 55 / 35 % | 87 / 51 / 46 % |
+| `--tiles 2 --track-score 0.3` | 77 / 64 / 38 % | 2.11 | 72 / 47 / 32 % | 88 / 46 / 43 % |
+| `--tiles 3` | 77 / 68 / 38 % | 1.96 | 70 / 51 / 29 % | 88 / 58 / 50 % |
+
+- Three strips find the most: pedestrians 58 %, cyclists 50 %. Each strip
+  goes in at about 1.5 times the size.
+- Lowering the tracker's score threshold adds boxes, but not found
+  objects, and the pipeline loses recall: the extra low-score tracks
+  break or take over the good ones.
+- The precision falls with every step, and not only far away. Within 20 m,
+  the cars' precision goes 97 → 90 → 88 % and the pedestrians' 70 → 60
+  → 54 % (one pass → two strips → three).
+- So the detector is the limit, and YOLOX-S on a CPU is near the end of
+  what its settings give. A larger model is the next step, on a GPU.
+  `scripts/run_kitti_objects_eval.sh` now takes `TILES=N` to pick the
+  trade-off.
+
 #### Speed from stereo
 
 A pedestrian's speed was as likely wrong as right. Against the tracklets,
@@ -523,6 +570,172 @@ The same stages on FoMo's forest loops (`docs/fomo_forest.md`), where the
 VIO already runs in four seasons. Stage 4 for a tree: trunk diameter at
 breast height (a circle fitted to the trunk's points at 1.3 m), height and
 crown. Needs ground truth for trees, which FoMo does not have.
+
+#### Ground truth from SemanticKITTI
+
+SemanticKITTI labels every velodyne point of the KITTI odometry sequences,
+with classes for tree trunks, poles and traffic signs, and the sequences
+are cut from KITTI raw drives, so the stereo pair, the OXTS poses and
+`kitti_raw_to_euroc.py` all apply. `scripts/semantic_kitti_landmarks.py`
+turns the labels into landmarks in `gt_imu.tum`'s frame:
+- the points of each class, from every fifth scan within 30 m, go to the
+  world frame and are grouped in a 0.3 m bird's-eye grid;
+- a group of 30 points or more, seen in two scans or more, is a landmark;
+- a tree also gets a trunk diameter at breast height (a circle fitted to
+  the trunk points 1.0–1.6 m above the ground), a height and a crown width
+  from the vegetation points around it.
+
+The height is a lower bound: the HDL-64 looks at most 2 degrees up, so it
+misses the tops of near trees (median 3.2 m on sequence 07). The crown
+width takes in hedges and neighbouring crowns. The trunk diameter is
+fitted to the one side the scanner sees (median 0.34 m where the fit
+holds, 26 of 49 trees).
+
+`scripts/evaluate_kitti_landmarks.py` scores the detector-free candidates
+of `obstacles_offline` against them, frame by frame. A landmark 3–25 m
+ahead, within 38 degrees of the heading, is found when a candidate's
+footprint, grown by 0.5 m, holds it. Each candidate takes the kind of the
+landmark it holds, as labels for the verifier. Three sequences, OXTS poses,
+every second frame:
+
+| Sequence (raw drive) | Trees: frames found / landmarks found | Poles | Signs | Candidates per frame, on a landmark |
+| --- | ---: | ---: | ---: | ---: |
+| 06 (`2011_09_30_drive_0020`) | 90 % / 81 of 82 | 74 % / 82 of 95 | 71 % / 31 of 34 | 12.1, 32 % |
+| 07 (`2011_09_30_drive_0027`) | 70 % / 27 of 37 | 79 % / 44 of 57 | 79 % / 17 of 22 | 17.3, 12 % |
+| 09 (`2011_09_30_drive_0033`) | 56 % / 77 of 152 | 65 % / 97 of 131 | 66 % / 27 of 40 | 13.0, 14 % |
+
+(A landmark is found when it is found in half the frames it is seen.)
+Sequence 09 is hilly and wooded; its trees stand in rows and thickets.
+
+The Phase 2 verifier, trained on two sequences and tested on the third
+(`objects_verifier_eval --obstacles --real-type tree`), against a
+threshold on the number of points:
+
+| Real type | Candidates real | Points threshold: P / R / F1 | Verifier: P / R / F1 |
+| --- | ---: | ---: | ---: |
+| tree | 2,217 of 26,413 | 12 % / 56 % / 0.20 | 48 % / 46 % / 0.47 |
+| pole | 2,112 | 9 % / 74 % / 0.16 | 36 % / 32 % / 0.34 |
+| sign | 406 | 2 % / 27 % / 0.04 | 3 % / 8 % / 0.04 |
+
+- The search finds most trees and poles, and the verifier picks out trees
+  at more than twice the baseline's F1, with the road users' features
+  alone.
+- Those features stop at 3 m: the clustering keeps the points 0.3–3 m
+  above the ground, so a trunk and a pole look alike, and a sign on its
+  pole is the pole. The canopy above a trunk is the next feature.
+
+#### The canopy
+
+`visloc_objects::canopy` sums up the stereo points 3–12 m above the ground
+whose ground position falls within 1.5 m of a candidate's footprint: how
+many, the highest, and how far they spread from the centre.
+`obstacles_offline` writes them (`canopy_points`, `canopy_top`,
+`canopy_radius`), and the verifier takes them, with the track's mean and
+largest ln(1 + points).
+
+The camera sees little of a near tree's crown: its view ends about 14.6
+degrees up, 2.6 m above the camera at 10 m. Still, 97 % of the tree
+candidates have points over them (median 215), against 79–91 % of the
+others (median 29–54).
+
+Verifier F1, leave one sequence out, mean of five seeds (the seed alone
+moves it by up to 0.04):
+
+| Real type | Without canopy | With canopy |
+| --- | ---: | ---: |
+| tree | 0.45 (0.44–0.46) | 0.50 (0.48–0.52) |
+| pole | 0.32 (0.30–0.33) | 0.42 (0.41–0.44) |
+| sign | 0.02 | 0.05 |
+
+- The canopy helps, poles most: it tells a bare pole from a trunk.
+- Trees gain less than the medians promise. Many unlabelled candidates
+  stand under trees too: bushes and hedges below a crown, and trunks
+  SemanticKITTI labels as vegetation.
+- Signs stay out of reach: a sign's candidate is the pole under it.
+
+#### Trunk width from stereo
+
+The structure stage for a tree starts with the trunk's width at breast
+height. `visloc_objects::trunk_width` measures it on the rectified pair,
+and `obstacles_offline` writes it (`trunk_width`, m) for every candidate
+at least 1.6 m tall.
+- The rows run 1.0–1.6 m above the candidate's ground point. The columns
+  span its footprint at 1.3 m.
+- In each row, every pixel is matched (5 x 5 window). Pixels within 15 %
+  of the disparity the candidate's centre should have, which pass a
+  left-right check, form runs.
+- The longest run that reaches into the columns is the trunk. A run that
+  reaches the end of the search is a wall, not a trunk.
+- The median run over the rows, times the baseline over the run's
+  disparity, is the width in metres.
+
+The left-right check matters: next to a trunk, a band of background is seen
+by the left camera only, and its pixels otherwise match the trunk.
+
+The LiDAR's trunk diameter changed with this. A circle fitted to the one
+side the scanner sees was unstable (up to 1.5 m for street trees).
+`semantic_kitti_landmarks.py` now takes the trunk points' spread across
+the line of sight in each scan, the silhouette a camera sees too, and the
+median over the scans: 307 trees, median 0.23 m.
+
+Against it, tree candidates of sequences 06, 07 and 09 (a width for 94 %):
+
+| Distance | Frames | Median error | Median abs. error | Correlation |
+| --- | ---: | ---: | ---: | ---: |
+| 3–8 m | 140 | -0.07 m | 0.07 m | 0.17 |
+| 8–12 m | 266 | -0.06 m | 0.06 m | 0.28 |
+| 12–18 m | 557 | -0.03 m | 0.06 m | 0.27 |
+| 18–26 m | 756 | +0.02 m | 0.09 m | 0.16 |
+
+- The width is about right: 6–9 cm off in the median, for trunks of
+  0.1–0.4 m.
+- It hardly tells a thick trunk from a thin one. Per tree, over frames
+  within 12 m, the correlation is 0.34 and the median relative error 48 %.
+  A 0.2 m trunk at 15 m is 10 pixels wide, so a pixel or two is 10–20 %.
+  The reference is no better: the HDL-64's points are 2–4 cm apart at
+  those distances.
+- Near trunks come out too thin: in pixels, the width levels off at 5–8 px
+  while the reference grows to 25 px. Part of it is the matcher (smooth
+  bark fails the texture and uniqueness tests, which splits the run), part
+  is the reference and the candidate (below).
+- It costs about 60 ms a frame on four cores (150 → 210 ms).
+
+#### Widths over a track
+
+A tree is seen in many frames, so the track's widths can be combined. Tree
+candidates of sequences 06, 07 and 09 against the LiDAR silhouette, per
+track (three frames or more):
+
+| Width | Widths | Median abs. error | Median relative error | Correlation |
+| --- | ---: | ---: | ---: | ---: |
+| Each frame | 2,015 | 0.079 m | 50 % | 0.17 |
+| Track median | 269 | 0.065 m | 43 % | 0.20 |
+| Track median, frames within 20 m, away from the image edge | 150 | 0.055 m | 38 % | 0.38 |
+
+- The median over the track helps a little. Weighting the near frames
+  (1/d, 1/d², the nearest three, the nearest one) does worse, as the near
+  frames are the thin ones.
+- The widest misses, looked at in the images, are seldom the matcher's:
+  - the reference takes in the stakes and ties of a young street tree (a
+    0.61 m "trunk" that the image shows 0.18 m wide, as the stereo
+    measured);
+  - the candidate's box holds the bushes beside the trunk, not the trunk;
+  - the trunk is cut off by the image's edge.
+- So the reference sets the ceiling. A better one would keep only the
+  densest group of trunk points in each scan, without the stakes.
+
+#### Where the tree stages stand
+
+| Stage | Result on SemanticKITTI 06, 07, 09 |
+| --- | --- |
+| Search: detector-free candidates | 56–90 % of tree frames; 185 of 271 trees |
+| Verification: verifier with the canopy | F1 0.50 for trees, 0.42 for poles; signs out of reach |
+| Structure: trunk width | 6–9 cm off in the median; does not rank trunk sizes |
+| Structure: height, crown | Not measured: the camera sees 2.6 m above itself at 10 m |
+
+The stages run end to end on the stereo pair alone. What would move them
+most is data, not method: more labelled sequences for the verifier, and a
+cleaner trunk reference for the width.
 
 ## Decisions
 

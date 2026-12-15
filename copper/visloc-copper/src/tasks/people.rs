@@ -17,6 +17,7 @@ use visloc_objects::{Detection, ObjectDetector, RgbImage, TrackedObject, YoloxOn
 
 use super::{bool_or_int, config_error, task_config};
 use crate::msgs::{CameraFrame, GrayImage16, MapPose, PeopleInMap, PersonInMap};
+use crate::worker::LatestWorker;
 
 /// [`PeopleTask`]'s keys, named as `visloc_people_node`'s parameters.
 #[derive(Clone, Debug, Deserialize)]
@@ -47,6 +48,10 @@ pub struct PeopleTaskConfig {
     /// An image waits for its map pose (a map pose at or after its stamp)
     /// until frames this much later (sensor time, ms) have come.
     pub pose_wait_ms: f64,
+    /// Detect on its own thread, so that the graph's cycle does not wait
+    /// for the detector. Also accepts 0/1.
+    #[serde(deserialize_with = "bool_or_int")]
+    pub threaded: bool,
 }
 
 impl Default for PeopleTaskConfig {
@@ -66,6 +71,7 @@ impl Default for PeopleTaskConfig {
             detect_every: 1,
             max_pose_gap_ms: 60.0,
             pose_wait_ms: 300.0,
+            threaded: false,
         }
     }
 }
@@ -145,10 +151,44 @@ pub struct PeopleCounters {
     pub placed_images: u64,
     pub without_pose: u64,
     pub people: u64,
+    /// With `threaded`: picked frames replaced by a newer pick while the
+    /// detector was busy (never detected).
+    pub superseded: u64,
+}
+
+/// Tracking and placement without a detector: the detections come from
+/// the task's detector, inline or on the worker.
+struct Detached;
+
+impl ObjectDetector for Detached {
+    type Error = std::convert::Infallible;
+
+    fn detect(&mut self, _image: &RgbImage) -> Result<Vec<Detection>, Self::Error> {
+        Ok(Vec::new())
+    }
+}
+
+/// A detector's result for the image at a stamp.
+type Detected = (i64, Result<Vec<Detection>, String>);
+
+/// Where detection runs.
+enum Detecting<D> {
+    Inline(D),
+    Worker(LatestWorker<(i64, RgbImage), Detected>),
+}
+
+fn run_detector<D: ObjectDetector>(
+    detector: &mut D,
+    image: &RgbImage,
+) -> Result<Vec<Detection>, String> {
+    detector
+        .detect(image)
+        .map_err(|error| format!("detector: {error}"))
 }
 
 struct PeopleState<D> {
-    perception: PeoplePerception<D>,
+    perception: PeoplePerception<Detached>,
+    detecting: Detecting<D>,
     /// Map poses of the last 5 s, by stamp.
     poses: BTreeMap<i64, SE3>,
     /// Tracked images waiting for their map pose, oldest first.
@@ -169,7 +209,10 @@ struct PeopleState<D> {
 /// per cycle, once the map pose at its stamp has come (the map pose usually
 /// comes after the image); an image with no map pose within
 /// `max_pose_gap_ms` once `pose_wait_ms` have passed is dropped. Detection
-/// runs inline. The detector is the type parameter: [`YoloxPeopleTask`]
+/// runs inline, or with `threaded` on its own thread: a frame picked while
+/// the detector is busy waits, replaced by any newer pick, and tracking and
+/// placement follow when its detections come back (threaded output depends
+/// on timing, so it is not replayed identically from a log). The detector is the type parameter: [`YoloxPeopleTask`]
 /// for YOLOX (the crate's `people` feature), or any [`PeopleDetector`].
 ///
 /// Configuration: [`PeopleTaskConfig`].
@@ -221,10 +264,22 @@ impl<D: PeopleDetector> PeopleTask<D> {
             None if config.camera_height_m.is_some() => None,
             None => return Err("`map` or `camera_height_m` is required (the floor)".into()),
         };
+        let detecting = if config.threaded {
+            let mut detector = detector;
+            let worker =
+                LatestWorker::spawn("visloc-people", move |(stamp, image): (i64, RgbImage)| {
+                    (stamp, run_detector(&mut detector, &image))
+                })
+                .map_err(|error| format!("detector thread: {error}"))?;
+            Detecting::Worker(worker)
+        } else {
+            Detecting::Inline(detector)
+        };
         Ok(Self {
             state: Mutex::new(PeopleState {
+                detecting,
                 perception: PeoplePerception::new(
-                    detector,
+                    Detached,
                     calibration,
                     ground,
                     config.people_config(),
@@ -265,26 +320,52 @@ impl<D: PeopleDetector> PeopleTask<D> {
                 state.poses.pop_first();
             }
         }
+        let mut detected = Vec::new();
         if let Some(frame) = frame {
             let index = state.counters.frames;
             state.counters.frames += 1;
             state.newest_frame_ns = state.newest_frame_ns.max(frame.stamp_ns);
             if index.is_multiple_of(self.detect_every as u64) {
-                let tracked = state
-                    .perception
-                    .detect_and_track(&rgb_image(&frame.left)?)
-                    .map_err(|error| format!("detector: {error}"))?;
-                state.counters.detected += 1;
-                state.pending.push_back((frame.stamp_ns, tracked));
+                let image = rgb_image(&frame.left)?;
+                match &mut state.detecting {
+                    Detecting::Inline(detector) => {
+                        detected.push((frame.stamp_ns, run_detector(detector, &image)));
+                    }
+                    Detecting::Worker(worker) => worker.offer((frame.stamp_ns, image)),
+                }
             }
         }
-        // The oldest waiting image, once its pose has come (the newest pose
-        // is at or after its stamp) or it has waited long enough.
+        if let Detecting::Worker(worker) = &mut state.detecting {
+            detected.extend(worker.poll());
+            state.counters.superseded = worker.superseded();
+        }
+        state.track(detected)?;
+        Ok(self.place_next(false))
+    }
+
+    /// Waits for the detector (the frame in flight and the one waiting),
+    /// then places every image still waiting for its map pose with the
+    /// poses that came (end of a recording; tests).
+    pub fn finish(&mut self) -> Result<Vec<PeopleInMap>, String> {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Detecting::Worker(worker) = &mut state.detecting {
+            let detected = worker.finish();
+            state.counters.superseded = worker.superseded();
+            state.track(detected)?;
+        }
+        Ok(std::iter::from_fn(|| self.place_next(true)).collect())
+    }
+
+    /// The oldest image waiting for its map pose, once the pose has come
+    /// (the newest pose is at or after its stamp) or it has waited long
+    /// enough (or `flush`).
+    fn place_next(&mut self, flush: bool) -> Option<PeopleInMap> {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
         while let Some(&(stamp, _)) = state.pending.front() {
             let newest = state.poses.last_key_value().map(|(&t, _)| t);
-            let waited = state.newest_frame_ns.saturating_sub(stamp) > self.wait_ns;
+            let waited = flush || state.newest_frame_ns.saturating_sub(stamp) > self.wait_ns;
             if newest.is_none_or(|t| t < stamp) && !waited {
-                return Ok(None);
+                return None;
             }
             let Some((stamp, tracked)) = state.pending.pop_front() else {
                 break;
@@ -304,12 +385,24 @@ impl<D: PeopleDetector> PeopleTask<D> {
             let placed = state.perception.place(stamp, &tracked, &pose);
             state.counters.placed_images += 1;
             state.counters.people += placed.len() as u64;
-            return Ok(Some(PeopleInMap {
+            return Some(PeopleInMap {
                 stamp_ns: stamp,
                 people: placed.iter().map(person_msg).collect(),
-            }));
+            });
         }
-        Ok(None)
+        None
+    }
+}
+
+impl<D> PeopleState<D> {
+    /// Tracks detected images (in time order) and queues them for placement.
+    fn track(&mut self, detected: Vec<Detected>) -> Result<(), String> {
+        for (stamp, detections) in detected {
+            let tracked = self.perception.track(&detections?);
+            self.counters.detected += 1;
+            self.pending.push_back((stamp, tracked));
+        }
+        Ok(())
     }
 }
 

@@ -45,6 +45,7 @@ pub mod obstacles;
 pub mod riders;
 pub mod stereo;
 pub mod tiles;
+pub mod trunk;
 pub mod verifier;
 pub mod yolox;
 pub mod yolox_onnx;
@@ -70,12 +71,13 @@ pub use metric::{
 };
 pub use mot_eval::{MotAccumulator, MotSummary};
 pub use obstacles::{
-    cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Obstacle,
-    ObstacleParams, ObstacleTrackParams,
+    canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Canopy,
+    CanopyParams, Obstacle, ObstacleParams, ObstacleTrackParams,
 };
 pub use riders::{find_riders, merge_riders, TrackBox};
 pub use stereo::{box_disparity, GrayView, StereoParams};
 pub use tiles::TiledDetector;
+pub use trunk::{trunk_width, TrunkParams, TrunkWidth};
 pub use verifier::{Verifier, VerifierParams};
 pub use yolox::{YoloxConfig, COCO_CLASSES, MOVABLE_COCO_CLASSES};
 pub use yolox_onnx::{YoloxOnnxDetector, YoloxOnnxError};

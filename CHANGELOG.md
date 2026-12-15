@@ -17,6 +17,48 @@ All notable changes to `visloc-rs` will be documented here.
 - `mapper_pose_graph::solve_with_priors` / `PosePrior`: the 4-DoF pose
   graph with absolute keyframe pose measurements, each with its own noise,
   dropped past three sigmas like a loop.
+- `visloc_objects::trunk_width` (`TrunkParams`, `TrunkWidth`): a trunk's
+  width at breast height from the rectified stereo pair, with a left-right
+  check. `obstacles_offline` writes it for candidates 1.6 m tall or more
+  (`trunk_width`). `semantic_kitti_landmarks.py` measures the LiDAR trunk
+  diameter as the silhouette across the line of sight (median over scans)
+  instead of a one-sided circle fit, and `evaluate_kitti_landmarks.py`
+  writes each candidate's `landmark`. On SemanticKITTI 06, 07 and 09 the
+  stereo width is 6–9 cm off in the median, but it hardly ranks trunk
+  sizes (correlation 0.16–0.34) (docs/object_pipeline_plan.md, Phase 6).
+- docs/object_pipeline_plan.md, Phase 6: trunk widths combined over a
+  track (the median: relative error 50 % → 43 %), why the widest misses
+  are the reference's and the candidate's, and where the tree stages stand.
+- `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
+  over a detector-free candidate, 3–12 m above the ground.
+  `obstacles_offline` writes them (`canopy_points`, `canopy_top`,
+  `canopy_radius`), and `objects_verifier_eval --obstacles` uses them;
+  `--seed` sets the verifier's initialization. On SemanticKITTI sequences
+  06, 07 and 09, the verifier's F1 rises for trees from 0.45 to 0.50 and
+  for poles from 0.32 to 0.42 (docs/object_pipeline_plan.md, Phase 6).
+- Copper `ColmapLocalizeTask` and `PeopleTask`: `threaded` runs the
+  localization or the detector on its own thread, so that the graph's cycle
+  does not wait for SIFT or YOLOX. An image picked while the worker is busy
+  waits, replaced by any newer pick, as in `MapLocalizeTask`. In a release
+  build, a 320x240 image held the cycle for 0.7 s inline and for 27 µs
+  threaded. The worker is `visloc_copper::worker::LatestWorker`; the people
+  core gains `PeoplePerception::track` for detections made elsewhere.
+- `scripts/semantic_kitti_landmarks.py`: trees, poles and traffic signs of
+  a KITTI odometry sequence from the SemanticKITTI point labels, in the
+  frame of `kitti_raw_to_euroc.py`'s `gt_imu.tum`, with a trunk diameter at
+  breast height, a height and a crown width for each tree.
+  `scripts/evaluate_kitti_landmarks.py` scores `obstacles_offline`'s
+  candidates against them and labels the candidates, and
+  `objects_verifier_eval --real-type T` trains the verifier on one kind. On
+  sequences 06, 07 and 09 the candidates find 56–90 % of tree frames, and
+  the verifier picks out trees at F1 0.47 against 0.20 for a points
+  threshold (docs/object_pipeline_plan.md, Phase 6).
+- `scripts/run_kitti_objects_eval.sh` takes `TILES=N` (`yolox_track_demo
+  --tiles`). docs/object_pipeline_plan.md (Phase 2) puts the missed
+  pedestrians and cyclists down to detection rather than tracking or
+  class, and compares the detector's settings on 19 KITTI drives: three
+  strips reach 58 % recall for pedestrians and 50 % for cyclists, at a
+  lower precision; a lower tracker threshold does not help.
 - Copper `ColmapLocalizeTask` (`CameraFrame` → `CameraLocalization`): the
   ROS 2 `visloc_localize_node` as a Copper task. Each picked image is
   localized on its own in a COLMAP map (SIFT, matching against the map's

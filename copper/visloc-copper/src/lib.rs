@@ -7,7 +7,7 @@
 //! closure + global BA, [`tasks::BasaltVioMapperTask`]), plus a EuRoC playback source and TUM trajectory
 //! sinks for running them on recorded data. Message payloads are in
 //! [`msgs`]; the Copper-independent parts ([`sync`], [`vio`], [`pipeline`], [`map_localize`],
-//! [`mapper`])
+//! [`mapper`], [`worker`])
 //! are usable and testable without a Copper runtime.
 
 pub mod feedback;
@@ -19,3 +19,4 @@ pub mod pipeline;
 pub mod sync;
 pub mod tasks;
 pub mod vio;
+pub mod worker;
