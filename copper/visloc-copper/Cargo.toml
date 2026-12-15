@@ -39,6 +39,11 @@ name = "copper_people_photo"
 path = "examples/copper_people_photo.rs"
 required-features = ["people"]
 
+[[example]]
+name = "copper_euroc_people"
+path = "examples/copper_euroc_people.rs"
+required-features = ["people"]
+
 [dependencies]
 cu29 = "1.4"
 serde = { version = "1", features = ["derive"] }
