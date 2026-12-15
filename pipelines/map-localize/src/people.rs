@@ -24,6 +24,11 @@
 //! is not in view); with `keep_head_cut`, those cut only at the top are kept,
 //! as people standing close to a low camera lose their heads first. Their
 //! height is then only a lower bound.
+//!
+//! A person placed shorter than `min_height_m` or taller than `max_height_m`
+//! is dropped (only the second for a box cut at the top): a false detection,
+//! or a person not standing on the floor taken for it (on a platform, the
+//! ray through their feet meets the floor's height too near the camera).
 
 use std::collections::HashMap;
 
@@ -60,6 +65,11 @@ pub struct PeopleConfig {
     /// People not seen for this long are forgotten (60 s; 0: IDs are the
     /// image tracks').
     pub reid_forget_s: f64,
+    /// People placed shorter than this are dropped, unless the box is cut at
+    /// the top (1.0 m; 0: none).
+    pub min_height_m: f64,
+    /// People placed taller than this are dropped (2.3 m; 0: none).
+    pub max_height_m: f64,
 }
 
 impl Default for PeopleConfig {
@@ -73,6 +83,8 @@ impl Default for PeopleConfig {
             reid_gate_m: 0.4,
             reid_keep_m: 0.6,
             reid_forget_s: 60.0,
+            min_height_m: 1.0,
+            max_height_m: 2.3,
         }
     }
 }
@@ -290,6 +302,11 @@ impl<D: ObjectDetector> PeoplePerception<D> {
                     camera.unproject(&Point2::new(x, y))
                 })?;
                 let placed = place_on_ground(&center, &rays, ground_z, timestamp_ns)?;
+                let head_cut = t.bbox.y_min <= border;
+                let (min, max) = (self.config.min_height_m, self.config.max_height_m);
+                if (max > 0.0 && placed.height > max) || (!head_cut && placed.height < min) {
+                    return None;
+                }
                 let away = Vector2::new(placed.contact.x - center.x, placed.contact.y - center.y);
                 let shift = away / away.norm().max(1e-9) * self.config.body_radius_m;
                 Some(Person {
@@ -424,7 +441,7 @@ mod tests {
         let calibration = BasaltCalibration::from_json_str(CALIBRATION).unwrap();
         let imu = SE3::new(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, 1.0));
         let frames = vec![vec![
-            person_box(300.0, 0.0, 340.0, 340.0),   // head cut: kept
+            person_box(300.0, 0.0, 340.0, 440.0),   // head cut: kept
             person_box(0.0, 170.0, 40.0, 340.0),    // left edge: skipped
             person_box(500.0, 100.0, 560.0, 479.5), // bottom: skipped
         ]];
@@ -438,7 +455,64 @@ mod tests {
             },
         );
         let placed = people.process(0, &image(), &imu).unwrap();
+        // The feet's front 1.5 m ahead (row 240 + 300/1.5), 2.2 m at least.
         assert_eq!(placed.len(), 1);
-        assert!((placed[0].foot.x - 3.15).abs() < 0.05);
+        assert!((placed[0].foot.x - 1.65).abs() < 0.05, "{placed:?}");
+        assert!((placed[0].height - 2.2).abs() < 0.05, "{placed:?}");
+    }
+
+    #[test]
+    fn people_too_short_or_too_tall_are_dropped() {
+        let calibration = BasaltCalibration::from_json_str(CALIBRATION).unwrap();
+        let imu = SE3::new(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, 1.0));
+        // All with the feet's front 3 m ahead (row 340): 1.7 m (row 170),
+        // 0.5 m (row 290) and 2.6 m (row 80).
+        let frames = vec![vec![
+            person_box(100.0, 170.0, 140.0, 340.0),
+            person_box(200.0, 290.0, 240.0, 340.0),
+            person_box(300.0, 80.0, 340.0, 340.0),
+        ]];
+        let config = PeopleConfig {
+            camera_height_m: Some(1.0),
+            ..PeopleConfig::default()
+        };
+        let mut people = PeoplePerception::new(
+            ReplayDetector::new(frames.clone()),
+            calibration.clone(),
+            None,
+            config,
+        );
+        let placed = people.process(0, &image(), &imu).unwrap();
+        assert_eq!(placed.len(), 1, "{placed:?}");
+        assert!((placed[0].height - 1.7).abs() < 0.05, "{placed:?}");
+        // Without the bounds, all three.
+        let config = PeopleConfig {
+            min_height_m: 0.0,
+            max_height_m: 0.0,
+            ..config
+        };
+        let mut people = PeoplePerception::new(
+            ReplayDetector::new(frames),
+            calibration.clone(),
+            None,
+            config,
+        );
+        assert_eq!(people.process(0, &image(), &imu).unwrap().len(), 3);
+        // A box cut at the top is kept however short its visible part: a
+        // camera 0.3 m above the floor, the feet's front 1 m ahead (row 330).
+        let low = SE3::new(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, 0.3));
+        let frames = vec![vec![person_box(300.0, 0.0, 340.0, 330.0)]];
+        let mut people = PeoplePerception::new(
+            ReplayDetector::new(frames),
+            calibration,
+            None,
+            PeopleConfig {
+                camera_height_m: Some(0.3),
+                min_height_m: 2.0,
+                ..PeopleConfig::default()
+            },
+        );
+        let placed = people.process(0, &image(), &low).unwrap();
+        assert_eq!(placed.len(), 1, "{placed:?}");
     }
 }

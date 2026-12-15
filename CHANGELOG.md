@@ -28,6 +28,12 @@ All notable changes to `visloc-rs` will be documented here.
   `objects_verifier_eval --obstacles --gradients` uses it. The verifier's
   F1 for trees on SemanticKITTI 06, 07 and 09 rises from 0.62 to 0.65;
   poles and signs do not gain (docs/object_pipeline_plan.md, Phase 6).
+- `visloc_map_localize::people`: people placed shorter than
+  `min_height_m` (1.0 m; not for boxes cut at the top) or taller than
+  `max_height_m` (2.3 m) are dropped, in `visloc_people_node` and the
+  Copper `PeopleTask` too (0: no bound). On EuRoC MH_02 in the MH_01 map,
+  the people placed fall from 214 rows (28 IDs) to 41 (10 IDs): false
+  detections and an operator on a platform, placed too near.
 - Copper `examples/map_localize_people.ron` and
   `examples/copper_euroc_people.rs`: the whole graph (EuRoC playback, VIO,
   map localization, people by YOLOX) as one app, the ROS 2 launch file's
