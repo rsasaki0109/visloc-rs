@@ -25,24 +25,8 @@ On a phone, press **Start** to track the phone's own camera and motion
 sensors live; on any device, press **Watch a demo** to run it on a recorded
 iPhone walk.
 
-**On your machine, two commands** (Rust 1.88+ and Python 3):
-
-```bash
-# 1. Fetch one EuRoC flight (only the cameras, IMU and ground truth)
-python3 scripts/euroc_fetch.py MH_01_easy data/euroc
-
-# 2. Run stereo-inertial SLAM (VIO + loop closure) on it, in real time or faster
-cargo run --release --example basalt_euroc_online_slam_demo --features basalt-lm-workspace-reuse -- \
-  --euroc-dir data/euroc/MH_01_easy \
-  --calibration configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json \
-  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
-  --out-dir target/mh01_slam --save-map target/mh01_map
-```
-
-The trajectory lands in `target/mh01_slam/trajectory_online.tum`, and the
-saved map can be [localized against](#localize-against-a-map) from another
-flight. The GIFs below are this SLAM on real data, from smart glasses to
-underwater ROVs.
+To run it on your own machine instead, see [Try it](#try-it). The GIFs
+below are this SLAM on real data, from smart glasses to underwater ROVs.
 
 <p align="center">
   <img src="docs/assets/hero_vislam_lamaria.gif" alt="Visual-inertial SLAM on LaMAria sequence_1_19 (Project Aria glasses, 1.0 km city walk). Left: both Aria SLAM cameras with the points the VIO is tracking. Right: top-down trajectories growing in time against the pseudo ground truth: visloc-rs (blue) and OpenVINS (orange) stay on the route, Basalt with its upstream configuration (red) drifts away." width="720"><br>
