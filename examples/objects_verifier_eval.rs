@@ -162,6 +162,15 @@ fn read_obstacles(
                 flag(matches!(class, 2 | 5 | 7)),
             ]);
         }
+        // What stands over the box (`obstacles_offline`'s canopy columns):
+        // a tree's crown.
+        if col.contains_key("canopy_points") {
+            out.last_mut().expect("just pushed").features.extend([
+                get("canopy_points").ln_1p(),
+                get("canopy_top"),
+                get("canopy_radius"),
+            ]);
+        }
         if let Some(&i) = col.get("track_id") {
             tracked.push((
                 (cells[col["drive"]].to_string(), cells[i].to_string()),
@@ -170,6 +179,7 @@ fn read_obstacles(
                     x: get("x"),
                     y: get("y"),
                     size: [l.ln(), w.ln(), h.ln()],
+                    canopy: get("canopy_points").ln_1p(),
                     iou: get("detector_iou"),
                     score: get("detector_score"),
                 },
@@ -195,6 +205,8 @@ struct TrackSample {
     y: f64,
     /// ln length, ln width, ln height.
     size: [f64; 3],
+    /// ln(1 + canopy points), 0 without the column.
+    canopy: f64,
     iou: f64,
     score: f64,
 }
@@ -232,6 +244,8 @@ fn track_features(track: &[&TrackSample]) -> Vec<f64> {
         track.iter().filter(|s| s.iou > 0.1).count() as f64 / n,
         track.iter().map(|s| s.iou).sum::<f64>() / n,
         track.iter().map(|s| s.score).fold(0.0, f64::max),
+        track.iter().map(|s| s.canopy).sum::<f64>() / n,
+        track.iter().map(|s| s.canopy).fold(0.0, f64::max),
     ]
 }
 
@@ -326,7 +340,7 @@ impl Counts {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
-        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--obstacles [--real-type T]] \
+        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T]] \
                  [--predictions OUT.csv] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
@@ -344,6 +358,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--hidden" => params.hidden = number()? as usize,
             "--epochs" => params.epochs = number()? as usize,
             "--weight-decay" => params.weight_decay = number()?,
+            "--seed" => params.seed = number()? as u64,
             "--obstacles" => obstacles = true,
             "--real-type" => real_type = Some(args.next().ok_or(usage)?),
             "--predictions" => predictions = Some(args.next().ok_or(usage)?),

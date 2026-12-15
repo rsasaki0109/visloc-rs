@@ -70,8 +70,8 @@ pub use metric::{
 };
 pub use mot_eval::{MotAccumulator, MotSummary};
 pub use obstacles::{
-    cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Obstacle,
-    ObstacleParams, ObstacleTrackParams,
+    canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Canopy,
+    CanopyParams, Obstacle, ObstacleParams, ObstacleTrackParams,
 };
 pub use riders::{find_riders, merge_riders, TrackBox};
 pub use stereo::{box_disparity, GrayView, StereoParams};
