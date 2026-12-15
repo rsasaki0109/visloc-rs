@@ -124,6 +124,17 @@ control points. Mapping is the `sfm-timing` total (`VISLOC_SFM_TIMING=1`).
   descriptors in cache-sized blocks. The reconstruction is bit-identical
   with and without the feature (same `images.txt` and `points3D.txt`).
   On CPUs without VNNI the portable kernel runs.
+- **Faster matcher, same matches (15 Dec 2026).** Two exact changes:
+  - The top-2 scan after the dot products was a closure call per eight
+    products, with a copy of the reverse seconds. It is now inlined.
+  - SIFT bytes in quads take AVX-512 VNNI's byte multiply-add
+    (`vpdpbusd`, 64 products per instruction against 32). Train values
+    are stored minus 128 as `i8`, and each sum starts at 128 Σ q, so
+    every dot product is the same integer.
+
+  On the 15 Dec host, this block's SfM takes 196.8 s instead of
+  329.7 s, with matching at 51.6 s. `images.txt` and `points3D.txt` are
+  byte-identical to the end-to-end run below.
 
 These levers are opt-in; the defaults and their outputs are unchanged.
 Timings are from one run each on a shared 4-core VM (Xeon, 2.1 GHz) and
@@ -542,13 +553,39 @@ one after the other, with nothing else running:
   then takes 158.6 s instead of 171.1 s on this host, with the same model
   (`cameras.txt`, `images.txt`, `points3D.txt` identical): about 5 % of
   SfM.
-- At the default 8192 keypoints, visloc-rs's SfM is still 72 s slower
-  than ODM's; with 4096 it is 80 s faster. 4096 also moves the heights
+- At the default 8192 keypoints, visloc-rs's SfM was still 72 s slower
+  than ODM's; with 4096 it was 80 s faster. 4096 also moves the heights
   closer, but scatters slightly more about the mean. With five points
   neither difference is significant. On the gravel block 8192 was the
   better count, so the default stays and `--keypoints` sets it.
 - ODM's own scores moved between its two runs: DSM 92.3 → 89.3 cm RMSE
   and std 4.8 → 5.8 cm, with the same options and images.
+
+With the faster matcher ([above](#speeding-up-the-sparse-reconstruction)), the same
+8192-keypoint command, rerun on that host, takes 999.5 s = 16.7 min
+against ODM's 29.9 min. Its stages:
+
+| SfM | undistort | dense | texture | ortho | ground | las | report |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| **250.2 s** (ODM 265.6; matching 80.4) | 5.3 | 681.4 | 3.8 | 55.3 | 1.3 | 0.8 | 1.4 |
+
+- Every output but the mesh order is byte-identical to the
+  8192-keypoint run above. So the check points and the DSM and DTM
+  scores are that run's.
+- visloc-rs's SfM is now 15 s faster than ODM's at its default
+  keypoint count. Run alone it took 243.0 s, with matching 73.9 s.
+
+Tried and not kept: `unordered_sfm_demo --ba-relative-cost-tolerance T`
+(new, opt-in) stops each bundle adjustment once a step lowers the cost by
+less than `T`.
+- At 1e-6 with `--ba-linear-solver sparse`, reconstruction takes 52 s
+  instead of 107 s on this block. Its check points are unchanged, and so
+  are the gravel block's (101 points, same RMSE to 0.1 mm).
+- But the gravel block's DSM at the check points went from 3.9 to 7.3 cm
+  RMSE. Nearly all of that is the crest point gcp99947, which moved from
+  −0.7 to −57 cm: a camera change too small to show at the check points
+  moved it across the cliff edge. So that point makes the 3.9 cm
+  fragile, and `run_survey.sh` keeps the default BA.
 
 - No other `odm_data` set with a GCP file gives a usable check (searched
   13 Dec 2026): `copr` has every height at 0, `bellus` marks each point in

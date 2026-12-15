@@ -14,6 +14,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- The cross-checked SIFT matcher (`visloc-vision`, `visloc-simd-kernels`)
+  inlines its top-2 scan, and takes AVX-512 VNNI's byte multiply-add
+  (`vpdpbusd`, `dots_u8_x16`) for byte descriptors in quads. The matches
+  are the same, bit for bit.
+  - On Helenenschacht, matching drops from 162 to 74 s and SfM to 243 s
+    against ODM's 266 s on the same host. `run_survey.sh` takes 16.7 min
+    against ODM's 29.9 min, with every output but the mesh order
+    byte-identical.
+  - The gravel block's SfM drops from 329.7 to 196.8 s, with the same
+    model ([notes](docs/odm_baseline.md#speeding-up-the-sparse-reconstruction)).
+
 - CPU PatchMatch (`visloc-mvs`) projects a window's points in one
   vectorised loop, then interpolates, then sums in the same order. The
   outputs are bit-identical; a test compares the cost bit for bit with
@@ -27,6 +38,14 @@ All notable changes to `visloc-rs` will be documented here.
     another order ([notes](docs/mvs.md#cpu-cost-evaluation)).
 
 ### Added
+
+- `unordered_sfm_demo --ba-relative-cost-tolerance T` stops each bundle
+  adjustment once a step lowers the cost by less than `T` (opt-in).
+  - With `--ba-linear-solver sparse` at 1e-6, Helenenschacht's
+    reconstruction takes 52 s instead of 107 s, with the same check
+    points.
+  - On the gravel block it moved the crest point gcp99947 in the DSM
+    (3.9 → 7.3 cm check-point RMSE), so `run_survey.sh` does not use it.
 
 - `run_survey.sh --keypoints N` caps SIFT keypoints per image (default
   8192, unchanged). On Helenenschacht, both tools ran again on one host.
