@@ -734,8 +734,39 @@ track (three frames or more):
 | Structure: height, crown | Not measured: the camera sees 2.6 m above itself at 10 m |
 
 The stages run end to end on the stereo pair alone. What would move them
-most is data, not method: more labelled sequences for the verifier, and a
-cleaner trunk reference for the width.
+most looked like data, not method: more labelled sequences for the
+verifier, and a cleaner trunk reference for the width. The first of these
+was tried next.
+
+#### Two more sequences
+
+Sequences 00 (`2011_10_03_drive_0027`) and 05 (`2011_09_30_drive_0018`),
+suburban streets with trees and hedges, through the same steps (every
+second frame, every fifth labelled scan):
+
+| Sequence (raw drive) | Trees: frames found / landmarks found | Poles | Signs | Candidates per frame, on a landmark |
+| --- | ---: | ---: | ---: | ---: |
+| 00 (`2011_10_03_drive_0027`) | 65 % / 136 of 216 | 70 % / 172 of 223 | 73 % / 50 of 58 | 17.0, 12 % |
+| 05 (`2011_09_30_drive_0018`) | 58 % / 63 of 120 | 76 % / 74 of 96 | 72 % / 23 of 31 | 16.4, 8 % |
+
+With them the verifier has 4,803 tree candidates to learn from instead of
+2,217. Trained on four sequences and tested on the fifth, mean of five
+seeds, scored on 06, 07 and 09 so that the two runs compare:
+
+| Real type | Three sequences | Five sequences |
+| --- | ---: | ---: |
+| tree | 0.50 (P 49 %, R 51 %) | 0.53 (P 60 %, R 48 %) |
+| pole | 0.42 (P 43 %, R 41 %) | 0.45 (P 45 %, R 45 %) |
+| sign | 0.04 | 0.09 |
+
+- More data helps every class. For trees it is precision (49 → 60 %):
+  the verifier turns down more of the bushes and hedges.
+- The new sequences themselves are harder. Over all five, tree F1 is 0.36:
+  0.29 on 00 and 0.11 on 05, against 0.69 on 06. A sequence's F1 follows
+  how many of its candidates are trees (18 % on 06, 3–5 % on 00 and 05),
+  so F1s of different sequences do not compare.
+- Gains of 0.03 per doubling of the data are slow. The features, not the
+  amount of data, are what limit the verifier now.
 
 ## Decisions
 
