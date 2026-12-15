@@ -571,6 +571,59 @@ VIO already runs in four seasons. Stage 4 for a tree: trunk diameter at
 breast height (a circle fitted to the trunk's points at 1.3 m), height and
 crown. Needs ground truth for trees, which FoMo does not have.
 
+#### Ground truth from SemanticKITTI
+
+SemanticKITTI labels every velodyne point of the KITTI odometry sequences,
+with classes for tree trunks, poles and traffic signs, and the sequences
+are cut from KITTI raw drives, so the stereo pair, the OXTS poses and
+`kitti_raw_to_euroc.py` all apply. `scripts/semantic_kitti_landmarks.py`
+turns the labels into landmarks in `gt_imu.tum`'s frame:
+- the points of each class, from every fifth scan within 30 m, go to the
+  world frame and are grouped in a 0.3 m bird's-eye grid;
+- a group of 30 points or more, seen in two scans or more, is a landmark;
+- a tree also gets a trunk diameter at breast height (a circle fitted to
+  the trunk points 1.0–1.6 m above the ground), a height and a crown width
+  from the vegetation points around it.
+
+The height is a lower bound: the HDL-64 looks at most 2 degrees up, so it
+misses the tops of near trees (median 3.2 m on sequence 07). The crown
+width takes in hedges and neighbouring crowns. The trunk diameter is
+fitted to the one side the scanner sees (median 0.34 m where the fit
+holds, 26 of 49 trees).
+
+`scripts/evaluate_kitti_landmarks.py` scores the detector-free candidates
+of `obstacles_offline` against them, frame by frame. A landmark 3–25 m
+ahead, within 38 degrees of the heading, is found when a candidate's
+footprint, grown by 0.5 m, holds it. Each candidate takes the kind of the
+landmark it holds, as labels for the verifier. Three sequences, OXTS poses,
+every second frame:
+
+| Sequence (raw drive) | Trees: frames found / landmarks found | Poles | Signs | Candidates per frame, on a landmark |
+| --- | ---: | ---: | ---: | ---: |
+| 06 (`2011_09_30_drive_0020`) | 90 % / 81 of 82 | 74 % / 82 of 95 | 71 % / 31 of 34 | 12.1, 32 % |
+| 07 (`2011_09_30_drive_0027`) | 70 % / 27 of 37 | 79 % / 44 of 57 | 79 % / 17 of 22 | 17.3, 12 % |
+| 09 (`2011_09_30_drive_0033`) | 56 % / 77 of 152 | 65 % / 97 of 131 | 66 % / 27 of 40 | 13.0, 14 % |
+
+(A landmark is found when it is found in half the frames it is seen.)
+Sequence 09 is hilly and wooded; its trees stand in rows and thickets.
+
+The Phase 2 verifier, trained on two sequences and tested on the third
+(`objects_verifier_eval --obstacles --real-type tree`), against a
+threshold on the number of points:
+
+| Real type | Candidates real | Points threshold: P / R / F1 | Verifier: P / R / F1 |
+| --- | ---: | ---: | ---: |
+| tree | 2,217 of 26,413 | 12 % / 56 % / 0.20 | 48 % / 46 % / 0.47 |
+| pole | 2,112 | 9 % / 74 % / 0.16 | 36 % / 32 % / 0.34 |
+| sign | 406 | 2 % / 27 % / 0.04 | 3 % / 8 % / 0.04 |
+
+- The search finds most trees and poles, and the verifier picks out trees
+  at more than twice the baseline's F1, with the road users' features
+  alone.
+- Those features stop at 3 m: the clustering keeps the points 0.3–3 m
+  above the ground, so a trunk and a pole look alike, and a sign on its
+  pole is the pole. The canopy above a trunk is the next feature.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.

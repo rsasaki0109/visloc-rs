@@ -94,7 +94,12 @@ fn features(get: &dyn Fn(&str) -> Option<f64>, class_id: u32) -> Vec<f64> {
 /// stereo points standing on the ground, with no detector behind them. Real
 /// when they lie on a tracklet (`type`); the baseline thresholds their
 /// number of points.
-fn read_obstacles(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
+/// With `real_type`, only candidates of that type are real (e.g. `tree`
+/// from `evaluate_kitti_landmarks.py`); otherwise any type is.
+fn read_obstacles(
+    path: &str,
+    real_type: Option<&str>,
+) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().ok_or("empty file")?.split(',').collect();
@@ -124,7 +129,10 @@ fn read_obstacles(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Erro
         out.push(Candidate {
             drive: cells[col["drive"]].to_string(),
             group: "obstacle",
-            real: !cells[col["type"]].is_empty(),
+            real: match real_type {
+                Some(t) => cells[col["type"]] == t,
+                None => !cells[col["type"]].is_empty(),
+            },
             score_max: points.ln(),
             features: vec![
                 l.ln(),
@@ -318,12 +326,13 @@ impl Counts {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
-        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--obstacles] \
+        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--obstacles [--real-type T]] \
                  [--predictions OUT.csv] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
     let mut predictions: Option<String> = None;
     let mut obstacles = false;
+    let mut real_type: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || -> Result<f64, String> {
@@ -336,6 +345,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--epochs" => params.epochs = number()? as usize,
             "--weight-decay" => params.weight_decay = number()?,
             "--obstacles" => obstacles = true,
+            "--real-type" => real_type = Some(args.next().ok_or(usage)?),
             "--predictions" => predictions = Some(args.next().ok_or(usage)?),
             _ => paths.push(arg),
         }
@@ -346,7 +356,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut all = Vec::new();
     for p in &paths {
         all.extend(if obstacles {
-            read_obstacles(p)?
+            read_obstacles(p, real_type.as_deref())?
         } else {
             read(p)?
         });
