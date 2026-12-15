@@ -834,6 +834,42 @@ of trees that cluster into one long box, the crowns are out of the
 camera's view, and the ZED X's 0.12 m baseline gives 4.4 px of disparity
 at 10 m (`docs/fomo_forest.md`, "Trees").
 
+#### A scan at breast height
+
+A forestry LiDAR finds stems without clustering: it takes the points at
+breast height and looks for the short arcs that stand in front of what is
+behind them. `visloc_objects::scan` does the same from the stereo pair:
+- `breast_height_scan`: for each image column, the nearest pixel (5 x 5
+  window, left-right check, the second nearest of the column's matches)
+  whose point lies 1.0–1.6 m above the ground;
+- `scan_trunks`: the scan is cut where the depth jumps (0.3 m or 5 %), and
+  a piece is a trunk when what is beside it on both sides is at least
+  0.3 m further (or nothing) and it is 0.05–1.0 m wide;
+- `obstacles_offline --trunk-scan` writes them, with `rises`: the share of
+  the trunk's columns with something at its depth 2–3 m up (`band_scan`).
+
+Scored on SemanticKITTI 06, 07 and 09 within 20 m (a trunk is on a
+landmark within 1 m of it), and by the LiDAR points' labels where the
+trunk stands (frames with a labelled scan):
+
+| Trunks | Per frame | On a tree / pole / any landmark | Trees found | Poles found | What they stand on, by the LiDAR labels |
+| --- | ---: | ---: | ---: | ---: | --- |
+| All | 8.1 | 5 / 6 / 13 % | 41 % | 41 % | car 29 %, vegetation 21 %, trunk 2 % |
+| `rises` ≥ 0.3 | 1.4 | 20 / 26 / 49 % | 27 % | 32 % | vegetation 27 %, pole 22 %, trunk 8 %, car 3 % |
+| `rises` ≥ 0.7 | 0.8 | 23 / 31 / 57 % | 18 % | 22 % | pole 29 %, vegetation 21 %, trunk 10 % |
+
+- Without the check above, the scan finds the edges of parked cars: they
+  stand in front of what is behind them at breast height too.
+- With it, half the trunks stand on a tree, a pole or a sign, against
+  12–32 % of the clustered candidates, but only a quarter of the trees are
+  found (the clustering: 56–90 % of the tree frames). It is a candidate
+  source of its own, sure and sparse, not a replacement.
+- The widths are 7 cm off in the median, as `trunk_width`'s.
+- On FoMo's trail, the scan cuts the wall of trees into pieces; with
+  `rises` ≥ 0.3, 0.55 a frame remain (6–28 cm wide, 6–22 m away), on the
+  trees of the trail's edge. There is no ground truth there to score
+  them.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.

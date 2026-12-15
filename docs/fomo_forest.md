@@ -267,6 +267,12 @@ A forest needs its own search: separating trunks inside a wall of
 vegetation (at breast height, in the image or in a denser point cloud),
 not clustering what rises from an open street.
 
+A first such search, a scan at breast height (`obstacles_offline
+--trunk-scan`, `docs/object_pipeline_plan.md`, "A scan at breast
+height"), does cut the wall into pieces: 0.55 trunks a frame that go on
+up 2–3 m, 6–22 m away and 6–28 cm wide, on the trees of the trail's edge.
+Whether they are trunks needs ground truth this dataset does not have.
+
 ## Open
 
 - **Startup run-away:** on a 10 s slice from rest, the VIO's speed overshoots
