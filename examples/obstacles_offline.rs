@@ -14,10 +14,12 @@
 //! camera, and what stands on it is clustered into upright boxes. Writes
 //! one row per box: `timestamp_ns,x,y,z,length,width,height,yaw,points,
 //! camera_x,camera_y,camera_z,detector_iou,detector_score,detector_class,
-//! track_id,u_min,v_min,u_max,v_max` (the box in camera 0's image, empty
-//! when a corner is behind the camera). Boxes are linked from frame to
-//! frame on the ground (`track_obstacles`), and `track_id` names the track
-//! a box belongs to.
+//! track_id,u_min,v_min,u_max,v_max,canopy_points,canopy_top,canopy_radius`.
+//! `u_min`..`v_max` is the box in camera 0's image, empty when a corner is
+//! behind the camera; the `canopy_*` columns sum up the stereo points 3–12 m
+//! above the ground over the box (`visloc_objects::canopy`). Boxes are
+//! linked from frame to frame on the ground (`track_obstacles`), and
+//! `track_id` names the track a box belongs to.
 //!
 //! With `--boxes` (a detector's boxes, as `yolox_track_demo --boxes-csv`
 //! writes them), each box is projected into camera 0 and the detector's
@@ -32,8 +34,8 @@ use std::path::PathBuf;
 use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use visloc_rs::objects::{
-    cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, BBox, GrayView,
-    Obstacle, ObstacleParams, ObstacleTrackParams, StereoParams,
+    canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, BBox, Canopy,
+    CanopyParams, GrayView, Obstacle, ObstacleParams, ObstacleTrackParams, StereoParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -95,7 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..StereoParams::default()
     };
     let started = std::time::Instant::now();
-    let per_frame: Vec<(i64, Isometry3<f64>, Vec<Obstacle>)> = frames
+    let per_frame: Vec<Frame> = frames
         .par_iter()
         .filter_map(|&t| {
             let pose = pose_at(&poses, t)? * t_i_c;
@@ -120,24 +122,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect();
             let center = Point3::from(pose.translation.vector);
             let ground = fit_ground_plane(&points, &center, 1.0)?;
-            Some((t, pose, cluster_obstacles(&points, &ground, &params)))
+            let obstacles = cluster_obstacles(&points, &ground, &params);
+            // Only the points in the canopy's height band, once per frame.
+            let band = CanopyParams::default();
+            let high: Vec<Point3<f64>> = points
+                .iter()
+                .filter(|p| {
+                    let h = p.z - (ground[0] * p.x + ground[1] * p.y + ground[2]);
+                    (band.min_height..=band.max_height).contains(&h)
+                })
+                .copied()
+                .collect();
+            let canopies = obstacles
+                .iter()
+                .map(|o| canopy(&high, &ground, o, &band))
+                .collect();
+            Some((t, pose, obstacles, canopies))
         })
         .collect();
     let seconds = started.elapsed().as_secs_f64();
     let track_input: Vec<(f64, &[Obstacle])> = per_frame
         .iter()
-        .map(|(t, _, o)| (*t as f64 * 1e-9, o.as_slice()))
+        .map(|(t, _, o, _)| (*t as f64 * 1e-9, o.as_slice()))
         .collect();
     let track_ids = track_obstacles(&track_input, &ObstacleTrackParams::default());
 
     let mut csv = String::from(
         "timestamp_ns,x,y,z,length,width,height,yaw,points,camera_x,camera_y,camera_z,\
-         detector_iou,detector_score,detector_class,track_id,u_min,v_min,u_max,v_max\n",
+         detector_iou,detector_score,detector_class,track_id,u_min,v_min,u_max,v_max,\
+         canopy_points,canopy_top,canopy_radius\n",
     );
     let mut count = 0;
-    for ((t, pose, obstacles), ids) in per_frame.iter().zip(&track_ids) {
+    for ((t, pose, obstacles, canopies), ids) in per_frame.iter().zip(&track_ids) {
         let c = Point3::from(pose.translation.vector);
-        for (o, id) in obstacles.iter().zip(ids) {
+        for ((o, id), above) in obstacles.iter().zip(ids).zip(canopies) {
             count += 1;
             let image_box = projected_box(o, pose, &camera);
             let (iou, score, class) = image_box
@@ -152,7 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or((0.0, 0.0, -1));
             writeln!(
                 csv,
-                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{}",
+                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2}",
                 o.center.x,
                 o.center.y,
                 o.center.z,
@@ -170,7 +188,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "{:.2},{:.2},{:.2},{:.2}",
                         b.x_min, b.y_min, b.x_max, b.y_max
                     )
-                )
+                ),
+                above.points,
+                above.top,
+                above.radius
             )?;
         }
     }
@@ -214,6 +235,9 @@ fn projected_box(
     }
     Some(BBox::new(u0, v0, u1, v1))
 }
+
+/// One frame: time, camera 0's pose, its boxes and what stands over each.
+type Frame = (i64, Isometry3<f64>, Vec<Obstacle>, Vec<Canopy>);
 
 /// A detector's boxes by time: `(box, score, class)`.
 type Detections = HashMap<i64, Vec<(BBox, f64, u32)>>;

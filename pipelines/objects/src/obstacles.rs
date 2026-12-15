@@ -257,6 +257,76 @@ pub fn cluster_obstacles(
     out
 }
 
+/// What stands over a box: the points between `min_height` and
+/// `max_height` above the ground whose ground position is within `margin`
+/// of the box's footprint. A tree's crown spreads over its trunk; a pole has
+/// little above 3 m, and a car nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct CanopyParams {
+    pub min_height: f64,
+    pub max_height: f64,
+    pub margin: f64,
+}
+
+impl Default for CanopyParams {
+    fn default() -> Self {
+        Self {
+            min_height: 3.0,
+            max_height: 12.0,
+            margin: 1.5,
+        }
+    }
+}
+
+/// [`canopy`]'s summary of the points over a box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Canopy {
+    pub points: usize,
+    /// Height of the highest point above the ground (m), 0 with none.
+    pub top: f64,
+    /// 90th percentile of the points' distance on the ground from the box's
+    /// centre (m), 0 with none.
+    pub radius: f64,
+}
+
+/// The points over `obstacle` (see [`CanopyParams`]), on the same `ground`
+/// plane as [`cluster_obstacles`].
+pub fn canopy(
+    points: &[Point3<f64>],
+    ground: &[f64; 3],
+    obstacle: &Obstacle,
+    params: &CanopyParams,
+) -> Canopy {
+    let (s, c) = obstacle.yaw.sin_cos();
+    let (half_l, half_w) = (
+        obstacle.length / 2.0 + params.margin,
+        obstacle.width / 2.0 + params.margin,
+    );
+    let mut top: f64 = 0.0;
+    let mut distances = Vec::new();
+    for p in points {
+        let h = p.z - (ground[0] * p.x + ground[1] * p.y + ground[2]);
+        if !(params.min_height..=params.max_height).contains(&h) {
+            continue;
+        }
+        let (dx, dy) = (p.x - obstacle.center.x, p.y - obstacle.center.y);
+        let (u, v) = (c * dx + s * dy, -s * dx + c * dy);
+        if u.abs() <= half_l && v.abs() <= half_w {
+            top = top.max(h);
+            distances.push(dx.hypot(dy));
+        }
+    }
+    if distances.is_empty() {
+        return Canopy::default();
+    }
+    distances.sort_by(f64::total_cmp);
+    Canopy {
+        points: distances.len(),
+        top,
+        radius: quantile(&distances, 0.9),
+    }
+}
+
 /// Settings for [`track_obstacles`].
 #[derive(Clone, Copy, Debug)]
 pub struct ObstacleTrackParams {
@@ -354,6 +424,39 @@ pub fn track_obstacles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sees_the_crown_over_a_trunk() {
+        let ground = [0.0, 0.0, 0.0];
+        let trunk = Obstacle {
+            center: Point3::new(10.0, 0.0, 0.0),
+            length: 0.4,
+            width: 0.4,
+            height: 2.7,
+            yaw: 0.0,
+            points: 40,
+        };
+        // A crown 4-7 m up, 1.5 m around the trunk; a lamp 20 m away.
+        let mut points: Vec<Point3<f64>> = (0..60)
+            .map(|i| {
+                let a = i as f64 * 0.3;
+                Point3::new(10.0 + 1.5 * a.cos(), 1.5 * a.sin(), 4.0 + (i % 4) as f64)
+            })
+            .collect();
+        points.push(Point3::new(30.0, 0.0, 5.0));
+        let c = canopy(&points, &ground, &trunk, &CanopyParams::default());
+        assert_eq!(c.points, 60);
+        assert!((c.top - 7.0).abs() < 1e-9);
+        assert!((c.radius - 1.5).abs() < 1e-6);
+        let car = Obstacle {
+            center: Point3::new(50.0, 0.0, 0.0),
+            ..trunk
+        };
+        assert_eq!(
+            canopy(&points, &ground, &car, &CanopyParams::default()),
+            Canopy::default()
+        );
+    }
 
     #[test]
     fn follows_a_moving_box_and_a_still_one() {

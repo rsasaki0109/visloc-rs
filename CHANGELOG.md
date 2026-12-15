@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
+  over a detector-free candidate, 3–12 m above the ground.
+  `obstacles_offline` writes them (`canopy_points`, `canopy_top`,
+  `canopy_radius`), and `objects_verifier_eval --obstacles` uses them;
+  `--seed` sets the verifier's initialization. On SemanticKITTI sequences
+  06, 07 and 09, the verifier's F1 rises for trees from 0.45 to 0.50 and
+  for poles from 0.32 to 0.42 (docs/object_pipeline_plan.md, Phase 6).
 - Copper `ColmapLocalizeTask` and `PeopleTask`: `threaded` runs the
   localization or the detector on its own thread, so that the graph's cycle
   does not wait for SIFT or YOLOX. An image picked while the worker is busy
