@@ -1134,4 +1134,13 @@ with the angle turned (slopes 0.001–0.013 %): a world-vertical rate of about 0
 scale. The same check on SLAM Dunk's sequence_2_12 runs (run 48494911750): its baseline drifts −0.082°/min
 (2.18 m rms), as visloc-rs does, and its full config −0.034°/min (0.71 m rms). What the full config adds over
 its baseline is the camera path and the gyroscope matrix G ([config by config](#slam-dunk-itself-config-by-config)).
-SLAM Dunk's full config on sequence_3_18 is running (run 49478261139).
+SLAM Dunk's full config on sequence_3_18 (run 49523301629; its apt lock had to be built unpinned, the pinned
+versions being gone from the Ubuntu archive) scores **88.77** against the default chain's 62.61. Against the
+pseudo-GT, per 120 s window:
+
+| sequence_3_18 | rms h after one Sim(3) | heading per window | scale per window | heading trend |
+|---|---:|---|---|---:|
+| visloc-rs, default chain | 1.40 m | −1.97° … +0.88° | 0.991 … 1.013 | +0.095°/min |
+| SLAM Dunk full | 0.35 m | −0.40° … +0.28° | 0.997 … 1.007 | 0.000°/min |
+
+SLAM Dunk's full config has no heading trend on sequence_3_18, and the scale wander is half of visloc-rs's.
