@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release --example obstacles_offline -- --mav0 SEQ/mav0 \
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
-//!   [--boxes boxes.csv] [--trunk-scan trunks.csv]
+//!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates]
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -16,7 +16,7 @@
 //! camera_x,camera_y,camera_z,detector_iou,detector_score,detector_class,
 //! track_id,u_min,v_min,u_max,v_max,canopy_points,canopy_top,canopy_radius,
 //! trunk_width,look_gradient_x,look_gradient_y,look_vertical,look_columns,
-//! look_mean,look_std,hog_0..hog_63`.
+//! look_mean,look_std,source,rises,hog_0..hog_63`.
 //! `u_min`..`v_max` is the box in camera 0's image, empty when a corner is
 //! behind the camera; the `canopy_*` columns sum up the stereo points 3–12 m
 //! above the ground over the box (`visloc_objects::canopy`), `trunk_width`
@@ -40,6 +40,11 @@
 //! row,rises,camera_x,camera_y`. `rises` is the share of a trunk's columns
 //! where something stands at its depth 2-3 m above the ground: a trunk or
 //! a pole goes on up, a car does not. It costs about 450 ms a frame.
+//!
+//! With `--scan-candidates`, the scan's trunks within 20 m also join the
+//! candidates, as upright boxes as wide as the trunk and 1.6 m tall: the
+//! `source` column is 1 for them (0 for the clustered boxes) and `rises`
+//! their share that goes on up.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -57,11 +62,12 @@ use visloc_rs::objects::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
-                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE]";
+                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates]";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
     let mut trunk_scan: Option<PathBuf> = None;
+    let mut scan_candidates = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -75,6 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--out" => out = Some(PathBuf::from(value()?)),
             "--boxes" => boxes = Some(PathBuf::from(value()?)),
             "--trunk-scan" => trunk_scan = Some(PathBuf::from(value()?)),
+            "--scan-candidates" => scan_candidates = true,
             "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
         }
@@ -142,7 +149,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect();
             let center = Point3::from(pose.translation.vector);
             let ground = fit_ground_plane(&points, &center, 1.0)?;
-            let obstacles = cluster_obstacles(&points, &ground, &params);
+            let mut obstacles = cluster_obstacles(&points, &ground, &params);
+            // Trunks in a scan at breast height, without the clustering;
+            // with `--scan-candidates`, those within 20 m join the
+            // candidates as upright boxes as wide as the trunk.
+            let scanned = if trunk_scan.is_some() || scan_candidates {
+                scan_frame(&l, &r, &pose, &ground, &camera, focal_baseline, baseline)
+            } else {
+                Vec::new()
+            };
+            let mut sources = vec![None; obstacles.len()];
+            if scan_candidates {
+                for s in scanned.iter().filter(|s| s.depth <= 20.0) {
+                    let (x, y) = (s.position.x, s.position.y);
+                    obstacles.push(Obstacle {
+                        center: Point3::new(x, y, ground[0] * x + ground[1] * y + ground[2]),
+                        length: s.width,
+                        width: s.width,
+                        height: 1.6,
+                        yaw: 0.0,
+                        points: s.columns.1 + 1 - s.columns.0,
+                    });
+                    sources.push(Some(s.rises));
+                }
+            }
             // Only the points in the canopy's height band, once per frame.
             let band = CanopyParams::default();
             let high: Vec<Point3<f64>> = points
@@ -229,15 +259,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )
                 })
                 .unzip();
-            // Trunks in a scan at breast height, without the clustering.
-            let scanned = if trunk_scan.is_some() {
-                scan_frame(&l, &r, &pose, &ground, &camera, focal_baseline, baseline)
-            } else {
-                Vec::new()
-            };
             Some(Frame {
                 time: t,
                 scanned,
+                sources,
                 pose,
                 obstacles,
                 canopies,
@@ -259,7 +284,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "timestamp_ns,x,y,z,length,width,height,yaw,points,camera_x,camera_y,camera_z,\
          detector_iou,detector_score,detector_class,track_id,u_min,v_min,u_max,v_max,\
          canopy_points,canopy_top,canopy_radius,trunk_width,look_gradient_x,look_gradient_y,\
-         look_vertical,look_columns,look_mean,look_std",
+         look_vertical,look_columns,look_mean,look_std,source,rises",
     );
     for i in 0..hog_len {
         write!(header, ",hog_{i}")?;
@@ -269,7 +294,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (frame, ids) in per_frame.iter().zip(&track_ids) {
         let (t, pose) = (&frame.time, &frame.pose);
         let c = Point3::from(pose.translation.vector);
-        for (((((o, id), above), trunk), look), gradients) in frame
+        for ((((((o, id), above), trunk), look), gradients), source) in frame
             .obstacles
             .iter()
             .zip(ids)
@@ -277,6 +302,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .zip(&frame.trunks)
             .zip(&frame.looks)
             .zip(&frame.gradients)
+            .zip(&frame.sources)
         {
             count += 1;
             let image_box = projected_box(o, pose, &camera);
@@ -292,7 +318,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or((0.0, 0.0, -1));
             writeln!(
                 csv,
-                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2},{},{},{}",
+                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2},{},{},{},{}",
                 o.center.x,
                 o.center.y,
                 o.center.z,
@@ -322,6 +348,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         a.gradient_x, a.gradient_y, a.vertical, a.columns, a.mean, a.std
                     )
                 ),
+                source.map_or_else(|| "0,".to_string(), |r| format!("1,{r:.2}")),
                 match gradients {
                     Some(g) => g
                         .iter()
@@ -420,6 +447,9 @@ struct Frame {
     gradients: Vec<Option<Vec<f64>>>,
     /// The trunks of the breast-height scan (`--trunk-scan`).
     scanned: Vec<Scanned>,
+    /// For each box from the scan (`--scan-candidates`), the share of it
+    /// that goes on up; `None` for the clustered boxes.
+    sources: Vec<Option<f64>>,
 }
 
 /// A trunk of the breast-height scan: where it stands, how wide it is (m),

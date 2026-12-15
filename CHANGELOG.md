@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `obstacles_offline --scan-candidates`: the breast-height scan's trunks
+  join the candidates (`source`, `rises` columns), and
+  `objects_verifier_eval --obstacles` uses both. On SemanticKITTI the trees
+  found after the verifier move from 62 to 63 %: on streets the scan finds
+  the trees the clustering finds (docs/object_pipeline_plan.md, Phase 6).
 - `visloc_objects::scan` (`breast_height_scan`, `band_scan`,
   `scan_trunks`): a horizontal scan at breast height from the stereo pair
   and the trunks that stand out of it, as a forestry LiDAR finds stems.

@@ -870,6 +870,29 @@ trunk stands (frames with a labelled scan):
   trees of the trail's edge. There is no ground truth there to score
   them.
 
+#### The scan's trunks as candidates
+
+`obstacles_offline --scan-candidates` adds the scan's trunks within 20 m to
+the clustered candidates (as boxes as wide as the trunk, `source` = 1),
+and the verifier takes `source` and `rises` as features. Trees, five
+sequences, all features and `--gradients`, mean of five seeds; a tree is
+found in a frame when an accepted candidate holds it:
+
+| Candidates | Per frame | Tree frames found by the search | Found after the verifier | Accepted that are trees |
+| --- | ---: | ---: | ---: | ---: |
+| Clustered | 15.8 | 56–90 % | 62 % (42 %) | 69 % (49 %) |
+| + scan's trunks | 24.7 | 57–90 % | 63 % (43 %) | 66 % (48 %) |
+
+(On 06, 07 and 09; all five in brackets.)
+
+- The scan finds the trees the clustering already finds: the search's
+  recall moves by a point at most, and 17 % of the accepted candidates
+  come from the scan without adding trees.
+- On a street the clustering does not miss trees for the scan to catch;
+  the trees it misses are lost to occlusion and distance, which the scan
+  shares. The scan is for where the clustering fails, a forest's wall,
+  where there is no ground truth yet.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
