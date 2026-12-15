@@ -187,6 +187,11 @@ pub struct MapPose {
 }
 
 impl MapPose {
+    /// The body-to-map pose as an `SE3`.
+    pub fn se3(&self) -> visloc_core::geometry::SE3 {
+        se3_from_arrays(self.translation, self.rotation_xyzw)
+    }
+
     /// The pose as a TUM trajectory line (`t tx ty tz qx qy qz qw`, t in s).
     pub fn tum_line(&self) -> String {
         let [tx, ty, tz] = self.translation;
@@ -251,6 +256,65 @@ impl OdomFix {
     pub fn se3(&self) -> visloc_core::geometry::SE3 {
         se3_from_arrays(self.translation, self.rotation_xyzw)
     }
+}
+
+/// One image localized in a COLMAP map
+/// ([`crate::tasks::ColmapLocalizeTask`]): `visloc_localize_node`'s `pose`,
+/// `inlier_count` and diagnostics in one message.
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct CameraLocalization {
+    /// Camera stamp of the image.
+    pub stamp_ns: i64,
+    /// Whether a pose was found; the pose is the identity otherwise.
+    pub localized: bool,
+    /// The camera's (optical frame's) pose in the map, `T_map_camera`.
+    pub translation: [f64; 3],
+    pub rotation_xyzw: [f64; 4],
+    pub feature_count: u32,
+    pub match_count: u32,
+    pub inlier_count: u32,
+    /// The pose's reprojection error as the localization reports it (px;
+    /// NaN without one).
+    pub reprojection_error_px: f64,
+    /// Why it failed (empty on success).
+    pub failure: String,
+}
+
+impl CameraLocalization {
+    pub fn se3(&self) -> visloc_core::geometry::SE3 {
+        se3_from_arrays(self.translation, self.rotation_xyzw)
+    }
+}
+
+/// One person placed in the map ([`crate::tasks::PeopleTask`]).
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct PersonInMap {
+    /// The person's ID in the map (kept over image track changes and when
+    /// seen again, within `reid_forget_s`).
+    pub id: u64,
+    /// The image track's (ByteTrack's) ID.
+    pub track_id: u64,
+    /// Where the person stands (the middle of the body on the ground), map
+    /// frame, z up, m.
+    pub position: [f64; 3],
+    /// Height above the ground, m (a lower bound if the head is cut off).
+    pub height: f64,
+    /// Horizontal distance from the camera, m.
+    pub distance: f64,
+    /// Tracked detection score.
+    pub score: f64,
+}
+
+/// The people placed in the map at one image: `visloc_people_node`'s
+/// `people` cloud.
+#[derive(Default, Debug, Clone, PartialEq, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct PeopleInMap {
+    /// Camera stamp of the image.
+    pub stamp_ns: i64,
+    pub people: Vec<PersonInMap>,
 }
 
 /// A localization in the map: the body (IMU) pose in the map frame at a

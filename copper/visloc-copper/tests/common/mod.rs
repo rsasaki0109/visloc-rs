@@ -2,6 +2,7 @@
 //! textured stereo rig as `ros2/visloc-ros2`'s tests).
 #![allow(dead_code)]
 
+pub mod colmap_map;
 pub mod fusion_rig;
 
 use std::path::PathBuf;
