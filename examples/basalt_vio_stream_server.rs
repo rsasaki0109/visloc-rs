@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--odometry-sigma M] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -16,6 +16,11 @@
 //! `--loop-sigma M` (0.2): a loop's position noise in the pose graph (m);
 //! a loop is dropped past three of it. Fits to points 10-30 m away are
 //! looser than the room-scale default.
+//! `--odometry-sigma M` (0.01): the position noise of the VIO edge between
+//! two keyframes in the pose graph (m). Over N edges the graph lets the
+//! VIO drift by about M times the square root of N, so a prior (`A`) or a
+//! loop corrects drift of a metre only partly unless M is raised to a few
+//! centimetres.
 //! `--loop-pointwise DEG`: fit a loop's relative pose for the pose graph to
 //! the angles between stereo points and rays (inliers within DEG) instead of
 //! rigidly to the points; for points tens of metres away.
@@ -365,6 +370,7 @@ struct Args {
     pose_graph: bool,
     loop_depth: Option<f64>,
     loop_sigma: Option<f64>,
+    odometry_sigma: Option<f64>,
     loop_pointwise: Option<f64>,
     moving_tracks: bool,
     moving: visloc_basalt::dynamic_objects::MovingTrackParams,
@@ -383,6 +389,7 @@ fn parse_args() -> Result<Args, String> {
     let mut pose_graph = false;
     let mut loop_depth = None;
     let mut loop_sigma = None;
+    let mut odometry_sigma = None;
     let mut loop_pointwise = None;
     let mut moving_tracks = false;
     let mut moving = visloc_basalt::dynamic_objects::MovingTrackParams::default();
@@ -439,6 +446,13 @@ fn parse_args() -> Result<Args, String> {
             "--loop-sigma" => {
                 loop_sigma = Some(value()?.parse().map_err(|_| "--loop-sigma takes metres")?);
             }
+            "--odometry-sigma" => {
+                odometry_sigma = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--odometry-sigma takes metres")?,
+                );
+            }
             "--loop-depth" => {
                 loop_depth = Some(value()?.parse().map_err(|_| "--loop-depth takes metres")?);
             }
@@ -460,6 +474,7 @@ fn parse_args() -> Result<Args, String> {
         pose_graph,
         loop_depth,
         loop_sigma,
+        odometry_sigma,
         loop_pointwise,
         moving_tracks,
         moving,
@@ -538,6 +553,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let priors_for_mapper = Arc::clone(&priors);
     let pose_graph = args.pose_graph;
     let mut pose_graph_config = PoseGraphConfig::default();
+    if let Some(sigma) = args.odometry_sigma {
+        pose_graph_config.odometry_position_sigma = sigma;
+    }
     if let Some(sigma) = args.loop_sigma {
         pose_graph_config.loop_position_sigma = sigma;
         pose_graph_config.max_loop_position_residual = 3.0 * sigma;

@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server --odometry-sigma M`: the position noise of the
+  VIO edge between keyframes in the `--pose-graph` graph (0.01 m). At the
+  default a prior or loop corrects drift of a metre over hundreds of
+  keyframes only partly.
 - `visloc_objects::oriented_gradients` (`GradientParams`): a histogram of
   oriented gradients of a box in the image (2 x 4 cells, 8 bins).
   `obstacles_offline` writes it for each candidate (`hog_*`), and
