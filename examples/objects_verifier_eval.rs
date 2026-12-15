@@ -204,6 +204,15 @@ fn read_obstacles(
                 get("look_std") / 255.0,
             ]);
         }
+        // Whether the box comes from the breast-height scan
+        // (`obstacles_offline --scan-candidates`), and how much of it goes
+        // on up.
+        if col.contains_key("source") {
+            out.last_mut()
+                .expect("just pushed")
+                .features
+                .extend([get("source"), get("rises")]);
+        }
         // The box's histogram of oriented gradients (`hog_*`), with
         // `--gradients`: it helps trees, not poles or signs.
         out.last_mut()
