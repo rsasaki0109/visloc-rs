@@ -653,6 +653,51 @@ moves it by up to 0.04):
   SemanticKITTI labels as vegetation.
 - Signs stay out of reach: a sign's candidate is the pole under it.
 
+#### Trunk width from stereo
+
+The structure stage for a tree starts with the trunk's width at breast
+height. `visloc_objects::trunk_width` measures it on the rectified pair,
+and `obstacles_offline` writes it (`trunk_width`, m) for every candidate
+at least 1.6 m tall.
+- The rows run 1.0–1.6 m above the candidate's ground point. The columns
+  span its footprint at 1.3 m.
+- In each row, every pixel is matched (5 x 5 window). Pixels within 15 %
+  of the disparity the candidate's centre should have, which pass a
+  left-right check, form runs.
+- The longest run that reaches into the columns is the trunk. A run that
+  reaches the end of the search is a wall, not a trunk.
+- The median run over the rows, times the baseline over the run's
+  disparity, is the width in metres.
+
+The left-right check matters: next to a trunk, a band of background is seen
+by the left camera only, and its pixels otherwise match the trunk.
+
+The LiDAR's trunk diameter changed with this. A circle fitted to the one
+side the scanner sees was unstable (up to 1.5 m for street trees).
+`semantic_kitti_landmarks.py` now takes the trunk points' spread across
+the line of sight in each scan, the silhouette a camera sees too, and the
+median over the scans: 307 trees, median 0.23 m.
+
+Against it, tree candidates of sequences 06, 07 and 09 (a width for 94 %):
+
+| Distance | Frames | Median error | Median abs. error | Correlation |
+| --- | ---: | ---: | ---: | ---: |
+| 3–8 m | 140 | -0.07 m | 0.07 m | 0.17 |
+| 8–12 m | 266 | -0.06 m | 0.06 m | 0.28 |
+| 12–18 m | 557 | -0.03 m | 0.06 m | 0.27 |
+| 18–26 m | 756 | +0.02 m | 0.09 m | 0.16 |
+
+- The width is about right: 6–9 cm off in the median, for trunks of
+  0.1–0.4 m.
+- It hardly tells a thick trunk from a thin one. Per tree, over frames
+  within 12 m, the correlation is 0.34 and the median relative error 48 %.
+  A 0.2 m trunk at 15 m is 10 pixels wide, so a pixel or two is 10–20 %.
+  The reference is no better: the HDL-64's points are 2–4 cm apart at
+  those distances.
+- Near trunks come out too thin. Close up, bark is smooth and its pixels
+  fail the texture and uniqueness tests, which splits the run.
+- It costs about 60 ms a frame on four cores (150 → 210 ms).
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
