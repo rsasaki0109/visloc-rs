@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::appearance` (`Appearance`): grey-level statistics of a
+  box in the image (edges by direction, how much the columns explain, mean
+  and spread). `obstacles_offline` writes them for each candidate
+  (`look_*`), and `objects_verifier_eval --obstacles` uses them and the
+  trunk width (whether one was found, its width, and the track's share and
+  median). Trained on SemanticKITTI 00, 05, 06, 07 and 09, the verifier's
+  F1 on 06, 07 and 09 rises from 0.53 to 0.62 for trees and from 0.46 to
+  0.50 for poles (docs/object_pipeline_plan.md, Phase 6).
 - `basalt_vio_stream_server` for several robots, each with its own
   server: `M query.png peer.png peer_depth.png [guess]` matches the query
   image's ORB corners to the peer frame's corners with depth (near where a

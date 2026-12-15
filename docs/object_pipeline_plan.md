@@ -768,6 +768,40 @@ seeds, scored on 06, 07 and 09 so that the two runs compare:
 - Gains of 0.03 per doubling of the data are slow. The features, not the
   amount of data, are what limit the verifier now.
 
+#### The trunk and the look of the box
+
+Two kinds of feature that the shape in the point cloud lacks:
+- **The trunk.** Whether `trunk_width` found one (92 % of the tree
+  candidates, 58 % of the others), its width, and over the track the share
+  of frames with a width and their median.
+- **The look.** `visloc_objects::appearance` sums up the grey levels inside
+  the box in camera 0's image, and `obstacles_offline` writes them
+  (`look_*`): the mean absolute difference between horizontal and between
+  vertical neighbours, the share of the edges that are vertical, the share
+  of the variance that the column means explain, the mean and the standard
+  deviation. A trunk or a pole is a band of vertical edges, a bush a
+  tangle. It costs nothing measurable per frame.
+
+Verifier F1, trained on four of the five sequences and tested on the
+fifth, mean of five seeds; scored on 06, 07 and 09 (on all five in
+brackets):
+
+| Features | Tree | Pole |
+| --- | ---: | ---: |
+| Shape, track, canopy | 0.53 (0.37) | 0.46 (0.40) |
+| + trunk | 0.55 (0.40) | 0.46 (0.40) |
+| + look | 0.59 (0.42) | 0.51 (0.45) |
+| + trunk + look | 0.62 (0.45) | 0.50 (0.44) |
+
+- Both help trees and add up: 0.53 → 0.62, with precision 59 → 65 % and
+  recall 49 → 59 %. This is the largest step since the canopy.
+- Poles gain from the look alone. Their trunk width says little: a pole
+  is as thin as a young tree.
+- Signs rise from 0.09 to 0.12, still out of reach.
+- Each of these grey-level statistics alone tells a tree or a pole from the rest
+  only weakly (AUC 0.52–0.69); together, and with the shape, they count.
+  Features learnt from the image patch would be the next step.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
