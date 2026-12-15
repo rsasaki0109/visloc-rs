@@ -12,6 +12,12 @@
 //! least squares on the same graph Laplacian, solved by preconditioned
 //! conjugate gradients with the first keyframe held fixed. Loops that
 //! disagree with the solved graph are dropped and the graph solved again.
+//!
+//! A keyframe can also carry an absolute pose measurement in the VIO world
+//! ([`PosePrior`]: where another robot's map puts it, say). With the first
+//! keyframe fixed, that is an edge from the first keyframe with the
+//! prior's own noise, so the same solve takes it, and drops it the same way
+//! when it disagrees by more than three of its sigmas.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +30,16 @@ pub struct LoopEdge {
     pub left: u64,
     pub right: u64,
     pub relative: SE3,
+}
+
+/// An absolute pose measurement `T_w_i` of one keyframe in the VIO world,
+/// with its own position (m) and yaw (rad) noise.
+#[derive(Debug, Clone)]
+pub struct PosePrior {
+    pub keyframe: u64,
+    pub pose: SE3,
+    pub position_sigma: f64,
+    pub yaw_sigma: f64,
 }
 
 /// Standard deviations of the edges, and the loop outlier gates.
@@ -68,6 +84,8 @@ pub struct PoseGraphSolution {
     pub poses: BTreeMap<u64, SE3>,
     pub loops_used: usize,
     pub loops_dropped: usize,
+    pub priors_used: usize,
+    pub priors_dropped: usize,
 }
 
 fn yaw_of(rotation: &UnitQuaternion<f64>) -> f64 {
@@ -92,6 +110,9 @@ struct Edge {
     position: Vector3<f64>,
     yaw_weight: f64,
     position_weight: f64,
+    /// The residuals past which the edge is dropped (loops and priors).
+    max_yaw_residual: f64,
+    max_position_residual: f64,
 }
 
 /// Solves `L x = b` for the graph Laplacian `L` of `edges` (node 0 fixed at
@@ -184,6 +205,17 @@ pub fn solve(
     loops: &[LoopEdge],
     config: &PoseGraphConfig,
 ) -> PoseGraphSolution {
+    solve_with_priors(vio, loops, &[], config)
+}
+
+/// [`solve`] with absolute pose measurements of keyframes as well. Priors
+/// naming the first keyframe or one not in `vio` are ignored.
+pub fn solve_with_priors(
+    vio: &BTreeMap<u64, SE3>,
+    loops: &[LoopEdge],
+    priors: &[PosePrior],
+    config: &PoseGraphConfig,
+) -> PoseGraphSolution {
     let ids: Vec<u64> = vio.keys().copied().collect();
     let poses: Vec<&SE3> = vio.values().collect();
     let n = ids.len();
@@ -192,6 +224,8 @@ pub fn solve(
             poses: vio.clone(),
             loops_used: 0,
             loops_dropped: 0,
+            priors_used: 0,
+            priors_dropped: 0,
         };
     }
     let index: BTreeMap<u64, usize> = ids.iter().enumerate().map(|(k, &id)| (id, k)).collect();
@@ -218,6 +252,8 @@ pub fn solve(
             position: rz(-yaws[k]) * (b.translation - a.translation),
             yaw_weight: odometry_yaw_weight,
             position_weight: odometry_position_weight,
+            max_yaw_residual: f64::INFINITY,
+            max_position_residual: f64::INFINITY,
         });
     }
     let odometry_edges = edges.len();
@@ -249,6 +285,31 @@ pub fn solve(
             position: tilts[i] * edge.relative.translation,
             yaw_weight: loop_yaw_weight,
             position_weight: loop_position_weight,
+            max_yaw_residual: config.max_loop_yaw_residual,
+            max_position_residual: config.max_loop_position_residual,
+        });
+    }
+    let loop_edges = edges.len();
+    for prior in priors {
+        let Some(&j) = index.get(&prior.keyframe) else {
+            continue;
+        };
+        if j == 0 {
+            continue;
+        }
+        // An edge from the first keyframe, which is held at its VIO pose:
+        // its yaw change and its position change in that keyframe's yaw.
+        let vio_change = start_yaw[j] - start_yaw[0];
+        let measured = vio_change + wrap(yaw_of(&prior.pose.rotation) - yaws[0] - vio_change);
+        edges.push(Edge {
+            i: 0,
+            j,
+            yaw: measured,
+            position: rz(-yaws[0]) * (prior.pose.translation - poses[0].translation),
+            yaw_weight: prior.yaw_sigma.powi(-2),
+            position_weight: prior.position_sigma.powi(-2),
+            max_yaw_residual: 3.0 * prior.yaw_sigma,
+            max_position_residual: 3.0 * prior.position_sigma,
         });
     }
 
@@ -267,6 +328,8 @@ pub fn solve(
                 position: e.position,
                 yaw_weight: e.yaw_weight,
                 position_weight: e.position_weight,
+                max_yaw_residual: e.max_yaw_residual,
+                max_position_residual: e.max_position_residual,
             })
             .collect();
         let yaw_values: Vec<f64> = current.iter().map(|e| e.yaw).collect();
@@ -317,8 +380,8 @@ pub fn solve(
                     - solved_position[edge.i]
                     - rz(solved_yaw[edge.i]) * edge.position)
                     .norm();
-                let ratio = (yaw_residual / config.max_loop_yaw_residual)
-                    .max(position_residual / config.max_loop_position_residual);
+                let ratio = (yaw_residual / edge.max_yaw_residual)
+                    .max(position_residual / edge.max_position_residual);
                 (k, ratio)
             })
             .filter(|(_, ratio)| *ratio > 1.0)
@@ -333,8 +396,13 @@ pub fn solve(
             active[k] = false;
         }
     }
-    let loops_total = edges.len() - odometry_edges;
-    let loops_used = active[odometry_edges..].iter().filter(|&&on| on).count();
+    let loops_total = loop_edges - odometry_edges;
+    let loops_used = active[odometry_edges..loop_edges]
+        .iter()
+        .filter(|&&on| on)
+        .count();
+    let priors_total = edges.len() - loop_edges;
+    let priors_used = active[loop_edges..].iter().filter(|&&on| on).count();
     let solved = (0..n)
         .map(|k| {
             (
@@ -350,6 +418,8 @@ pub fn solve(
         poses: solved,
         loops_used,
         loops_dropped: loops_total - loops_used,
+        priors_used,
+        priors_dropped: priors_total - priors_used,
     }
 }
 
@@ -452,5 +522,50 @@ mod tests {
                 "keyframe {id} moved"
             );
         }
+    }
+
+    /// A prior on a drifted keyframe pulls it, and those around it, back;
+    /// one that disagrees by metres is dropped.
+    #[test]
+    fn a_prior_corrects_drift_and_a_false_one_is_dropped() {
+        // Truth: a straight line along x; the VIO drifts 1 cm sideways a
+        // keyframe.
+        let mut vio = BTreeMap::new();
+        for k in 0..50 {
+            vio.insert(k, pose(k as f64 * 0.5, k as f64 * 0.01, 0.0));
+        }
+        let truth = |k: u64| pose(k as f64 * 0.5, 0.0, 0.0);
+        let prior = |k: u64, p: SE3| PosePrior {
+            keyframe: k,
+            pose: p,
+            position_sigma: 0.05,
+            yaw_sigma: 1.0_f64.to_radians(),
+        };
+        // Odometry noise to match the drift (the default, 1 cm a keyframe,
+        // is for keyframes a few centimetres apart).
+        let config = PoseGraphConfig {
+            odometry_position_sigma: 0.02,
+            ..PoseGraphConfig::default()
+        };
+        let solution = solve_with_priors(&vio, &[], &[prior(40, truth(40))], &config);
+        assert_eq!((solution.priors_used, solution.priors_dropped), (1, 0));
+        let error = |k: u64| (solution.poses[&k].translation - truth(k).translation).norm();
+        assert!(error(40) < 0.08, "prior keyframe error {}", error(40));
+        // The keyframes after it keep their VIO motion from it.
+        assert!(error(49) < 0.15, "last keyframe error {}", error(49));
+        assert!(
+            (solution.poses[&0].translation - vio[&0].translation).norm() < 1e-9,
+            "the first keyframe is held"
+        );
+
+        let wrong = pose(20.0, 5.0, 0.0);
+        let solution = solve_with_priors(
+            &vio,
+            &[],
+            &[prior(40, truth(40)), prior(30, truth(30)), prior(35, wrong)],
+            &config,
+        );
+        assert_eq!((solution.priors_used, solution.priors_dropped), (2, 1));
+        assert!((solution.poses[&35].translation - truth(35).translation).norm() < 0.1);
     }
 }
