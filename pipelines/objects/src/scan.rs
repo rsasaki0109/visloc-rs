@@ -11,7 +11,7 @@
 //! where the depth jumps and keeps the pieces that stand in front of both
 //! neighbours and are as wide as a trunk.
 
-use crate::stereo::{match_point, GrayView, StereoParams};
+use crate::stereo::{pick_disparity, textured, GrayView, RowCosts, StereoParams};
 use crate::trunk::match_back;
 
 /// Settings for [`breast_height_scan`].
@@ -79,27 +79,37 @@ pub fn band_scan(
 ) -> Vec<Option<ScanPoint>> {
     let p = &params.stereo;
     let last = rows.1.min(left.height.saturating_sub(1));
-    (columns.0..columns.1.min(left.width))
-        .map(|u| {
-            let mut found: Vec<ScanPoint> = Vec::new();
-            for v in (rows.0..=last).step_by(params.row_step.max(1)) {
-                let Some(d) = match_point(left, right, u, v, p) else {
-                    continue;
-                };
-                if d < params.min_disparity || (u as f64) < d {
-                    continue;
-                }
-                if !height(u, v, d).is_some_and(|h| (params.band.0..=params.band.1).contains(&h)) {
-                    continue;
-                }
-                let back = match_back(left, right, (u as f64 - d).round() as usize, v, p);
-                if back.is_some_and(|b| (b - d).abs() <= 1.0) {
-                    found.push(ScanPoint {
-                        disparity: d,
-                        row: v as f64,
-                    });
-                }
+    let columns = (columns.0, columns.1.min(left.width).max(columns.0));
+    let mut found: Vec<Vec<ScanPoint>> = vec![Vec::new(); columns.1 - columns.0];
+    let mut column = Vec::new();
+    for v in (rows.0..=last).step_by(params.row_step.max(1)) {
+        let costs = RowCosts::new(left, right, v, columns, p.half_window, p.max_disparity);
+        for (u, found) in (columns.0..columns.1).zip(found.iter_mut()) {
+            if !textured(left, u, v, p) {
+                continue;
             }
+            costs.at(u, &mut column);
+            let Some(d) = pick_disparity(&column, p) else {
+                continue;
+            };
+            if d < params.min_disparity || (u as f64) < d {
+                continue;
+            }
+            if !height(u, v, d).is_some_and(|h| (params.band.0..=params.band.1).contains(&h)) {
+                continue;
+            }
+            let back = match_back(left, right, (u as f64 - d).round() as usize, v, p);
+            if back.is_some_and(|b| (b - d).abs() <= 1.0) {
+                found.push(ScanPoint {
+                    disparity: d,
+                    row: v as f64,
+                });
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|mut found| {
             found.sort_by(|a, b| b.disparity.total_cmp(&a.disparity));
             found.get(1).copied()
         })
