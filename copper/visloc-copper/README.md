@@ -86,12 +86,15 @@ The tests run real Copper graphs (`#[copper_runtime]`):
   query image taken 16 cm along x is localized there, failures (no right
   image, a wrong image size) are reported, frames are skipped by
   `localize_every`, and a Copper graph localizes every other frame
-  (`tests/colmap_localize_graph.ron`).
+  (`tests/colmap_localize_graph.ron`). Threaded, every image taken is
+  localized and output in order, the first and the last included.
 - `tests/people.rs`: `PeopleTask` with a detector that sees one person
   3 m in front of a camera 1 m above the floor. The person is placed in the
   map with the body's map pose at the image's stamp, keeps one ID, waits
   for a map pose that comes later, and is dropped without one; a Copper
   graph whose map poses come a frame late (`tests/people_graph.ron`).
+  Threaded, with a detector taking 200 ms an image, no cycle takes 100 ms
+  and the images come out in time order.
 
 ## Run on EuRoC
 
@@ -320,14 +323,21 @@ against the map's landmark descriptors, PnP RANSAC.
 | `ratio` | `0.8` | descriptor ratio test (<= 0 disables) |
 | `sift_max_keypoints` | `4000` | |
 | `sift_root` | `false` | RootSIFT descriptors |
+| `threaded` | `false` | localize on its own thread |
 
 Each localized image gives a `CameraLocalization`: the camera's pose in
 the map (`T_map_camera`, identity when not localized), the feature, match
 and inlier counts, the reprojection error, and the failure reason. The
 map's descriptors must come from a compatible extractor (128-D SIFT, L2 or
 RootSIFT as `sift_root` says). The image must have the map camera's size;
-it is not rescaled. Localization runs inline (SIFT on a full image takes a
-while: use `localize_every`, or give it its own Copper thread).
+it is not rescaled.
+
+Localization runs inline unless `threaded` is set, and SIFT on a full
+image takes a while. In a release build, a 320x240 image held the graph's
+cycle for 0.7 s inline and for 27 µs threaded. With `threaded`, an image
+picked while the worker is busy waits, replaced by any newer pick, and each
+localization is output in a later cycle, one per cycle. Threaded output
+depends on timing, so a log of it does not replay identically.
 
 ## People in the map
 
@@ -368,11 +378,17 @@ time):
 | `detect_every` | `1` | detect in every N-th frame |
 | `max_pose_gap_ms` | `60` | the map pose used is within this of the image's stamp |
 | `pose_wait_ms` | `300` | an image waits for its map pose until frames this much later (sensor time) have come |
+| `threaded` | `false` | detect on its own thread |
 
 Each image placed gives a `PeopleInMap`: each person's ID in the map, the
 image track's ID, where they stand (map frame, z up), their height and
 distance, and the score. Images are placed in order, one per cycle, once
-the map pose at their stamp has come. Detection runs inline.
+the map pose at their stamp has come. Detection runs inline unless
+`threaded` is set. With `threaded`, the detector runs on its own thread; a
+frame picked while it is busy waits, replaced by any newer pick, and
+tracking and placement follow, in time order, when its detections come
+back. As with `ColmapLocalizeTask`, threaded output does not replay
+identically from a log.
 
 Another detector: implement `PeopleDetector` (`visloc_objects::ObjectDetector`,
 built from the task's configuration, plus `cu29::reflect::TypePath`) and

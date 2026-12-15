@@ -210,6 +210,79 @@ fn detects_every_nth_frame_and_checks_its_configuration() {
         .contains("`model`"));
 }
 
+/// [`OnePerson`], taking 200 ms per image.
+pub struct SlowPerson;
+
+impl ObjectDetector for SlowPerson {
+    type Error = std::convert::Infallible;
+
+    fn detect(&mut self, image: &RgbImage) -> Result<Vec<Detection>, Self::Error> {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        OnePerson.detect(image)
+    }
+}
+
+impl cu29::reflect::TypePath for SlowPerson {
+    fn type_path() -> &'static str {
+        "people::SlowPerson"
+    }
+
+    fn short_type_path() -> &'static str {
+        "SlowPerson"
+    }
+}
+
+impl PeopleDetector for SlowPerson {
+    fn from_config(_config: &PeopleTaskConfig) -> Result<Self, String> {
+        Ok(Self)
+    }
+}
+
+#[test]
+fn threaded_detection_does_not_hold_up_the_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut task = PeopleTask::<SlowPerson>::open(&PeopleTaskConfig {
+        threaded: true,
+        ..config(dir.path())
+    })
+    .unwrap();
+    let mut placed = Vec::new();
+    let frames = 12;
+    for index in 0..frames {
+        let start = std::time::Instant::now();
+        placed.extend(
+            task.feed(Some(&frame(index)), Some(&map_pose(index)))
+                .unwrap(),
+        );
+        // The cycle takes far less than the detector's 200 ms.
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "cycle {index}: {:?}",
+            start.elapsed()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    placed.extend(task.finish().unwrap());
+    let counters = task.counters();
+    // While the detector is busy, newer frames replace the waiting one.
+    assert!(counters.superseded > 0, "{counters:?}");
+    assert_eq!(
+        counters.detected + counters.superseded,
+        frames as u64,
+        "{counters:?}"
+    );
+    assert_eq!(placed.len() as u64, counters.detected, "{counters:?}");
+    for people in &placed {
+        let index = people.stamp_ns / PERIOD_NS;
+        assert_person_ahead(people, index * PERIOD_NS);
+    }
+    // The images come out in time order, the first and the last included.
+    let stamps: Vec<i64> = placed.iter().map(|people| people.stamp_ns).collect();
+    assert!(stamps.windows(2).all(|w| w[0] < w[1]), "{stamps:?}");
+    assert_eq!(stamps.first(), Some(&0));
+    assert_eq!(stamps.last(), Some(&((frames - 1) * PERIOD_NS)));
+}
+
 #[derive(Reflect)]
 pub struct Camera {
     next: i64,

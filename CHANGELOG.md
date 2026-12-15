@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Copper `ColmapLocalizeTask` and `PeopleTask`: `threaded` runs the
+  localization or the detector on its own thread, so that the graph's cycle
+  does not wait for SIFT or YOLOX. An image picked while the worker is busy
+  waits, replaced by any newer pick, as in `MapLocalizeTask`. In a release
+  build, a 320x240 image held the cycle for 0.7 s inline and for 27 µs
+  threaded. The worker is `visloc_copper::worker::LatestWorker`; the people
+  core gains `PeoplePerception::track` for detections made elsewhere.
 - `scripts/run_kitti_objects_eval.sh` takes `TILES=N` (`yolox_track_demo
   --tiles`). docs/object_pipeline_plan.md (Phase 2) puts the missed
   pedestrians and cyclists down to detection rather than tracking or
