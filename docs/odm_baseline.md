@@ -234,8 +234,14 @@ took 3568.2 s (59.5 min): the same commands otherwise, the same cloud,
 DTM and check points (the files are byte-identical). Of the 161 s
 between them, the loose fusion takes 39 s, the main fusion 8 s more and
 `ortho` 7.5 s more. The rest is the photometric pass: 3261.7 s against
-3145.4 s, with the same code and the same maps. This run's host no
-longer reports AVX-512 VNNI, so the CPU may also differ.
+3145.4 s, with the same code and the same maps.
+
+Correction (15 Dec 2026): `run_survey.sh` looked for `avx512vnni` in
+`/proc/cpuinfo`, which spells it `avx512_vnni`. So every run above built
+SfM without `simd-avx512`, and its matching ran the AVX2 kernel. The
+matches are the same either way, so only the SfM times change. An
+earlier note here said this host no longer had VNNI; that came from the
+same check and was wrong.
 
 With the faster CPU cost evaluation
 ([mvs.md](mvs.md#cpu-cost-evaluation)), the same command takes 2827.2 s
@@ -491,7 +497,7 @@ The whole chain on this block, `run_survey.sh` against ODM's full run:
     difference in the texture log (3.5 grey levels).
 - At ODM's dense resolution, visloc-rs is 5.8 min faster end to end. Its
   SfM is 3 min slower: 8192 keypoints, where 4096 was faster and closer
-  (above), and this host no longer reports AVX-512.
+  (above), and the matcher ran without VNNI (the check fixed below).
 - At the full 1368 px, dense matching takes four times as long, and the
   run loses to ODM by 63 min. On this block that buys nothing: the DSM
   scatter at the points is larger (10.1 against 5.9 cm). On the gravel
@@ -508,6 +514,41 @@ The whole chain on this block, `run_survey.sh` against ODM's full run:
   raises 28 % to the tree tops.
 - The two meshes differ, so the texture scores only indicate quality.
 - No laser scan here: the five points are the only reference.
+
+#### Both again on one host (15 Dec 2026)
+
+Hosts differ from day to day, so both tools ran again on the same one,
+one after the other, with nothing else running:
+- `run_survey.sh` as above, with the fixed VNNI check, at 8192 keypoints
+  (the default) and with `--keypoints 4096` (new);
+- ODM with the same options as above, its times from `benchmark.txt`.
+
+| | visloc-rs, 8192 keypoints | visloc-rs, `--keypoints 4096` | ODM |
+|---|---:|---:|---:|
+| SfM | 337.2 s (matching 163.2 s) | **185.3 s** (matching 54.4 s) | 265.6 s |
+| Undistort | 5.8 s | 4.8 s | |
+| Dense cloud and mesh | 674.5 s | 672.2 s | 1376.4 s (OpenMVS 1035.1) |
+| Texture, DSM, orthomosaic, DTM, LAZ, report (ODM: and its dataset stage) | 66.5 s | 60.7 s | 153.6 s |
+| **Total** | 1083.9 s = 18.1 min | **923.1 s = 15.4 min** | 1795.6 s = 29.9 min |
+| Check points from the cameras: RMSE XY / Z | **12.5** / 20.1 cm | 13.6 / **11.2** cm | 15.1 / 99.7 cm |
+| DSM at the check points: RMSE (mean, std) | 20.4 cm (+19.5, **5.9**) | **12.6 cm** (+9.6, 8.1) | 89.3 cm (−89.1, 5.8) |
+| DTM at the check points: RMSE (mean, std) | 21.3 cm (+20.0, 7.1) | **11.3 cm** (+8.7, 7.2) | 93.0 cm (−92.8, 6.0) |
+
+- On this host both tools ran faster than before: ODM's sum was 36.2 min
+  before.
+- The 8192-keypoint outputs are byte-identical to the run above, except
+  for the mesh order.
+- The fixed check builds the VNNI matcher. On its own, SfM's matching
+  then takes 158.6 s instead of 171.1 s on this host, with the same model
+  (`cameras.txt`, `images.txt`, `points3D.txt` identical): about 5 % of
+  SfM.
+- At the default 8192 keypoints, visloc-rs's SfM is still 72 s slower
+  than ODM's; with 4096 it is 80 s faster. 4096 also moves the heights
+  closer, but scatters slightly more about the mean. With five points
+  neither difference is significant. On the gravel block 8192 was the
+  better count, so the default stays and `--keypoints` sets it.
+- ODM's own scores moved between its two runs: DSM 92.3 → 89.3 cm RMSE
+  and std 4.8 → 5.8 cm, with the same options and images.
 
 - No other `odm_data` set with a GCP file gives a usable check (searched
   13 Dec 2026): `copr` has every height at 0, `bellus` marks each point in

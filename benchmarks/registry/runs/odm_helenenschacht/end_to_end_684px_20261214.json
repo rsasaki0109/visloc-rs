@@ -48,7 +48,7 @@
   "config": {
     "config_files": [],
     "params": {
-      "cpu": "Xeon 2.1 GHz (AVX-512 VNNI not reported)",
+      "cpu": "Xeon 2.1 GHz with AVX-512 VNNI (run_survey.sh did not detect it: SfM matching ran the AVX2 kernel; same matches)",
       "cpu_cores": 4
     },
     "seed": null

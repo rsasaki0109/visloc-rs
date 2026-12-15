@@ -4,6 +4,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Fixed
+
+- `run_survey.sh` looked for `avx512vnni` in `/proc/cpuinfo`, which spells
+  it `avx512_vnni`. So it never built the VNNI SIFT matcher. The matches
+  are the same either way; only SfM's time changes (matching 171.1 →
+  158.6 s on Helenenschacht). An earlier note in `docs/odm_baseline.md`
+  said the host had no VNNI; that came from the same check and was wrong.
+
 ### Changed
 
 - CPU PatchMatch (`visloc-mvs`) projects a window's points in one
@@ -19,6 +27,14 @@ All notable changes to `visloc-rs` will be documented here.
     another order ([notes](docs/mvs.md#cpu-cost-evaluation)).
 
 ### Added
+
+- `run_survey.sh --keypoints N` caps SIFT keypoints per image (default
+  8192, unchanged). On Helenenschacht, both tools ran again on one host.
+  - visloc-rs took 18.1 min at 8192 keypoints and 15.4 min at 4096,
+    against ODM's 29.9 min.
+  - SfM took 337, 185 and 266 s.
+  - The DSM at the five points was 20.4, 12.6 and 89.3 cm RMSE
+    ([notes](docs/odm_baseline.md#both-again-on-one-host-15-dec-2026)).
 
 - The `undistort` example (`visloc-mvs`) resamples a model's images with
   lens distortion (`SIMPLE_RADIAL`, `RADIAL`, `OPENCV`, `FULL_OPENCV`) to
