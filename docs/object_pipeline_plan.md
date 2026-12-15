@@ -826,6 +826,14 @@ Same runs as above, all features and the gradients:
   verifier fits the training sequences. So the gradients are optional,
   for trees.
 
+#### In the forest
+
+On FoMo's forest trail the same stages, trained on KITTI, accept 7 of
+2,857 candidates. The search is what fails: the trail's edges are walls
+of trees that cluster into one long box, the crowns are out of the
+camera's view, and the ZED X's 0.12 m baseline gives 4.4 px of disparity
+at 10 m (`docs/fomo_forest.md`, "Trees").
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
