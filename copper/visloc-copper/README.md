@@ -25,6 +25,7 @@ running them on recorded data.
 | `visloc_copper::tasks::EurocSource` | `CuSrcTask` | → `ImuBatch`, `CameraFrame` |
 | `visloc_copper::tasks::TumTrajectorySink` | `CuSinkTask` | `VioPose` → TUM file |
 | `visloc_copper::tasks::TumMapPoseSink` | `CuSinkTask` | `MapPose` → TUM file |
+| `visloc_copper::tasks::PeopleCsvSink` | `CuSinkTask` | `PeopleInMap` → CSV |
 
 The message types (`visloc_copper::msgs`) are plain data: a camera or IMU
 driver task can produce them without depending on visloc.
@@ -423,6 +424,38 @@ Another detector: implement `PeopleDetector` (`visloc_objects::ObjectDetector`,
 built from the task's configuration, plus `cu29::reflect::TypePath`) and
 name `PeopleTask<YourDetector>` through a type alias in the graph, as the
 test does.
+
+### The whole graph, on EuRoC
+
+`examples/map_localize_people.ron` is the whole robot graph in one Copper
+app, what the ROS 2 launch file starts as nodes: EuRoC playback, Basalt
+VIO, localization in a saved map, and `YoloxPeopleTask` placing people in
+the map, with the map-frame trajectory (`TumMapPoseSink`) and the people
+(`PeopleCsvSink`, the columns of `visloc_people_node --record`) written
+out. `examples/copper_euroc_people.rs` runs it at a camera's pace (20 Hz
+by default):
+
+```sh
+ORT_DYLIB_PATH=/path/to/libonnxruntime.so \
+cargo run --release --features people --example copper_euroc_people -- \
+    --dataset $D/MH_02_easy --map ../../runs/mh01_map --model yolox_nano.onnx \
+    --threaded --output mh02_map.txt --people-output people.csv
+```
+
+The floor for the people comes from the map's points. `--threaded` puts
+the VIO and the localization on their own threads; YOLOX is on its own
+thread unless `--inline-detection` is given.
+
+On MH_02 in the MH_01 map, with YOLOX nano and ONNX Runtime 1.29 on 4 CPU
+cores, all 3040 frames ran at 20 fps. The cycle took 2.8 ms (median),
+7.5 ms (p99) and 9.1 ms at most. The map-frame trajectory's ATE was
+0.020 m (SE(3) alignment, 2556 poses). The machine hall has an operator
+on a raised platform, and YOLOX finds them. The task places them, but too
+near and too short (0.3-0.8 m). It puts the box's bottom on the map's
+floor, and they stand above it. The other people placed are false
+detections (pipes, railings); 214 rows, 28 IDs. Which frames the threaded
+detector picks depends on timing, so the people differ a little from run
+to run.
 
 ## Using the VIO + online mapper task
 

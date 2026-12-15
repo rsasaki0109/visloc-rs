@@ -28,6 +28,12 @@ All notable changes to `visloc-rs` will be documented here.
   `objects_verifier_eval --obstacles --gradients` uses it. The verifier's
   F1 for trees on SemanticKITTI 06, 07 and 09 rises from 0.62 to 0.65;
   poles and signs do not gain (docs/object_pipeline_plan.md, Phase 6).
+- Copper `examples/map_localize_people.ron` and
+  `examples/copper_euroc_people.rs`: the whole graph (EuRoC playback, VIO,
+  map localization, people by YOLOX) as one app, the ROS 2 launch file's
+  counterpart, and `PeopleCsvSink`, which writes the people placed as
+  `visloc_people_node --record` does. MH_02 in the MH_01 map runs at
+  20 fps with a 2.8 ms median cycle and a map-frame ATE of 0.020 m.
 - `visloc_objects::appearance` (`Appearance`): grey-level statistics of a
   box in the image (edges by direction, how much the columns explain, mean
   and spread). `obstacles_offline` writes them for each candidate
