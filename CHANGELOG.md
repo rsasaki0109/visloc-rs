@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/run_kitti_objects_eval.sh` takes `TILES=N` (`yolox_track_demo
+  --tiles`). docs/object_pipeline_plan.md (Phase 2) puts the missed
+  pedestrians and cyclists down to detection rather than tracking or
+  class, and compares the detector's settings on 19 KITTI drives: three
+  strips reach 58 % recall for pedestrians and 50 % for cyclists, at a
+  lower precision; a lower tracker threshold does not help.
 - Copper `ColmapLocalizeTask` (`CameraFrame` → `CameraLocalization`): the
   ROS 2 `visloc_localize_node` as a Copper task. Each picked image is
   localized on its own in a COLMAP map (SIFT, matching against the map's

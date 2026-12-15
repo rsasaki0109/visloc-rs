@@ -8,10 +8,13 @@
 # rest: pick START_FRAME at a stop (default 0). Needs release builds of
 # basalt_euroc_vio_demo, objects_metric_offline and yolox_track_demo
 # (features image-io,onnx-inference), YOLOX_MODEL (yolox_s.onnx) and
-# ORT_DYLIB_PATH. Writes WORK/<drive>/{euroc,run_*,objects_*}, and appends
-# each drive's 3D-detection counts to WORK/summary_<run>.csv.
+# ORT_DYLIB_PATH. TILES=N also runs YOLOX on N vertical strips (default 1,
+# the whole image only; docs/object_pipeline_plan.md, Phase 2). Writes
+# WORK/<drive>/{euroc,run_*,objects_*}, and appends each drive's
+# 3D-detection counts to WORK/summary_<run>.csv.
 set -eu
 WORK=$1; DRIVE=$2; START=${3:-0}
+TILES=${TILES:-1}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 BIN=${BIN:-$REPO/target/release/examples}
 NAME=2011_09_26_drive_$DRIVE
@@ -23,7 +26,7 @@ python3 "$REPO/scripts/kitti_raw_to_euroc.py" --raw "$WORK/raw/2011_09_26" --dri
 python3 "$REPO/scripts/kitti_tracklets_to_csv.py" --raw "$WORK/raw/2011_09_26" --drive "$NAME" \
   --euroc "$D/euroc" --out "$D/euroc/gt_objects.csv"
 "$BIN/yolox_track_demo" --model "$YOLOX_MODEL" --images "$D/euroc/mav0/cam0/data" \
-  --out-dir "$D/yolox" --boxes-csv "$D/yolox/boxes.csv" --all-classes > "$D/yolox.log" 2>&1
+  --out-dir "$D/yolox" --boxes-csv "$D/yolox/boxes.csv" --all-classes --tiles "$TILES" > "$D/yolox.log" 2>&1
 for mode in mono stereo; do
   flag=""; [ $mode = mono ] && flag=--mono
   mkdir -p "$D/run_$mode"
