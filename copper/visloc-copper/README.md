@@ -390,6 +390,35 @@ tracking and placement follow, in time order, when its detections come
 back. As with `ColmapLocalizeTask`, threaded output does not replay
 identically from a log.
 
+### On a photo, with YOLOX
+
+`examples/copper_people_photo.rs` runs `YoloxPeopleTask` on one photo,
+with a level pinhole camera at a given height, and also runs the same
+model on the colour photo for comparison (`CameraFrame` is grayscale):
+
+```sh
+# yolox_nano.onnx: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
+# (sha256 in docs/object_tracking.md)
+ORT_DYLIB_PATH=/path/to/libonnxruntime.so \
+cargo run --release --features people --example copper_people_photo -- \
+    --model yolox_nano.onnx --image photo.png --focal-px 870 --camera-height-m 1.5
+```
+
+On a street photo (810x1080, two people in full view and two cut off by
+the sides), with YOLOX nano and ONNX Runtime 1.29 on 4 CPU cores:
+
+| input | people found (score) | detection |
+|---|---|---|
+| colour | 4 (0.85, 0.81, 0.68, 0.25) | 14 ms |
+| gray (what the task sees) | the same 4 (0.86, 0.78, 0.47, 0.30), and a false one at 0.14 | 12 ms |
+
+The task places the two in full view. It skips the two cut by the sides
+(their feet are out of view) and the false one (below `min_score`). The
+cycle took 26.7 ms inline (including the session's first run) and 1.6 ms
+with `threaded`. The positions and heights are only as good as the guessed
+camera (focal length, height, level): the heights came out at 2.1-2.2 m,
+probably because the phone was tilted down.
+
 Another detector: implement `PeopleDetector` (`visloc_objects::ObjectDetector`,
 built from the task's configuration, plus `cu29::reflect::TypePath`) and
 name `PeopleTask<YourDetector>` through a type alias in the graph, as the

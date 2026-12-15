@@ -47,6 +47,11 @@ All notable changes to `visloc-rs` will be documented here.
   05 added to the tree evaluation. Twice the training data raises the
   verifier's F1 on 06, 07 and 09 from 0.50 to 0.53 for trees and from 0.42
   to 0.45 for poles.
+- Copper `examples/copper_people_photo.rs`: `YoloxPeopleTask` with a real
+  YOLOX model on a photo, next to the model on the colour photo. On a
+  street photo, YOLOX nano finds the same four people in gray as in
+  colour, and the task places the two in full view. CI's Copper job now
+  also runs clippy with the `people` feature.
 - `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
   over a detector-free candidate, 3–12 m above the ground.
   `obstacles_offline` writes them (`canopy_points`, `canopy_top`,

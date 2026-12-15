@@ -34,6 +34,11 @@ path = "examples/copper_euroc_map_localize.rs"
 name = "copper_euroc_slam"
 path = "examples/copper_euroc_slam.rs"
 
+[[example]]
+name = "copper_people_photo"
+path = "examples/copper_people_photo.rs"
+required-features = ["people"]
+
 [dependencies]
 cu29 = "1.4"
 serde = { version = "1", features = ["derive"] }
