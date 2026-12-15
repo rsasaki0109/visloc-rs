@@ -138,10 +138,30 @@ impl BasaltVioEstimatorAdapter {
     /// one of the two frontends for an adapter's lifetime.
     pub fn process_tracks_no_trace(
         &mut self,
-        mut tracks: TrackFrameOutput,
+        tracks: TrackFrameOutput,
         imu: &[ImuSample],
         initialization_imu: Option<ImuSample>,
     ) -> Result<BasaltAdapterOutput, BasaltAdapterError> {
+        self.process_tracks(tracks, imu, initialization_imu, None)
+    }
+
+    /// [`Self::process_tracks_no_trace`] that can also retain MargData for an
+    /// online mapper: pass the frame's raw images (cam0 first) as
+    /// `of_images`, from the first frame on. `None` is the lean path.
+    pub fn process_tracks(
+        &mut self,
+        mut tracks: TrackFrameOutput,
+        imu: &[ImuSample],
+        initialization_imu: Option<ImuSample>,
+        of_images: Option<Vec<OfImageData>>,
+    ) -> Result<BasaltAdapterOutput, BasaltAdapterError> {
+        let retain_marg_data = of_images.is_some();
+        if retain_marg_data && self.estimator.no_output_mode_active() {
+            return Err(BasaltAdapterError::Estimator(
+                "cannot retain MargData after no-output mode: active keyframes may lack complete OfImageData; recreate the adapter"
+                    .into(),
+            ));
+        }
         let started = self.timing.start();
         if let Some(platform) = self.platform.as_mut() {
             platform.apply(imu, &mut tracks.observations);
@@ -155,8 +175,8 @@ impl BasaltVioEstimatorAdapter {
                 &tracks.observations,
                 imu,
                 initialization_imu,
-                None,
-                false,
+                of_images,
+                retain_marg_data,
                 false,
             )
             .map_err(BasaltAdapterError::Estimator);

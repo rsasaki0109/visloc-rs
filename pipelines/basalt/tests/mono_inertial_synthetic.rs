@@ -928,6 +928,89 @@ fn visual_only_mono_exact_tracks_recover_trajectory_up_to_similarity() {
     assert!(drift.abs() < 1e-5, "scale drift {drift}");
 }
 
+/// Stereo visual-only odometry (`config.vio_visual_only` with two cameras),
+/// the RGB-D mode: cam1 is a virtual camera `RGBD_BASELINE` metres along
+/// cam0's x axis whose observations a depth map would give. Exact tracks
+/// recover the metric trajectory from the first frame: no bootstrap, scale 1,
+/// and a rigid alignment that is exact.
+#[test]
+fn visual_only_stereo_exact_tracks_recover_metric_trajectory() {
+    const RGBD_BASELINE: f64 = 0.08;
+    let mut scenario = slow_scenario(0x5eed_1234_abcd_0105, 0.0);
+    scenario.seconds = 3.0;
+    let mut calibration = mono_calibration();
+    let cam0_to_cam1 = SE3::new(
+        UnitQuaternion::identity(),
+        Vector3::new(RGBD_BASELINE, 0.0, 0.0),
+    );
+    calibration.t_imu_cam = vec![camera_to_imu(), camera_to_imu().compose(&cam0_to_cam1)];
+    calibration.cameras = vec![camera(), camera()];
+    calibration.resolutions = vec![(WIDTH, HEIGHT); 2];
+    let mut estimator =
+        vio_estimator_from_calibration(&calibration, &visual_only_config()).unwrap();
+    let mut rng = Rng(scenario.seed);
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut next_track_id = 0_u64;
+    let (mut estimated, mut truth) = (Vec::new(), Vec::new());
+    let mut keyframes = 0;
+    let frames = (scenario.seconds * 20.0).round() as usize;
+    for frame in 0..frames {
+        let timestamp_ns = START_NS + frame as i64 * IMU_PER_FRAME * IMU_PERIOD_NS;
+        let t = (timestamp_ns - START_NS) as f64 * 1e-9;
+        let imu_pose = scenario.motion.imu_pose(t);
+        let camera_pose = imu_pose.compose(&camera_to_imu());
+        let right_pose = camera_pose.compose(&cam0_to_cam1);
+        tracks.retain(|track| {
+            project(&camera_pose, &track.point_world).is_some()
+                && rng.uniform() >= scenario.track_drop_probability
+        });
+        if tracks.len() < scenario.replenish_below {
+            while tracks.len() < scenario.target_tracks {
+                tracks.push(spawn_track(&mut rng, &camera_pose, next_track_id));
+                next_track_id += 1;
+            }
+        }
+        let mut observations = Vec::new();
+        for track in &tracks {
+            for (camera_id, pose) in [(0, &camera_pose), (1, &right_pose)] {
+                if let Some(pixel) = project(pose, &track.point_world) {
+                    observations.push(TrackObservation {
+                        track_id: track.id,
+                        frame_id: frame as u64,
+                        timestamp_ns,
+                        camera_id,
+                        pixel,
+                    });
+                }
+            }
+        }
+        let output = estimator
+            .process(frame as u64, timestamp_ns, &observations, &[])
+            .unwrap_or_else(|error| panic!("frame {frame}: {error}"));
+        output
+            .marg_data
+            .validate_contract()
+            .unwrap_or_else(|error| panic!("frame {frame}: invalid MargData: {error}"));
+        assert!(
+            output.active_state_count > 0,
+            "frame {frame} not initialized"
+        );
+        keyframes += usize::from(output.is_keyframe);
+        // Stereo keeps the calibration's body frame (the IMU's here).
+        estimated.push(output.state.imu_to_world.translation);
+        truth.push(imu_pose.translation);
+    }
+    let (scale, rms) = umeyama_sim3(&estimated, &truth);
+    eprintln!(
+        "visual_only_stereo_exact: keyframes={keyframes} scale={scale:.8} sim3_rms={rms:.2e}"
+    );
+    assert!(keyframes >= 2, "keyframes {keyframes}");
+    assert!((scale - 1.0).abs() < 1e-5, "scale {scale}");
+    assert!(rms < 1e-5, "sim3 rms {rms}");
+    // The first frame is the world origin with the identity rotation.
+    assert!(estimated[0].norm() < 1e-9);
+}
+
 /// Visual-only mode ignores IMU input, and the MargData and no-MargData paths
 /// solve identically.
 #[test]

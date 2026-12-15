@@ -488,12 +488,17 @@ impl WindowProblem {
         if self.states.is_empty() {
             return None;
         }
-        let scale_index = self
-            .prior
-            .is_none()
+        // A zero scale direction (stereo visual-only: the baseline observes
+        // the scale) has no scale row.
+        let scale_index = (self.prior.is_none() && gauge.scale_direction != Vector3::zeros())
             .then(|| self.block_index_for(gauge.scale_frame_id, WindowBlockKind::State))
             .flatten();
-        let rows = 9 * self.states.len() + usize::from(scale_index.is_some());
+        let anchor_index = gauge.anchor.as_ref().and_then(|(frame_id, _)| {
+            self.block_index_for(*frame_id, WindowBlockKind::Pose)
+                .or_else(|| self.block_index_for(*frame_id, WindowBlockKind::State))
+        });
+        let anchor_rows = if anchor_index.is_some() { 6 } else { 0 };
+        let rows = 9 * self.states.len() + usize::from(scale_index.is_some()) + anchor_rows;
         let mut jacobian = DMatrix::zeros(rows, self.state_dof());
         let mut rhs = DVector::zeros(rows);
         let w = VISUAL_ONLY_DECOUPLED_WEIGHT;
@@ -509,6 +514,22 @@ impl WindowProblem {
                 let row = 9 * state_index + local;
                 jacobian[(row, offset + 6 + local)] = w;
                 rhs[row] = w * value;
+            }
+        }
+        if let (Some(index), Some((_, reference))) = (anchor_index, gauge.anchor.as_ref()) {
+            // Increment convention: t += dt, R = Exp(dphi) R. The residual
+            // [t - t_ref, Log(R R_ref^T)] has an identity Jacobian at zero.
+            let offset = self.pose_offset_for_block(index);
+            let nav = nav_of(index)?;
+            let pose_weight = self.initial_pose_weight.sqrt();
+            let first = 9 * self.states.len();
+            let translation = nav.imu_to_world.translation - reference.translation;
+            let rotation = (nav.imu_to_world.rotation * reference.rotation.inverse()).scaled_axis();
+            for axis in 0..3 {
+                jacobian[(first + axis, offset + axis)] = pose_weight;
+                rhs[first + axis] = pose_weight * translation[axis];
+                jacobian[(first + 3 + axis, offset + 3 + axis)] = pose_weight;
+                rhs[first + 3 + axis] = pose_weight * rotation[axis];
             }
         }
         if let Some(index) = scale_index {

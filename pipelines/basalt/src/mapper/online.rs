@@ -352,6 +352,12 @@ pub struct OnlineMapperConfig {
     /// exactness is still proven at whatever `k` is configured -- just not
     /// against the *offline mapper's own* candidate count.
     pub match_top_k: usize,
+    /// Opt-in (default 0, off): besides the `match_top_k` best BoW
+    /// candidates, also try this many of the best-scoring keyframes more
+    /// than `loop_gap_keyframes` older than the query. Recent keyframes
+    /// look most alike, so on a long revisit they fill the top-k and a loop
+    /// candidate is never tried. Loop matches still pass every loop gate.
+    pub loop_candidates_top_k: usize,
     /// Knobs `NfrMapper::run_headless` uses for `finalize`'s pass
     /// (`num_opt_iter`, `outlier_threshold`, `min_num_obs`,
     /// `temporal_seed`); `num_opt_iter` is unused by the periodic trigger,
@@ -483,6 +489,7 @@ impl Default for OnlineMapperConfig {
             propagate_merge_correction: false,
             ransac_seed: None,
             match_top_k: 5,
+            loop_candidates_top_k: 0,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
             projection_search_radius_px: 12.0,
@@ -1327,8 +1334,41 @@ impl OnlineNfrMapper {
         // Deliberately `self.config.match_top_k`, not
         // `config.match_window` (which batch `match_all` still uses
         // unchanged) -- see `OnlineMapperConfig::match_top_k`'s field doc.
-        let candidates =
+        let mut candidates =
             self.bow_candidates_via_index(query_id, &query_features, self.config.match_top_k);
+        if self.config.loop_candidates_top_k > 0 {
+            let query_rank = self.keyframe_rank.get(&query_id.frame_id).copied();
+            let mut older = self
+                .bow_candidates_via_index(query_id, &query_features, usize::MAX)
+                .into_iter()
+                .filter(|candidate| !candidates.iter().any(|c| c.image == candidate.image))
+                .filter(|candidate| {
+                    let rank = self
+                        .keyframe_rank
+                        .get(&TimeCamId::from(candidate.image).frame_id)
+                        .copied();
+                    match (query_rank, rank) {
+                        (Some(query), Some(rank)) => {
+                            query.abs_diff(rank) > self.config.loop_gap_keyframes
+                        }
+                        _ => false,
+                    }
+                })
+                .collect::<Vec<_>>();
+            older.sort_by(|left, right| {
+                right
+                    .score
+                    .total_cmp(&left.score)
+                    .then_with(|| left.image.cmp(&right.image))
+            });
+            older.truncate(self.config.loop_candidates_top_k);
+            candidates.extend(older);
+            candidates.sort_by(|left, right| {
+                left.image
+                    .cmp(&right.image)
+                    .then_with(|| right.score.total_cmp(&left.score))
+            });
+        }
         mapper_trace!(
             "match_new_keyframe: query={query_id:?} candidates={}",
             candidates.len()

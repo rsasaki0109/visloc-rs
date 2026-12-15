@@ -252,6 +252,12 @@ struct VisualOnlyState {
     /// (the two bootstrap frames).
     forced_prediction: Option<BasaltNavState>,
     gauge: Option<VisualOnlyPrior>,
+    /// Two cameras with a metric baseline (`with_camera_rig`): stereo
+    /// visual-only odometry, the counterpart of upstream's
+    /// `SqrtKeypointVoEstimator`. The scale is observed, so there is no
+    /// two-view bootstrap and no scale row, and the metric triangulation
+    /// gates apply. An RGB-D camera enters this mode as a virtual stereo pair.
+    stereo: bool,
 }
 
 #[derive(Debug)]
@@ -853,12 +859,19 @@ impl BasaltVioEstimator {
         if self.config.visual_only {
             // Without an IMU the world has an arbitrary scale, so a metric
             // camera-IMU lever arm cannot be applied: the body frame is the
-            // camera and `nav.imu_to_world` is the camera-to-world pose.  A
-            // second camera would need a metric baseline (stereo), which this
-            // mode does not model.
+            // camera and `nav.imu_to_world` is the camera-to-world pose.  Two
+            // cameras carry a metric baseline: stereo visual-only odometry,
+            // whose body frame is the calibration's (no lever arm is lost).
+            if cameras.len() == 2 {
+                self.vo.stereo = true;
+                self.camera = cameras[0];
+                self.camera_models = cameras;
+                self.t_imu_cam = t_imu_cam;
+                return Ok(self);
+            }
             if cameras.len() != 1 {
                 return Err(format!(
-                    "visual-only mode supports exactly one camera, got {}",
+                    "visual-only mode supports one camera or a stereo pair, got {}",
                     cameras.len()
                 ));
             }
@@ -1310,6 +1323,24 @@ impl BasaltVioEstimator {
                 "cannot retain MargData after no-output mode: active keyframes may lack complete optical-flow payloads; recreate the estimator"
                     .into(),
             );
+        }
+        if self.config.visual_only
+            && self.vo.stereo
+            && !self.vo.bootstrapped
+            && self.vo.forced_prediction.is_none()
+        {
+            // Stereo: the first frame starts the window at the identity, and
+            // the gauge pins its full pose (no scale row: the baseline fixes
+            // the scale).
+            self.vo.gauge = Some(VisualOnlyPrior {
+                scale_frame_id: frame_id,
+                scale_position: Vector3::zeros(),
+                scale_direction: Vector3::zeros(),
+                anchor: None,
+            });
+            self.vo.bootstrapped = true;
+            self.take_kf = true;
+            self.vo.forced_prediction = Some(BasaltNavState::default());
         }
         if self.config.visual_only && !self.vo.bootstrapped && self.vo.forced_prediction.is_none() {
             return self.visual_only_bootstrap(
@@ -2257,7 +2288,19 @@ impl BasaltVioEstimator {
                 let mut triangulation_attempts = Vec::new();
                 let mut selected_attempt = None;
                 let mut triangulated = None;
-                for (candidate_index, candidate) in candidates.values().enumerate() {
+                let mut ordered_candidates = candidates.values().enumerate().collect::<Vec<_>>();
+                if self.config.visual_only && self.vo.stereo {
+                    // Stereo visual-only odometry has no IMU prediction: the
+                    // target frame still carries its pre-solve pose here, so
+                    // a temporal pair would bake that prediction error into
+                    // the new landmark. Try the same-timestamp stereo pair
+                    // (pose-independent: the rig baseline) first; the stable
+                    // sort keeps upstream order among the rest.
+                    ordered_candidates.sort_by_key(|(_, candidate)| {
+                        candidate.timestamp_ns != target_history.timestamp_ns
+                    });
+                }
+                for (candidate_index, candidate) in ordered_candidates {
                     // Basalt applies T_0_1.translation().squaredNorm() to
                     // temporal and same-timestamp stereo candidates alike.
                     let baseline = target_history.pose.translation - candidate.pose.translation;
@@ -2266,7 +2309,7 @@ impl BasaltVioEstimator {
                     } else {
                         baseline.norm()
                     };
-                    let rejected = if self.config.visual_only {
+                    let rejected = if self.config.visual_only && !self.vo.stereo {
                         // Scale-free gate: parallax between the two world rays.
                         let target_ray = target_history.pose.rotation * target_bearing.normalize();
                         let candidate_ray =
@@ -2446,7 +2489,7 @@ impl BasaltVioEstimator {
                     if let Some((direction, inverse_distance)) = triangulated_candidate {
                         // The upstream homogeneous result is accepted only
                         // for finite 0 < rho < 3.
-                        let max_inverse_distance = if self.config.visual_only {
+                        let max_inverse_distance = if self.config.visual_only && !self.vo.stereo {
                             VO_MAX_INVERSE_DISTANCE
                         } else {
                             3.0
@@ -2967,7 +3010,20 @@ impl BasaltVioEstimator {
                 ..FactorConfig::default()
             },
             visual_only: if self.config.visual_only {
-                self.vo.gauge.clone()
+                self.vo.gauge.clone().map(|mut gauge| {
+                    if self.vo.stereo {
+                        gauge.anchor = self
+                            .window_poses
+                            .first()
+                            .map(|pose| (pose.frame_id, pose.pose.clone()))
+                            .or_else(|| {
+                                self.window_states
+                                    .first()
+                                    .map(|state| (state.frame_id, state.nav.imu_to_world.clone()))
+                            });
+                    }
+                    gauge
+                })
             } else {
                 None
             },
@@ -3816,6 +3872,7 @@ impl BasaltVioEstimator {
             scale_frame_id: frame_id,
             scale_position: imu_to_world.translation,
             scale_direction: imu_to_world.translation / baseline,
+            anchor: None,
         });
         let reference = self.vo.reference.take().expect("reference checked above");
         self.vo.bootstrapped = true;

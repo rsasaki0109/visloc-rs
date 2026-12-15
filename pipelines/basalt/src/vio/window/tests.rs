@@ -4731,3 +4731,43 @@ fn external_factor_jacobians_match_finite_differences() {
         }
     }
 }
+
+#[test]
+fn stereo_visual_only_anchor_rows_hold_the_oldest_frame_at_its_reference() {
+    let mut problem = test_window(vec![nav(0, 0.0), nav(1, 1.0)], Vec::new());
+    let cost_with = |problem: &WindowProblem, reference_x: f64| {
+        let mut problem = problem.clone();
+        problem.visual_only = Some(VisualOnlyPrior {
+            scale_frame_id: 0,
+            scale_position: Vector3::zeros(),
+            scale_direction: Vector3::zeros(),
+            anchor: Some((
+                0,
+                SE3::new(
+                    UnitQuaternion::identity(),
+                    Vector3::new(reference_x, 0.0, 0.0),
+                ),
+            )),
+        });
+        let states = problem.states.clone();
+        problem.visual_only_objective(|index| Some(states[index].nav.clone()))
+    };
+    // At its reference the anchor costs nothing; a 0.1 m offset costs
+    // 0.5 * weight * 0.1^2 (weight 1 in the fixture).
+    assert!(cost_with(&problem, 0.0).abs() < 1e-12);
+    assert!((cost_with(&problem, -0.1) - 0.005).abs() < 1e-9);
+    // Without an anchor (the monocular gauge) there are no pose rows.
+    problem.visual_only = Some(VisualOnlyPrior {
+        scale_frame_id: 0,
+        scale_position: Vector3::zeros(),
+        scale_direction: Vector3::zeros(),
+        anchor: None,
+    });
+    let states = problem.states.clone();
+    assert!(
+        problem
+            .visual_only_objective(|index| Some(states[index].nav.clone()))
+            .abs()
+            < 1e-12
+    );
+}

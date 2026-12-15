@@ -6,6 +6,34 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- RGB-D SLAM on TUM RGB-D with the Basalt port, compared against RTAB-Map
+  0.25.5 on eight sequences (docs/tum_rgbd_vs_rtabmap.md): ATE lower than
+  RTAB-Map's in every RTAB-Map run on fr1_xyz (0.0094 vs 0.0108–0.0113 m),
+  fr1_desk (0.0184 vs 0.038–0.067 m), fr1_desk2 (0.0348 vs 0.041–0.059 m)
+  fr1_room (0.0592 vs 0.064–0.085 m) and fr2_desk (0.0718 vs 0.1243 m,
+  SE(3); Sim(3) 0.0219 vs 0.0162 m); behind
+  on fr3_long_office_household (0.0326 vs 0.0216 m) and
+  fr3_nostructure_texture_near_withloop (0.0521 vs 0.018–0.019 m), and 2.3×
+  slower per frame. `examples/basalt_tum_rgbd_slam_demo.rs` feeds the depth
+  map as a virtual right camera (`u - b * fx / d`) to the estimator's new
+  stereo visual-only mode (`config.vio_visual_only` with two cameras; one
+  camera keeps the monocular mode) and runs the online mapper with
+  `--mapper`; `scripts/run_tum_rgbd_basalt.sh` runs and scores sequences
+  with `configs/basalt/tum_rgbd/tum_rgbd_config.json`. In the stereo mode
+  the oldest window frame is held at its pre-solve pose during each solve
+  (the marginal prior did not hold the gauge: keyframe solves moved the
+  whole window by up to 0.5 m), and a new landmark is triangulated from the
+  stereo pair before temporal pairs.
+- `visloc_basalt::dense_lk`: frame-to-frame dense pyramidal LK tracking with
+  a forward-backward check and an optional per-pixel search prediction. On
+  TUM fr1 it keeps 96% of the tracks from frame to frame, Basalt's patch KLT
+  77%.
+- `OnlineMapperConfig::loop_candidates_top_k` (default 0, off): also match
+  the best-scoring BoW keyframes older than `loop_gap_keyframes`, which the
+  most similar recent keyframes otherwise crowd out of `match_top_k`.
+- `BasaltVioEstimatorAdapter::process_tracks`: `process_tracks_no_trace`
+  that can also take the keyframe images the online mapper needs.
+
 - `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
   over a detector-free candidate, 3–12 m above the ground.
   `obstacles_offline` writes them (`canopy_points`, `canopy_top`,

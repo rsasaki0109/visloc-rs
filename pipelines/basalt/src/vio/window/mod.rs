@@ -460,8 +460,16 @@ pub struct VisualOnlyPrior {
     /// Second bootstrap keyframe; its position carries the scale gauge.
     pub scale_frame_id: u64,
     pub scale_position: Vector3<f64>,
-    /// Unit vector along the bootstrap baseline.
+    /// Unit vector along the bootstrap baseline. Zero for stereo visual-only
+    /// odometry, whose baseline observes the scale: then there is no scale row.
     pub scale_direction: Vector3<f64>,
+    /// Stereo visual-only odometry: the oldest window frame and its pose at
+    /// the start of the solve. Six rows hold that frame at this pose, fixing
+    /// the window's 6-DoF gauge, which the marginal prior alone does not
+    /// hold: without them a keyframe solve can translate the whole window
+    /// (poses and landmarks together, at no visual cost). `None` (the
+    /// monocular mode) adds no rows.
+    pub anchor: Option<(u64, visloc_core::geometry::SE3)>,
 }
 
 /// Square-root weight of the visual-only velocity/bias rows.
