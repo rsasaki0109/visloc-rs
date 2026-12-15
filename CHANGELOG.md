@@ -15,6 +15,9 @@ All notable changes to `visloc-rs` will be documented here.
   writes each candidate's `landmark`. On SemanticKITTI 06, 07 and 09 the
   stereo width is 6–9 cm off in the median, but it hardly ranks trunk
   sizes (correlation 0.16–0.34) (docs/object_pipeline_plan.md, Phase 6).
+- docs/object_pipeline_plan.md, Phase 6: trunk widths combined over a
+  track (the median: relative error 50 % → 43 %), why the widest misses
+  are the reference's and the candidate's, and where the tree stages stand.
 - `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
   over a detector-free candidate, 3–12 m above the ground.
   `obstacles_offline` writes them (`canopy_points`, `canopy_top`,

@@ -694,9 +694,48 @@ Against it, tree candidates of sequences 06, 07 and 09 (a width for 94 %):
   A 0.2 m trunk at 15 m is 10 pixels wide, so a pixel or two is 10–20 %.
   The reference is no better: the HDL-64's points are 2–4 cm apart at
   those distances.
-- Near trunks come out too thin. Close up, bark is smooth and its pixels
-  fail the texture and uniqueness tests, which splits the run.
+- Near trunks come out too thin: in pixels, the width levels off at 5–8 px
+  while the reference grows to 25 px. Part of it is the matcher (smooth
+  bark fails the texture and uniqueness tests, which splits the run), part
+  is the reference and the candidate (below).
 - It costs about 60 ms a frame on four cores (150 → 210 ms).
+
+#### Widths over a track
+
+A tree is seen in many frames, so the track's widths can be combined. Tree
+candidates of sequences 06, 07 and 09 against the LiDAR silhouette, per
+track (three frames or more):
+
+| Width | Widths | Median abs. error | Median relative error | Correlation |
+| --- | ---: | ---: | ---: | ---: |
+| Each frame | 2,015 | 0.079 m | 50 % | 0.17 |
+| Track median | 269 | 0.065 m | 43 % | 0.20 |
+| Track median, frames within 20 m, away from the image edge | 150 | 0.055 m | 38 % | 0.38 |
+
+- The median over the track helps a little. Weighting the near frames
+  (1/d, 1/d², the nearest three, the nearest one) does worse, as the near
+  frames are the thin ones.
+- The widest misses, looked at in the images, are seldom the matcher's:
+  - the reference takes in the stakes and ties of a young street tree (a
+    0.61 m "trunk" that the image shows 0.18 m wide, as the stereo
+    measured);
+  - the candidate's box holds the bushes beside the trunk, not the trunk;
+  - the trunk is cut off by the image's edge.
+- So the reference sets the ceiling. A better one would keep only the
+  densest group of trunk points in each scan, without the stakes.
+
+#### Where the tree stages stand
+
+| Stage | Result on SemanticKITTI 06, 07, 09 |
+| --- | --- |
+| Search: detector-free candidates | 56–90 % of tree frames; 185 of 271 trees |
+| Verification: verifier with the canopy | F1 0.50 for trees, 0.42 for poles; signs out of reach |
+| Structure: trunk width | 6–9 cm off in the median; does not rank trunk sizes |
+| Structure: height, crown | Not measured: the camera sees 2.6 m above itself at 10 m |
+
+The stages run end to end on the stereo pair alone. What would move them
+most is data, not method: more labelled sequences for the verifier, and a
+cleaner trunk reference for the width.
 
 ## Decisions
 
