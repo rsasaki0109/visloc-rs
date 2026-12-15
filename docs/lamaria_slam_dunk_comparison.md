@@ -1114,3 +1114,24 @@ gyroscope kept) had not been scored on the thirteen: training-eval run 493854013
 
 Mean −1.50 over the thirteen (day −1.36, track 4 −2.24); four gain, three of them by under 0.6. The recording it
 was meant for, sequence_2_12, loses the most. Not taken: the scale wander is not the single accelerometer's.
+
+### Heading or scale: which one costs the control points (sequence_2_12, sequence_3_18)
+
+Both recordings have a pseudo-GT (`ground_truth/pseudo_dense`). Against it, per 120 s window after one Sim(3),
+the default chain (run 49385401376's baseline) keeps the local shape within 0.10–0.21 m and wanders in scale
+by about ±1.3 % and in heading by about ±2°, as against SLAM Dunk. Taking one of the two out of the estimate
+(diagnosis only: the per-window scale or yaw seen against the pseudo-GT, interpolated and applied to the
+increments) and scoring the result:
+
+| Recording | Default chain | Heading drift removed | Scale wander removed | Both removed |
+|---|---:|---:|---:|---:|
+| sequence_3_18 | 62.61 (1.40 m rms) | **77.98** (0.55 m) | 62.90 (1.27 m) | 84.52 (0.41 m) |
+| sequence_2_12 | 54.39 (1.63 m) | **63.32** | 54.08 | 74.22 |
+
+The heading is what costs the points; the scale only pays once the heading is right. The heading error per
+60 s window grows linearly in time (sequence_2_12 −0.10°/min, sequence_3_18 +0.095°/min, opposite signs), not
+with the angle turned (slopes 0.001–0.013 %): a world-vertical rate of about 0.03 mrad/s, not a gyroscope
+scale. The same check on SLAM Dunk's sequence_2_12 runs (run 48494911750): its baseline drifts −0.082°/min
+(2.18 m rms), as visloc-rs does, and its full config −0.034°/min (0.71 m rms). What the full config adds over
+its baseline is the camera path and the gyroscope matrix G ([config by config](#slam-dunk-itself-config-by-config)).
+SLAM Dunk's full config on sequence_3_18 is running (run 49478261139).
