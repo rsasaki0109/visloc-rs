@@ -1145,7 +1145,9 @@ where
             "--ba-relative-cost-tolerance" => {
                 let tolerance: f64 = a.remove(i + 1).parse().map_err(|e| format!("{e}"))?;
                 if !(tolerance.is_finite() && tolerance >= 0.0) {
-                    return Err("--ba-relative-cost-tolerance must be finite and non-negative".into());
+                    return Err(
+                        "--ba-relative-cost-tolerance must be finite and non-negative".into(),
+                    );
                 }
                 ba_relative_cost_tolerance = Some(tolerance);
             }
