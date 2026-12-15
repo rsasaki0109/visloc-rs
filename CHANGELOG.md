@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::trunk_width` (`TrunkParams`, `TrunkWidth`): a trunk's
+  width at breast height from the rectified stereo pair, with a left-right
+  check. `obstacles_offline` writes it for candidates 1.6 m tall or more
+  (`trunk_width`). `semantic_kitti_landmarks.py` measures the LiDAR trunk
+  diameter as the silhouette across the line of sight (median over scans)
+  instead of a one-sided circle fit, and `evaluate_kitti_landmarks.py`
+  writes each candidate's `landmark`. On SemanticKITTI 06, 07 and 09 the
+  stereo width is 6–9 cm off in the median, but it hardly ranks trunk
+  sizes (correlation 0.16–0.34) (docs/object_pipeline_plan.md, Phase 6).
 - `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
   over a detector-free candidate, 3–12 m above the ground.
   `obstacles_offline` writes them (`canopy_points`, `canopy_top`,

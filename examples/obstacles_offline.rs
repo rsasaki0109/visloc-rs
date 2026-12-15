@@ -34,8 +34,9 @@ use std::path::PathBuf;
 use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use visloc_rs::objects::{
-    canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, BBox, Canopy,
-    CanopyParams, GrayView, Obstacle, ObstacleParams, ObstacleTrackParams, StereoParams,
+    canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, trunk_width,
+    BBox, Canopy, CanopyParams, GrayView, Obstacle, ObstacleParams, ObstacleTrackParams,
+    StereoParams, TrunkParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -72,7 +73,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         calibration.camera_to_imu(0).ok_or("no camera 0")?,
         calibration.camera_to_imu(1).ok_or("no camera 1")?,
     );
-    let focal_baseline = camera.fx * (t0.translation - t1.translation).norm();
+    let baseline = (t0.translation - t1.translation).norm();
+    let focal_baseline = camera.fx * baseline;
     let t_i_c = Isometry3::from_parts(Translation3::from(t0.translation), t0.rotation);
     let poses = read_trajectory(&trajectory)?;
     let detections = match &boxes {
@@ -137,25 +139,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .iter()
                 .map(|o| canopy(&high, &ground, o, &band))
                 .collect();
-            Some((t, pose, obstacles, canopies))
+            // The trunk's width at breast height (1.0-1.6 m), at the
+            // box's centre: meaningful for trees and poles.
+            let world_to_camera = pose.inverse();
+            let trunks = obstacles
+                .iter()
+                .map(|o| {
+                    if o.height < 1.6 {
+                        return None;
+                    }
+                    let in_camera = |dx: f64, dy: f64, z: f64| {
+                        world_to_camera
+                            * Point3::new(o.center.x + dx, o.center.y + dy, o.center.z + z)
+                    };
+                    // Rows: breast height, 1.0-1.6 m above the ground.
+                    let (low, high) = (
+                        camera.project(&in_camera(0.0, 0.0, 1.0))?,
+                        camera.project(&in_camera(0.0, 0.0, 1.6))?,
+                    );
+                    if high.y < 0.0 || low.y >= f64::from(left.height()) {
+                        return None;
+                    }
+                    let rows: Vec<usize> = (high.y.max(0.0) as usize..=low.y as usize)
+                        .step_by(2)
+                        .collect();
+                    // Columns: the footprint's corners at 1.3 m.
+                    let (s, c) = o.yaw.sin_cos();
+                    let mut us = Vec::new();
+                    for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)] {
+                        let (dx, dy) = (a * o.length / 2.0, b * o.width / 2.0);
+                        us.push(
+                            camera
+                                .project(&in_camera(c * dx - s * dy, s * dx + c * dy, 1.3))?
+                                .x,
+                        );
+                    }
+                    let (u0, u1) = us
+                        .iter()
+                        .fold((f64::MAX, f64::MIN), |(a, b), &u| (a.min(u), b.max(u)));
+                    if u1 < 0.0 || u0 >= f64::from(left.width()) {
+                        return None;
+                    }
+                    // The disparity the box's centre should have.
+                    let depth = in_camera(0.0, 0.0, 1.3).z;
+                    if depth <= 0.5 {
+                        return None;
+                    }
+                    trunk_width(
+                        &l,
+                        &r,
+                        (u0.max(0.0) as usize, u1 as usize),
+                        &rows,
+                        focal_baseline / depth,
+                        &TrunkParams::default(),
+                    )
+                    .map(|w| w.metres(baseline))
+                })
+                .collect();
+            Some((t, pose, obstacles, canopies, trunks))
         })
         .collect();
     let seconds = started.elapsed().as_secs_f64();
     let track_input: Vec<(f64, &[Obstacle])> = per_frame
         .iter()
-        .map(|(t, _, o, _)| (*t as f64 * 1e-9, o.as_slice()))
+        .map(|(t, _, o, _, _)| (*t as f64 * 1e-9, o.as_slice()))
         .collect();
     let track_ids = track_obstacles(&track_input, &ObstacleTrackParams::default());
 
     let mut csv = String::from(
         "timestamp_ns,x,y,z,length,width,height,yaw,points,camera_x,camera_y,camera_z,\
          detector_iou,detector_score,detector_class,track_id,u_min,v_min,u_max,v_max,\
-         canopy_points,canopy_top,canopy_radius\n",
+         canopy_points,canopy_top,canopy_radius,trunk_width\n",
     );
     let mut count = 0;
-    for ((t, pose, obstacles, canopies), ids) in per_frame.iter().zip(&track_ids) {
+    for ((t, pose, obstacles, canopies, trunks), ids) in per_frame.iter().zip(&track_ids) {
         let c = Point3::from(pose.translation.vector);
-        for ((o, id), above) in obstacles.iter().zip(ids).zip(canopies) {
+        for (((o, id), above), trunk) in obstacles.iter().zip(ids).zip(canopies).zip(trunks) {
             count += 1;
             let image_box = projected_box(o, pose, &camera);
             let (iou, score, class) = image_box
@@ -170,7 +229,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or((0.0, 0.0, -1));
             writeln!(
                 csv,
-                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2}",
+                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2},{}",
                 o.center.x,
                 o.center.y,
                 o.center.z,
@@ -191,7 +250,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 above.points,
                 above.top,
-                above.radius
+                above.radius,
+                trunk.map_or_else(String::new, |w| format!("{w:.3}"))
             )?;
         }
     }
@@ -236,8 +296,15 @@ fn projected_box(
     Some(BBox::new(u0, v0, u1, v1))
 }
 
-/// One frame: time, camera 0's pose, its boxes and what stands over each.
-type Frame = (i64, Isometry3<f64>, Vec<Obstacle>, Vec<Canopy>);
+/// One frame: time, camera 0's pose, its boxes, what stands over each and
+/// its trunk width (m).
+type Frame = (
+    i64,
+    Isometry3<f64>,
+    Vec<Obstacle>,
+    Vec<Canopy>,
+    Vec<Option<f64>>,
+);
 
 /// A detector's boxes by time: `(box, score, class)`.
 type Detections = HashMap<i64, Vec<(BBox, f64, u32)>>;

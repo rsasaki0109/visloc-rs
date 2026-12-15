@@ -14,8 +14,9 @@ and signs of `semantic_kitti_landmarks.py`.
   found when it is found in at least half the frames it is seen.
 - **Candidates:** a candidate holding a landmark takes its kind (the nearest,
   if several). `--candidates` appends every candidate with `drive` (the
-  `--label`), `type` (tree, pole, sign or empty) and its own columns: the
-  labels of a verifier.
+  `--label`), `type` (tree, pole, sign or empty), `landmark` (its row in
+  `--landmarks`, counted from 0, or empty) and its own columns: the labels
+  of a verifier.
 
 The trajectory must be the one obstacles_offline used, and the landmarks
 must be in its frame (`gt_imu.tum`).
@@ -77,11 +78,13 @@ def main() -> int:
         cos = (offset @ heading) / np.maximum(dist, 1e-9)
         visible = (dist >= 3) & (dist <= args.max_distance) & (cos >= math.cos(math.radians(args.half_fov)))
         kind_of = [""] * len(cands)
+        which = [""] * len(cands)
         for i, c in enumerate(cands):
             near = [(math.dist(where[j], (float(c["x"]), float(c["y"]))), j)
                     for j in range(len(landmarks)) if holds(where[j], c, args.margin)]
             if near:
                 kind_of[i] = landmarks[min(near)[1]]["kind"]
+                which[i] = str(min(near)[1])
         for j in np.flatnonzero(visible):
             kind = landmarks[j]["kind"]
             hit = any(holds(where[j], c, args.margin) for c in cands)
@@ -89,8 +92,8 @@ def main() -> int:
             found[kind] += hit
             per_landmark[j].append(hit)
         on_landmark += sum(1 for k in kind_of if k)
-        for c, k in zip(cands, kind_of):
-            labelled.append({"drive": args.label, "type": k, **c})
+        for c, k, j in zip(cands, kind_of, which):
+            labelled.append({"drive": args.label, "type": k, "landmark": j, **c})
 
     n = len(labelled)
     print(f"{len(frames)} frames, {n / max(len(frames), 1):.1f} candidates per frame, "

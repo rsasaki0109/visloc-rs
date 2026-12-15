@@ -24,9 +24,11 @@ enough for objects that do not move.
   sidewalk, other ground, terrain) within 2 m, else the landmark's lowest
   point.
 - **Trees** (trunks) also get:
-  - a trunk diameter at breast height: a circle fitted (algebraic, least
-    squares) to the trunk points 1.0 to 1.6 m above the ground. The scanner
-    sees one side, so it is rough; empty when the fit fails;
+  - a trunk diameter at breast height: in each scan with five or more
+    trunk points 1.0 to 1.6 m above the ground, their spread (5th to 95th
+    percentile) across the line of sight from the scanner, which is the
+    silhouette a camera sees too; the median over the scans. Empty without
+    such a scan;
   - the height: the highest vegetation point within `--crown-radius` m,
     above the ground;
   - the crown width: twice the 90th percentile distance from the trunk of
@@ -107,22 +109,19 @@ def components(xy: np.ndarray, cell: float) -> list[np.ndarray]:
     return groups
 
 
-def circle_diameter(xy: np.ndarray) -> float:
-    """Diameter of the least-squares (Kasa) circle through `xy`, or NaN."""
-    if len(xy) < 8:
-        return float("nan")
-    a = np.column_stack([xy, np.ones(len(xy))])
-    b = (xy**2).sum(1)
-    (cx2, cy2, c), *_ = np.linalg.lstsq(a, b, rcond=None)
-    cx, cy = cx2 / 2, cy2 / 2
-    r2 = c + cx * cx + cy * cy
-    if r2 <= 0:
-        return float("nan")
-    r = float(np.sqrt(r2))
-    residual = np.abs(np.hypot(xy[:, 0] - cx, xy[:, 1] - cy) - r)
-    if not 0.03 <= r <= 1.0 or np.median(residual) > 0.05:
-        return float("nan")
-    return 2 * r
+def silhouette_width(xy: np.ndarray, scan_of: np.ndarray, sensors: dict[int, np.ndarray]) -> float:
+    """Median over the scans of the points' spread across the line of sight
+    from that scan's sensor position, or NaN."""
+    widths = []
+    for scan in np.unique(scan_of):
+        pts = xy[scan_of == scan]
+        if len(pts) < 5:
+            continue
+        ray = pts.mean(0) - sensors[int(scan)]
+        across = np.array([-ray[1], ray[0]]) / np.linalg.norm(ray)
+        t = pts @ across
+        widths.append(float(np.percentile(t, 95) - np.percentile(t, 5)))
+    return float(np.median(widths)) if widths else float("nan")
 
 
 def main() -> int:
@@ -146,6 +145,7 @@ def main() -> int:
     points = defaultdict(list)  # class -> [(N, 3) world points]
     scans = defaultdict(list)  # class -> [(N,) scan index]
     used = 0
+    sensors = {}  # scan -> the scanner's ground position
     for label_path in sorted(args.labels.glob("*.label")):
         scan = int(label_path.stem)
         frame = scan + args.first_frame
@@ -160,6 +160,7 @@ def main() -> int:
         near = np.linalg.norm(xyz[:, :2], axis=1) <= args.max_range
         world = (pose @ t_imu_velo @ np.column_stack([xyz, np.ones(len(xyz))]).T).T[:, :3]
         used += 1
+        sensors[scan] = (pose @ t_imu_velo)[:2, 3]
         for cls in (TRUNK, POLE, SIGN, VEGETATION, *GROUND):
             pick = near & (sem == cls)
             if cls in GROUND or cls == VEGETATION:
@@ -192,8 +193,8 @@ def main() -> int:
             height = float(p[:, 2].max() - z0)
             diameter = crown = float("nan")
             if kind == "tree":
-                band = p[(p[:, 2] >= z0 + 1.0) & (p[:, 2] <= z0 + 1.6)]
-                diameter = circle_diameter(band[:, :2])
+                in_band = (p[:, 2] >= z0 + 1.0) & (p[:, 2] <= z0 + 1.6)
+                diameter = silhouette_width(p[in_band][:, :2], scan_of[idx][in_band], sensors)
                 if len(vegetation):
                     d = np.hypot(vegetation[:, 0] - cx, vegetation[:, 1] - cy)
                     leaves = vegetation[d <= args.crown_radius]
