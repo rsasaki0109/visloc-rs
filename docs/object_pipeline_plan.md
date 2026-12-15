@@ -802,6 +802,30 @@ brackets):
   the rest only weakly (AUC 0.52–0.69); together, and with the shape,
   they count. Features learnt from the image patch would be the next step.
 
+#### Oriented gradients
+
+The look's six numbers sum up the whole box. A histogram of oriented
+gradients keeps where the edges are: `visloc_objects::oriented_gradients`
+cuts the box into 2 x 4 cells and adds each pixel's gradient magnitude to
+its cell's bin for the direction (8 bins over 180 degrees), normalised as
+in Dalal and Triggs' HOG. `obstacles_offline` writes the 64 values
+(`hog_*`; about 10 ms a frame), and `objects_verifier_eval --gradients`
+takes them.
+
+Same runs as above, all features and the gradients:
+
+| Real type | Without | With `--gradients` |
+| --- | ---: | ---: |
+| tree | 0.62 (0.45) | 0.65 (0.49) |
+| pole | 0.50 (0.44) | 0.49 (0.42) |
+| sign | 0.12 (0.12) | 0.08 (0.11) |
+
+- Trees gain again, in precision (65 → 69 %) and recall (59 → 61 %): the
+  verifier sees a trunk's vertical band under a crown's tangle.
+- Poles and signs do not: with 64 more inputs and few examples, the
+  verifier fits the training sequences. So the gradients are optional,
+  for trees.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
