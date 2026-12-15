@@ -15,6 +15,11 @@ All notable changes to `visloc-rs` will be documented here.
   writes each candidate's `landmark`. On SemanticKITTI 06, 07 and 09 the
   stereo width is 6–9 cm off in the median, but it hardly ranks trunk
   sizes (correlation 0.16–0.34) (docs/object_pipeline_plan.md, Phase 6).
+- Copper `examples/copper_people_photo.rs`: `YoloxPeopleTask` with a real
+  YOLOX model on a photo, next to the model on the colour photo. On a
+  street photo, YOLOX nano finds the same four people in gray as in
+  colour, and the task places the two in full view. CI's Copper job now
+  also runs clippy with the `people` feature.
 - `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
   over a detector-free candidate, 3–12 m above the ground.
   `obstacles_offline` writes them (`canopy_points`, `canopy_top`,

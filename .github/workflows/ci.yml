@@ -124,6 +124,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      # YoloxPeopleTask with ONNX Runtime and its example (ORT is loaded at
+      # run time, so building needs no ONNX Runtime).
+      - name: Clippy (people)
+        run: cargo clippy --locked --all-targets --features people -- -D warnings
+
       - name: Test
         run: cargo test --locked
 
