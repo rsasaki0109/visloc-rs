@@ -18,6 +18,10 @@ All notable changes to `visloc-rs` will be documented here.
 - docs/object_pipeline_plan.md, Phase 6: trunk widths combined over a
   track (the median: relative error 50 % → 43 %), why the widest misses
   are the reference's and the candidate's, and where the tree stages stand.
+- docs/object_pipeline_plan.md, Phase 6: SemanticKITTI sequences 00 and
+  05 added to the tree evaluation. Twice the training data raises the
+  verifier's F1 on 06, 07 and 09 from 0.50 to 0.53 for trees and from 0.42
+  to 0.45 for poles.
 - `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
   over a detector-free candidate, 3–12 m above the ground.
   `obstacles_offline` writes them (`canopy_points`, `canopy_top`,
