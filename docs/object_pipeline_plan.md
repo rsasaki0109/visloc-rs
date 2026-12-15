@@ -559,6 +559,26 @@ and tracker per frame; the box fit and the verifier per track, updated as
 it grows. Needs a GPU for the detector. **Measure:** latency per frame and
 the same scores as offline.
 
+**First step, done: the CPU stages.** `obstacles_offline` now prints the
+mean milliseconds per frame of each stage. On KITTI 06 (every 10th frame,
+one thread, release build) the stereo matching took most of the time:
+
+| Stage | Before | After |
+| --- | ---: | ---: |
+| disparity | 149.1 ms | 29.3 ms |
+| trunk width | 66.8 ms | 19.7 ms |
+| look | 6.1 ms | 6.1 ms |
+| load | 3.7 ms | 3.7 ms |
+| all | 227 ms | 59 ms |
+
+The window cost was summed one disparity at a time; now each window pixel
+is compared with a run of the other row for all disparities at once, which
+the compiler vectorises, in 16-bit sums when the window is small enough
+(`stereo::sad_costs`). The same costs come out: the `obstacles.csv` written
+is byte for byte the one written before. With `--scan-candidates` the frame
+goes from 582 to 167 ms (the breast-height scan now 99 ms). With all cores
+the CPU stages run at camera rate; the detector still needs a GPU.
+
 ### Phase 5: demo
 
 The KITTI GIF of `object_tracking.md`, with the verified objects' boxes,

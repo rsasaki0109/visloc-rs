@@ -128,6 +128,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .par_iter()
         .filter_map(|&t| {
             let pose = pose_at(&poses, t)? * t_i_c;
+            let clock = std::time::Instant::now();
+            let mut stages = [0.0; STAGES.len()];
+            let mut lap = |stage: usize| stages[stage] = clock.elapsed().as_secs_f64();
             let load = |cam: &str| {
                 image::open(mav0.join(cam).join("data").join(format!("{t}.png")))
                     .ok()
@@ -135,6 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let (left, right) = (load("cam0")?, load("cam1")?);
             let (l, r) = (gray_view(&left), gray_view(&right));
+            lap(0);
             let points: Vec<Point3<f64>> = disparity_points(&l, &r, params.step, &stereo)
                 .into_iter()
                 .filter_map(|(u, v, d)| {
@@ -147,9 +151,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     (p.coords.norm() <= params.max_range).then(|| pose * p)
                 })
                 .collect();
+            lap(1);
             let center = Point3::from(pose.translation.vector);
             let ground = fit_ground_plane(&points, &center, 1.0)?;
             let mut obstacles = cluster_obstacles(&points, &ground, &params);
+            lap(2);
             // Trunks in a scan at breast height, without the clustering;
             // with `--scan-candidates`, those within 20 m join the
             // candidates as upright boxes as wide as the trunk.
@@ -183,12 +189,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .copied()
                 .collect();
+            lap(3);
             let canopies = obstacles
                 .iter()
                 .map(|o| canopy(&high, &ground, o, &band))
                 .collect();
             // The trunk's width at breast height (1.0-1.6 m), at the
             // box's centre: meaningful for trees and poles.
+            lap(4);
             let world_to_camera = pose.inverse();
             let trunks = obstacles
                 .iter()
@@ -246,6 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect();
             // What each box looks like in camera 0's image: grey-level
             // statistics and oriented gradients.
+            lap(5);
             let (looks, gradients) = obstacles
                 .iter()
                 .map(|o| {
@@ -259,7 +268,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )
                 })
                 .unzip();
+            lap(6);
             Some(Frame {
+                stages,
                 time: t,
                 scanned,
                 sources,
@@ -361,6 +372,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     fs::write(&out, csv)?;
+    // Time per stage, the mean over the frames (one thread each).
+    let n = per_frame.len().max(1) as f64;
+    let mut timing = String::from("ms per frame:");
+    for (i, name) in STAGES.iter().enumerate() {
+        let spent: f64 = per_frame
+            .iter()
+            .map(|f| f.stages[i] - if i == 0 { 0.0 } else { f.stages[i - 1] })
+            .sum();
+        write!(timing, " {name} {:.1},", 1000.0 * spent / n)?;
+    }
+    println!("{}", timing.trim_end_matches(','));
     if let Some(path) = &trunk_scan {
         let mut text = String::from(
             "timestamp_ns,x,y,z,width,depth,u_min,u_max,row,rises,camera_x,camera_y\n",
@@ -431,8 +453,21 @@ fn projected_box(
     Some(BBox::new(u0, v0, u1, v1))
 }
 
+/// The stages timed per frame, in order.
+const STAGES: [&str; 7] = [
+    "load",
+    "disparity",
+    "ground, clusters",
+    "breast-height scan",
+    "canopy",
+    "trunk width",
+    "look",
+];
+
 /// One frame's boxes and what was measured for each.
 struct Frame {
+    /// When each stage ended (s from the frame's start).
+    stages: [f64; STAGES.len()],
     time: i64,
     /// Camera 0's pose.
     pose: Isometry3<f64>,
