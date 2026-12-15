@@ -2008,6 +2008,7 @@ dependencies = [
  "visloc-core",
  "visloc-io",
  "visloc-localization",
+ "visloc-objects",
  "visloc-vision",
 ]
 
