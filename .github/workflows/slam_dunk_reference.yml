@@ -16,7 +16,7 @@ permissions:
 env:
   SPLIT: training
   # SLAM Dunk configs to run on each recording, most telling first (configs/<name>.json in its repository)
-  CONFIGS: baseline full
+  CONFIGS: full
 
 jobs:
   recording:
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sequence: [sequence_2_12, sequence_4_11]
+        sequence: [sequence_3_18]
     env:
       SEQUENCE: ${{ matrix.sequence }}
     steps:
