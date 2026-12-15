@@ -576,8 +576,8 @@ is compared with a run of the other row for all disparities at once, which
 the compiler vectorises, in 16-bit sums when the window is small enough
 (`stereo::sad_costs`). The same costs come out: the `obstacles.csv` written
 is byte for byte the one written before. With `--scan-candidates` the frame
-goes from 582 to 167 ms (the breast-height scan now 99 ms). With all cores
-the CPU stages run at camera rate; the detector still needs a GPU.
+goes from 582 to 167 ms (the breast-height scan now 99 ms). At 59 ms one
+thread keeps up with KITTI's 10 Hz camera; the detector still needs a GPU.
 
 ### Phase 5: demo
 
