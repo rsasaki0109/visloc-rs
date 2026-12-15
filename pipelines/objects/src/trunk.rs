@@ -143,7 +143,7 @@ pub fn trunk_width(
 /// The disparity of a right-image pixel, searched in the left image (the
 /// match of [`match_point`] the other way round, without the sub-pixel
 /// step), or `None` near the border or when not unique.
-fn match_back(
+pub(crate) fn match_back(
     left: &GrayView,
     right: &GrayView,
     x: usize,

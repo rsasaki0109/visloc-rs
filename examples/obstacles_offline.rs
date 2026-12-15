@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release --example obstacles_offline -- --mav0 SEQ/mav0 \
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
-//!   [--boxes boxes.csv]
+//!   [--boxes boxes.csv] [--trunk-scan trunks.csv]
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -33,6 +33,13 @@
 //! writes them), each box is projected into camera 0 and the detector's
 //! box that overlaps it most is recorded: its IoU, score and class (0, 0
 //! and -1 for none). A verifier can then weigh what the detector saw.
+//!
+//! With `--trunk-scan FILE`, each frame is also scanned at breast height
+//! (`visloc_objects::scan`): the trunks found there, without the
+//! clustering, go to FILE as `timestamp_ns,x,y,z,width,depth,u_min,u_max,
+//! row,rises,camera_x,camera_y`. `rises` is the share of a trunk's columns
+//! where something stands at its depth 2-3 m above the ground: a trunk or
+//! a pole goes on up, a car does not. It costs about 450 ms a frame.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -42,17 +49,19 @@ use std::path::PathBuf;
 use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use visloc_rs::objects::{
-    appearance, canopy, cluster_obstacles, disparity_points, fit_ground_plane, oriented_gradients,
-    track_obstacles, trunk_width, Appearance, BBox, Canopy, CanopyParams, GradientParams, GrayView,
-    Obstacle, ObstacleParams, ObstacleTrackParams, StereoParams, TrunkParams,
+    appearance, band_scan, breast_height_scan, canopy, cluster_obstacles, disparity_points,
+    fit_ground_plane, oriented_gradients, scan_trunks, track_obstacles, trunk_width, Appearance,
+    BBox, Canopy, CanopyParams, GradientParams, GrayView, Obstacle, ObstacleParams,
+    ObstacleTrackParams, ScanParams, SegmentParams, StereoParams, TrunkParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
-                 --out FILE [--every N] [--boxes FILE]";
+                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE]";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
+    let mut trunk_scan: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -65,6 +74,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--trajectory" => trajectory = Some(PathBuf::from(value()?)),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--boxes" => boxes = Some(PathBuf::from(value()?)),
+            "--trunk-scan" => trunk_scan = Some(PathBuf::from(value()?)),
             "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
         }
@@ -219,8 +229,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )
                 })
                 .unzip();
+            // Trunks in a scan at breast height, without the clustering.
+            let scanned = if trunk_scan.is_some() {
+                scan_frame(&l, &r, &pose, &ground, &camera, focal_baseline, baseline)
+            } else {
+                Vec::new()
+            };
             Some(Frame {
                 time: t,
+                scanned,
                 pose,
                 obstacles,
                 canopies,
@@ -317,6 +334,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     fs::write(&out, csv)?;
+    if let Some(path) = &trunk_scan {
+        let mut text = String::from(
+            "timestamp_ns,x,y,z,width,depth,u_min,u_max,row,rises,camera_x,camera_y\n",
+        );
+        let mut n = 0;
+        for frame in &per_frame {
+            let c = frame.pose.translation.vector;
+            for s in &frame.scanned {
+                n += 1;
+                writeln!(
+                    text,
+                    "{},{:.3},{:.3},{:.3},{:.3},{:.2},{},{},{:.0},{:.2},{:.3},{:.3}",
+                    frame.time,
+                    s.position.x,
+                    s.position.y,
+                    s.position.z,
+                    s.width,
+                    s.depth,
+                    s.columns.0,
+                    s.columns.1,
+                    s.row,
+                    s.rises,
+                    c.x,
+                    c.y
+                )?;
+            }
+        }
+        fs::write(path, text)?;
+        println!("{n} trunks in the breast-height scan: {}", path.display());
+    }
     println!(
         "{} frames, {count} obstacles ({:.1} per frame), {:.0} ms per frame on {} threads: {}",
         per_frame.len(),
@@ -371,6 +418,118 @@ struct Frame {
     looks: Vec<Option<Appearance>>,
     /// Each box's histogram of oriented gradients in camera 0's image.
     gradients: Vec<Option<Vec<f64>>>,
+    /// The trunks of the breast-height scan (`--trunk-scan`).
+    scanned: Vec<Scanned>,
+}
+
+/// A trunk of the breast-height scan: where it stands, how wide it is (m),
+/// its depth (m) and its columns.
+struct Scanned {
+    position: Point3<f64>,
+    width: f64,
+    depth: f64,
+    columns: (usize, usize),
+    /// The median row of its points.
+    row: f64,
+    /// The share of its columns with something at its depth 2-3 m up.
+    rises: f64,
+}
+
+/// The trunks of a frame's breast-height scan (`visloc_objects::scan`).
+fn scan_frame(
+    left: &GrayView,
+    right: &GrayView,
+    pose: &Isometry3<f64>,
+    ground: &[f64; 3],
+    camera: &visloc_basalt::DoubleSphereCamera,
+    focal_baseline: f64,
+    baseline: f64,
+) -> Vec<Scanned> {
+    let plane = |x: f64, y: f64| ground[0] * x + ground[1] * y + ground[2];
+    let world_to_camera = pose.inverse();
+    // The rows where breast height can be: straight ahead, 2-30 m out.
+    let centre = pose.translation.vector;
+    let ahead = pose.rotation * Vector3::z();
+    let flat = Vector3::new(ahead.x, ahead.y, 0.0);
+    if flat.norm() < 1e-6 {
+        return Vec::new();
+    }
+    let flat = flat.normalize();
+    // The rows where a height band can be: straight ahead, 2-30 m out.
+    let band_rows = |band: (f64, f64)| -> Option<(usize, usize)> {
+        let mut rows = (f64::MAX, f64::MIN);
+        for distance in [2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 30.0] {
+            for h in [band.0, band.1] {
+                let (x, y) = (centre.x + flat.x * distance, centre.y + flat.y * distance);
+                let q = world_to_camera * Point3::new(x, y, plane(x, y) + h);
+                if let Some(px) = camera.project(&q) {
+                    rows = (rows.0.min(px.y), rows.1.max(px.y));
+                }
+            }
+        }
+        let last = left.height as f64 - 1.0;
+        (rows.0 <= rows.1).then(|| {
+            (
+                (rows.0 - 10.0).clamp(0.0, last) as usize,
+                (rows.1 + 10.0).clamp(0.0, last) as usize,
+            )
+        })
+    };
+    let breast = ScanParams::default();
+    let Some(rows) = band_rows(breast.band) else {
+        return Vec::new();
+    };
+    let to_world = |u: f64, v: f64, d: f64| -> Option<Point3<f64>> {
+        let ray = camera.unproject(&Point2::new(u, v))?;
+        if ray.z <= 1e-6 {
+            return None;
+        }
+        Some(pose * Point3::from(ray * (focal_baseline / d / ray.z)))
+    };
+    let height = |u: usize, v: usize, d: f64| {
+        let p = to_world(u as f64, v as f64, d)?;
+        Some(p.z - plane(p.x, p.y))
+    };
+    let scan = breast_height_scan(left, right, rows, &breast, height);
+    // Above the trunk, 2-3 m up: the share of its columns where something
+    // stands at its depth. A trunk or a pole goes on up; a car does not.
+    let upper = ScanParams {
+        band: (2.0, 3.0),
+        ..breast
+    };
+    let upper_rows = band_rows(upper.band);
+    scan_trunks(&scan, camera.fx, baseline, &SegmentParams::default())
+        .into_iter()
+        .filter_map(|t| {
+            let u = (t.columns.0 + t.columns.1) as f64 / 2.0;
+            let rises = upper_rows.map_or(0.0, |rows| {
+                let above = band_scan(
+                    left,
+                    right,
+                    (t.columns.0, t.columns.1 + 1),
+                    rows,
+                    &upper,
+                    height,
+                );
+                let z = focal_baseline / t.disparity;
+                let tolerance = 0.3f64.max(0.05 * z);
+                above
+                    .iter()
+                    .flatten()
+                    .filter(|p| (focal_baseline / p.disparity - z).abs() <= tolerance)
+                    .count() as f64
+                    / above.len().max(1) as f64
+            });
+            Some(Scanned {
+                rises,
+                position: to_world(u, t.row, t.disparity)?,
+                width: t.width,
+                depth: focal_baseline / t.disparity,
+                columns: t.columns,
+                row: t.row,
+            })
+        })
+        .collect()
 }
 
 /// A detector's boxes by time: `(box, score, class)`.

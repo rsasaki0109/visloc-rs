@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::scan` (`breast_height_scan`, `band_scan`,
+  `scan_trunks`): a horizontal scan at breast height from the stereo pair
+  and the trunks that stand out of it, as a forestry LiDAR finds stems.
+  `obstacles_offline --trunk-scan` writes them, with the share of each
+  trunk that goes on up 2–3 m. On SemanticKITTI 06, 07 and 09, half of
+  those that go on up stand on a tree, a pole or a sign, but only a
+  quarter of the trees are found (docs/object_pipeline_plan.md, Phase 6).
 - docs/fomo_forest.md, "Trees": the KITTI-trained tree stages on two
   minutes of FoMo's forest trail. The verifier accepts 7 of 2,857
   candidates: the trail's edges cluster into walls, the crowns are out of
