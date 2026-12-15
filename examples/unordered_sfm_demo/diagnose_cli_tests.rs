@@ -1919,6 +1919,12 @@ fn geometry_conflict_recovery_flag_is_default_off_and_parseable() {
     let ba_enabled = parse_args_from(minimal_args(&["--ba-max-iterations", "40"])).unwrap();
     assert_eq!(ba_enabled.ba_max_iterations, Some(40));
     assert!(parse_args_from(minimal_args(&["--ba-max-iterations", "0"])).is_err());
+    assert_eq!(defaults.ba_relative_cost_tolerance, None);
+    let tolerance =
+        parse_args_from(minimal_args(&["--ba-relative-cost-tolerance", "1e-6"])).unwrap();
+    assert_eq!(tolerance.ba_relative_cost_tolerance, Some(1e-6));
+    assert!(parse_args_from(minimal_args(&["--ba-relative-cost-tolerance", "-1"])).is_err());
+    assert!(parse_args_from(minimal_args(&["--ba-relative-cost-tolerance", "inf"])).is_err());
     let global_ba_rounds =
         parse_args_from(minimal_args(&["--global-ba-max-refinements", "0"])).unwrap();
     assert_eq!(global_ba_rounds.global_ba_max_refinements, Some(0));

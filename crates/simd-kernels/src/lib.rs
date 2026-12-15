@@ -85,7 +85,41 @@ unsafe fn dots_x16_vnni(rows: [&[i32]; 4], train: &[i16], pairs: usize, n: usize
         _mm512_storeu_si512,
     };
     let block_len = pairs * BLOCK_ROWS * 2;
-    for (block_index, block) in train.chunks_exact(block_len).enumerate() {
+    let blocks = train.len() / block_len;
+    // Four train blocks at a time: sixteen independent accumulators keep
+    // the multiply-add units busy where four would wait on its latency.
+    // Integer sums, so the grouping does not change any result.
+    let mut block_index = 0;
+    while block_index + GROUP <= blocks {
+        let group = &train[block_index * block_len..(block_index + GROUP) * block_len];
+        let mut acc: [[__m512i; GROUP]; 4] = [[_mm512_setzero_si512(); GROUP]; 4];
+        for p in 0..pairs {
+            // SAFETY: each block of `group` holds `pairs` runs of 32 i16
+            // (64 bytes), so `g * block_len + p * 32` starts one in bounds.
+            let t: [__m512i; GROUP] = std::array::from_fn(|g| unsafe {
+                _mm512_loadu_si512(group.as_ptr().add(g * block_len + p * 32).cast())
+            });
+            for (row, acc) in rows.iter().zip(acc.iter_mut()) {
+                let q = _mm512_set1_epi32(row[p]);
+                for (acc, t) in acc.iter_mut().zip(t) {
+                    *acc = _mm512_dpwssd_epi32(*acc, q, t);
+                }
+            }
+        }
+        for (i, acc) in acc.iter().enumerate() {
+            for (g, acc) in acc.iter().enumerate() {
+                let base = (block_index + g) * BLOCK_ROWS;
+                let slot = &mut out[i * n + base..i * n + base + BLOCK_ROWS];
+                // SAFETY: `slot` is 16 i32 (64 bytes) long.
+                unsafe { _mm512_storeu_si512(slot.as_mut_ptr().cast(), *acc) };
+            }
+        }
+        block_index += GROUP;
+    }
+    for (offset, block) in train[block_index * block_len..]
+        .chunks_exact(block_len)
+        .enumerate()
+    {
         let mut acc: [__m512i; 4] = [_mm512_setzero_si512(); 4];
         for p in 0..pairs {
             // SAFETY: `block` holds `pairs` runs of 32 i16 (64 bytes).
@@ -94,7 +128,7 @@ unsafe fn dots_x16_vnni(rows: [&[i32]; 4], train: &[i16], pairs: usize, n: usize
                 *acc = _mm512_dpwssd_epi32(*acc, _mm512_set1_epi32(row[p]), t);
             }
         }
-        let base = block_index * BLOCK_ROWS;
+        let base = (block_index + offset) * BLOCK_ROWS;
         for (i, acc) in acc.iter().enumerate() {
             let slot = &mut out[i * n + base..i * n + base + BLOCK_ROWS];
             // SAFETY: `slot` is 16 i32 (64 bytes) long.
@@ -103,13 +137,23 @@ unsafe fn dots_x16_vnni(rows: [&[i32]; 4], train: &[i16], pairs: usize, n: usize
     }
 }
 
+/// Train blocks per pass of the VNNI kernel's main loop.
+#[cfg(all(feature = "avx512", target_arch = "x86_64"))]
+const GROUP: usize = 4;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn matches_scalar_dot_products() {
-        let (dim, n_train) = (130usize, 37usize);
+        // 3, 7 and 8 blocks: below, across and at the four-block grouping.
+        for n_train in [37usize, 100, 128] {
+            check_dots(130, n_train);
+        }
+    }
+
+    fn check_dots(dim: usize, n_train: usize) {
         let pairs = dim / 2;
         let value = |r: usize, k: usize, salt: usize| ((r * 131 + k * 17 + salt) % 256) as i16;
         let train: Vec<i16> = (0..n_train)

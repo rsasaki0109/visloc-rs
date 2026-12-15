@@ -516,6 +516,7 @@ pub(super) fn validate_persistent_match_worker_args(args: &Args) -> Result<(), S
         || args.structureless_registration
         || args.pnp_max_iterations != 128
         || args.ba_max_iterations.is_some()
+        || args.ba_relative_cost_tolerance.is_some()
         || args.ba_huber_delta.is_some()
         || args.ba_linear_solver.is_some()
         || args.periodic_ba_min_registered_images != 0

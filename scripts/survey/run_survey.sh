@@ -97,7 +97,8 @@ calib=(); [ "$intrinsics" = 1 ] && calib=(--refine-intrinsics --refine-distortio
 stage sfm "$bin/unordered_sfm_demo" --feature-extractor sift --images-dir "$images" \
   --image-suffix "$suffix" --width "$W" --height "$H" --fx "$FX" --fy "$FY" --cx "$CX" --cy "$CY" \
   --sift-max-keypoints "$keypoints" --verification-mode full --min-matches 15 --min-pnp-inliers 10 \
-  --periodic-ba-growth-ratio 1.5 "${gps[@]}" "${calib[@]}" --out-colmap "$out/sfm/"
+  --periodic-ba-growth-ratio 1.5 --ba-linear-solver sparse --ba-relative-cost-tolerance 1e-6 \
+  "${gps[@]}" "${calib[@]}" --out-colmap "$out/sfm/"
 model=$out/sfm
 if [ -n "$gcps" ]; then
   stage georef "$bin/georeference" --sparse "$out/sfm" --gcps "$gcps" --marks "$marks" \

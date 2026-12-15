@@ -465,6 +465,7 @@ where
     let mut sequence_fallback_carry_scale = false;
     let mut pnp_max_iterations = 128usize;
     let mut ba_max_iterations: Option<usize> = None;
+    let mut ba_relative_cost_tolerance: Option<f64> = None;
     let mut ba_huber_delta: Option<f64> = None;
     let mut ba_linear_solver: Option<LinearSolver> = None;
     let mut matrix_free_ba = false;
@@ -1140,6 +1141,13 @@ where
                     return Err("--ba-max-iterations must be at least 1".into());
                 }
                 ba_max_iterations = Some(iterations);
+            }
+            "--ba-relative-cost-tolerance" => {
+                let tolerance: f64 = a.remove(i + 1).parse().map_err(|e| format!("{e}"))?;
+                if !(tolerance.is_finite() && tolerance >= 0.0) {
+                    return Err("--ba-relative-cost-tolerance must be finite and non-negative".into());
+                }
+                ba_relative_cost_tolerance = Some(tolerance);
             }
             "--ba-huber-delta" => {
                 let raw = a
@@ -2210,6 +2218,7 @@ where
         structureless_registration,
         pnp_max_iterations,
         ba_max_iterations,
+        ba_relative_cost_tolerance,
         ba_huber_delta,
         ba_linear_solver,
         matrix_free_ba,

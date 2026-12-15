@@ -85,57 +85,24 @@ fn top2_with(
     let query_rows = quantize_rows(query, dim, scale, n_query.next_multiple_of(QUERY_TILE));
     let inv_scale_sq = 1.0 / (scale * scale);
 
-    let mut forward_best = vec![(usize::MAX, f32::INFINITY); n_query];
-    let mut forward_second = vec![(usize::MAX, f32::INFINITY); n_query];
-    let mut reverse_best = vec![(usize::MAX, f32::INFINITY); n_train];
-    let mut reverse_second = vec![f32::INFINITY; n_train];
-    let train_norm_padded: Vec<f32> = (0..n_train.next_multiple_of(TRAIN_TILE))
+    let n_train_padded = n_train.next_multiple_of(TRAIN_TILE);
+    let train_norm_padded: Vec<f32> = (0..n_train_padded)
         .map(|t| train_norm_sq.get(t).copied().unwrap_or(f32::INFINITY))
         .collect();
-
-    // Scores of query row `q` against train rows `tb..tb + 8` from their
-    // integer dot products, folded into both directions' top-2.
-    let mut scan = |q: usize, tb: usize, dot: i32x8| {
-        let dot = dot.round_float() * inv_scale_sq;
-        let twice = dot * 2.0;
-        let lanes = (n_train - tb).min(8);
-
-        // Forward: scores of query q against train rows tb..tb+8.
-        let norms: [f32; 8] = train_norm_padded[tb..tb + 8].try_into().unwrap();
-        let forward = f32x8::new(norms) - twice;
-        if forward.cmp_lt(f32x8::splat(forward_second[q].1)).any() {
-            let scores = forward.to_array();
-            for (l, &score) in scores.iter().enumerate().take(lanes) {
-                let (best, second) = (&mut forward_best[q], &mut forward_second[q]);
-                if score < best.1 {
-                    *second = *best;
-                    *best = (tb + l, score);
-                } else if score < second.1 {
-                    *second = (tb + l, score);
-                }
-            }
-        }
-
-        if !reverse {
-            return;
-        }
-        // Reverse: scores of train rows tb..tb+8 against query q.
-        let reverse = f32x8::splat(query_norm_sq[q]) - twice;
-        let mut seconds = [f32::INFINITY; 8];
-        seconds[..lanes].copy_from_slice(&reverse_second[tb..tb + lanes]);
-        if reverse.cmp_lt(f32x8::new(seconds)).any() {
-            let scores = reverse.to_array();
-            for (l, &score) in scores.iter().enumerate().take(lanes) {
-                let t = tb + l;
-                if score < reverse_best[t].1 {
-                    reverse_second[t] = reverse_best[t].1;
-                    reverse_best[t] = (q, score);
-                } else if score < reverse_second[t] {
-                    reverse_second[t] = score;
-                }
-            }
-        }
+    let mut state = Scan {
+        forward_best: vec![(usize::MAX, f32::INFINITY); n_query],
+        forward_second: vec![(usize::MAX, f32::INFINITY); n_query],
+        reverse_best: vec![(usize::MAX, f32::INFINITY); n_train],
+        // Padded with infinity so that eight lanes always load; the lanes
+        // past `n_train` are never updated.
+        reverse_second: vec![f32::INFINITY; n_train_padded],
+        train_norm_padded: &train_norm_padded,
+        query_norm_sq,
+        inv_scale_sq,
+        n_train,
+        reverse,
     };
+    let mut scan = |q: usize, tb: usize, dot: i32x8| state.scan(q, tb, dot);
 
     // Train rows are processed in cache-sized chunks, query tiles inside.
     // Each query still meets the train rows in increasing order and each
@@ -207,6 +174,14 @@ fn top2_with(
         }
     }
 
+    let Scan {
+        forward_best,
+        forward_second,
+        reverse_best,
+        mut reverse_second,
+        ..
+    } = state;
+    reverse_second.truncate(n_train);
     let found = |(index, score): (usize, f32)| (index != usize::MAX).then_some((index, score));
     Top2 {
         forward_best: forward_best.into_iter().map(found).collect(),
@@ -216,6 +191,66 @@ fn top2_with(
             .into_iter()
             .map(|score| (score != f32::INFINITY).then_some(score))
             .collect(),
+    }
+}
+
+/// Both directions' running top-2 and what scoring needs.
+struct Scan<'a> {
+    forward_best: Vec<(usize, f32)>,
+    forward_second: Vec<(usize, f32)>,
+    reverse_best: Vec<(usize, f32)>,
+    reverse_second: Vec<f32>,
+    train_norm_padded: &'a [f32],
+    query_norm_sq: &'a [f32],
+    inv_scale_sq: f32,
+    n_train: usize,
+    reverse: bool,
+}
+
+impl Scan<'_> {
+    /// Scores of query row `q` against train rows `tb..tb + 8` from their
+    /// integer dot products, folded into both directions' top-2. Inlined:
+    /// it runs once per eight dot products.
+    #[inline(always)]
+    fn scan(&mut self, q: usize, tb: usize, dot: i32x8) {
+        let dot = dot.round_float() * self.inv_scale_sq;
+        let twice = dot * 2.0;
+        let lanes = (self.n_train - tb).min(8);
+
+        // Forward: scores of query q against train rows tb..tb+8.
+        let norms: [f32; 8] = self.train_norm_padded[tb..tb + 8].try_into().unwrap();
+        let forward = f32x8::new(norms) - twice;
+        if forward.cmp_lt(f32x8::splat(self.forward_second[q].1)).any() {
+            let scores = forward.to_array();
+            for (l, &score) in scores.iter().enumerate().take(lanes) {
+                let (best, second) = (&mut self.forward_best[q], &mut self.forward_second[q]);
+                if score < best.1 {
+                    *second = *best;
+                    *best = (tb + l, score);
+                } else if score < second.1 {
+                    *second = (tb + l, score);
+                }
+            }
+        }
+
+        if !self.reverse {
+            return;
+        }
+        // Reverse: scores of train rows tb..tb+8 against query q.
+        let reverse = f32x8::splat(self.query_norm_sq[q]) - twice;
+        let seconds: [f32; 8] = self.reverse_second[tb..tb + 8].try_into().unwrap();
+        if reverse.cmp_lt(f32x8::new(seconds)).any() {
+            let scores = reverse.to_array();
+            for (l, &score) in scores.iter().enumerate().take(lanes) {
+                let t = tb + l;
+                if score < self.reverse_best[t].1 {
+                    self.reverse_second[t] = self.reverse_best[t].1;
+                    self.reverse_best[t] = (q, score);
+                } else if score < self.reverse_second[t] {
+                    self.reverse_second[t] = score;
+                }
+            }
+        }
     }
 }
 

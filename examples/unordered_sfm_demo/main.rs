@@ -471,6 +471,10 @@
 //! `5`, and this control does not affect the ordinary one-shot final BA.
 //! `--ba-linear-solver dense|sparse` is a default-off solver A/B for the
 //! Schur-reduced BA system; omission keeps the historical dense backend.
+//! `--ba-relative-cost-tolerance T` stops every bundle adjustment once an
+//! accepted step lowers the cost by less than `T` relative to it
+//! (`BaConfig::relative_cost_tolerance`); omission keeps the 20-iteration
+//! cap as the only stop besides the absolute tolerances.
 //! `--diagnose-model-score MODEL/images.txt` reads a completed COLMAP model and
 //! scores every imported verified correspondence against its pose-induced
 //! calibrated epipolar geometry, including a deterministic hash-held-out
@@ -877,6 +881,10 @@ struct Args {
     /// solve. `None` keeps the library default (20); an explicit value is an
     /// opt-in convergence experiment and does not alter the normal path.
     ba_max_iterations: Option<usize>,
+    /// Optional relative cost decrease below which every bundle adjustment
+    /// stops early (`BaConfig::relative_cost_tolerance`). `None` keeps the
+    /// library default (no relative stop); opt-in.
+    ba_relative_cost_tolerance: Option<f64>,
     /// Optional final/global BA Huber threshold in input pixels. `None`
     /// preserves the historical 3 px Huber configuration.
     ba_huber_delta: Option<f64>,
@@ -2581,6 +2589,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_iterations: args
                 .ba_max_iterations
                 .unwrap_or(default_ba_config.max_iterations),
+            relative_cost_tolerance: args
+                .ba_relative_cost_tolerance
+                .or(default_ba_config.relative_cost_tolerance),
             robust_kernel: args
                 .ba_huber_delta
                 .map_or(default_ba_config.robust_kernel, |delta| {
