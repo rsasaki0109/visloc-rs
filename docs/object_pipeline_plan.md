@@ -624,6 +624,35 @@ threshold on the number of points:
   above the ground, so a trunk and a pole look alike, and a sign on its
   pole is the pole. The canopy above a trunk is the next feature.
 
+#### The canopy
+
+`visloc_objects::canopy` sums up the stereo points 3–12 m above the ground
+whose ground position falls within 1.5 m of a candidate's footprint: how
+many, the highest, and how far they spread from the centre.
+`obstacles_offline` writes them (`canopy_points`, `canopy_top`,
+`canopy_radius`), and the verifier takes them, with the track's mean and
+largest ln(1 + points).
+
+The camera sees little of a near tree's crown: its view ends about 14.6
+degrees up, 2.6 m above the camera at 10 m. Still, 97 % of the tree
+candidates have points over them (median 215), against 79–91 % of the
+others (median 29–54).
+
+Verifier F1, leave one sequence out, mean of five seeds (the seed alone
+moves it by up to 0.04):
+
+| Real type | Without canopy | With canopy |
+| --- | ---: | ---: |
+| tree | 0.45 (0.44–0.46) | 0.50 (0.48–0.52) |
+| pole | 0.32 (0.30–0.33) | 0.42 (0.41–0.44) |
+| sign | 0.02 | 0.05 |
+
+- The canopy helps, poles most: it tells a bare pole from a trunk.
+- Trees gain less than the medians promise. Many unlabelled candidates
+  stand under trees too: bushes and hedges below a crown, and trunks
+  SemanticKITTI labels as vegetation.
+- Signs stay out of reach: a sign's candidate is the pole under it.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
