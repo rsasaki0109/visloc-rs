@@ -245,6 +245,15 @@ impl<D: ObjectDetector> PeoplePerception<D> {
         Ok(self.tracker.update(&detections))
     }
 
+    /// Track detections made elsewhere (by a detector on another thread),
+    /// images in time order: see [`Self::place`].
+    pub fn track(
+        &mut self,
+        detections: &[visloc_objects::Detection],
+    ) -> Vec<visloc_objects::TrackedObject> {
+        self.tracker.update(detections)
+    }
+
     /// Place tracked people with the IMU's pose in the map at the image's
     /// time, and give them their IDs in the map. Images in time order.
     pub fn place(

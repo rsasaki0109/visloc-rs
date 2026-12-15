@@ -22,6 +22,13 @@ All notable changes to `visloc-rs` will be documented here.
   `--seed` sets the verifier's initialization. On SemanticKITTI sequences
   06, 07 and 09, the verifier's F1 rises for trees from 0.45 to 0.50 and
   for poles from 0.32 to 0.42 (docs/object_pipeline_plan.md, Phase 6).
+- Copper `ColmapLocalizeTask` and `PeopleTask`: `threaded` runs the
+  localization or the detector on its own thread, so that the graph's cycle
+  does not wait for SIFT or YOLOX. An image picked while the worker is busy
+  waits, replaced by any newer pick, as in `MapLocalizeTask`. In a release
+  build, a 320x240 image held the cycle for 0.7 s inline and for 27 µs
+  threaded. The worker is `visloc_copper::worker::LatestWorker`; the people
+  core gains `PeoplePerception::track` for detections made elsewhere.
 - `scripts/semantic_kitti_landmarks.py`: trees, poles and traffic signs of
   a KITTI odometry sequence from the SemanticKITTI point labels, in the
   frame of `kitti_raw_to_euroc.py`'s `gt_imu.tum`, with a trunk diameter at

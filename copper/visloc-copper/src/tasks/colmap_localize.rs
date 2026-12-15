@@ -1,7 +1,9 @@
 //! [`ColmapLocalizeTask`]: single images localized in a COLMAP map, as
 //! `visloc_localize_node` does it ([`visloc_map_localize::colmap_localize`]).
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cu29::prelude::*;
 use serde::Deserialize;
@@ -10,6 +12,7 @@ use visloc_vision::features::sift::SiftNormalization;
 
 use super::{bool_or_int, config_error, task_config};
 use crate::msgs::{se3_arrays, CameraFrame, CameraLocalization, GrayImage16};
+use crate::worker::LatestWorker;
 
 /// [`ColmapLocalizeTask`]'s keys, named as `visloc_localize_node`'s
 /// parameters.
@@ -39,6 +42,10 @@ pub struct ColmapLocalizeConfig {
     /// RootSIFT (L1-root) descriptor normalization. Also accepts 0/1.
     #[serde(deserialize_with = "bool_or_int")]
     pub sift_root: bool,
+    /// Localize on its own thread, so that the graph's cycle does not wait
+    /// for it. Also accepts 0/1.
+    #[serde(deserialize_with = "bool_or_int")]
+    pub threaded: bool,
 }
 
 impl Default for ColmapLocalizeConfig {
@@ -56,6 +63,7 @@ impl Default for ColmapLocalizeConfig {
             ratio: options.config.ratio.unwrap_or(0.0),
             sift_max_keypoints: options.sift.max_keypoints,
             sift_root: false,
+            threaded: false,
         }
     }
 }
@@ -91,10 +99,21 @@ impl ColmapLocalizeConfig {
 /// Diagnostics of a [`ColmapLocalizeTask`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ColmapLocalizeCounters {
-    /// Frames in, images localized, and those that gave a pose.
+    /// Frames in, images picked (by `localize_every`), localizations
+    /// reported, and those that gave a pose.
     pub frames: u64,
     pub attempts: u64,
+    pub reported: u64,
     pub localized: u64,
+    /// With `threaded`: picked images replaced by a newer pick while the
+    /// worker was busy (never localized).
+    pub superseded: u64,
+}
+
+/// An image for the worker.
+struct LocalizeJob {
+    stamp_ns: i64,
+    image: GrayImage16,
 }
 
 /// `visloc_localize_node` as a Copper task: each picked camera image is
@@ -107,14 +126,25 @@ pub struct ColmapLocalizeCounters {
 /// localized (pose or failure), none for frames skipped by
 /// `localize_every`. Images are taken as 8-bit intensities shifted left by
 /// 8 ([`GrayImage16`]); an image whose size differs from the map camera's
-/// is reported as a failure, not rescaled. Localization runs inline.
+/// is reported as a failure, not rescaled.
+///
+/// Localization runs inline, or with `threaded` on its own thread: an
+/// image picked while the worker is busy waits, replaced by any newer
+/// pick, and each localization is output in a later cycle (one per cycle,
+/// as they finish). Threaded output depends on timing, so it is not replayed
+/// identically from a log.
 ///
 /// Configuration: [`ColmapLocalizeConfig`].
 #[derive(Reflect)]
 #[reflect(from_reflect = false)]
 pub struct ColmapLocalizeTask {
     #[reflect(ignore)]
-    core: LocalizeCore,
+    core: Arc<LocalizeCore>,
+    #[reflect(ignore)]
+    worker: Option<LatestWorker<LocalizeJob, CameraLocalization>>,
+    /// Localizations not output yet.
+    #[reflect(ignore)]
+    ready: VecDeque<CameraLocalization>,
     camera: u16,
     localize_every: usize,
     #[reflect(ignore)]
@@ -133,8 +163,21 @@ impl ColmapLocalizeTask {
             config.camera_id,
             config.options()?,
         )?;
+        let core = Arc::new(core);
+        let worker = if config.threaded {
+            let core = Arc::clone(&core);
+            let worker = LatestWorker::spawn("visloc-colmap-localize", move |job: LocalizeJob| {
+                from_outcome(job.stamp_ns, &localize(&core, &job.image))
+            })
+            .map_err(|error| format!("localization thread: {error}"))?;
+            Some(worker)
+        } else {
+            None
+        };
         Ok(Self {
             core,
+            worker,
+            ready: VecDeque::new(),
             camera: config.camera,
             localize_every: config.localize_every,
             counters: ColmapLocalizeCounters::default(),
@@ -145,27 +188,57 @@ impl ColmapLocalizeTask {
         self.counters
     }
 
-    pub const fn core(&self) -> &LocalizeCore {
+    pub fn core(&self) -> &LocalizeCore {
         &self.core
     }
 
-    /// Localizes the frame if it is picked.
+    /// One cycle: localizes the frame if it is picked (inline, or offered
+    /// to the worker), and returns the oldest localization not output yet.
     pub fn feed(&mut self, frame: Option<&CameraFrame>) -> Option<CameraLocalization> {
-        let frame = frame?;
+        if let Some(frame) = frame {
+            self.take_frame(frame);
+        }
+        if let Some(worker) = &mut self.worker {
+            let finished = worker.poll();
+            self.counters.superseded = worker.superseded();
+            self.push_ready(finished);
+        }
+        self.ready.pop_front()
+    }
+
+    /// Waits for the worker's images (the one in flight and the one
+    /// waiting) and returns every localization not output yet, in order
+    /// (end of a recording; tests).
+    pub fn finish(&mut self) -> Vec<CameraLocalization> {
+        if let Some(mut worker) = self.worker.take() {
+            let finished = worker.finish();
+            self.counters.superseded = worker.superseded();
+            self.push_ready(finished);
+        }
+        self.ready.drain(..).collect()
+    }
+
+    fn take_frame(&mut self, frame: &CameraFrame) {
         let index = self.counters.frames;
         self.counters.frames += 1;
         if !index.is_multiple_of(self.localize_every as u64) {
-            return None;
+            return;
         }
         self.counters.attempts += 1;
-        let outcome = match self.camera {
+        let image = match self.camera {
             0 => Some(&frame.left),
             _ => frame.right.as_ref(),
-        }
-        .map(|image| localize(&self.core, image));
-        let localization = match outcome {
-            Some(outcome) => from_outcome(frame.stamp_ns, &outcome),
-            None => CameraLocalization {
+        };
+        let localization = match (image, &mut self.worker) {
+            (Some(image), Some(worker)) => {
+                worker.offer(LocalizeJob {
+                    stamp_ns: frame.stamp_ns,
+                    image: image.clone(),
+                });
+                return;
+            }
+            (Some(image), None) => from_outcome(frame.stamp_ns, &localize(&self.core, image)),
+            (None, _) => CameraLocalization {
                 stamp_ns: frame.stamp_ns,
                 reprojection_error_px: f64::NAN,
                 failure: "the frame has no right image".into(),
@@ -173,10 +246,15 @@ impl ColmapLocalizeTask {
                 ..CameraLocalization::default()
             },
         };
-        if localization.localized {
-            self.counters.localized += 1;
+        self.push_ready([localization]);
+    }
+
+    fn push_ready(&mut self, localizations: impl IntoIterator<Item = CameraLocalization>) {
+        for localization in localizations {
+            self.counters.reported += 1;
+            self.counters.localized += u64::from(localization.localized);
+            self.ready.push_back(localization);
         }
-        Some(localization)
     }
 }
 

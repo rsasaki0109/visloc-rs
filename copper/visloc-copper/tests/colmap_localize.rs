@@ -95,6 +95,45 @@ fn reports_failures_and_skips_frames() {
 }
 
 #[test]
+fn threaded_localization_outputs_each_taken_image_in_a_later_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut task = ColmapLocalizeTask::open(&ColmapLocalizeConfig {
+        threaded: true,
+        ..config(dir.path())
+    })
+    .unwrap();
+    let mut fixes = Vec::new();
+    let frames = 6;
+    for index in 0..frames {
+        fixes.extend(task.feed(Some(&query_frame(index))));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Cycles without a frame still output what the worker finished.
+    for _ in 0..200 {
+        fixes.extend(task.feed(None));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    fixes.extend(task.finish());
+    let counters = task.counters();
+    assert_eq!(counters.attempts, frames as u64);
+    assert_eq!(
+        counters.reported + counters.superseded,
+        counters.attempts,
+        "{counters:?}"
+    );
+    assert_eq!(fixes.len() as u64, counters.reported);
+    // The first image goes to the idle worker and the last is never
+    // replaced, so both are localized.
+    assert_eq!(fixes.first().map(|fix| fix.stamp_ns), Some(1_000));
+    assert_eq!(
+        fixes.last().map(|fix| fix.stamp_ns),
+        Some(1_000 + frames - 1)
+    );
+    assert!(fixes.windows(2).all(|w| w[0].stamp_ns < w[1].stamp_ns));
+    fixes.iter().for_each(assert_at_query);
+}
+
+#[test]
 fn rejects_bad_configurations() {
     let dir = tempfile::tempdir().unwrap();
     let error = |config: ColmapLocalizeConfig| ColmapLocalizeTask::open(&config).err().unwrap();
