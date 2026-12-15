@@ -1091,3 +1091,26 @@ The chain's first second jumps 1.9 m where SLAM Dunk moves 0.5 m, but scoring wi
 changes nothing (54.38). Which part of the objective holds a local scale is the accelerometer's; the paper fuses
 both IMUs' accelerometers, and visloc-rs's fusion (`--ba-fuse-accelerometers`, lever arm compensated, the right
 gyroscope kept) had not been scored on the thirteen: training-eval run 49385401376.
+
+### Both accelerometers fused (run 49385401376)
+
+`--ba-fuse-accelerometers` against the default chain, each recording on its own, CP score:
+
+| recording | fused | default | Δ |
+|---|---:|---:|---:|
+| R_11_5cp | 84.60 | 84.95 | −0.35 |
+| R_12_10cp | 73.91 | 76.96 | −3.05 |
+| R_13_15cp | 76.71 | 77.02 | −0.31 |
+| sequence_1_19 | 91.68 | 92.58 | −0.90 |
+| sequence_1_20 | 82.87 | 87.52 | −4.64 |
+| sequence_2_11 | 85.94 | 85.79 | +0.15 |
+| sequence_2_12 | 46.73 | 54.39 | −7.66 |
+| sequence_3_17 | 83.19 | 83.44 | −0.25 |
+| sequence_3_18 | 64.04 | 62.61 | +1.44 |
+| sequence_4_10 | 72.66 | 73.08 | −0.42 |
+| sequence_4_11 | 74.74 | 78.80 | −4.06 |
+| sequence_5_11 | 73.99 | 73.39 | +0.59 |
+| sequence_5_12 | 6.48 | 6.47 | +0.01 |
+
+Mean −1.50 over the thirteen (day −1.36, track 4 −2.24); four gain, three of them by under 0.6. The recording it
+was meant for, sequence_2_12, loses the most. Not taken: the scale wander is not the single accelerometer's.
