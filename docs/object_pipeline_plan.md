@@ -431,6 +431,41 @@ thresholds the number of points.
   path for objects YOLOX does not name, which is the Phase 3 and Phase 6
   case.
 
+#### Tracking the candidates
+
+A wall seen from a moving car changes shape from frame to frame; a car
+does not. `track_obstacles` links the boxes on the ground: each track
+predicts its centre at constant velocity, and boxes take the nearest
+prediction within 2 m, closest pairs first. A track ends after 0.6 s
+unseen. `obstacles_offline` writes the `track_id`, and the verifier adds
+features of the whole track to each candidate: its length in frames and
+seconds, the spread of ln length, width and height, its speed, and how
+often and how well YOLOX overlapped it. (They use the track's later
+frames, so this is an offline verifier.)
+
+The 29,064 candidates form 7,129 tracks, 4.1 frames long on average (6.1
+for tracks that touch a tracklet); 89 % of the tracks are all real or all
+not.
+
+| Features | P / R / F1 |
+| --- | ---: |
+| Geometry | 54 % / 64 % / 0.58 |
+| Geometry + track | 59 % / 64 % / 0.61 |
+| Geometry + YOLOX overlap | 65 % / 74 % / 0.69 |
+| Geometry + YOLOX overlap + track | 66 % / 76 % / 0.71 |
+| Track-mean YOLOX IoU alone (> 0.22, tuned on all drives) | 60 % / 80 % / 0.69 |
+
+- The track lifts both verifiers a little, and with it the verifier now
+  beats the detector overlap alone, frame or track.
+- The tracks are short, because every second frame is used and the
+  clusters split and merge; longer tracks are where more is to be had.
+- Where YOLOX saw nothing (IoU 0: 16,905 candidates, 363 real), the
+  verifier keeps 173, of which 94 are real: 43 cyclists, 20 pedestrians,
+  18 vans and 12 cars. These are the classes YOLOX misses most, so the
+  detector-free search adds recall where the detector is weakest, at
+  about one wrong box for each right one.
+  (`objects_verifier_eval --predictions` writes the held-out verdicts.)
+
 ### Phase 3: more classes
 
 YOLOX's 80 COCO classes, and SAM 3's open vocabulary through the splat

@@ -13,7 +13,9 @@
 //! and the calibration's `T_imu_cam`). The ground plane is fitted under the
 //! camera, and what stands on it is clustered into upright boxes. Writes
 //! one row per box: `timestamp_ns,x,y,z,length,width,height,yaw,points,
-//! camera_x,camera_y,camera_z,detector_iou,detector_score,detector_class`.
+//! camera_x,camera_y,camera_z,detector_iou,detector_score,detector_class,
+//! track_id`. Boxes are linked from frame to frame on the ground
+//! (`track_obstacles`), and `track_id` names the track a box belongs to.
 //!
 //! With `--boxes` (a detector's boxes, as `yolox_track_demo --boxes-csv`
 //! writes them), each box is projected into camera 0 and the detector's
@@ -28,8 +30,8 @@ use std::path::PathBuf;
 use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use visloc_rs::objects::{
-    cluster_obstacles, disparity_points, fit_ground_plane, BBox, GrayView, Obstacle,
-    ObstacleParams, StereoParams,
+    cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, BBox, GrayView,
+    Obstacle, ObstacleParams, ObstacleTrackParams, StereoParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -120,15 +122,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     let seconds = started.elapsed().as_secs_f64();
+    let track_input: Vec<(f64, &[Obstacle])> = per_frame
+        .iter()
+        .map(|(t, _, o)| (*t as f64 * 1e-9, o.as_slice()))
+        .collect();
+    let track_ids = track_obstacles(&track_input, &ObstacleTrackParams::default());
 
     let mut csv = String::from(
         "timestamp_ns,x,y,z,length,width,height,yaw,points,camera_x,camera_y,camera_z,\
-         detector_iou,detector_score,detector_class\n",
+         detector_iou,detector_score,detector_class,track_id\n",
     );
     let mut count = 0;
-    for (t, pose, obstacles) in &per_frame {
+    for ((t, pose, obstacles), ids) in per_frame.iter().zip(&track_ids) {
         let c = Point3::from(pose.translation.vector);
-        for o in obstacles {
+        for (o, id) in obstacles.iter().zip(ids) {
             count += 1;
             let (iou, score, class) = projected_box(o, pose, &camera)
                 .and_then(|b| {
@@ -142,7 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or((0.0, 0.0, -1));
             writeln!(
                 csv,
-                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class}",
+                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id}",
                 o.center.x,
                 o.center.y,
                 o.center.z,

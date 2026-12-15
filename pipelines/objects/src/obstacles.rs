@@ -257,9 +257,133 @@ pub fn cluster_obstacles(
     out
 }
 
+/// Settings for [`track_obstacles`].
+#[derive(Clone, Copy, Debug)]
+pub struct ObstacleTrackParams {
+    /// Largest distance on the ground (m) between a track's predicted
+    /// centre and a box that continues it.
+    pub gate: f64,
+    /// A track that has not been seen for longer than this (s) ends.
+    pub max_gap: f64,
+    /// Weight of a new velocity measurement, 0–1.
+    pub velocity_gain: f64,
+}
+
+impl Default for ObstacleTrackParams {
+    fn default() -> Self {
+        Self {
+            gate: 2.0,
+            max_gap: 0.6,
+            velocity_gain: 0.5,
+        }
+    }
+}
+
+/// Links boxes from frame to frame on the ground. `frames` holds each
+/// frame's time (s, increasing) and boxes; the result gives a track id for
+/// every box, in the same layout. Each track predicts its centre at
+/// constant velocity, and boxes take the nearest prediction within the
+/// gate, closest pairs first; a box left over starts a track.
+pub fn track_obstacles(
+    frames: &[(f64, &[Obstacle])],
+    params: &ObstacleTrackParams,
+) -> Vec<Vec<usize>> {
+    struct Track {
+        id: usize,
+        at: Vector2<f64>,
+        velocity: Vector2<f64>,
+        time: f64,
+        seen: usize,
+    }
+    let mut tracks: Vec<Track> = Vec::new();
+    let mut next_id = 0;
+    let mut out = Vec::with_capacity(frames.len());
+    for (time, obstacles) in frames {
+        tracks.retain(|t| time - t.time <= params.max_gap);
+        let mut pairs = Vec::new();
+        for (ti, t) in tracks.iter().enumerate() {
+            let predicted = t.at + t.velocity * (time - t.time);
+            for (oi, o) in obstacles.iter().enumerate() {
+                let d = (Vector2::new(o.center.x, o.center.y) - predicted).norm();
+                if d <= params.gate {
+                    pairs.push((d, ti, oi));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut ids = vec![usize::MAX; obstacles.len()];
+        let mut taken = vec![false; tracks.len()];
+        for (_, ti, oi) in pairs {
+            if taken[ti] || ids[oi] != usize::MAX {
+                continue;
+            }
+            taken[ti] = true;
+            let t = &mut tracks[ti];
+            let at = Vector2::new(obstacles[oi].center.x, obstacles[oi].center.y);
+            let dt = time - t.time;
+            if dt > 1e-6 {
+                let measured = (at - t.at) / dt;
+                t.velocity = if t.seen == 1 {
+                    measured
+                } else {
+                    t.velocity + (measured - t.velocity) * params.velocity_gain
+                };
+            }
+            (t.at, t.time) = (at, *time);
+            t.seen += 1;
+            ids[oi] = t.id;
+        }
+        for (oi, o) in obstacles.iter().enumerate() {
+            if ids[oi] == usize::MAX {
+                ids[oi] = next_id;
+                tracks.push(Track {
+                    id: next_id,
+                    at: Vector2::new(o.center.x, o.center.y),
+                    velocity: Vector2::zeros(),
+                    time: *time,
+                    seen: 1,
+                });
+                next_id += 1;
+            }
+        }
+        out.push(ids);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_a_moving_box_and_a_still_one() {
+        let at = |x: f64, y: f64| Obstacle {
+            center: Point3::new(x, y, 0.0),
+            length: 4.0,
+            width: 1.8,
+            height: 1.5,
+            yaw: 0.0,
+            points: 100,
+        };
+        // A car at 10 m/s, 1.5 m apart at 0.15 s steps, passes a still pole;
+        // the pole is missed in frame 2, and a new box appears in frame 3.
+        let frames: Vec<Vec<Obstacle>> = vec![
+            vec![at(0.0, 0.0), at(3.0, 1.0)],
+            vec![at(3.0, 1.0), at(1.5, 0.0)],
+            vec![at(3.0, 0.0)],
+            vec![at(4.5, 0.0), at(3.0, 1.05), at(20.0, 5.0)],
+        ];
+        let input: Vec<(f64, &[Obstacle])> = frames
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (0.15 * i as f64, f.as_slice()))
+            .collect();
+        let ids = track_obstacles(&input, &ObstacleTrackParams::default());
+        assert_eq!(ids[0], vec![0, 1]);
+        assert_eq!(ids[1], vec![1, 0]);
+        assert_eq!(ids[2], vec![0]);
+        assert_eq!(ids[3], vec![0, 1, 2]);
+    }
 
     /// A ground plane rising 2 % along x, 1.6 m under the camera, with a
     /// 4 x 1.8 x 1.5 m box of points on it 10 m ahead and a 0.3 x 0.3 x

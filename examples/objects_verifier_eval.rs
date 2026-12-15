@@ -100,6 +100,8 @@ fn read_obstacles(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Erro
     let header: Vec<&str> = lines.next().ok_or("empty file")?.split(',').collect();
     let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
     let mut out = Vec::new();
+    // Per candidate: (drive, track), and what the track features need.
+    let mut tracked: Vec<((String, String), TrackSample)> = Vec::new();
     for line in lines {
         let cells: Vec<&str> = line.split(',').collect();
         if cells.len() != header.len() || cells[col["drive"]] == "drive" {
@@ -152,8 +154,77 @@ fn read_obstacles(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Erro
                 flag(matches!(class, 2 | 5 | 7)),
             ]);
         }
+        if let Some(&i) = col.get("track_id") {
+            tracked.push((
+                (cells[col["drive"]].to_string(), cells[i].to_string()),
+                TrackSample {
+                    time: get("timestamp_ns") * 1e-9,
+                    x: get("x"),
+                    y: get("y"),
+                    size: [l.ln(), w.ln(), h.ln()],
+                    iou: get("detector_iou"),
+                    score: get("detector_score"),
+                },
+            ));
+        }
+    }
+    if tracked.len() == out.len() {
+        let mut tracks: HashMap<&(String, String), Vec<&TrackSample>> = HashMap::new();
+        for (key, sample) in &tracked {
+            tracks.entry(key).or_default().push(sample);
+        }
+        for (candidate, (key, _)) in out.iter_mut().zip(&tracked) {
+            candidate.features.extend(track_features(&tracks[key]));
+        }
     }
     Ok(out)
+}
+
+/// One candidate's share of its track's features.
+struct TrackSample {
+    time: f64,
+    x: f64,
+    y: f64,
+    /// ln length, ln width, ln height.
+    size: [f64; 3],
+    iou: f64,
+    score: f64,
+}
+
+/// Features of the whole track a candidate belongs to: how long it lasts,
+/// how much its size wavers, how fast it moves, and how often the detector
+/// saw it. They use the track's later frames too, as an offline verifier.
+fn track_features(track: &[&TrackSample]) -> Vec<f64> {
+    let n = track.len() as f64;
+    let spread = |k: usize| {
+        let mean = track.iter().map(|s| s.size[k]).sum::<f64>() / n;
+        (track
+            .iter()
+            .map(|s| (s.size[k] - mean).powi(2))
+            .sum::<f64>()
+            / n)
+            .sqrt()
+    };
+    let by_time = |a: &&&TrackSample, b: &&&TrackSample| a.time.total_cmp(&b.time);
+    let first = track.iter().min_by(by_time).expect("a track");
+    let last = track.iter().max_by(by_time).expect("a track");
+    let duration = last.time - first.time;
+    let speed = if duration > 1e-6 {
+        (last.x - first.x).hypot(last.y - first.y) / duration
+    } else {
+        0.0
+    };
+    vec![
+        n.ln(),
+        duration,
+        spread(0),
+        spread(1),
+        spread(2),
+        speed.ln_1p(),
+        track.iter().filter(|s| s.iou > 0.1).count() as f64 / n,
+        track.iter().map(|s| s.iou).sum::<f64>() / n,
+        track.iter().map(|s| s.score).fold(0.0, f64::max),
+    ]
 }
 
 fn read(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
@@ -248,9 +319,10 @@ impl Counts {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
         "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--obstacles] \
-                 CANDIDATES.csv...";
+                 [--predictions OUT.csv] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
+    let mut predictions: Option<String> = None;
     let mut obstacles = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -264,6 +336,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--epochs" => params.epochs = number()? as usize,
             "--weight-decay" => params.weight_decay = number()?,
             "--obstacles" => obstacles = true,
+            "--predictions" => predictions = Some(args.next().ok_or(usage)?),
             _ => paths.push(arg),
         }
     }
@@ -289,6 +362,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut base: BTreeMap<&str, Counts> = BTreeMap::new();
     let mut mlp: BTreeMap<&str, Counts> = BTreeMap::new();
+    // Held-out verdicts, by the candidate's index in the input.
+    let mut verdicts: Vec<Option<(f64, bool)>> = vec![None; all.len()];
+    let index: HashMap<*const Candidate, usize> = all
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c as *const Candidate, i))
+        .collect();
     for held in &drives {
         let (train, test): (Vec<&Candidate>, Vec<&Candidate>) =
             all.iter().partition(|c| &c.drive != held);
@@ -315,6 +395,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .map(|c| (v.predict(&c.features), c.real))
                             .collect::<Vec<_>>(),
                     );
+                    for c in &te {
+                        let p = v.predict(&c.features);
+                        verdicts[index[&(**c as *const Candidate)]] = Some((p, p >= t));
+                    }
                     Counts::of(te.iter().map(|c| (v.predict(&c.features) >= t, c.real)))
                 }
                 None => Counts::of(te.iter().map(|c| (true, c.real))),
@@ -353,5 +437,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         100.0 * tm.recall(),
         tm.f1()
     );
+    if let Some(path) = predictions {
+        let mut out = String::from("drive,real,probability,accepted\n");
+        for (c, v) in all.iter().zip(&verdicts) {
+            let (p, accepted) = v.unwrap_or((f64::NAN, false));
+            out.push_str(&format!(
+                "{},{},{p:.4},{}\n",
+                c.drive,
+                u8::from(c.real),
+                u8::from(accepted)
+            ));
+        }
+        fs::write(path, out)?;
+    }
     Ok(())
 }

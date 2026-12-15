@@ -6,6 +6,16 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::track_obstacles` (`ObstacleTrackParams`): links
+  detector-free boxes from frame to frame on the ground at constant
+  velocity. `obstacles_offline` writes a `track_id`, and
+  `objects_verifier_eval --obstacles` adds track features (length, size
+  spread, speed, how often the detector overlapped it); `--predictions`
+  writes the held-out verdicts. On 18 KITTI drives, F1 rises from 0.58 to
+  0.61 on geometry and from 0.69 to 0.71 with the detector overlap, and
+  the verifier keeps 94 real objects that YOLOX did not see, most of
+  them cyclists and pedestrians (docs/object_pipeline_plan.md, Phase 2).
+
 - `visloc_objects::obstacles` (`disparity_points`, `fit_ground_plane`,
   `cluster_obstacles`) and `obstacles_offline`: candidates without a
   detector. Grid stereo points above a RANSAC ground plane are clustered
