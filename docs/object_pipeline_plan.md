@@ -798,9 +798,9 @@ brackets):
 - Poles gain from the look alone. Their trunk width says little: a pole
   is as thin as a young tree.
 - Signs rise from 0.09 to 0.12, still out of reach.
-- Each of these grey-level statistics alone tells a tree or a pole from the rest
-  only weakly (AUC 0.52–0.69); together, and with the shape, they count.
-  Features learnt from the image patch would be the next step.
+- Each of these grey-level statistics alone tells a tree or a pole from
+  the rest only weakly (AUC 0.52–0.69); together, and with the shape,
+  they count. Features learnt from the image patch would be the next step.
 
 ## Decisions
 
