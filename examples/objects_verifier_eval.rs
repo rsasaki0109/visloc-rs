@@ -171,6 +171,31 @@ fn read_obstacles(
                 get("canopy_radius"),
             ]);
         }
+        // The trunk's width at breast height (`obstacles_offline`'s
+        // `trunk_width`, empty when none was found): whether there is one,
+        // and how wide.
+        let trunk = col
+            .get("trunk_width")
+            .and_then(|&i| cells[i].parse::<f64>().ok());
+        if col.contains_key("trunk_width") {
+            out.last_mut().expect("just pushed").features.extend([
+                if trunk.is_some() { 1.0 } else { 0.0 },
+                trunk.unwrap_or(0.0),
+            ]);
+        }
+        // What the box looks like in the image (`obstacles_offline`'s
+        // appearance columns): a trunk or a pole is a band of vertical
+        // edges, a bush a tangle.
+        if col.contains_key("look_vertical") {
+            out.last_mut().expect("just pushed").features.extend([
+                get("look_gradient_x").ln_1p(),
+                get("look_gradient_y").ln_1p(),
+                get("look_vertical"),
+                get("look_columns"),
+                get("look_mean") / 255.0,
+                get("look_std") / 255.0,
+            ]);
+        }
         if let Some(&i) = col.get("track_id") {
             tracked.push((
                 (cells[col["drive"]].to_string(), cells[i].to_string()),
@@ -180,6 +205,7 @@ fn read_obstacles(
                     y: get("y"),
                     size: [l.ln(), w.ln(), h.ln()],
                     canopy: get("canopy_points").ln_1p(),
+                    trunk,
                     iou: get("detector_iou"),
                     score: get("detector_score"),
                 },
@@ -207,6 +233,8 @@ struct TrackSample {
     size: [f64; 3],
     /// ln(1 + canopy points), 0 without the column.
     canopy: f64,
+    /// The trunk's width (m), when one was found.
+    trunk: Option<f64>,
     iou: f64,
     score: f64,
 }
@@ -234,6 +262,10 @@ fn track_features(track: &[&TrackSample]) -> Vec<f64> {
     } else {
         0.0
     };
+    // The trunk widths found along the track, sorted: their share and
+    // median.
+    let mut widths: Vec<f64> = track.iter().filter_map(|s| s.trunk).collect();
+    widths.sort_by(f64::total_cmp);
     vec![
         n.ln(),
         duration,
@@ -246,6 +278,8 @@ fn track_features(track: &[&TrackSample]) -> Vec<f64> {
         track.iter().map(|s| s.score).fold(0.0, f64::max),
         track.iter().map(|s| s.canopy).sum::<f64>() / n,
         track.iter().map(|s| s.canopy).fold(0.0, f64::max),
+        widths.len() as f64 / n,
+        widths.get(widths.len() / 2).copied().unwrap_or(0.0),
     ]
 }
 
