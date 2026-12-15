@@ -1730,6 +1730,23 @@ sequence_5_12 stays at 0.81 m (4.1 %) to the end; the CP chords there are
 off by the turns (+21°, −68°, +23°). Rescaling the end by 0.8 (diagnosis)
 gives 14.18: the walk after the ride still drifts from 2 m to 15 m.
 
+### The last three control points of sequence_5_12
+
+The turns are in the control points, not in the walk. In the default chain of run 49385401376 (CP Score
+6.47), with a 2D similarity fitted on CPs 4–11, the trajectory where it sees tag 14 (8473) is 7 m from
+where 8474 is surveyed, and where it sees tag 15 (8474) 8 m from 8475, while CPs 2–13 stay within
+0.4–3.7 m. The chords agree with the shifted labels to 1 % (CP 13→14: 99.5 m against 101.4 m from 8641
+to 8474; 14→15: 50.1 m against 50.8 m from 8474 to 8475), and so does the height: with CP 13's vertical
+offset, tags 14 and 15 come out at 53.8 m and 56.4 m, the survey of 8474 and 8475 at 53.8 m and 56.5 m.
+The trajectory where it sees tag 16 (8475) is 10 m higher than 8475, and the recording ends before tag 17
+(8477) is seen.
+
+Scored with 8473 given 8474's survey, 8474 given 8475's and 8475 left out (diagnosis only, not the
+benchmark's file), the same estimate scores **36.98** (recall at 1 m 16.7 %) against 6.47, with CPs 14 and
+15 at 1.0 and 1.6 m. The VIO alone goes from 7.83 to 18.20. What is left is the ride: CP 0, before it, is
+64 m off and CP 1, after it, 13 m. sequence_5_12's score in the training tables is mostly this labelling,
+the same for every method, and moves little with what the chain does after the ride.
+
 ### Finding the rides the VIO missed
 
 On the test set, sequence_5_5 and 5_6 still score 3.1 and 2.4 with both
