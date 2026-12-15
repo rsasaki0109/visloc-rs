@@ -13,6 +13,16 @@ All notable changes to `visloc-rs` will be documented here.
   build, a 320x240 image held the cycle for 0.7 s inline and for 27 µs
   threaded. The worker is `visloc_copper::worker::LatestWorker`; the people
   core gains `PeoplePerception::track` for detections made elsewhere.
+- `scripts/semantic_kitti_landmarks.py`: trees, poles and traffic signs of
+  a KITTI odometry sequence from the SemanticKITTI point labels, in the
+  frame of `kitti_raw_to_euroc.py`'s `gt_imu.tum`, with a trunk diameter at
+  breast height, a height and a crown width for each tree.
+  `scripts/evaluate_kitti_landmarks.py` scores `obstacles_offline`'s
+  candidates against them and labels the candidates, and
+  `objects_verifier_eval --real-type T` trains the verifier on one kind. On
+  sequences 06, 07 and 09 the candidates find 56–90 % of tree frames, and
+  the verifier picks out trees at F1 0.47 against 0.20 for a points
+  threshold (docs/object_pipeline_plan.md, Phase 6).
 - `scripts/run_kitti_objects_eval.sh` takes `TILES=N` (`yolox_track_demo
   --tiles`). docs/object_pipeline_plan.md (Phase 2) puts the missed
   pedestrians and cyclists down to detection rather than tracking or
