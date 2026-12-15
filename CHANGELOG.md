@@ -6,6 +6,18 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::obstacles` (`disparity_points`, `fit_ground_plane`,
+  `cluster_obstacles`) and `obstacles_offline`: candidates without a
+  detector. Grid stereo points above a RANSAC ground plane are clustered
+  in a bird's-eye grid and boxed on the ground. With `--boxes`, each box
+  records the detector box that overlaps it in the image.
+  `evaluate_kitti_obstacles.py` scores them per frame, and
+  `objects_verifier_eval --obstacles` trains the verifier on them. On 18
+  KITTI drives (OXTS poses) they find 84 % of cars and 70 % of
+  pedestrians per frame; the verifier lifts F1 from 0.33 (points
+  threshold) to 0.58 on geometry, and to 0.69 with the detector overlap,
+  which alone does as well (docs/object_pipeline_plan.md, Phase 2).
+
 - `visloc_objects::summarize_ground_track_with_ranges` (`RangeSample`):
   an object on the ground takes its velocity from stereo points on its
   surface, rather than from feet that jitter with the 2D box's bottom edge.

@@ -90,6 +90,72 @@ fn features(get: &dyn Fn(&str) -> Option<f64>, class_id: u32) -> Vec<f64> {
     f
 }
 
+/// Candidates from `evaluate_kitti_obstacles.py --candidates`: boxes of
+/// stereo points standing on the ground, with no detector behind them. Real
+/// when they lie on a tracklet (`type`); the baseline thresholds their
+/// number of points.
+fn read_obstacles(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
+    let text = fs::read_to_string(path)?;
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().ok_or("empty file")?.split(',').collect();
+    let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    let mut out = Vec::new();
+    for line in lines {
+        let cells: Vec<&str> = line.split(',').collect();
+        if cells.len() != header.len() || cells[col["drive"]] == "drive" {
+            continue;
+        }
+        let get = |k: &str| -> f64 {
+            col.get(k)
+                .and_then(|&i| cells[i].parse().ok())
+                .unwrap_or(0.0)
+        };
+        let (l, w, h) = (
+            get("length").max(0.05),
+            get("width").max(0.05),
+            get("height").max(0.05),
+        );
+        let points = get("points").max(1.0);
+        let distance = (get("x") - get("camera_x"))
+            .hypot(get("y") - get("camera_y"))
+            .max(1.0);
+        out.push(Candidate {
+            drive: cells[col["drive"]].to_string(),
+            group: "obstacle",
+            real: !cells[col["type"]].is_empty(),
+            score_max: points.ln(),
+            features: vec![
+                l.ln(),
+                w.ln(),
+                h.ln(),
+                points.ln(),
+                distance.ln(),
+                // Points per square metre of footprint, scaled by distance
+                // squared (a far object gets fewer grid points).
+                (points / (l * w) * distance * distance).ln(),
+                h / l.max(w),
+                l / w,
+                l * w,
+            ],
+        });
+        // The detector's box that overlaps this one in the image, when the
+        // file has it (`obstacles_offline --boxes`): its IoU, score and
+        // class (COCO: person; bicycle or motorcycle; car, bus or truck).
+        if col.contains_key("detector_iou") {
+            let class = get("detector_class") as i64;
+            let flag = |hit: bool| if hit { 1.0 } else { 0.0 };
+            out.last_mut().expect("just pushed").features.extend([
+                get("detector_iou"),
+                get("detector_score"),
+                flag(class == 0),
+                flag(class == 1 || class == 3),
+                flag(matches!(class, 2 | 5 | 7)),
+            ]);
+        }
+    }
+    Ok(out)
+}
+
 fn read(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text.lines();
@@ -180,10 +246,12 @@ impl Counts {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let usage = "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] \
+    let usage =
+        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--obstacles] \
                  CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
+    let mut obstacles = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || -> Result<f64, String> {
@@ -195,6 +263,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--hidden" => params.hidden = number()? as usize,
             "--epochs" => params.epochs = number()? as usize,
             "--weight-decay" => params.weight_decay = number()?,
+            "--obstacles" => obstacles = true,
             _ => paths.push(arg),
         }
     }
@@ -203,7 +272,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut all = Vec::new();
     for p in &paths {
-        all.extend(read(p)?);
+        all.extend(if obstacles {
+            read_obstacles(p)?
+        } else {
+            read(p)?
+        });
     }
     let drives: BTreeSet<String> = all.iter().map(|c| c.drive.clone()).collect();
     let real = all.iter().filter(|c| c.real).count();

@@ -1,0 +1,275 @@
+//! Object candidates without a detector, frame by frame, from a rectified
+//! stereo pair (`visloc_objects::obstacles`; docs/object_pipeline_plan.md).
+//!
+//! ```text
+//! cargo run --release --example obstacles_offline -- --mav0 SEQ/mav0 \
+//!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
+//!   [--boxes boxes.csv]
+//! ```
+//!
+//! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
+//! is matched on a grid. The points are placed in the world with the
+//! trajectory (IMU poses, `T_w_i`, as `basalt_euroc_vio_demo` writes them,
+//! and the calibration's `T_imu_cam`). The ground plane is fitted under the
+//! camera, and what stands on it is clustered into upright boxes. Writes
+//! one row per box: `timestamp_ns,x,y,z,length,width,height,yaw,points,
+//! camera_x,camera_y,camera_z,detector_iou,detector_score,detector_class`.
+//!
+//! With `--boxes` (a detector's boxes, as `yolox_track_demo --boxes-csv`
+//! writes them), each box is projected into camera 0 and the detector's
+//! box that overlaps it most is recorded: its IoU, score and class (0, 0
+//! and -1 for none). A verifier can then weigh what the detector saw.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+
+use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
+use rayon::prelude::*;
+use visloc_rs::objects::{
+    cluster_obstacles, disparity_points, fit_ground_plane, BBox, GrayView, Obstacle,
+    ObstacleParams, StereoParams,
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
+                 --out FILE [--every N] [--boxes FILE]";
+    let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
+        (None, None, None, None, None);
+    let mut every = 2usize;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{arg} needs a value\n{usage}"))
+        };
+        match arg.as_str() {
+            "--mav0" => mav0 = Some(PathBuf::from(value()?)),
+            "--calibration" => calibration = Some(PathBuf::from(value()?)),
+            "--trajectory" => trajectory = Some(PathBuf::from(value()?)),
+            "--out" => out = Some(PathBuf::from(value()?)),
+            "--boxes" => boxes = Some(PathBuf::from(value()?)),
+            "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
+            _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
+        }
+    }
+    let (mav0, calibration, trajectory, out) = (
+        mav0.ok_or(usage)?,
+        calibration.ok_or(usage)?,
+        trajectory.ok_or(usage)?,
+        out.ok_or(usage)?,
+    );
+    let calibration = visloc_basalt::BasaltCalibration::from_path(&calibration)?;
+    let camera = *calibration.camera(0).ok_or("no camera 0")?;
+    let (t0, t1) = (
+        calibration.camera_to_imu(0).ok_or("no camera 0")?,
+        calibration.camera_to_imu(1).ok_or("no camera 1")?,
+    );
+    let focal_baseline = camera.fx * (t0.translation - t1.translation).norm();
+    let t_i_c = Isometry3::from_parts(Translation3::from(t0.translation), t0.rotation);
+    let poses = read_trajectory(&trajectory)?;
+    let detections = match &boxes {
+        Some(path) => read_boxes(path)?,
+        None => HashMap::new(),
+    };
+
+    let mut frames: Vec<i64> = fs::read_dir(mav0.join("cam0").join("data"))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            e.path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse().ok())
+        })
+        .collect();
+    frames.sort_unstable();
+    let frames: Vec<i64> = frames.into_iter().step_by(every.max(1)).collect();
+    let params = ObstacleParams::default();
+    let stereo = StereoParams {
+        max_disparity: 96,
+        ..StereoParams::default()
+    };
+    let started = std::time::Instant::now();
+    let per_frame: Vec<(i64, Isometry3<f64>, Vec<Obstacle>)> = frames
+        .par_iter()
+        .filter_map(|&t| {
+            let pose = pose_at(&poses, t)? * t_i_c;
+            let load = |cam: &str| {
+                image::open(mav0.join(cam).join("data").join(format!("{t}.png")))
+                    .ok()
+                    .map(|i| i.to_luma8())
+            };
+            let (left, right) = (load("cam0")?, load("cam1")?);
+            let (l, r) = (gray_view(&left), gray_view(&right));
+            let points: Vec<Point3<f64>> = disparity_points(&l, &r, params.step, &stereo)
+                .into_iter()
+                .filter_map(|(u, v, d)| {
+                    let ray = camera.unproject(&Point2::new(u, v))?;
+                    if ray.z <= 1e-6 {
+                        return None;
+                    }
+                    let depth = focal_baseline / d;
+                    let p = Point3::from(ray * (depth / ray.z));
+                    (p.coords.norm() <= params.max_range).then(|| pose * p)
+                })
+                .collect();
+            let center = Point3::from(pose.translation.vector);
+            let ground = fit_ground_plane(&points, &center, 1.0)?;
+            Some((t, pose, cluster_obstacles(&points, &ground, &params)))
+        })
+        .collect();
+    let seconds = started.elapsed().as_secs_f64();
+
+    let mut csv = String::from(
+        "timestamp_ns,x,y,z,length,width,height,yaw,points,camera_x,camera_y,camera_z,\
+         detector_iou,detector_score,detector_class\n",
+    );
+    let mut count = 0;
+    for (t, pose, obstacles) in &per_frame {
+        let c = Point3::from(pose.translation.vector);
+        for o in obstacles {
+            count += 1;
+            let (iou, score, class) = projected_box(o, pose, &camera)
+                .and_then(|b| {
+                    detections
+                        .get(t)?
+                        .iter()
+                        .map(|(d, score, class)| (b.iou(d), *score, i64::from(*class)))
+                        .max_by(|a, b| a.0.total_cmp(&b.0))
+                })
+                .filter(|(iou, _, _)| *iou > 0.0)
+                .unwrap_or((0.0, 0.0, -1));
+            writeln!(
+                csv,
+                "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class}",
+                o.center.x,
+                o.center.y,
+                o.center.z,
+                o.length,
+                o.width,
+                o.height,
+                o.yaw,
+                o.points,
+                c.x,
+                c.y,
+                c.z
+            )?;
+        }
+    }
+    fs::write(&out, csv)?;
+    println!(
+        "{} frames, {count} obstacles ({:.1} per frame), {:.0} ms per frame on {} threads: {}",
+        per_frame.len(),
+        count as f64 / per_frame.len().max(1) as f64,
+        1000.0 * seconds * rayon::current_num_threads() as f64 / per_frame.len().max(1) as f64,
+        rayon::current_num_threads(),
+        out.display()
+    );
+    Ok(())
+}
+
+/// The 2D box around an obstacle's eight corners in camera 0, `None` if a
+/// corner is behind the camera.
+fn projected_box(
+    o: &Obstacle,
+    camera_to_world: &Isometry3<f64>,
+    camera: &visloc_basalt::DoubleSphereCamera,
+) -> Option<BBox> {
+    let (s, c) = o.yaw.sin_cos();
+    let world_to_camera = camera_to_world.inverse();
+    let (mut u0, mut v0, mut u1, mut v1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)] {
+        let (dx, dy) = (a * o.length / 2.0, b * o.width / 2.0);
+        for z in [0.0, o.height] {
+            let p = Point3::new(
+                o.center.x + c * dx - s * dy,
+                o.center.y + s * dx + c * dy,
+                o.center.z + z,
+            );
+            let q = world_to_camera * p;
+            if q.z <= 0.1 {
+                return None;
+            }
+            let px = camera.project(&q)?;
+            (u0, v0, u1, v1) = (u0.min(px.x), v0.min(px.y), u1.max(px.x), v1.max(px.y));
+        }
+    }
+    Some(BBox::new(u0, v0, u1, v1))
+}
+
+/// A detector's boxes by time: `(box, score, class)`.
+type Detections = HashMap<i64, Vec<(BBox, f64, u32)>>;
+
+/// `timestamp_ns,object_id,class_id,score,x_min,y_min,x_max,y_max`.
+fn read_boxes(path: &PathBuf) -> Result<Detections, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out: Detections = HashMap::new();
+    for (index, line) in text.lines().enumerate().skip(1) {
+        let bad = || format!("{}: line {}", path.display(), index + 1);
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() != 8 {
+            return Err(bad());
+        }
+        let n = |i: usize| f[i].parse::<f64>().map_err(|_| bad());
+        out.entry(f[0].parse().map_err(|_| bad())?)
+            .or_default()
+            .push((
+                BBox::new(n(4)?, n(5)?, n(6)?, n(7)?),
+                n(3)?,
+                f[2].parse().map_err(|_| bad())?,
+            ));
+    }
+    Ok(out)
+}
+
+fn gray_view(img: &image::GrayImage) -> GrayView<'_> {
+    GrayView {
+        width: img.width() as usize,
+        height: img.height() as usize,
+        pixels: img.as_raw(),
+    }
+}
+
+fn pose_at(poses: &[(i64, Isometry3<f64>)], timestamp_ns: i64) -> Option<Isometry3<f64>> {
+    let i = poses.partition_point(|(t, _)| *t < timestamp_ns);
+    [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .flatten()
+        .filter_map(|j| poses.get(j))
+        .min_by_key(|(t, _)| (t - timestamp_ns).abs())
+        .filter(|(t, _)| (t - timestamp_ns).abs() <= 1_000_000)
+        .map(|(_, pose)| *pose)
+}
+
+/// TUM lines `t tx ty tz qx qy qz qw`, sorted by time.
+fn read_trajectory(path: &PathBuf) -> Result<Vec<(i64, Isometry3<f64>)>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut poses = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let bad = || format!("{}: line {}", path.display(), index + 1);
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() != 8 {
+            return Err(bad());
+        }
+        let (seconds, fraction) = f[0].split_once('.').unwrap_or((f[0], ""));
+        let digits = format!("{fraction:0<9}");
+        let timestamp_ns = seconds.parse::<i64>().map_err(|_| bad())? * 1_000_000_000
+            + digits[..9].parse::<i64>().map_err(|_| bad())?;
+        let v: Vec<f64> = f[1..]
+            .iter()
+            .map(|s| s.parse::<f64>())
+            .collect::<Result<_, _>>()
+            .map_err(|_| bad())?;
+        let rotation = UnitQuaternion::from_quaternion(Quaternion::new(v[6], v[3], v[4], v[5]));
+        poses.push((
+            timestamp_ns,
+            Isometry3::from_parts(Translation3::from(Vector3::new(v[0], v[1], v[2])), rotation),
+        ));
+    }
+    poses.sort_by_key(|(t, _)| *t);
+    Ok(poses)
+}

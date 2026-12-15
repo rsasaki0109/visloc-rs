@@ -41,6 +41,7 @@ pub mod image;
 pub mod kalman;
 pub mod metric;
 pub mod mot_eval;
+pub mod obstacles;
 pub mod riders;
 pub mod stereo;
 pub mod tiles;
@@ -68,6 +69,9 @@ pub use metric::{
     BoxFitParams, ObjectEstimate, ScaleSource, TriangulationParams, UprightBox,
 };
 pub use mot_eval::{MotAccumulator, MotSummary};
+pub use obstacles::{
+    cluster_obstacles, disparity_points, fit_ground_plane, Obstacle, ObstacleParams,
+};
 pub use riders::{find_riders, merge_riders, TrackBox};
 pub use stereo::{box_disparity, GrayView, StereoParams};
 pub use tiles::TiledDetector;
