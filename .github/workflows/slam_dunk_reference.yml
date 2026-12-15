@@ -74,7 +74,13 @@ jobs:
         shell: bash
         run: |
           cd "$WORK/slam-dunk"
-          docker build -q -t slam-dunk .
+          # the apt lock pins package versions the Ubuntu archive may have dropped since; on failure, build
+          # again with the packages unpinned (only the build input is changed, nothing is kept here)
+          if ! docker build -q -t slam-dunk . ; then
+            for f in apt*.lock; do sed -i 's/=.*$//' "$f"; head -3 "$f"; done
+            docker build --progress=plain -t slam-dunk . 2>&1 | tail -40
+            docker image inspect slam-dunk > /dev/null
+          fi
           docker run --rm slam-dunk --help || true
           docker run --rm slam-dunk run --help || true
           docker run --rm slam-dunk prepare --help || true
