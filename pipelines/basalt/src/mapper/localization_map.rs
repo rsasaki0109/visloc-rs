@@ -571,6 +571,8 @@ mod tests {
                         image,
                         feature_id,
                         pixel,
+                        depth: None,
+                        pixel_scale: 1.0,
                     });
                 }
             }

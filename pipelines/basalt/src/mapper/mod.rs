@@ -949,6 +949,12 @@ pub struct GlobalBaConfig {
     /// Basalt's mapper configuration at the pinned revision.
     pub observation_std_dev: f64,
     pub use_factors: bool,
+    /// Standard deviation (1/m) of a depth-sensor measurement of a
+    /// landmark's inverse depth in an observing camera
+    /// ([`MapperObservation::depth`]). Positive adds one inverse-depth
+    /// residual per observation with a depth; `0` (the default) uses the
+    /// bearings only, as upstream does.
+    pub depth_inverse_std: f64,
 }
 impl Default for GlobalBaConfig {
     fn default() -> Self {
@@ -965,6 +971,7 @@ impl Default for GlobalBaConfig {
             huber_delta: 1.5,
             observation_std_dev: 0.25,
             use_factors: true,
+            depth_inverse_std: 0.0,
         }
     }
 }
@@ -1327,7 +1334,113 @@ pub(crate) fn linearize_mapper_observation(
         pose_terms.push((index, first + second));
     }
 
+    // A feature from a coarser pyramid level is located less precisely:
+    // whiten its residual by the level scale, i.e. use a pixel standard
+    // deviation `scale` times the configured one.
+    if observation.pixel_scale != 1.0 {
+        let inverse = 1.0 / observation.pixel_scale;
+        for (_, jacobian) in &mut pose_terms {
+            *jacobian *= inverse;
+        }
+        return Some((residual * inverse, pose_terms, d_res_d_landmark * inverse));
+    }
+
     Some((residual, pose_terms, d_res_d_landmark))
+}
+
+type Matrix1x6 = nalgebra::SMatrix<f64, 1, 6>;
+type Matrix1x3 = nalgebra::SMatrix<f64, 1, 3>;
+
+/// Huber threshold, in standard deviations, of the inverse-depth residual.
+const DEPTH_HUBER_SIGMAS: f64 = 2.0;
+
+/// Inverse-depth residual of one observation with a measured depth:
+/// `rho / z - 1 / depth`, where `(x, y, z) / rho` is the landmark in the
+/// observing camera. Inverse depth keeps the Kinect-style error (growing
+/// with the square of the depth) near constant. Returns the residual, its
+/// Jacobians on the poses (host, target) and on the landmark
+/// (direction, inverse distance), as [`linearize_mapper_observation`] does.
+pub(crate) fn linearize_mapper_depth(
+    landmark: &MapperLandmark,
+    observation: &MapperObservation,
+    poses: &BTreeMap<u64, SE3>,
+    calibration: &BasaltCalibration,
+    pose_indices: &BTreeMap<u64, usize>,
+) -> Option<(f64, Vec<(usize, Matrix1x6)>, Matrix1x3)> {
+    let depth = observation.depth?;
+    if !(depth.is_finite() && depth > 0.0) {
+        return None;
+    }
+    let host_pose = poses.get(&landmark.host.frame_id)?;
+    let target_pose = poses.get(&observation.image.frame_id)?;
+    let host_extrinsic = calibration.camera_to_imu(landmark.host.cam_id)?;
+    let target_extrinsic = calibration.camera_to_imu(observation.image.cam_id)?;
+    let (relative, d_rel_d_h, d_rel_d_t) = pose_relative_jacobians(
+        host_pose,
+        host_extrinsic,
+        target_pose,
+        target_extrinsic,
+        landmark.host,
+        observation.image,
+    );
+    let bearing = landmark.direction.bearing();
+    let rho = landmark.inverse_distance;
+    if !rho.is_finite() || !bearing.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let rotation = relative.rotation.to_rotation_matrix().into_inner();
+    let point = rotation * bearing + relative.translation * rho;
+    let z = point.z;
+    if !(z > 1e-9) {
+        return None;
+    }
+    let residual = rho / z - 1.0 / depth;
+    let d_r_d_z = -rho / (z * z);
+
+    // d(point)/d(relative): [rho I, -skew(point)], as for the projection.
+    let mut d_z_d_relative = Matrix1x6::zeros();
+    d_z_d_relative[(0, 2)] = rho;
+    let skew_row = -skew(&point);
+    for column in 0..3 {
+        d_z_d_relative[(0, 3 + column)] = skew_row[(2, column)];
+    }
+    let d_r_d_relative = d_z_d_relative * d_r_d_z;
+
+    let j_direction = rotation * landmark.direction.bearing_jacobian();
+    let mut d_r_d_landmark = Matrix1x3::zeros();
+    d_r_d_landmark[(0, 0)] = d_r_d_z * j_direction[(2, 0)];
+    d_r_d_landmark[(0, 1)] = d_r_d_z * j_direction[(2, 1)];
+    d_r_d_landmark[(0, 2)] = d_r_d_z * relative.translation.z + 1.0 / z;
+
+    let mut pose_terms = Vec::new();
+    if landmark.host != observation.image {
+        let host_index = *pose_indices.get(&landmark.host.frame_id)?;
+        let target_index = *pose_indices.get(&observation.image.frame_id)?;
+        pose_terms.push((host_index, d_r_d_relative * d_rel_d_h));
+        pose_terms.push((target_index, d_r_d_relative * d_rel_d_t));
+    }
+    if pose_terms.len() == 2 && pose_terms[0].0 == pose_terms[1].0 {
+        let (index, first) = pose_terms.remove(0);
+        let (_, second) = pose_terms.remove(0);
+        pose_terms.push((index, first + second));
+    }
+    Some((residual, pose_terms, d_r_d_landmark))
+}
+
+/// Huber-weighted information and cost of one inverse-depth residual.
+fn depth_weight(residual: f64, config: GlobalBaConfig) -> Option<(f64, f64)> {
+    let sigma = config.depth_inverse_std;
+    let normalized = residual.abs() / sigma;
+    if !normalized.is_finite() {
+        return None;
+    }
+    let huber = if normalized < DEPTH_HUBER_SIGMAS {
+        1.0
+    } else {
+        DEPTH_HUBER_SIGMAS / normalized
+    };
+    let weight = huber / (sigma * sigma);
+    Some((weight, 0.5 * (2.0 - huber) * weight * residual * residual))
 }
 
 fn linearize_vision(
@@ -1402,6 +1515,38 @@ fn linearize_vision(
                     .entry(pose_index)
                     .and_modify(|value| *value += hpl)
                     .or_insert(hpl);
+            }
+        }
+        if config.depth_inverse_std > 0.0 {
+            for observation in &landmark.observations {
+                let Some((residual, pose_terms, j_landmark)) =
+                    linearize_mapper_depth(landmark, observation, poses, calibration, pose_indices)
+                else {
+                    continue;
+                };
+                let Some((weight, cost)) = depth_weight(residual, config) else {
+                    continue;
+                };
+                out.cost += cost;
+                hll += weight * j_landmark.transpose() * j_landmark;
+                bl += weight * j_landmark.transpose() * residual;
+                for &(row_pose, row_j) in &pose_terms {
+                    for &(col_pose, col_j) in &pose_terms {
+                        let hpp = weight * row_j.transpose() * col_j;
+                        out.h.add_block(row_pose, col_pose, &hpp);
+                    }
+                }
+                for &(pose_index, j_pose) in &pose_terms {
+                    let bp = weight * j_pose.transpose() * residual;
+                    out.b
+                        .view_mut((pose_index * 6, 0), (6, 1))
+                        .add_assign(&dynamic_vector6(&bp));
+                    let hpl = weight * j_pose.transpose() * j_landmark;
+                    hpl_by_pose
+                        .entry(pose_index)
+                        .and_modify(|value| *value += hpl)
+                        .or_insert(hpl);
+                }
             }
         }
 
@@ -1730,6 +1875,17 @@ fn evaluate_vision_cost(
             };
             let ow = hw / (config.observation_std_dev * config.observation_std_dev);
             cost += 0.5 * (2.0 - hw) * ow * residual.dot(&residual);
+        }
+        if config.depth_inverse_std > 0.0 {
+            for observation in &landmark.observations {
+                if let Some((residual, _, _)) =
+                    linearize_mapper_depth(landmark, observation, poses, calibration, &pose_indices)
+                {
+                    if let Some((_, depth_cost)) = depth_weight(residual, config) {
+                        cost += depth_cost;
+                    }
+                }
+            }
         }
     }
     cost
@@ -4582,6 +4738,8 @@ mod ba_tests {
                 image: TimeCamId::new(frame_id, 0),
                 feature_id: frame_id,
                 pixel,
+                depth: None,
+                pixel_scale: 1.0,
             });
         }
         let mut landmarks = BTreeMap::new();
@@ -4627,6 +4785,116 @@ mod ba_tests {
         }));
         assert!(state.landmarks[&42].inverse_distance.is_finite());
         assert!(!summary.trace.is_empty());
+    }
+
+    #[test]
+    fn depth_residual_is_zero_at_the_measured_depth_and_its_jacobians_match_finite_differences() {
+        let calibration = synthetic_calibration();
+        let host = SE3::new(
+            UnitQuaternion::from_euler_angles(0.05, -0.1, 0.2),
+            Vector3::new(0.1, -0.2, 0.3),
+        );
+        let target = SE3::new(
+            UnitQuaternion::from_euler_angles(-0.1, 0.15, -0.05),
+            Vector3::new(0.5, 0.1, 0.2),
+        );
+        let point_world = Point3::new(0.4, 0.3, 3.2);
+        let host_point = host.inverse().transform_point(&point_world);
+        let target_point = target.inverse().transform_point(&point_world);
+        let landmark = |direction: StereographicDirection, inverse_distance: f64| MapperLandmark {
+            track_id: 1,
+            host: TimeCamId::new(1, 0),
+            second: TimeCamId::new(2, 0),
+            direction,
+            inverse_distance,
+            observations: Vec::new(),
+        };
+        let truth = landmark(
+            StereographicDirection::from_bearing(host_point.coords).unwrap(),
+            1.0 / host_point.coords.norm(),
+        );
+        let observation = MapperObservation {
+            image: TimeCamId::new(2, 0),
+            feature_id: 0,
+            pixel: Point2::origin(),
+            depth: Some(target_point.z),
+            pixel_scale: 1.0,
+        };
+        let poses =
+            |host: &SE3, target: &SE3| BTreeMap::from([(1, host.clone()), (2, target.clone())]);
+        let indices = BTreeMap::from([(1, 0), (2, 1)]);
+        let residual = |landmark: &MapperLandmark, host: &SE3, target: &SE3| {
+            linearize_mapper_depth(
+                landmark,
+                &observation,
+                &poses(host, target),
+                &calibration,
+                &indices,
+            )
+            .unwrap()
+            .0
+        };
+        let (value, pose_terms, j_landmark) = linearize_mapper_depth(
+            &truth,
+            &observation,
+            &poses(&host, &target),
+            &calibration,
+            &indices,
+        )
+        .unwrap();
+        assert!(value.abs() < 1e-12);
+        assert_eq!(pose_terms.len(), 2);
+
+        let epsilon = 1e-6;
+        let tolerance = 1e-6;
+        // Landmark: stereographic direction (additive) and inverse distance.
+        for column in 0..3 {
+            let perturbed = |sign: f64| {
+                let mut moved = truth.clone();
+                if column < 2 {
+                    moved.direction.xy[column] += sign * epsilon;
+                } else {
+                    moved.inverse_distance += sign * epsilon;
+                }
+                residual(&moved, &host, &target)
+            };
+            let numeric = (perturbed(1.0) - perturbed(-1.0)) / (2.0 * epsilon);
+            assert!(
+                (numeric - j_landmark[(0, column)]).abs() < tolerance,
+                "landmark column {column}: numeric {numeric} analytic {}",
+                j_landmark[(0, column)]
+            );
+        }
+        // Poses: additive world translation and left SO(3) rotation.
+        let perturb = |pose: &SE3, column: usize, step: f64| {
+            let mut delta = Vector3::zeros();
+            delta[column % 3] = step;
+            if column < 3 {
+                SE3::new(pose.rotation, pose.translation + delta)
+            } else {
+                SE3::new(
+                    UnitQuaternion::from_scaled_axis(delta) * pose.rotation,
+                    pose.translation,
+                )
+            }
+        };
+        for (which, (_, j_pose)) in pose_terms.iter().enumerate() {
+            for column in 0..6 {
+                let value_at = |step: f64| {
+                    if which == 0 {
+                        residual(&truth, &perturb(&host, column, step), &target)
+                    } else {
+                        residual(&truth, &host, &perturb(&target, column, step))
+                    }
+                };
+                let numeric = (value_at(epsilon) - value_at(-epsilon)) / (2.0 * epsilon);
+                assert!(
+                    (numeric - j_pose[(0, column)]).abs() < tolerance,
+                    "pose {which} column {column}: numeric {numeric} analytic {}",
+                    j_pose[(0, column)]
+                );
+            }
+        }
     }
 
     #[test]
@@ -4717,6 +4985,8 @@ mod joint_ba_tests {
                 image: TimeCamId::new(*frame_id, 0),
                 feature_id: *frame_id,
                 pixel,
+                depth: None,
+                pixel_scale: 1.0,
             });
         }
         let mut landmarks = BTreeMap::new();

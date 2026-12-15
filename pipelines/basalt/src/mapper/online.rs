@@ -61,9 +61,10 @@ use crate::{
 
 use crate::mapper::{
     features::{
-        extract_mapper_features_with, match_stereo_features, match_temporal_ransac_rotation_prior,
-        match_temporal_ransac_with_matches, mutual_descriptor_matches_fused, BowQueryCandidate,
-        FeaturePipelineError, MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
+        extract_mapper_features_pyramid, match_stereo_features,
+        match_temporal_ransac_rotation_prior, match_temporal_ransac_with_matches,
+        mutual_descriptor_matches_fused, BowQueryCandidate, FeaturePipelineError,
+        MapperImageFeatures, MapperImageId, MAPPING_QUALITY_LEVEL,
     },
     hamming_distance,
     session::{
@@ -460,6 +461,14 @@ pub struct OnlineMapperConfig {
     /// (`features::detect_keypoints_mapping_with`); `None` (the default) is
     /// upstream's 0.01. Lower keeps weak texture next to strong corners.
     pub feature_quality_level: Option<f32>,
+    /// Extract keyframe features over an image pyramid of this many levels
+    /// (`features::extract_mapper_features_pyramid`), each
+    /// `feature_pyramid_scale` times smaller, so keyframes seen from
+    /// different distances still match. `1` (the default) is the
+    /// single-scale upstream extractor.
+    pub feature_pyramid_levels: usize,
+    /// Scale step between pyramid levels (ORB's default 1.2).
+    pub feature_pyramid_scale: f64,
 }
 
 impl Default for OnlineMapperConfig {
@@ -510,6 +519,8 @@ impl Default for OnlineMapperConfig {
             local_contrast: None,
             feature_smoothing: None,
             feature_quality_level: None,
+            feature_pyramid_levels: 1,
+            feature_pyramid_scale: 1.2,
         }
     }
 }
@@ -575,6 +586,9 @@ pub struct OnlineFinalReport {
 /// for the design rationale.
 pub struct OnlineNfrMapper {
     mapper: NfrMapper,
+    /// Depth images by timestamp ([`Self::add_depth_image`]) waiting for
+    /// their keyframe's features.
+    depth_images: std::collections::BTreeMap<i64, MapperDepthImage>,
     /// Each keyframe's pose as the VIO first delivered it (`T_w_i`), before
     /// any optimize pass moved it: the reference for
     /// [`OnlineMapperConfig::track_check_max_residual_deg`].
@@ -684,7 +698,62 @@ struct BackgroundOptimizeResult {
     breakdown: BackgroundOptimizeBreakdown,
 }
 
+/// A depth image registered to a mapper camera's image (same pixels as the
+/// image the mapper receives), in metres; zero or non-finite where there is
+/// no measurement.
+#[derive(Debug, Clone)]
+pub struct MapperDepthImage {
+    pub width: usize,
+    pub height: usize,
+    pub depth: Arc<[f32]>,
+}
+
+/// Largest relative spread of the 3x3 depths around a feature accepted as
+/// one surface; wider is a depth edge, where the feature's depth is unknown.
+const DEPTH_EDGE_RELATIVE_SPREAD: f32 = 0.05;
+
+impl MapperDepthImage {
+    /// The depth at `pixel` (nearest pixel), or NaN when a 3x3 neighbour
+    /// lacks a measurement or the neighbourhood spans a depth edge.
+    pub fn sample(&self, pixel: &nalgebra::Point2<f64>) -> f32 {
+        let (x, y) = (pixel.x.round(), pixel.y.round());
+        if !(x >= 1.0 && y >= 1.0) {
+            return f32::NAN;
+        }
+        let (x, y) = (x as usize, y as usize);
+        if x + 1 >= self.width || y + 1 >= self.height {
+            return f32::NAN;
+        }
+        let (mut low, mut high) = (f32::INFINITY, 0.0_f32);
+        for yy in y - 1..=y + 1 {
+            for xx in x - 1..=x + 1 {
+                let value = self.depth[yy * self.width + xx];
+                if !(value.is_finite() && value > 0.0) {
+                    return f32::NAN;
+                }
+                low = low.min(value);
+                high = high.max(value);
+            }
+        }
+        let centre = self.depth[y * self.width + x];
+        if high - low > DEPTH_EDGE_RELATIVE_SPREAD * centre {
+            return f32::NAN;
+        }
+        centre
+    }
+}
+
 impl OnlineNfrMapper {
+    /// Supply the depth image of camera 0 at `timestamp_ns` (an RGB-D
+    /// camera), before the packet that delivers that frame as a keyframe.
+    /// Each keyframe's features then carry their depth
+    /// (`NfrMapper::feature_depths`) for the global BA's depth residuals
+    /// (`GlobalBaConfig::depth_inverse_std`). Images up to a keyframe's
+    /// timestamp are dropped once that keyframe's features are extracted.
+    pub fn add_depth_image(&mut self, timestamp_ns: i64, image: MapperDepthImage) {
+        self.depth_images.insert(timestamp_ns, image);
+    }
+
     pub fn new(
         mapper_config: MapperConfig,
         calibration: BasaltCalibration,
@@ -697,6 +766,7 @@ impl OnlineNfrMapper {
         mapper.set_optimize_config(optimize_config);
         Self {
             mapper,
+            depth_images: std::collections::BTreeMap::new(),
             config,
             last_imu_factor_keyframe: None,
             imu_pairs: Vec::new(),
@@ -987,21 +1057,26 @@ impl OnlineNfrMapper {
         // raw pixel buffer, so this is embarrassingly parallel regardless
         // of which timestamp or camera it belongs to.
         mapper_trace!("ingest_packet: parallel detect start, jobs={}", jobs.len());
-        let extracted: Vec<Result<(TimeCamId, usize, MapperImageFeatures), OnlineMapperError>> =
-            jobs.par_iter()
-                .map(|&(key, timestamp_index, image_index)| {
-                    let image = &eligible_timestamps[timestamp_index].images[image_index];
-                    extract_one_image_features(
-                        image,
-                        &calibration,
-                        self.mapper.feature_config,
-                        self.config.local_contrast,
-                        self.config.feature_smoothing,
-                        self.config.feature_quality_level,
-                    )
-                    .map(|features| (key, timestamp_index, features))
-                })
-                .collect();
+        #[allow(clippy::type_complexity)]
+        let extracted: Vec<
+            Result<(TimeCamId, usize, (MapperImageFeatures, Vec<f32>)), OnlineMapperError>,
+        > = jobs
+            .par_iter()
+            .map(|&(key, timestamp_index, image_index)| {
+                let image = &eligible_timestamps[timestamp_index].images[image_index];
+                extract_one_image_features(
+                    image,
+                    &calibration,
+                    self.mapper.feature_config,
+                    self.config.local_contrast,
+                    self.config.feature_smoothing,
+                    self.config.feature_quality_level,
+                    self.config.feature_pyramid_levels,
+                    self.config.feature_pyramid_scale,
+                )
+                .map(|features| (key, timestamp_index, features))
+            })
+            .collect();
         mapper_trace!("ingest_packet: parallel detect done");
 
         // Phase 3 (sequential): apply results in original job order,
@@ -1009,11 +1084,31 @@ impl OnlineNfrMapper {
         // loop's `?` did -- an image after a failing one is never
         // inserted, matching the old early-return's observable state even
         // though every job was already computed in parallel.
+        let mut newest_depth_keyframe: Option<i64> = None;
         for result in extracted {
-            let (key, timestamp_index, features) = result?;
+            let (key, timestamp_index, (features, scales)) = result?;
+            if !scales.is_empty() {
+                self.mapper.feature_scales.insert(key, scales);
+            }
+            let timestamp_ns = eligible_timestamps[timestamp_index].timestamp_ns;
+            if key.cam_id == 0 {
+                if let Some(depth) = self.depth_images.get(&timestamp_ns) {
+                    let depths = features
+                        .corners
+                        .iter()
+                        .map(|corner| depth.sample(corner))
+                        .collect();
+                    self.mapper.feature_depths.insert(key, depths);
+                }
+                newest_depth_keyframe = newest_depth_keyframe.max(Some(timestamp_ns));
+            }
             self.insert_detected_image(key, key.frame_id, features);
             new_keys.push(key);
             eligible_timestamps[timestamp_index].new_keys.push(key);
+        }
+
+        if let Some(newest) = newest_depth_keyframe {
+            self.depth_images = self.depth_images.split_off(&(newest + 1));
         }
 
         // Phase 4 (sequential): stereo matching + cleanup, unchanged from
@@ -3433,7 +3528,9 @@ fn extract_one_image_features(
     local_contrast: Option<LocalContrast>,
     feature_smoothing: Option<GaussianSmoothing>,
     feature_quality_level: Option<f32>,
-) -> Result<MapperImageFeatures, OnlineMapperError> {
+    pyramid_levels: usize,
+    pyramid_scale: f64,
+) -> Result<(MapperImageFeatures, Vec<f32>), OnlineMapperError> {
     let timestamp_ns = image.timestamp_ns;
     let camera_id = image.camera_id;
     let camera = calibration
@@ -3467,11 +3564,13 @@ fn extract_one_image_features(
         Some(feature_smoothing) => feature_smoothing.apply(&raw),
         None => raw,
     };
-    extract_mapper_features_with(
+    extract_mapper_features_pyramid(
         &raw,
         camera,
         feature_config,
         feature_quality_level.unwrap_or(MAPPING_QUALITY_LEVEL),
+        pyramid_levels,
+        pyramid_scale,
     )
     .map_err(|source| OnlineMapperError::Extraction {
         timestamp_ns,

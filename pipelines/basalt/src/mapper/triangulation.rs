@@ -58,6 +58,15 @@ pub struct MapperObservation {
     pub image: TimeCamId,
     pub feature_id: FeatureId,
     pub pixel: Point2<f64>,
+    /// Measured depth (metres along the camera's z axis) of this observation
+    /// from a depth sensor, when the image has one
+    /// (`NfrMapper::feature_depths`); global BA uses it when
+    /// `GlobalBaConfig::depth_inverse_std` is positive.
+    pub depth: Option<f64>,
+    /// Multiplier of the pixel standard deviation of this observation: the
+    /// pyramid level scale of its feature (`NfrMapper::feature_scales`),
+    /// `1.0` for a full-resolution feature.
+    pub pixel_scale: f64,
 }
 
 /// A landmark initialized from one exported upstream track.
@@ -383,11 +392,15 @@ pub fn triangulate_pair(
             image: host,
             feature_id: host_feature_id,
             pixel: host_pixel,
+            depth: None,
+            pixel_scale: 1.0,
         },
         MapperObservation {
             image: second,
             feature_id: second_feature_id,
             pixel: second_pixel,
+            depth: None,
+            pixel_scale: 1.0,
         },
     ))
 }
@@ -480,6 +493,8 @@ pub fn setup_opt(input: SetupOptInput<'_>) -> SetupOptResult {
                     image,
                     feature_id,
                     pixel,
+                    depth: None,
+                    pixel_scale: 1.0,
                 }),
                 Err(error) => {
                     observation_error = Some(map_lookup_reason(error));
@@ -925,6 +940,8 @@ mod tests {
                 image: TimeCamId::new(1, 0),
                 feature_id: 3,
                 pixel: Point2::new(320.0, 240.0),
+                depth: None,
+                pixel_scale: 1.0,
             }],
         };
         first.insert(2, landmark.clone());

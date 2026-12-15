@@ -432,6 +432,7 @@ impl BasaltConfig {
             huber_delta: self.value("config.mapper_obs_huber_thresh")?,
             observation_std_dev: self.value("config.mapper_obs_std_dev")?,
             use_factors: self.value("config.mapper_use_factors")?,
+            depth_inverse_std: 0.0,
         })
     }
     pub fn consumed_keys(&self) -> usize {

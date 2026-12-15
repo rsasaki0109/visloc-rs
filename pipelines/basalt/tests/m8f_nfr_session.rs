@@ -393,6 +393,8 @@ fn clean_filter_mapper() -> NfrMapper {
             image: TimeCamId::new(frame_id, 0),
             feature_id: 0,
             pixel: Point2::new(320.0, 240.0),
+            depth: None,
+            pixel_scale: 1.0,
         })
         .collect();
     mapper.lmdb.landmarks.insert(

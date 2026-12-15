@@ -2514,6 +2514,119 @@ pub fn extract_mapper_features_with(
     })
 }
 
+/// [`extract_mapper_features_with`] over an image pyramid: `levels` images,
+/// each `scale` times smaller than the one before (bilinear), with the
+/// point budget split across them as ORB does (level `l` gets a share
+/// proportional to `scale^-l`). Corners, orientations and descriptors are
+/// computed on their own level; the corners are then given in level-0
+/// pixels, so rays, BoW, matching and the map use them unchanged. A
+/// descriptor from a smaller level covers a larger patch of the full image,
+/// which lets two keyframes match across a change of distance that defeats
+/// the single-scale descriptor (a camera returning to a scene from further
+/// away). Also returns each feature's level scale (`scale^level`), by which
+/// its pixel position is less certain; empty when `levels <= 1`, which is
+/// exactly [`extract_mapper_features_with`].
+pub fn extract_mapper_features_pyramid(
+    image: &RawU16Image,
+    camera: &DoubleSphereCamera,
+    config: OfflineMapperConfig,
+    quality_level: f32,
+    levels: usize,
+    scale: f64,
+) -> Result<(MapperImageFeatures, Vec<f32>), FeaturePipelineError> {
+    if levels <= 1 || !(scale > 1.0) {
+        return extract_mapper_features_with(image, camera, config, quality_level)
+            .map(|features| (features, Vec::new()));
+    }
+    let inverse = 1.0 / scale;
+    let total_share: f64 = (0..levels).map(|level| inverse.powi(level as i32)).sum();
+    let mut corners = Vec::new();
+    let mut corner_angles = Vec::new();
+    let mut descriptors = Vec::new();
+    let mut scales = Vec::new();
+    let mut level_image = image.clone();
+    let mut assigned = 0usize;
+    for level in 0..levels {
+        if level > 0 {
+            match downscale_bilinear(&level_image, scale) {
+                Some(next) => level_image = next,
+                None => break,
+            }
+        }
+        let budget = if level + 1 == levels {
+            config.max_points.saturating_sub(assigned)
+        } else {
+            ((config.max_points as f64) * inverse.powi(level as i32) / total_share).round() as usize
+        };
+        assigned += budget;
+        let level_corners = detect_keypoints_mapping_with(&level_image, budget, quality_level);
+        let level_angles = compute_angles(&level_image, &level_corners, true);
+        let level_descriptors = compute_descriptors(&level_image, &level_corners, &level_angles)?;
+        let scale_x = image.width() as f64 / level_image.width() as f64;
+        let scale_y = image.height() as f64 / level_image.height() as f64;
+        for ((corner, angle), descriptor) in level_corners
+            .iter()
+            .zip(level_angles)
+            .zip(level_descriptors)
+        {
+            // Pixel centres scale about the half-pixel offset.
+            let full = Point2::new(
+                (corner.x + 0.5) * scale_x - 0.5,
+                (corner.y + 0.5) * scale_y - 0.5,
+            );
+            if camera.unproject(&full).is_none() {
+                continue;
+            }
+            corners.push(full);
+            corner_angles.push(angle);
+            descriptors.push(descriptor);
+            scales.push(((scale_x + scale_y) / 2.0) as f32);
+        }
+    }
+    let rays = unproject_rays(camera, &corners)?;
+    let (hashes, bow_vector) = compute_hash_bow(&descriptors, config.bow_bits);
+    Ok((
+        MapperImageFeatures {
+            corners,
+            corner_angles,
+            descriptors,
+            rays,
+            hashes,
+            bow_vector,
+        },
+        scales,
+    ))
+}
+
+/// `image` shrunk by `scale` with bilinear sampling at the pixel centres;
+/// `None` once it would be too small to hold a descriptor patch.
+fn downscale_bilinear(image: &RawU16Image, scale: f64) -> Option<RawU16Image> {
+    let width = (image.width() as f64 / scale).round() as usize;
+    let height = (image.height() as f64 / scale).round() as usize;
+    if width < 2 * EDGE_THRESHOLD as usize + 8 || height < 2 * EDGE_THRESHOLD as usize + 8 {
+        return None;
+    }
+    let (source_width, source_height) = (image.width(), image.height());
+    let pixels = image.pixels();
+    let ratio_x = source_width as f64 / width as f64;
+    let ratio_y = source_height as f64 / height as f64;
+    RawU16Image::from_fn(width, height, |x, y| {
+        let sx = ((x as f64 + 0.5) * ratio_x - 0.5).clamp(0.0, (source_width - 1) as f64);
+        let sy = ((y as f64 + 0.5) * ratio_y - 0.5).clamp(0.0, (source_height - 1) as f64);
+        let (x0, y0) = (sx.floor() as usize, sy.floor() as usize);
+        let (x1, y1) = (
+            (x0 + 1).min(source_width - 1),
+            (y0 + 1).min(source_height - 1),
+        );
+        let (fx, fy) = (sx - x0 as f64, sy - y0 as f64);
+        let at = |px: usize, py: usize| f64::from(pixels[py * source_width + px]);
+        let top = at(x0, y0) * (1.0 - fx) + at(x1, y0) * fx;
+        let bottom = at(x0, y1) * (1.0 - fx) + at(x1, y1) * fx;
+        (top * (1.0 - fy) + bottom * fy).round() as u16
+    })
+    .ok()
+}
+
 /// Computes the calibrated right-camera pose in the left-camera frame and its
 /// essential matrix, matching `computeEssential(T_0_1, E)`.
 pub fn compute_essential(t_0_1: &SE3) -> Result<Matrix3<f64>, FeaturePipelineError> {
@@ -2971,6 +3084,11 @@ mod tests {
         stewenius_eigen_col_piv_qr_f64, stewenius_eigen_full_v_last4_f64, triangulate2,
         DescriptorMatch, OpenGvMt19937, RelativePoseModel,
     };
+    use super::{
+        downscale_bilinear, extract_mapper_features_pyramid, extract_mapper_features_with,
+    };
+    use crate::camera::DoubleSphereCamera;
+    use crate::mapper::OfflineMapperConfig;
     use crate::pyramid::RawU16Image;
     use nalgebra::{DMatrix, DVector, Matrix3, Point2, SMatrix, Vector3, Vector4};
     use serde_json::Value;
@@ -3113,6 +3231,61 @@ mod tests {
 
         assert_eq!(refined.rotation, initial.rotation);
         assert_eq!(refined.translation, initial.translation);
+    }
+
+    fn blob_texture(width: usize, height: usize) -> RawU16Image {
+        RawU16Image::from_fn(width, height, |x, y| {
+            let (fx, fy) = (x as f64, y as f64);
+            let value = 0.5
+                + 0.25 * (fx * 0.21).sin() * (fy * 0.17).cos()
+                + 0.25 * ((fx * 0.05 + fy * 0.09).sin() * (fx * 0.13 - fy * 0.07).cos());
+            (value.clamp(0.0, 1.0) * 65535.0).round() as u16
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn single_level_pyramid_is_the_single_scale_extractor() {
+        let image = blob_texture(320, 240);
+        let camera =
+            DoubleSphereCamera::new(250.0, 250.0, 160.0, 120.0, 0.0, 0.0, 320, 240).unwrap();
+        let config = OfflineMapperConfig::default();
+        let single = extract_mapper_features_with(&image, &camera, config, 0.01).unwrap();
+        let (pyramid, scales) =
+            extract_mapper_features_pyramid(&image, &camera, config, 0.01, 1, 1.2).unwrap();
+        assert!(!single.is_empty());
+        assert_eq!(single, pyramid);
+        assert!(scales.is_empty());
+    }
+
+    #[test]
+    fn pyramid_features_keep_the_budget_and_full_image_coordinates() {
+        let image = blob_texture(320, 240);
+        let camera =
+            DoubleSphereCamera::new(250.0, 250.0, 160.0, 120.0, 0.0, 0.0, 320, 240).unwrap();
+        let config = OfflineMapperConfig {
+            max_points: 300,
+            ..OfflineMapperConfig::default()
+        };
+        let (features, scales) =
+            extract_mapper_features_pyramid(&image, &camera, config, 0.01, 4, 1.2).unwrap();
+        assert!(features.len() <= 300);
+        assert_eq!(scales.len(), features.len());
+        assert_eq!(scales[0], 1.0);
+        assert!(scales.iter().any(|&scale| scale > 1.5));
+        assert_eq!(features.descriptors.len(), features.len());
+        assert_eq!(features.rays.len(), features.len());
+        assert!(features.corners.iter().all(|corner| corner.x >= 0.0
+            && corner.y >= 0.0
+            && corner.x < 320.0
+            && corner.y < 240.0));
+        // Coarser levels contribute corners off the level-0 pixel grid.
+        assert!(features
+            .corners
+            .iter()
+            .any(|corner| corner.x.fract() != 0.0 || corner.y.fract() != 0.0));
+        assert!(downscale_bilinear(&image, 1.2)
+            .is_some_and(|smaller| smaller.width() == 267 && smaller.height() == 200));
     }
 
     #[test]

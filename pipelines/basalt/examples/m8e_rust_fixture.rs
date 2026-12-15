@@ -94,6 +94,8 @@ fn main() {
                 image: id(&o["image"]),
                 feature_id: u(&o["feature_id"]),
                 pixel: Point2::new(p[0], p[1]),
+                depth: None,
+                pixel_scale: 1.0,
             });
         }
         let d = a::<2>(&x["direction"]);

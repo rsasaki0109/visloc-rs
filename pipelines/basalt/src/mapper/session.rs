@@ -594,6 +594,16 @@ pub struct NfrMapper {
     /// carries the frame index separately; retaining that distinction keeps
     /// M7 packets with compact frame IDs usable by the later graph stages.
     pub feature_corners: BTreeMap<TimeCamId, MapperImageFeatures>,
+    /// Depth-sensor depth (metres, NaN where none) of each feature of an
+    /// image in `feature_corners`, by feature index; empty unless the caller
+    /// supplies depth (an RGB-D camera). [`Self::setup_opt`] copies it onto
+    /// the landmark observations for the global BA's depth residuals.
+    pub feature_depths: BTreeMap<TimeCamId, Vec<f32>>,
+    /// Pyramid level scale of each feature of an image in `feature_corners`
+    /// (`features::extract_mapper_features_pyramid`); absent for
+    /// single-scale images. [`Self::setup_opt`] copies it onto the landmark
+    /// observations as their pixel noise scale.
+    pub feature_scales: BTreeMap<TimeCamId, Vec<f32>>,
     /// Inverted HashBoW index: hash bucket -> images whose `bow_vector`
     /// contains that hash.  `query_bow_candidates` (`features.rs`) only ever
     /// scores a database entry that shares a hash bucket with the query (its
@@ -691,6 +701,8 @@ impl NfrMapper {
             factors: self.factors.clone(),
             img_data: BTreeMap::new(),
             feature_corners,
+            feature_depths: self.feature_depths.clone(),
+            feature_scales: self.feature_scales.clone(),
             hash_index: BTreeMap::new(),
             feature_matches: self.feature_matches.clone(),
             feature_match_data: BTreeMap::new(),
@@ -792,6 +804,8 @@ impl NfrMapper {
             },
             img_data: BTreeMap::new(),
             feature_corners: BTreeMap::new(),
+            feature_depths: BTreeMap::new(),
+            feature_scales: BTreeMap::new(),
             hash_index: BTreeMap::new(),
             feature_matches: Matches::new(),
             feature_match_data: BTreeMap::new(),
@@ -1319,7 +1333,33 @@ impl NfrMapper {
             self.feature_config.min_triangulation_distance,
         ));
         let report = result.report.clone();
-        self.lmdb = NfrMapperLandmarkDb::from_landmarks(result.landmarks);
+        let mut landmarks = result.landmarks;
+        if !self.feature_depths.is_empty() {
+            for landmark in landmarks.values_mut() {
+                for observation in &mut landmark.observations {
+                    observation.depth = self
+                        .feature_depths
+                        .get(&observation.image)
+                        .and_then(|depths| depths.get(observation.feature_id as usize))
+                        .map(|&depth| f64::from(depth))
+                        .filter(|depth| depth.is_finite() && *depth > 0.0);
+                }
+            }
+        }
+        if !self.feature_scales.is_empty() {
+            for landmark in landmarks.values_mut() {
+                for observation in &mut landmark.observations {
+                    if let Some(&scale) = self
+                        .feature_scales
+                        .get(&observation.image)
+                        .and_then(|scales| scales.get(observation.feature_id as usize))
+                    {
+                        observation.pixel_scale = f64::from(scale);
+                    }
+                }
+            }
+        }
+        self.lmdb = NfrMapperLandmarkDb::from_landmarks(landmarks);
         Ok(report)
     }
 
@@ -1404,6 +1444,8 @@ impl NfrMapper {
                                     image: host,
                                     feature_id: host_feature,
                                     pixel,
+                                    depth: None,
+                                    pixel_scale: 1.0,
                                 },
                             ));
                             owner.insert((host, host_feature), track_id);
@@ -1422,6 +1464,8 @@ impl NfrMapper {
                                 image: second,
                                 feature_id: second_feature,
                                 pixel,
+                                depth: None,
+                                pixel_scale: 1.0,
                             },
                         ));
                         owner.insert((second, second_feature), track_id);

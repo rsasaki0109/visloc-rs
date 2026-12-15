@@ -32,8 +32,11 @@ use nalgebra::{UnitQuaternion, Vector2, Vector3};
 use serde_json::json;
 use visloc_basalt::config::BasaltConfig;
 use visloc_basalt::dense_lk::{DenseLkConfig, DenseLkTracker};
+use visloc_basalt::mapper::GlobalBaConfig;
 use visloc_basalt::mapper_correction::{propagate_interpolated, tum_string};
-use visloc_basalt::mapper_online::{OnlineMapperConfig, OnlineNfrMapper, SentImageFilter};
+use visloc_basalt::mapper_online::{
+    MapperDepthImage, OnlineMapperConfig, OnlineNfrMapper, SentImageFilter,
+};
 use visloc_basalt::types::{ImuSample, TrackObservation};
 use visloc_basalt::vio::OfImageData;
 use visloc_basalt::{
@@ -72,6 +75,14 @@ struct Args {
     /// Older keyframes tried as loop candidates per keyframe
     /// (`--loop-candidates`, `OnlineMapperConfig::loop_candidates_top_k`).
     loop_candidates: usize,
+    /// Mapper feature pyramid (`--mapper-pyramid-levels`,
+    /// `--mapper-pyramid-scale`; `OnlineMapperConfig::feature_pyramid_levels`).
+    pyramid_levels: usize,
+    pyramid_scale: f64,
+    /// Inverse-depth standard deviation (1/m) of the depth residuals in the
+    /// mapper's global BA (`--mapper-depth-std`,
+    /// `GlobalBaConfig::depth_inverse_std`); `None` keeps the BA bearing-only.
+    mapper_depth_std: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +100,8 @@ impl Args {
          [--max-depth M] [--max-frames N] [--frontend lk|basalt] [--no-rotation-seed] [--mapper] \
          [--match-top-k N] [--loop-gap-keyframes N] [--feature-quality Q] [--lk-fb-threshold PX] [--lk-levels N] \
          [--mapper-joint-factors] [--mapper-relative-pose-weight W] \
-         [--loop-candidates N]"
+         [--loop-candidates N] [--mapper-pyramid-levels N] [--mapper-pyramid-scale S] \
+         [--mapper-depth-std S]"
     }
 
     fn parse() -> Result<Self, String> {
@@ -112,6 +124,9 @@ impl Args {
         let mut mapper_joint_factors = false;
         let mut mapper_relative_pose_weight = None;
         let mut loop_candidates = 0;
+        let mut pyramid_levels = OnlineMapperConfig::default().feature_pyramid_levels;
+        let mut pyramid_scale = OnlineMapperConfig::default().feature_pyramid_scale;
+        let mut mapper_depth_std = None;
         let mut arguments = std::env::args().skip(1);
         fn number(option: &str, value: Option<String>) -> Result<f64, String> {
             value
@@ -167,6 +182,13 @@ impl Args {
                 "--mapper-relative-pose-weight" => {
                     mapper_relative_pose_weight = Some(number(&argument, arguments.next())?)
                 }
+                "--mapper-pyramid-levels" => {
+                    pyramid_levels = number(&argument, arguments.next())? as usize
+                }
+                "--mapper-pyramid-scale" => pyramid_scale = number(&argument, arguments.next())?,
+                "--mapper-depth-std" => {
+                    mapper_depth_std = Some(number(&argument, arguments.next())?)
+                }
                 "--lk-levels" => lk.levels = number(&argument, arguments.next())? as usize,
                 "--frontend" => {
                     frontend = match arguments.next().as_deref() {
@@ -199,6 +221,9 @@ impl Args {
             mapper_joint_factors,
             mapper_relative_pose_weight,
             loop_candidates,
+            pyramid_levels,
+            pyramid_scale,
+            mapper_depth_std,
         })
     }
 }
@@ -508,6 +533,32 @@ impl UndistortMap {
         }
     }
 
+    /// The depth map in the undistorted image, nearest source pixel (a
+    /// blend across a depth edge would invent a surface); zero outside
+    /// `[min_depth, max_depth]`.
+    fn apply_depth(&self, depth: &DepthImage, min_depth: f64, max_depth: f64) -> Vec<f32> {
+        let range = min_depth as f32..=max_depth as f32;
+        self.source
+            .iter()
+            .map(|&(x, y)| {
+                let (x, y) = (x.round(), y.round());
+                if !(x >= 0.0 && y >= 0.0) {
+                    return 0.0;
+                }
+                let (x, y) = (x as usize, y as usize);
+                if x >= depth.width || y >= depth.height {
+                    return 0.0;
+                }
+                let value = depth.metres[y * depth.width + x];
+                if range.contains(&value) {
+                    value
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
     fn apply(&self, image: &RawU16Image) -> Vec<u16> {
         let pixels = image.pixels();
         self.source
@@ -590,7 +641,10 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             mapper_config,
             calibration.clone(),
             config.offline_mapper_config()?,
-            config.mapper_global_ba_config()?,
+            GlobalBaConfig {
+                depth_inverse_std: args.mapper_depth_std.unwrap_or(0.0),
+                ..config.mapper_global_ba_config()?
+            },
             OnlineMapperConfig {
                 // The virtual right camera has no image.
                 cam0_only: true,
@@ -599,6 +653,8 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 loop_candidates_top_k: args.loop_candidates,
                 loop_gap_keyframes: args.loop_gap_keyframes,
                 feature_quality_level: args.feature_quality,
+                feature_pyramid_levels: args.pyramid_levels,
+                feature_pyramid_scale: args.pyramid_scale,
                 ..OnlineMapperConfig::default()
             },
         ))
@@ -624,6 +680,22 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         let timestamp_ns = (stamp * 1e9).round() as i64;
         let cam0 = grey_image(&args.tum_dir.join(rgb_name))?;
         let depth = DepthImage::open(&args.tum_dir.join(depth_name), args.depth_scale)?;
+        if let (Some(mapper), Some(map), true) = (
+            mapper.as_mut(),
+            undistort_map.as_ref(),
+            args.mapper_depth_std.is_some(),
+        ) {
+            mapper.add_depth_image(
+                timestamp_ns,
+                MapperDepthImage {
+                    width: map.width,
+                    height: map.height,
+                    depth: map
+                        .apply_depth(&depth, args.min_depth, args.max_depth)
+                        .into(),
+                },
+            );
+        }
         // The mapper detects and matches keyframe features under the
         // pinhole model, so it gets the undistorted image.
         let of_images = match undistort_map.as_ref() {

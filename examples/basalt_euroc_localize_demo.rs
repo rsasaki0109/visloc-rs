@@ -2906,6 +2906,8 @@ mod tests {
                     image,
                     feature_id: entry.corners.len() as u64,
                     pixel,
+                    depth: None,
+                    pixel_scale: 1.0,
                 });
                 entry.corners.push(pixel);
                 entry.descriptors.push(descriptor(track_id));
