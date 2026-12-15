@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `obstacles_offline` prints the milliseconds per frame of each stage.
+  The stereo window costs are now summed for all disparities at once
+  (`stereo::sad_costs`): on KITTI 06, one thread, a frame takes 59 ms
+  instead of 227 ms, with the same output (docs/object_pipeline_plan.md,
+  Phase 4).
 - `obstacles_offline --scan-candidates`: the breast-height scan's trunks
   join the candidates (`source`, `rises` columns), and
   `objects_verifier_eval --obstacles` uses both. On SemanticKITTI the trees

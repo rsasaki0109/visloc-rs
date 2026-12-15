@@ -99,17 +99,7 @@ pub(crate) fn match_point(
     if max_d < 2 {
         return None;
     }
-    let costs: Vec<i32> = (0..=max_d)
-        .map(|d| {
-            let mut sad = 0;
-            for yy in y - h..=y + h {
-                for xx in x - h..=x + h {
-                    sad += (left.at(xx, yy) - right.at(xx - d, yy)).abs();
-                }
-            }
-            sad
-        })
-        .collect();
+    let costs = sad_costs(left, right, x, y, h, max_d, Direction::Left);
     let (best, &c0) = costs.iter().enumerate().min_by_key(|(_, c)| **c)?;
     let second = costs
         .iter()
@@ -168,6 +158,83 @@ pub fn box_disparity(
     }
     found.sort_by(f64::total_cmp);
     Some(found[found.len() / 2])
+}
+
+/// Which way a match is searched.
+#[derive(Clone, Copy)]
+pub(crate) enum Direction {
+    /// A left-image window against the right image, `d` pixels to the left.
+    Left,
+    /// A right-image window against the left image, `d` pixels to the right.
+    Right,
+}
+
+/// The sum of absolute differences between the window of half-size `h`
+/// around `(x, y)` and the other image's window `d` pixels away, for every
+/// `d` in `0..=max_d`. The windows must fit in the images. Each pixel of
+/// the window adds its difference to all the disparities at once, over a
+/// contiguous run of the other image's row, which the compiler vectorises.
+pub(crate) fn sad_costs(
+    left: &GrayView,
+    right: &GrayView,
+    x: usize,
+    y: usize,
+    h: usize,
+    max_d: usize,
+    direction: Direction,
+) -> Vec<i32> {
+    // 16-bit sums while they cannot overflow (windows up to 15 x 15): twice
+    // as many lanes per instruction.
+    if (2 * h + 1) * (2 * h + 1) * 255 <= usize::from(u16::MAX) {
+        accumulate::<u16>(left, right, x, y, h, max_d, direction)
+    } else {
+        accumulate::<u32>(left, right, x, y, h, max_d, direction)
+    }
+}
+
+/// [`sad_costs`] with sums of type `T`.
+fn accumulate<T>(
+    left: &GrayView,
+    right: &GrayView,
+    x: usize,
+    y: usize,
+    h: usize,
+    max_d: usize,
+    direction: Direction,
+) -> Vec<i32>
+where
+    T: Copy + Default + From<u8> + std::ops::AddAssign + Into<u32>,
+{
+    let (from, to) = match direction {
+        Direction::Left => (left, right),
+        Direction::Right => (right, left),
+    };
+    let w = from.width;
+    let mut costs = vec![T::default(); max_d + 1];
+    for yy in y - h..=y + h {
+        let a = &from.pixels[yy * w..(yy + 1) * w];
+        let b = &to.pixels[yy * w..(yy + 1) * w];
+        for xx in x - h..=x + h {
+            let v = a[xx];
+            match direction {
+                // b[xx - d]: the run b[xx - max_d..=xx] backwards.
+                Direction::Left => {
+                    let run = &b[xx - max_d..=xx];
+                    for (c, &u) in costs.iter_mut().zip(run.iter().rev()) {
+                        *c += T::from(v.abs_diff(u));
+                    }
+                }
+                // b[xx + d]: the run b[xx..=xx + max_d].
+                Direction::Right => {
+                    let run = &b[xx..=xx + max_d];
+                    for (c, &u) in costs.iter_mut().zip(run) {
+                        *c += T::from(v.abs_diff(u));
+                    }
+                }
+            }
+        }
+    }
+    costs.into_iter().map(|c| c.into() as i32).collect()
 }
 
 #[cfg(test)]
