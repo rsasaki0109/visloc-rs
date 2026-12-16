@@ -1100,6 +1100,24 @@ Two cautions:
 The network is trained on SemanticKITTI (CC BY-NC-SA 4.0); its weights and
 probabilities stay out of the repository.
 
+**Averaged over the track.** One frame's crop can be cut by an occluder or
+the image's edge, so `objects_verifier_eval` also averages the `crop_*`
+probabilities over the track (with `--causal`, over the frames up to the
+candidate's). Three seeds each:
+
+| Real type | Verifier | CNN of the frame: F1 06/07/09 (all five) | + track mean |
+| --- | --- | ---: | ---: |
+| tree | offline | 0.68 (0.55) | 0.68 (0.58) |
+| tree | online (`--causal`) | 0.67 (0.54) | 0.67 (0.54) |
+| pole | offline | 0.55 (0.49) | 0.56 (0.50) |
+| pole | online (`--causal`) | 0.55 (0.49) | 0.53 (0.49) |
+
+The mean helps only offline, where it sees the frames to come (trees on
+all five drives 0.55 to 0.58); online, the frames before add nothing to
+the frame's own crop. Online with the CNN loses little against offline
+(trees 0.67 against 0.68), and half the trees are accepted on first sight
+either way.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
