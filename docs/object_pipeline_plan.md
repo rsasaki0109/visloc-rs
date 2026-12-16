@@ -651,8 +651,8 @@ python3 scripts/render_landmarks_gif.py --euroc WORK/06/euroc \
 On drive 06 (the first 24 s, 116 frames, 8.9 MB; one seed) the street
 trees along the verge are accepted frame after frame: 210 tree candidates
 accepted right, 89 wrong (71 on no landmark, 16 on poles) and 56 missed.
-Poles fare worse: 89 right, 104 wrong (92 on no landmark, often parts of
-the building on the right) and 60 missed. The GIF is not in the
+Poles fare worse: 89 right, 104 wrong (92 on no landmark, such as the
+scaffolding at 4 s) and 60 missed. The GIF is not in the
 repository: the labels are SemanticKITTI's (CC BY-NC-SA 4.0).
 
 ### Phase 6: trees
