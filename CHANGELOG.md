@@ -6,6 +6,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- A visual-inertial SLAM simulator in the browser
+  (`bindings/wasm/web/sim/`, on GitHub Pages at `slam/sim/`): the wasm VIO
+  on a virtual camera in a synthetic room with exact ground truth. Camera
+  path, texture, image size, frame rate, field of view, IMU noise and
+  camera-IMU time offset per run; speed, image noise, motion blur, gyro and
+  accel bias and the watchdog live; shake, cover the lens, or drive the
+  camera with the keys. Shows the tracked points, the landmarks, the drift,
+  the 4-DoF ATE and the estimated against the true biases.
 - `obstacles_offline --width-profile`: each box's width also 0.3-0.8,
   1.8-2.4 and 2.6-3.2 m above the ground (`width_low,width_upper,
   width_top`), used by `objects_verifier_eval --obstacles` when present. It
