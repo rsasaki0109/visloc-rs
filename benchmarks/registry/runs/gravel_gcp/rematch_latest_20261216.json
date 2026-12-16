@@ -41,7 +41,7 @@
       "--offset",
       "193000,5025000,0",
       "--out",
-      "survey_v4"
+      "survey_v6"
     ],
     "cwd": "/home/user/visloc-rs",
     "raw": "scripts/survey/run_survey.sh --images prep/images --camera '1218 812 1216.5643 1216.5643 609 406' --gps-priors prep/gps_priors_wgs84_msl.txt --gcps prep/gcps_c8.txt --marks prep/gcp_marks.txt --epsg 32187 --offset 193000,5025000,0 --out survey_v6"
