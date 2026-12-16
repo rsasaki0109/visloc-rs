@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/render_landmarks_gif.py`: a GIF of one SemanticKITTI drive with
+  the obstacle candidates, the ones the online verifier accepts as trees or
+  poles, and where they fall against the labelled landmarks
+  (docs/object_pipeline_plan.md, Phase 5).
 - `objects_verifier_eval --causal`: the track features see only the
   track up to each candidate, as a verifier running while the track grows.
   On SemanticKITTI trees the F1 goes from 0.62 to 0.61 and a tree is first
