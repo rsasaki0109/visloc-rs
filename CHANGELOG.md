@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `objects_verifier_eval`: with `crop_*` columns, their mean over the
+  track is a track feature too (over the frames so far with `--causal`).
+  Offline it lifts trees on all five SemanticKITTI drives from F1 0.55 to
+  0.58; online it adds nothing (docs/object_pipeline_plan.md, Phase 6).
 - `scripts/train_crop_classifier.py`: a small CNN from each obstacle
   candidate's camera crop to the SemanticKITTI class of the LiDAR points in
   its footprint, leave one drive out, written as `crop_*` columns that

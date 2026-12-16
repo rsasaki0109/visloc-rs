@@ -258,6 +258,10 @@ fn read_obstacles(
                     trunk,
                     iou: get("detector_iou"),
                     score: get("detector_score"),
+                    crop: crop_columns
+                        .iter()
+                        .map(|&i| cells[i].parse().unwrap_or(0.0))
+                        .collect(),
                 },
             ));
         }
@@ -298,6 +302,8 @@ struct TrackSample {
     trunk: Option<f64>,
     iou: f64,
     score: f64,
+    /// The crop classifier's class probabilities (`crop_*`), empty without.
+    crop: Vec<f64>,
 }
 
 /// Features of the whole track a candidate belongs to: how long it lasts,
@@ -329,6 +335,10 @@ fn track_features(track: &[&TrackSample]) -> Vec<f64> {
     // median.
     let mut widths: Vec<f64> = track.iter().filter_map(|s| s.trunk).collect();
     widths.sort_by(f64::total_cmp);
+    // The crop classifier's probabilities, averaged over the track: one
+    // frame's crop can be cut by an occluder or the image's edge.
+    let classes = track[0].crop.len();
+    let crop_mean = (0..classes).map(|k| track.iter().map(|s| s.crop[k]).sum::<f64>() / n);
     vec![
         n.ln(),
         duration,
@@ -344,6 +354,9 @@ fn track_features(track: &[&TrackSample]) -> Vec<f64> {
         widths.len() as f64 / n,
         widths.get(widths.len() / 2).copied().unwrap_or(0.0),
     ]
+    .into_iter()
+    .chain(crop_mean)
+    .collect()
 }
 
 fn read(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
