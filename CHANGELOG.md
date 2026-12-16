@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- The browser SLAM simulator (`slam/sim/`) gets realistic environments: a
+  living room, an office corridor, a warehouse and a city street, with
+  procedural textures, lamps and sun, ambient occlusion and walking people;
+  and a camera model with lens distortion (passed to the VIO's rig),
+  rolling shutter, vignetting, auto exposure and changing light
+  (flickering lamps, lights going off, passing clouds).
 - A visual-inertial SLAM simulator in the browser
   (`bindings/wasm/web/sim/`, on GitHub Pages at `slam/sim/`): the wasm VIO
   on a virtual camera in a synthetic room with exact ground truth. Camera

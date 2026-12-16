@@ -4,10 +4,10 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three";
-import {
-  BOXES, CameraRenderer, IMU_FROM_CAM_POSE, Motion, PATHS, ROOM,
-  gaussian, makeTextures, mat, rng,
-} from "./world.js";
+import { IMU_FROM_CAM_POSE, Motion, gaussian, mat, rng } from "./world.js";
+import { SCENES, personAt } from "./scenes.js";
+import { Materials } from "./textures.js";
+import { Lens, SceneRenderer } from "./render.js";
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -26,7 +26,24 @@ const ACCEL_BIAS_DIR = norm([-0.4, 0.7, 0.3]);
 const ctl = { speed: 1, keys: new Set(), shakeAmp: 1 };
 const live = {};
 
-for (const [key, p] of Object.entries(PATHS)) $("s-path").add(new Option(p.label, key));
+for (const [key, sc] of Object.entries(SCENES)) $("s-scene").add(new Option(sc.label, key));
+function fillPaths() {
+  const sel = $("s-path"), keep = sel.value;
+  sel.length = 0;
+  for (const [key, p] of Object.entries(SCENES[$("s-scene").value].paths)) sel.add(new Option(p.label, key));
+  sel.add(new Option("Drive it yourself (keys / buttons)", "manual"));
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+}
+$("s-scene").addEventListener("input", fillPaths);
+fillPaths();
+
+/** Lenses: radial-tangential [k1, k2, p1, p2]. */
+const LENSES = {
+  none: [0, 0, 0, 0],
+  phone: [0.05, -0.02, 0.0005, -0.0008],
+  wide: [-0.22, 0.05, 0.001, -0.0007],
+  strong: [-0.32, 0.1, 0, 0],
+};
 
 const formats = {
   "s-fov": (v) => `${v}°`,
@@ -38,6 +55,9 @@ const formats = {
   "l-blur": (v) => (v < 1 ? "none" : `${((v * 1000) / IMU_RATE).toFixed(1)} ms`), // in IMU steps
   "l-gbias": (v) => `${(+v).toFixed(1)} °/s`,
   "l-abias": (v) => `${(+v).toFixed(2)} m/s²`,
+  "l-rs": (v) => (v == 0 ? "global shutter" : `${v} ms readout`),
+  "l-vig": (v) => (v == 0 ? "none" : `${Math.round(v * 100)} % at the corners`),
+  "l-people": (v) => (v == 0 ? "none" : `${v}`),
 };
 function readControls() {
   for (const [id, f] of Object.entries(formats)) $(`o-${id.slice(2)}`).textContent = f($(id).value);
@@ -45,6 +65,11 @@ function readControls() {
   live.blurSteps = +$("l-blur").value;
   live.gyroBias = +$("l-gbias").value * DEG;
   live.accelBias = +$("l-abias").value;
+  live.rollingS = +$("l-rs").value / 1000;
+  live.vignette = +$("l-vig").value;
+  live.people = +$("l-people").value;
+  live.autoExposure = $("l-ae").checked;
+  live.lighting = $("l-light").value;
   live.realtime = $("l-realtime").checked;
   live.follow = $("l-follow").checked;
   ctl.speed = +$("l-speed").value;
@@ -59,8 +84,9 @@ function scenario() {
   const fov = +$("s-fov").value * DEG;
   const f = w / 2 / Math.tan(fov / 2);
   return {
+    scene: $("s-scene").value,
     path: $("s-path").value,
-    texture: $("s-texture").value,
+    lens: $("s-lens").value,
     width: w, height: h,
     k: { fx: f, fy: f, cx: (w - 1) / 2, cy: (h - 1) / 2 },
     fps: +$("s-fps").value,
@@ -157,17 +183,47 @@ orbit.target.set(0, 0, 0.8);
 orbit.enableDamping = true;
 orbit.update();
 
-{
-  const edges = (geo, color, pos) => {
-    const l = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color }));
-    l.position.set(...pos);
-    scene.add(l);
-  };
-  edges(new THREE.BoxGeometry(2 * ROOM.x, 2 * ROOM.y, ROOM.h), 0x4a525b, [0, 0, ROOM.h / 2]);
-  for (const [cx, cy, sx, sy, h] of BOXES) edges(new THREE.BoxGeometry(sx, sy, h), 0x5c656f, [cx, cy, h / 2]);
-  const grid = new THREE.GridHelper(10, 10, 0x2b3036, 0x2b3036);
+/** The scene's outlines in the map, and its people. */
+let statics = null;
+const peopleBoxes = [];
+const edgeBox = (x0, y0, z0, x1, y1, z1, color) => {
+  const l = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0)), new THREE.LineBasicMaterial({ color }));
+  l.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+  return l;
+};
+function showScene(sc, outlines) {
+  if (statics) scene.remove(statics);
+  statics = new THREE.Group();
+  outlines.forEach((o, i) => statics.add(edgeBox(...o, i === 0 ? 0x4a525b : 0x5c656f)));
+  const [x0, y0, , x1, y1] = sc.bounds;
+  const size = Math.ceil(Math.max(x1 - x0, y1 - y0));
+  const grid = new THREE.GridHelper(size, size > 40 ? size / 5 : size, 0x2b3036, 0x2b3036);
   grid.rotation.x = Math.PI / 2;
-  scene.add(grid);
+  grid.position.set((x0 + x1) / 2, (y0 + y1) / 2, 0);
+  statics.add(grid);
+  peopleBoxes.length = 0;
+  for (let i = 0; i < sc.people.length; i++) {
+    const b = edgeBox(-0.13, -0.23, 0, 0.13, 0.23, 1.74, 0x6cc48a);
+    b.matrixAutoUpdate = false;
+    b.visible = false;
+    statics.add(b);
+    peopleBoxes.push(b);
+  }
+  scene.add(statics);
+  view.position.set(...sc.view.pos);
+  orbit.target.set(...sc.view.target);
+  view.far = 2000;
+  view.updateProjectionMatrix();
+  orbit.update();
+}
+function placePeople(sc, t) {
+  peopleBoxes.forEach((b, i) => {
+    b.visible = i < live.people;
+    if (!b.visible) return;
+    const q = personAt(sc.people[i], t);
+    const c = Math.cos(q.heading), s = Math.sin(q.heading);
+    b.matrix.set(c, -s, 0, q.p[0], s, c, 0, q.p[1], 0, 0, 1, q.p[2], 0, 0, 0, 1);
+  });
 }
 
 class Path {
@@ -252,7 +308,7 @@ new ResizeObserver(resizeMap).observe($("map"));
 let sim = null; // the current run
 let runId = 0;
 let lastRenderer = null;
-const textureCache = new Map();
+const materialCache = new Map();
 
 for (const b of ["b-start", "b-go"]) $(b).addEventListener("click", () => start().catch((err) => showError(String(err?.message ?? err))));
 $("b-pause").addEventListener("click", togglePause);
@@ -279,14 +335,20 @@ async function start() {
   wake();
   $("error").hidden = true;
   const scn = scenario();
-  if (!textureCache.has(scn.texture)) textureCache.set(scn.texture, makeTextures(scn.texture));
+  const sc = SCENES[scn.scene];
+  setStatus("init", "Building the scene", "");
+  await new Promise((r) => setTimeout(r, 20)); // let the status paint
+  if (id !== runId) return;
+  if (!materialCache.has(scn.scene)) materialCache.set(scn.scene, new Materials(3));
   lastRenderer?.dispose();
-  const renderer = new CameraRenderer(scn.width, scn.height, scn.k, textureCache.get(scn.texture));
+  const lens = new Lens(scn.width, scn.height, scn.k, LENSES[scn.lens]);
+  const renderer = new SceneRenderer(lens.render.width, lens.render.height, lens.render.k, sc, materialCache.get(scn.scene));
   lastRenderer = renderer;
+  showScene(sc, renderer.outlines);
   const spf = IMU_RATE / scn.fps;
   const noise = (d) => d * Math.max(scn.imuNoise, 0.05);
   const rig = {
-    width: scn.width, height: scn.height, ...scn.k, distortion: [0, 0, 0, 0],
+    width: scn.width, height: scn.height, ...scn.k, distortion: LENSES[scn.lens],
     imuFromCamera: IMU_FROM_CAM_POSE,
     imuRateHz: IMU_RATE,
     // What the estimator is told: the noise it gets (with a floor, so a
@@ -301,8 +363,9 @@ async function start() {
 
   ctl.keys.clear();
   sim = {
-    id, scn, renderer, spf, rig, key: scenarioKey(),
-    motion: new Motion({ path: scn.path, imuRate: IMU_RATE, controls: ctl }),
+    id, scn, sc, renderer, lens, spf, rig, key: scenarioKey(),
+    motion: new Motion({ path: scn.path === "manual" ? null : sc.paths[scn.path], manual: sc.manual, imuRate: IMU_RATE, controls: ctl }),
+    gain: 1,
     rand: rng(scn.seed * 7919),
     noiseTable: null,
     gyroWalk: [0, 0, 0], accelWalk: [0, 0, 0],
@@ -313,7 +376,9 @@ async function start() {
     ate: { n: 0, e: [0, 0, 0], g: [0, 0, 0], ee: 0, gg: 0, xx: 0, xy: 0, zz: 0 },
     lenGt: 0, lenEst: 0, prevGt: null, prevEst: null,
     chart: [], resetsAt: [], rate: [], last: null, msAvg: 0,
-    acc: new Float32Array(scn.width * scn.height),
+    acc: new Float32Array(lens.render.width * lens.render.height * 3),
+    rgb: new Float32Array(scn.width * scn.height * 3),
+    view: null, // the last frame for the inset (RGBA)
   };
   sim.noiseTable = Float32Array.from({ length: 1 << 18 }, () => gaussian(sim.rand));
   window.simLog = [];
@@ -362,27 +427,84 @@ function imuSample(s, step) {
   ];
 }
 
-/** The frame at `step`: the view averaged over the exposure (centred on the
- * frame time), plus pixel noise. */
+/** Lamps and daylight (0-1) at time t for the lighting setting. */
+function lighting(t) {
+  const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+  switch (live.lighting) {
+    case "flicker": {
+      // A failing tube: dips of 20-60 % for a few frames at a time.
+      const slot = Math.floor(t * 12);
+      const dip = hash(slot) < 0.25 ? 0.4 + 0.4 * hash(slot + 0.5) : 1;
+      return { lamps: dip, daylight: dip };
+    }
+    case "blackout": {
+      // Every 12 s the lights go off for 2 s (daylight through the windows
+      // stays; outdoors, a tunnel's shade).
+      const u = (t - 6) % 12;
+      const off = t < 6 ? 0 : Math.min(1, Math.max(0, Math.min(u / 0.15, (2 - u) / 0.15)));
+      return { lamps: 1 - 0.95 * off, daylight: 1 - 0.75 * off };
+    }
+    case "clouds": {
+      const c = 0.5 + 0.5 * Math.sin(0.45 * t) * Math.sin(0.17 * t + 1);
+      return { lamps: 1, daylight: 0.35 + 0.65 * c };
+    }
+    default:
+      return { lamps: 1, daylight: 1 };
+  }
+}
+
+/** The frame at `step` (the middle of its exposure and of its readout): the
+ * view averaged over the exposure, each band of rows at its own time for a
+ * rolling shutter, through the lens, vignetted, with auto exposure and
+ * pixel noise. Returns the grey image the VIO gets. */
 function renderFrame(s, step) {
-  const acc = s.acc;
+  const acc = s.acc, R = s.lens.render, dt = 1 / IMU_RATE;
   acc.fill(0);
   const covered = s.simT < s.coverUntil;
   const n = live.blurSteps + 1;
-  if (covered) {
-    acc.fill(6);
-  } else {
+  const bandsN = live.rollingS > 0 ? 16 : 1;
+  if (!covered) {
     for (let j = 0; j < n; j++) {
-      const q = s.motion.pose(step + j - Math.floor((n - 1) / 2));
-      s.renderer.renderInto(acc, q.p, q.R, 1 / n);
+      const e = j - (n - 1) / 2; // steps from the middle of the exposure
+      const bands = [];
+      for (let b = 0; b < bandsN; b++) {
+        const y0 = Math.round((b * R.height) / bandsN), y1 = Math.round(((b + 1) * R.height) / bandsN);
+        const row = ((y0 + y1) / 2 / R.height - 0.5) * live.rollingS / dt; // steps
+        const at = step + e + row;
+        const q = s.motion.poseAt(at);
+        bands.push({ y0, y1, p: q.p, R: q.R, t: at * dt });
+      }
+      s.renderer.renderInto(acc, bands, { gain: s.gain, ...lighting(step * dt), people: live.people }, 1 / n);
     }
   }
-  const gray = new Uint8Array(acc.length);
-  const sigma = live.noise, tab = s.noiseTable, mask = tab.length - 1;
-  let o = (s.rand() * tab.length) | 0;
-  for (let i = 0; i < acc.length; i++) {
-    const v = acc[i] + sigma * tab[(o + i * 7) & mask];
-    gray[i] = v < 0 ? 0 : v > 255 ? 255 : v + 0.5;
+  const rgb = s.rgb;
+  s.lens.apply(acc, rgb);
+  const N = s.scn.width * s.scn.height;
+  const gray = new Uint8Array(N);
+  const view = s.view?.length === N * 4 ? s.view : new Uint8ClampedArray(N * 4);
+  const sigma = live.noise, tab = s.noiseTable, mask = tab.length - 1, vig = live.vignette, r2 = s.lens.r2;
+  let o = (s.rand() * tab.length) | 0, sum = 0;
+  for (let i = 0; i < N; i++) {
+    const v = vig > 0 ? (1 - vig * r2[i]) : 1;
+    const r = rgb[3 * i] * v, g = rgb[3 * i + 1] * v, b = rgb[3 * i + 2] * v;
+    const y = covered ? 4 : 0.299 * r + 0.587 * g + 0.114 * b;
+    sum += y;
+    const nz = sigma * tab[(o + i * 7) & mask];
+    const yv = y + nz;
+    gray[i] = yv < 0 ? 0 : yv > 255 ? 255 : yv + 0.5;
+    const j = 4 * i;
+    if (covered) { view[j] = view[j + 1] = view[j + 2] = gray[i]; }
+    else { view[j] = r + nz; view[j + 1] = g + nz; view[j + 2] = b + nz; }
+    view[j + 3] = 255;
+  }
+  s.view = view;
+  // Auto exposure: steer the mean towards mid-grey over about 0.3 s.
+  if (live.autoExposure && !covered) {
+    const mean = Math.max(1, sum / N);
+    const k = 1 - Math.exp(-(s.spf * dt) / 0.3);
+    s.gain = Math.min(8, Math.max(0.2, s.gain * Math.pow(110 / mean, k)));
+  } else if (!live.autoExposure) {
+    s.gain = 1;
   }
   return gray;
 }
@@ -413,7 +535,8 @@ async function run(s) {
     s.frame++;
     s.motion.forget(step - 64);
     const gt = s.motion.pose(step);
-    show(s, res, gt, gray);
+    placePeople(s.sc, s.simT);
+    show(s, res, gt, s.view);
     // Pace to real time (never sprinting to catch up after a slow stretch).
     const now = performance.now();
     s.rate.push([now, s.simT]);
@@ -543,16 +666,10 @@ function drawMetrics(s, r, err) {
   $("metrics").innerHTML = rows.map(([k, v]) => `<div><span class="k">${k}</span>${v}</div>`).join("");
 }
 
-function drawInset(s, acc, r) {
+function drawInset(s, view, r) {
   const c = $("cam"), g = c.getContext("2d");
-  const img = g.createImageData(c.width, c.height);
-  const d = img.data;
-  for (let i = 0, j = 0; i < acc.length; i++, j += 4) {
-    const v = acc[i];
-    d[j] = d[j + 1] = d[j + 2] = v;
-    d[j + 3] = 255;
-  }
-  g.putImageData(img, 0, 0);
+  g.putImageData(new ImageData(view, c.width, c.height), 0, 0);
+  $("cam-cap").textContent = `camera ${c.width}×${c.height} @ ${s.scn.fps} fps · exposure × ${s.gain.toFixed(2)}`;
   if (r.skipped || !r.trackXY) return;
   const xy = r.trackXY, ids = r.trackIds;
   const rad = Math.max(1.5, c.width / 220);

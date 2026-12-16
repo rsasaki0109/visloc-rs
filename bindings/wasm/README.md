@@ -65,23 +65,40 @@ demo".
 runs the same session (`../pkg`, the single-threaded build) on synthetic
 data with exact ground truth, so no phone, camera or dataset is needed:
 
-- `world.js`: a textured room (procedural textures, rich, sparse or faint),
-  camera paths sampled on a 240 Hz IMU clock (an orbit, a figure eight, a
-  hand-held walk, a pan in place, or driven by the keys), the IMU readings
-  those poses produce (central differences, so they agree with the poses
-  exactly; then EuRoC-like noise, bias and bias random walk), and a WebGL2
-  renderer that draws the camera's view through the pinhole intrinsics.
-  Scripted paths start at rest, as Basalt's window does.
+- `scenes.js`: the environments, built from textured quads and boxes: a
+  living room, a 40 m office corridor, a warehouse with racks, and a city
+  street outdoors (plus the first version's test room of random shapes).
+  Each has its lights (lamps, or the sun and sky), the camera paths that
+  fit it, and routes for people walking through.
+- `textures.js`: every texture drawn on a canvas from a seeded generator
+  (wood floor, paint, brick, concrete, bookshelves, posters, windows, rack
+  bays with labelled boxes, facades, cars, trees, sky, ...), so the page
+  loads no images.
+- `render.js`: a WebGL2 renderer through the pinhole intrinsics: lamps and
+  sun with a light falloff, ambient occlusion where surfaces meet, people
+  walking, and the image drawn in bands of rows, each at its own time
+  (rolling shutter). `Lens` maps the camera's pixels into that render
+  through radial-tangential distortion (the rig the VIO gets carries the
+  same coefficients) and adds vignetting.
+- `world.js`: the camera's poses on a 240 Hz IMU clock (a scene path, or
+  driven by the keys) and the IMU readings they produce (central
+  differences, so they agree with the poses exactly; then EuRoC-like noise,
+  bias and bias random walk). Scripted paths start at rest, as Basalt's
+  window does.
 - `sim.js`: renders each frame (averaged over the exposure for motion
-  blur, plus pixel noise), hands it with the IMU samples to `worker.js`,
-  and draws the estimate against ground truth: aligned by yaw and
-  translation at the first tracked frame (the drift view), and the ATE
-  after the best 4-DoF alignment over the run.
+  blur), applies the lens, auto exposure and pixel noise, hands the grey
+  image with the IMU samples to `worker.js`, and draws the estimate against
+  ground truth: aligned by yaw and translation at the first tracked frame
+  (the drift view), and the ATE after the best 4-DoF alignment over the
+  run.
 
-Image size, frame rate, field of view, IMU noise and the camera-IMU time
-offset apply on Start; speed, image noise, exposure, the biases and the
-watchdog change live, and **Shake** and **Cover the lens** perturb the run
-for a moment. Serve `web/` with `serve.py` and open `/sim/`.
+The environment, path, lens, image size, frame rate, field of view, IMU
+noise and camera-IMU time offset apply on Start. Speed, image noise,
+exposure, rolling shutter, vignetting, auto exposure, the lighting (steady,
+flickering, lights off for 2 s in every 12, passing clouds), the number of
+people walking, the biases and the watchdog change live; **Shake** and
+**Cover the lens** perturb the run for a moment. Serve `web/` with
+`serve.py` and open `/sim/`.
 
 The sensor-free demo (`web/demo/`: advio-02's first 60 s, a few MB; ADVIO is
 CC BY-NC 4.0, see `web/demo/README.md`) is built from an ADVIO sequence:
