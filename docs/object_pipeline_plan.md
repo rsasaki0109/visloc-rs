@@ -1011,6 +1011,40 @@ disparity break into short runs too, and only a run that fills the whole
 search is taken for a wall. It also costs: the trunk-width stage goes from 17 to 64 ms a frame
 (KITTI 06, one thread). It stays opt-in.
 
+#### What the false poles are
+
+Before more features, a look at them. Drives 06, 07 and 09, the offline
+verifier for poles (one seed): 1,114 accepted candidates on a pole, 1,084
+not, of which 161 lie on a tree, 101 on a sign and 822 on no landmark. Of
+those 822, 152 are within 2 m of a labelled pole (outside the 0.5 m margin
+the scoring allows) and 348 more than 5 m from any landmark. One candidate
+per track, 40 drawn at random from the 379 tracks, sorted by eye from the
+crops of camera 0:
+
+| What the box holds | Of 40 | Labelled |
+| --- | ---: | --- |
+| A post: a sign's or a lamp's post, a bollard, a fence post | 11 | 2 as signs, 9 as nothing |
+| A sign's board | 2 | 1 as a sign |
+| A hedge, a bush or a tree | 13 | 4 as trees |
+| A wall, a fence, a stair, a bin | 8 | nothing |
+| A car or a van | 5 | nothing |
+| Unclear (far, small) | 1 | nothing |
+
+- A quarter are posts that a person would call poles; 9 of the 11 have
+  no landmark at all. `semantic_kitti_landmarks.py` keeps a cluster with
+  30 points from two scans (of every fifth scan read), which a thin post
+  may not reach; which of these posts carry pole points in the raw labels
+  was not checked. The measured pole precision may understate the
+  verifier's.
+- A third are vegetation, mostly hedges in wide boxes, and a fifth walls
+  and fences: these are the verifier's own errors, and neither the
+  breast-height scan nor the width profile told them apart.
+- 12 % are vehicles, which a detector (Phase 4, GPU) would name.
+
+So part of the pole problem may be in the landmarks. Next: check the raw
+labels of these posts, and score with a lower `--min-points` or poles and
+signs together; the hedges and walls remain the verifier's to fix.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
