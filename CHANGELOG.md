@@ -10,12 +10,50 @@ All notable changes to `visloc-rs` will be documented here.
   --prior-sigma-scale S`: weight a pose graph prior as if its sigmas were S
   times its own while still dropping it past three of its own, so a prior
   corrects most of a metre of drift over hundreds of tight VIO edges.
+- The breast-height scan builds its window costs once per image row
+  (`stereo::RowCosts`) and the texture test reads whole rows: on KITTI
+  06, one thread, a frame with `--scan-candidates` takes 91 ms instead of
+  166 ms (43 instead of 59 ms without), with the same output
+  (docs/object_pipeline_plan.md, Phase 4).
+- `obstacles_offline` prints the milliseconds per frame of each stage.
+  The stereo window costs are now summed for all disparities at once
+  (`stereo::sad_costs`): on KITTI 06, one thread, a frame takes 59 ms
+  instead of 227 ms, with the same output (docs/object_pipeline_plan.md,
+  Phase 4).
+- `obstacles_offline --scan-candidates`: the breast-height scan's trunks
+  join the candidates (`source`, `rises` columns), and
+  `objects_verifier_eval --obstacles` uses both. On SemanticKITTI the trees
+  found after the verifier move from 62 to 63 %: on streets the scan finds
+  the trees the clustering finds (docs/object_pipeline_plan.md, Phase 6).
+- `visloc_objects::scan` (`breast_height_scan`, `band_scan`,
+  `scan_trunks`): a horizontal scan at breast height from the stereo pair
+  and the trunks that stand out of it, as a forestry LiDAR finds stems.
+  `obstacles_offline --trunk-scan` writes them, with the share of each
+  trunk that goes on up 2–3 m. On SemanticKITTI 06, 07 and 09, half of
+  those that go on up stand on a tree, a pole or a sign, but only a
+  quarter of the trees are found (docs/object_pipeline_plan.md, Phase 6).
+- docs/fomo_forest.md, "Trees": the KITTI-trained tree stages on two
+  minutes of FoMo's forest trail. The verifier accepts 7 of 2,857
+  candidates: the trail's edges cluster into walls, the crowns are out of
+  view and the 0.12 m stereo baseline is short.
 - `visloc_objects::oriented_gradients` (`GradientParams`): a histogram of
   oriented gradients of a box in the image (2 x 4 cells, 8 bins).
   `obstacles_offline` writes it for each candidate (`hog_*`), and
   `objects_verifier_eval --obstacles --gradients` uses it. The verifier's
   F1 for trees on SemanticKITTI 06, 07 and 09 rises from 0.62 to 0.65;
   poles and signs do not gain (docs/object_pipeline_plan.md, Phase 6).
+- `visloc_map_localize::people`: people placed shorter than
+  `min_height_m` (1.0 m; not for boxes cut at the top) or taller than
+  `max_height_m` (2.3 m) are dropped, in `visloc_people_node` and the
+  Copper `PeopleTask` too (0: no bound). On EuRoC MH_02 in the MH_01 map,
+  the people placed fall from 214 rows (28 IDs) to 41 (10 IDs): false
+  detections and an operator on a platform, placed too near.
+- Copper `examples/map_localize_people.ron` and
+  `examples/copper_euroc_people.rs`: the whole graph (EuRoC playback, VIO,
+  map localization, people by YOLOX) as one app, the ROS 2 launch file's
+  counterpart, and `PeopleCsvSink`, which writes the people placed as
+  `visloc_people_node --record` does. MH_02 in the MH_01 map runs at
+  20 fps with a 2.8 ms median cycle and a map-frame ATE of 0.020 m.
 - `visloc_objects::appearance` (`Appearance`): grey-level statistics of a
   box in the image (edges by direction, how much the columns explain, mean
   and spread). `obstacles_offline` writes them for each candidate

@@ -11,7 +11,7 @@
 //! surface over the far one behind it. So a pixel counts only when the right
 //! image's pixel it matches matches back to it (a left-right check).
 
-use crate::stereo::{match_point, GrayView, StereoParams};
+use crate::stereo::{match_point, sad_costs, Direction, GrayView, StereoParams};
 
 /// Settings for [`trunk_width`].
 #[derive(Clone, Copy, Debug)]
@@ -143,7 +143,7 @@ pub fn trunk_width(
 /// The disparity of a right-image pixel, searched in the left image (the
 /// match of [`match_point`] the other way round, without the sub-pixel
 /// step), or `None` near the border or when not unique.
-fn match_back(
+pub(crate) fn match_back(
     left: &GrayView,
     right: &GrayView,
     x: usize,
@@ -158,18 +158,7 @@ fn match_back(
     if max_d < 2 {
         return None;
     }
-    let px = |img: &GrayView, xx: usize, yy: usize| i32::from(img.pixels[yy * img.width + xx]);
-    let costs: Vec<i32> = (0..=max_d)
-        .map(|d| {
-            let mut sad = 0;
-            for yy in y - h..=y + h {
-                for xx in x - h..=x + h {
-                    sad += (px(right, xx, yy) - px(left, xx + d, yy)).abs();
-                }
-            }
-            sad
-        })
-        .collect();
+    let costs = sad_costs(left, right, x, y, h, max_d, Direction::Right);
     let (best, &c0) = costs.iter().enumerate().min_by_key(|(_, c)| **c)?;
     let second = costs
         .iter()

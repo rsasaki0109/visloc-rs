@@ -25,6 +25,7 @@ running them on recorded data.
 | `visloc_copper::tasks::EurocSource` | `CuSrcTask` | → `ImuBatch`, `CameraFrame` |
 | `visloc_copper::tasks::TumTrajectorySink` | `CuSinkTask` | `VioPose` → TUM file |
 | `visloc_copper::tasks::TumMapPoseSink` | `CuSinkTask` | `MapPose` → TUM file |
+| `visloc_copper::tasks::PeopleCsvSink` | `CuSinkTask` | `PeopleInMap` → CSV |
 
 The message types (`visloc_copper::msgs`) are plain data: a camera or IMU
 driver task can produce them without depending on visloc.
@@ -375,6 +376,7 @@ time):
 | `keep_head_cut` | `true` | keep boxes cut only by the top of the image |
 | `body_radius_m` | `0.15` | put the person this far beyond the box's bottom |
 | `reid_forget_s`, `reid_gate_m` | `60`, `0.4` | IDs in the map (`reid_forget_s` 0: the image tracks' IDs) |
+| `min_height_m`, `max_height_m` | `1.0`, `2.3` | drop people placed shorter (not boxes cut at the top) or taller (0: no bound) |
 | `detect_every` | `1` | detect in every N-th frame |
 | `max_pose_gap_ms` | `60` | the map pose used is within this of the image's stamp |
 | `pose_wait_ms` | `300` | an image waits for its map pose until frames this much later (sensor time) have come |
@@ -423,6 +425,42 @@ Another detector: implement `PeopleDetector` (`visloc_objects::ObjectDetector`,
 built from the task's configuration, plus `cu29::reflect::TypePath`) and
 name `PeopleTask<YourDetector>` through a type alias in the graph, as the
 test does.
+
+### The whole graph, on EuRoC
+
+`examples/map_localize_people.ron` is the whole robot graph in one Copper
+app, what the ROS 2 launch file starts as nodes: EuRoC playback, Basalt
+VIO, localization in a saved map, and `YoloxPeopleTask` placing people in
+the map, with the map-frame trajectory (`TumMapPoseSink`) and the people
+(`PeopleCsvSink`, the columns of `visloc_people_node --record`) written
+out. `examples/copper_euroc_people.rs` runs it at a camera's pace (20 Hz
+by default):
+
+```sh
+ORT_DYLIB_PATH=/path/to/libonnxruntime.so \
+cargo run --release --features people --example copper_euroc_people -- \
+    --dataset $D/MH_02_easy --map ../../runs/mh01_map --model yolox_nano.onnx \
+    --threaded --output mh02_map.txt --people-output people.csv
+```
+
+The floor for the people comes from the map's points. `--threaded` puts
+the VIO and the localization on their own threads; YOLOX is on its own
+thread unless `--inline-detection` is given.
+
+On MH_02 in the MH_01 map, with YOLOX nano and ONNX Runtime 1.29 on 4 CPU
+cores, all 3040 frames ran at 20 fps. The cycle took 2.8 ms (median),
+7.5 ms (p99) and 9.1 ms at most. The map-frame trajectory's ATE was
+0.020 m (SE(3) alignment, 2556 poses). The machine hall has an operator
+on a raised platform, and YOLOX finds them. Placed with the floor's height
+under the camera, they came out too near and too short (0.3-0.8 m), and the
+false detections (pipes, railings) as 0.3-0.8 m or 2.6-2.9 m tall: 214
+rows, 28 IDs. With people outside `min_height_m`..`max_height_m`
+(1.0-2.3 m) dropped, 41 rows and 10 IDs are left. 12 rows are boxes cut
+at the top, kept with heights that are only lower bounds (0.3-0.7 m), near
+where the operator was placed; the rest are 1.2-2.3 m tall, mostly false
+detections. Which frames the threaded
+detector picks depends on timing, so the people differ a little from run
+to run.
 
 ## Using the VIO + online mapper task
 

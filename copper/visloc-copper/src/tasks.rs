@@ -16,6 +16,7 @@
 //! | [`EurocSource`] | `CuSrcTask` | -> [`ImuBatch`], [`CameraFrame`] (EuRoC playback) |
 //! | [`TumTrajectorySink`] | `CuSinkTask` | [`VioPose`] -> TUM trajectory file |
 //! | [`TumMapPoseSink`] | `CuSinkTask` | [`MapPose`] -> TUM trajectory file |
+//! | [`PeopleCsvSink`] | `CuSinkTask` | [`PeopleInMap`] -> CSV (`visloc_people_node --record`'s columns) |
 //!
 //! Their configuration comes from the task's `config: {...}` map in the
 //! Copper RON file; see each task's `*Config` struct for the keys.
@@ -1064,6 +1065,7 @@ const _: () = {
     send_sync::<WheelCalibrationTask>();
     send_sync::<ColmapLocalizeTask>();
     send_sync::<YoloxPeopleTask>();
+    send_sync::<PeopleCsvSink>();
     send_sync::<TumTrajectorySink>();
     send_sync::<TumMapPoseSink>();
     send_sync::<crate::feedback::VioFeedbackLoopSink>();

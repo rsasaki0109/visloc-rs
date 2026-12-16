@@ -1,7 +1,7 @@
 //! `PeopleTask` with a detector that sees one person standing 3 m in
 //! front of the camera: placed in the map with the body's map pose at the
 //! image's stamp (also when that pose comes later), dropped without one,
-//! and inside a Copper graph.
+//! and inside a Copper graph (with `PeopleCsvSink`).
 
 use std::sync::Mutex;
 
@@ -352,6 +352,10 @@ fn copper_graph_places_people_in_the_map() {
         task_config.calibration.unwrap().display().to_string(),
     );
     node.set_param("camera_height_m", 1.0);
+    let csv = dir.path().join("people.csv");
+    let id = graph.get_node_id_by_name("csv").unwrap();
+    let node = graph.get_node_mut(id).unwrap();
+    node.set_param("path", csv.display().to_string());
     let mut app = PeopleApp::builder()
         .with_config(config)
         .with_log_path(dir.path().join("people.copper"), Some(32 * 1024 * 1024))
@@ -370,4 +374,17 @@ fn copper_graph_places_people_in_the_map() {
     for (index, people) in people.iter().enumerate() {
         assert_person_ahead(people, index as i64 * PERIOD_NS);
     }
+    // The CSV sink writes a line per person, as `visloc_people_node --record`.
+    let csv = std::fs::read_to_string(csv).unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(
+        lines[0],
+        "object_id,class_id,timestamp_ns,x,y,z,height,distance"
+    );
+    assert_eq!(lines.len(), 5);
+    let fields: Vec<&str> = lines[2].split(',').collect();
+    assert_eq!(fields[..3], ["1", "0", &PERIOD_NS.to_string()]);
+    let number = |i: usize| fields[i].parse::<f64>().unwrap();
+    assert!((number(3) - 1.0).abs() < 0.05, "{csv}");
+    assert!((number(7) - 3.15).abs() < 0.05, "{csv}");
 }

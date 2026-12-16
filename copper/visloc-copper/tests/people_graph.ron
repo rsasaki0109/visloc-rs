@@ -5,11 +5,13 @@
         (id: "camera", type: "Camera"),
         (id: "people", type: "OnePersonTask"),
         (id: "collect", type: "PeopleCollector"),
+        (id: "csv", type: "visloc_copper::tasks::PeopleCsvSink", config: {"path": "people.csv"}),
     ],
     cnx: [
         (src: "camera", dst: "people", msg: "visloc_copper::msgs::CameraFrame"),
         (src: "camera", dst: "people", msg: "visloc_copper::msgs::MapPose"),
         (src: "people", dst: "collect", msg: "visloc_copper::msgs::PeopleInMap"),
+        (src: "people", dst: "csv", msg: "visloc_copper::msgs::PeopleInMap"),
     ],
     logging: (enable_task_logging: false),
 )

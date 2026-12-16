@@ -41,6 +41,11 @@ pub struct PeopleTaskConfig {
     pub body_radius_m: f64,
     pub reid_forget_s: f64,
     pub reid_gate_m: f64,
+    /// People placed shorter than this are dropped, unless the box is cut at
+    /// the top (0: none).
+    pub min_height_m: f64,
+    /// People placed taller than this are dropped (0: none).
+    pub max_height_m: f64,
     /// Detect in every N-th frame (the detector takes a while).
     pub detect_every: usize,
     /// The map pose used is within this of the image's stamp (ms).
@@ -68,6 +73,8 @@ impl Default for PeopleTaskConfig {
             body_radius_m: people.body_radius_m,
             reid_forget_s: people.reid_forget_s,
             reid_gate_m: people.reid_gate_m,
+            min_height_m: people.min_height_m,
+            max_height_m: people.max_height_m,
             detect_every: 1,
             max_pose_gap_ms: 60.0,
             pose_wait_ms: 300.0,
@@ -85,6 +92,8 @@ impl PeopleTaskConfig {
             body_radius_m: self.body_radius_m,
             reid_forget_s: self.reid_forget_s,
             reid_gate_m: self.reid_gate_m,
+            min_height_m: self.min_height_m,
+            max_height_m: self.max_height_m,
             ..PeopleConfig::default()
         }
     }
@@ -449,5 +458,89 @@ impl<D: PeopleDetector> CuTask for PeopleTask<D> {
             None => output.clear_payload(),
         }
         Ok(())
+    }
+}
+
+/// [`PeopleCsvSink`]'s key.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PeopleCsvSinkConfig {
+    /// Output file. Required.
+    pub path: Option<PathBuf>,
+}
+
+/// Writes every person placed as a CSV line, the columns of
+/// `visloc_people_node --record` (`object_id,class_id,timestamp_ns,x,y,z,
+/// height,distance`, for `scripts/evaluate_people_tracking.py`).
+#[derive(Reflect)]
+#[reflect(from_reflect = false)]
+pub struct PeopleCsvSink {
+    #[reflect(ignore)]
+    writer: std::io::BufWriter<std::fs::File>,
+    images: u64,
+    people: u64,
+}
+
+impl Freezable for PeopleCsvSink {}
+
+impl PeopleCsvSink {
+    /// Images with people placed, and people written.
+    pub const fn counts(&self) -> (u64, u64) {
+        (self.images, self.people)
+    }
+}
+
+impl CuSinkTask for PeopleCsvSink {
+    type Resources<'r> = ();
+    type Input<'m> = input_msg!(PeopleInMap);
+
+    fn new(config: Option<&ComponentConfig>, _resources: ()) -> CuResult<Self> {
+        use std::io::Write as _;
+        let config: PeopleCsvSinkConfig = task_config("PeopleCsvSink", config)?;
+        let path = config
+            .path
+            .ok_or_else(|| config_error("PeopleCsvSink", "`path` is required"))?;
+        let error = |error: std::io::Error| {
+            config_error("PeopleCsvSink", format!("{}: {error}", path.display()))
+        };
+        let mut writer = std::io::BufWriter::new(std::fs::File::create(&path).map_err(error)?);
+        writeln!(
+            writer,
+            "object_id,class_id,timestamp_ns,x,y,z,height,distance"
+        )
+        .map_err(error)?;
+        Ok(Self {
+            writer,
+            images: 0,
+            people: 0,
+        })
+    }
+
+    fn process(&mut self, _ctx: &CuContext, input: &Self::Input<'_>) -> CuResult<()> {
+        use std::io::Write as _;
+        let Some(people) = input.payload() else {
+            return Ok(());
+        };
+        if !people.people.is_empty() {
+            self.images += 1;
+        }
+        for p in &people.people {
+            let [x, y, z] = p.position;
+            writeln!(
+                self.writer,
+                "{},0,{},{x:.4},{y:.4},{z:.4},{:.3},{:.3}",
+                p.id, people.stamp_ns, p.height, p.distance
+            )
+            .map_err(|error| config_error("PeopleCsvSink", error))?;
+            self.people += 1;
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self, _ctx: &CuContext) -> CuResult<()> {
+        use std::io::Write as _;
+        self.writer
+            .flush()
+            .map_err(|error| config_error("PeopleCsvSink", error))
     }
 }

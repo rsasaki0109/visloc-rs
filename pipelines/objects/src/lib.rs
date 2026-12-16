@@ -44,6 +44,7 @@ pub mod metric;
 pub mod mot_eval;
 pub mod obstacles;
 pub mod riders;
+pub mod scan;
 pub mod stereo;
 pub mod tiles;
 pub mod trunk;
@@ -77,6 +78,9 @@ pub use obstacles::{
     CanopyParams, Obstacle, ObstacleParams, ObstacleTrackParams,
 };
 pub use riders::{find_riders, merge_riders, TrackBox};
+pub use scan::{
+    band_scan, breast_height_scan, scan_trunks, ScanParams, ScanPoint, ScanTrunk, SegmentParams,
+};
 pub use stereo::{box_disparity, GrayView, StereoParams};
 pub use tiles::TiledDetector;
 pub use trunk::{trunk_width, TrunkParams, TrunkWidth};

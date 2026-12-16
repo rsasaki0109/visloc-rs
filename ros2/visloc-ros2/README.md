@@ -1138,6 +1138,10 @@ People tracked from the camera and placed in the map, alongside
 - **Where the person stands:** the box's bottom is the front of the feet, so
   the person is put `body_radius_m` (0.15 m) further along the ray, where
   the middle of the body is.
+- **Plausible heights:** people placed shorter than `min_height_m` (1.0 m,
+  not for boxes cut at the top) or taller than `max_height_m` (2.3 m) are
+  dropped: false detections, or people above the floor (on a platform, the
+  ray through their feet meets the floor's height too near the camera).
 - **IDs in the map:** published IDs are people's, not image tracks': a
   person placed within `reid_gate_m` (0.4 m) of one seen in the last
   `reid_forget_s` (60 s) keeps their ID, so they keep it when hidden for a

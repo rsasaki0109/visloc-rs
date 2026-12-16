@@ -559,6 +559,47 @@ and tracker per frame; the box fit and the verifier per track, updated as
 it grows. Needs a GPU for the detector. **Measure:** latency per frame and
 the same scores as offline.
 
+**First step, done: the CPU stages.** `obstacles_offline` now prints the
+mean milliseconds per frame of each stage. On KITTI 06 (every 10th frame,
+one thread, release build) the stereo matching took most of the time:
+
+| Stage | Before | After |
+| --- | ---: | ---: |
+| disparity | 149.1 ms | 29.3 ms |
+| trunk width | 66.8 ms | 19.7 ms |
+| look | 6.1 ms | 6.1 ms |
+| load | 3.7 ms | 3.7 ms |
+| all | 227 ms | 59 ms |
+
+The window cost was summed one disparity at a time; now each window pixel
+is compared with a run of the other row for all disparities at once, which
+the compiler vectorises, in 16-bit sums when the window is small enough
+(`stereo::sad_costs`). The same costs come out: the `obstacles.csv` written
+is byte for byte the one written before. With `--scan-candidates` the frame
+goes from 582 to 167 ms (the breast-height scan now 99 ms). At 59 ms one
+thread keeps up with KITTI's 10 Hz camera; the detector still needs a GPU.
+
+**Second step, done: the breast-height scan.** The scan matches every
+column of a band of rows, so the window costs are now built once per row
+(`stereo::RowCosts`: column sums, then sums of shifted column sums, in
+16-bit lanes) rather than per point, and the texture test reads rows
+instead of single pixels. Same machine, same settings, before and after
+(the machine was faster than the one of the first step):
+
+| Stage | Before | After |
+| --- | ---: | ---: |
+| disparity | 29.0 ms | 21.0 ms |
+| breast-height scan | 98.1 ms | 42.3 ms |
+| trunk width (with the scan's candidates) | 28.2 ms | 17.2 ms |
+| all, without `--scan-candidates` | 59 ms | 43 ms |
+| all, with `--scan-candidates` | 166 ms | 91 ms |
+
+Both `obstacles.csv` files are byte for byte the ones written before, and a
+test checks the row costs against the point costs. With the scan, one
+thread now keeps up with the 10 Hz camera too. The disparity grid samples
+every few pixels, where per-row costs would not save work, so it keeps the
+point costs.
+
 ### Phase 5: demo
 
 The KITTI GIF of `object_tracking.md`, with the verified objects' boxes,
@@ -825,6 +866,73 @@ Same runs as above, all features and the gradients:
 - Poles and signs do not: with 64 more inputs and few examples, the
   verifier fits the training sequences. So the gradients are optional,
   for trees.
+
+#### In the forest
+
+On FoMo's forest trail the same stages, trained on KITTI, accept 7 of
+2,857 candidates. The search is what fails: the trail's edges are walls
+of trees that cluster into one long box, the crowns are out of the
+camera's view, and the ZED X's 0.12 m baseline gives 4.4 px of disparity
+at 10 m (`docs/fomo_forest.md`, "Trees").
+
+#### A scan at breast height
+
+A forestry LiDAR finds stems without clustering: it takes the points at
+breast height and looks for the short arcs that stand in front of what is
+behind them. `visloc_objects::scan` does the same from the stereo pair:
+- `breast_height_scan`: for each image column, the nearest pixel (5 x 5
+  window, left-right check, the second nearest of the column's matches)
+  whose point lies 1.0–1.6 m above the ground;
+- `scan_trunks`: the scan is cut where the depth jumps (0.3 m or 5 %), and
+  a piece is a trunk when what is beside it on both sides is at least
+  0.3 m further (or nothing) and it is 0.05–1.0 m wide;
+- `obstacles_offline --trunk-scan` writes them, with `rises`: the share of
+  the trunk's columns with something at its depth 2–3 m up (`band_scan`).
+
+Scored on SemanticKITTI 06, 07 and 09 within 20 m (a trunk is on a
+landmark within 1 m of it), and by the LiDAR points' labels where the
+trunk stands (frames with a labelled scan):
+
+| Trunks | Per frame | On a tree / pole / any landmark | Trees found | Poles found | What they stand on, by the LiDAR labels |
+| --- | ---: | ---: | ---: | ---: | --- |
+| All | 8.1 | 5 / 6 / 13 % | 41 % | 41 % | car 29 %, vegetation 21 %, trunk 2 % |
+| `rises` ≥ 0.3 | 1.4 | 20 / 26 / 49 % | 27 % | 32 % | vegetation 27 %, pole 22 %, trunk 8 %, car 3 % |
+| `rises` ≥ 0.7 | 0.8 | 23 / 31 / 57 % | 18 % | 22 % | pole 29 %, vegetation 21 %, trunk 10 % |
+
+- Without the check above, the scan finds the edges of parked cars: they
+  stand in front of what is behind them at breast height too.
+- With it, half the trunks stand on a tree, a pole or a sign, against
+  12–32 % of the clustered candidates, but only a quarter of the trees are
+  found (the clustering: 56–90 % of the tree frames). It is a candidate
+  source of its own, sure and sparse, not a replacement.
+- The widths are 7 cm off in the median, as `trunk_width`'s.
+- On FoMo's trail, the scan cuts the wall of trees into pieces; with
+  `rises` ≥ 0.3, 0.55 a frame remain (6–28 cm wide, 6–22 m away), on the
+  trees of the trail's edge. There is no ground truth there to score
+  them.
+
+#### The scan's trunks as candidates
+
+`obstacles_offline --scan-candidates` adds the scan's trunks within 20 m to
+the clustered candidates (as boxes as wide as the trunk, `source` = 1),
+and the verifier takes `source` and `rises` as features. Trees, five
+sequences, all features and `--gradients`, mean of five seeds; a tree is
+found in a frame when an accepted candidate holds it:
+
+| Candidates | Per frame | Tree frames found by the search | Found after the verifier | Accepted that are trees |
+| --- | ---: | ---: | ---: | ---: |
+| Clustered | 15.8 | 56–90 % | 62 % (42 %) | 69 % (49 %) |
+| + scan's trunks | 24.7 | 57–90 % | 63 % (43 %) | 66 % (48 %) |
+
+(On 06, 07 and 09; all five in brackets.)
+
+- The scan finds the trees the clustering already finds: the search's
+  recall moves by a point at most, and 17 % of the accepted candidates
+  come from the scan without adding trees.
+- On a street the clustering does not miss trees for the scan to catch;
+  the trees it misses are lost to occlusion and distance, which the scan
+  shares. The scan is for where the clustering fails, a forest's wall,
+  where there is no ground truth yet.
 
 ## Decisions
 
