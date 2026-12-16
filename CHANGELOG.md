@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/make_companion_mask_gif.py` and
+  `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a
+  companion walking alongside stops the VIO (31.8 m for 120 m walked), and
+  a fixed mask over them gives back the whole walk (121.1 m). Passers-by
+  are blurred. See docs/dynamic_obstacle_localization.md ("Winterthur HB").
+
 - `scripts/train_crop_classifier.py`: a small CNN from each obstacle
   candidate's camera crop to the SemanticKITTI class of the LiDAR points in
   its footprint, leave one drive out, written as `crop_*` columns that

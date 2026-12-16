@@ -1544,6 +1544,13 @@ real crowds stop the fixes. No crowded sequence revisits its own path. By
 path shape, "Cafe exit" (110 s, 120 m) is the stretch G8_cafe walks at
 94-188 s: after a 2D fit the paths lie 8 cm apart (median).
 
+![InCrowd-VI Winterthur HB "Cafe exit", 4x speed. Left: Aria camera 0, turned upright, with a fixed mask over the lower corner where a companion walks at the wearer's shoulder the whole way (tinted red and blurred; the rest is blurred lightly so no passer-by can be recognized). Right: the distance walked over time. The ground truth reaches 119.9 m. The VIO with the companion in view stops gaining after 20 s and ends at 31.8 m. The VIO with the companion masked follows the ground truth and ends at 121.1 m. Below: the same three paths top-down, each VIO started on the truth.](assets/companion_mask_incrowd.gif)
+
+*InCrowd-VI (Bamdad et al., Sensors 2024), "Cafe exit", 4x. The VIO with
+the companion in view (red) stops after 20 s: 31.8 m for 120 m walked. With
+a fixed mask over the companion (blue) it walks the whole way. Made with
+`scripts/make_companion_mask_gif.py`.*
+
 - **A companion walking alongside stops the VIO.** In Cafe exit a second
   person walks at the wearer's shoulder the whole way, filling the lower
   right third of camera 0, and moves with the camera. The VIO tracks them
