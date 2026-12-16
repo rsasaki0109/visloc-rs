@@ -617,10 +617,11 @@ the candidates come every 0.2 s:
 | pole | online | 0.47 | 35 % | 48 % | 67 % | 0.2 s, 0.6 s |
 
 Run online, the verifier loses little: a tree is accepted one frame later
-at the median, and half of them on first sight (58 % offline). So the
-whole CPU chain (stereo, ground, clusters, trunk, look, track, verifier)
-can run as the frames come; what remains for Phase 4 is the detector on a
-GPU, which these obstacle candidates do not need.
+at the median, and half of them on first sight (58 % offline). The
+tracker (`track_obstacles`) already links each frame to the ones before it
+only, so with the stereo stages above at 43-91 ms a frame, the obstacle
+chain has no part that waits for later frames. The detector still needs a
+GPU; these obstacle candidates do not use it.
 
 ### Phase 5: demo
 
