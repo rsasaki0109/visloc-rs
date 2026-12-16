@@ -17,7 +17,9 @@
 //! ([`PosePrior`]: where another robot's map puts it, say). With the first
 //! keyframe fixed, that is an edge from the first keyframe with the
 //! prior's own noise, so the same solve takes it, and drops it the same way
-//! when it disagrees by more than three of its sigmas.
+//! when it disagrees by more than three of its sigmas. Its weight can be
+//! raised past that noise ([`PoseGraphConfig::prior_sigma_scale`]) without
+//! tightening the gate.
 
 use std::collections::BTreeMap;
 
@@ -57,6 +59,12 @@ pub struct PoseGraphConfig {
     pub max_loop_yaw_residual: f64,
     /// A loop whose position residual after the solve exceeds this is dropped (m).
     pub max_loop_position_residual: f64,
+    /// A prior is weighted as if its sigmas were this times its own, and
+    /// still dropped past three of its own. The VIO edges' noise is kept
+    /// tight so false loops are dropped, which leaves a prior at its own
+    /// noise correcting a metre of drift over hundreds of keyframes only
+    /// partly; below 1 it corrects more of it.
+    pub prior_sigma_scale: f64,
     /// Solve and drop rounds.
     pub rounds: usize,
 }
@@ -73,6 +81,7 @@ impl Default for PoseGraphConfig {
             loop_position_sigma: 0.2,
             max_loop_yaw_residual: 3.0_f64.to_radians(),
             max_loop_position_residual: 0.6,
+            prior_sigma_scale: 1.0,
             rounds: 8,
         }
     }
@@ -306,8 +315,8 @@ pub fn solve_with_priors(
             j,
             yaw: measured,
             position: rz(-yaws[0]) * (prior.pose.translation - poses[0].translation),
-            yaw_weight: prior.yaw_sigma.powi(-2),
-            position_weight: prior.position_sigma.powi(-2),
+            yaw_weight: (config.prior_sigma_scale * prior.yaw_sigma).powi(-2),
+            position_weight: (config.prior_sigma_scale * prior.position_sigma).powi(-2),
             max_yaw_residual: 3.0 * prior.yaw_sigma,
             max_position_residual: 3.0 * prior.position_sigma,
         });
@@ -567,5 +576,45 @@ mod tests {
         );
         assert_eq!((solution.priors_used, solution.priors_dropped), (2, 1));
         assert!((solution.poses[&35].translation - truth(35).translation).norm() < 0.1);
+    }
+
+    /// With the VIO edges at their tight default, a prior at its own noise
+    /// takes back part of the drift; weighted at a quarter of it, most of it,
+    /// and a false one is still dropped.
+    #[test]
+    fn a_scaled_prior_corrects_more_of_the_drift() {
+        // 400 keyframes drifting 3 mm sideways each: 1.2 m at the end.
+        let mut vio = BTreeMap::new();
+        for k in 0..400 {
+            vio.insert(k, pose(k as f64 * 0.5, k as f64 * 0.003, 0.0));
+        }
+        let truth = |k: u64| pose(k as f64 * 0.5, 0.0, 0.0);
+        let prior = |k: u64, p: SE3| PosePrior {
+            keyframe: k,
+            pose: p,
+            position_sigma: 0.25,
+            yaw_sigma: 2.0_f64.to_radians(),
+        };
+        let error = |config: &PoseGraphConfig| {
+            let solution = solve_with_priors(&vio, &[], &[prior(399, truth(399))], config);
+            assert_eq!((solution.priors_used, solution.priors_dropped), (1, 0));
+            (solution.poses[&399].translation - truth(399).translation).norm()
+        };
+        let own = error(&PoseGraphConfig::default());
+        let scaled = PoseGraphConfig {
+            prior_sigma_scale: 0.25,
+            ..PoseGraphConfig::default()
+        };
+        assert!(own > 0.4, "at its own noise the error is {own}");
+        assert!(error(&scaled) < 0.15, "scaled error {}", error(&scaled));
+
+        let wrong = pose(150.0, 5.0, 0.0);
+        let solution = solve_with_priors(
+            &vio,
+            &[],
+            &[prior(399, truth(399)), prior(300, wrong)],
+            &scaled,
+        );
+        assert_eq!((solution.priors_used, solution.priors_dropped), (1, 1));
     }
 }
