@@ -600,6 +600,28 @@ thread now keeps up with the 10 Hz camera too. The disparity grid samples
 every few pixels, where per-row costs would not save work, so it keeps the
 point costs.
 
+**Third step, done: the verifier while the track grows.** Offline, a
+candidate's track features (length, size spread, speed, canopy, trunk
+widths along the track) use the whole track, later frames too.
+`objects_verifier_eval --causal` gives each candidate only the track up to
+its own frame, as a verifier that runs as the frames come would see it,
+and trains on the same. SemanticKITTI, `lm7` candidates (trunk width and
+appearance, no HOG), leave one drive out, 3 seeds, drives 06, 07 and 09;
+the candidates come every 0.2 s:
+
+| Real type | Verifier | F1 | Landmark-frame recall | Precision | Landmarks ever accepted | First accepted after first seen: median, 75th percentile |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| tree | offline | 0.62 | 60 % | 65 % | 75 % | 0.0 s, 0.6 s |
+| tree | online | 0.61 | 61 % | 62 % | 78 % | 0.2 s, 0.6 s |
+| pole | offline | 0.50 | 38 % | 50 % | 64 % | 0.0 s, 0.6 s |
+| pole | online | 0.47 | 35 % | 48 % | 67 % | 0.2 s, 0.6 s |
+
+Run online, the verifier loses little: a tree is accepted one frame later
+at the median, and half of them on first sight (58 % offline). So the
+whole CPU chain (stereo, ground, clusters, trunk, look, track, verifier)
+can run as the frames come; what remains for Phase 4 is the detector on a
+GPU, which these obstacle candidates do not need.
+
 ### Phase 5: demo
 
 The KITTI GIF of `object_tracking.md`, with the verified objects' boxes,
