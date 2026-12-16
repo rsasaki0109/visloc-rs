@@ -17,7 +17,7 @@
 //! Options: `--calibration <json>`, `--config <json>`, `--max-frames <n>`,
 //! `--localize-every <n>` (5), `--input-size <px>` (416; 640 for YOLOX s and
 //! up), `--detect-every <n>` (1), `--min-score <s>`, `--min-height <m>`
-//! and `--max-height <m>` (1.0 and 2.3; 0: no bound), `--threaded` (VIO
+//! and `--max-height <m>` (0: no bound, the default), `--threaded` (VIO
 //! and localization on their own threads too), `--inline-detection` (YOLOX
 //! in the cycle instead of on its own thread), `--rate <hz>` (20 by default:
 //! the detector and, with `--threaded`, the VIO and the localization keep up

@@ -45,8 +45,8 @@ PARAMETERS (--name value  or  -p name:=value):
   body_radius_m     put the person this far beyond the box's bottom (the front
                     of the feet), where the middle of the body stands          [0.15]
   min_height_m      drop people placed shorter (not for boxes cut at the top;
-                    0: none)                                                    [1.0]
-  max_height_m      drop people placed taller (0: none)                        [2.3]
+                    0: none)                                                    [0]
+  max_height_m      drop people placed taller (0: none)                        [0]
   max_pose_gap_ms   a map pose within this of the image's time                 [60]
   pose_wait_ms      wait this long for the map pose of an image (it comes after) [300]
   record            CSV of every placed person (object_id,class_id,timestamp_ns,
@@ -133,8 +133,8 @@ fn run() -> Result<(), String> {
     let body_radius_m: f64 = args.parsed_or("body_radius_m", 0.15)?;
     let reid_forget_s: f64 = args.parsed_or("reid_forget_s", 60.0)?;
     let reid_gate_m: f64 = args.parsed_or("reid_gate_m", 0.4)?;
-    let min_height_m: f64 = args.parsed_or("min_height_m", 1.0)?;
-    let max_height_m: f64 = args.parsed_or("max_height_m", 2.3)?;
+    let min_height_m: f64 = args.parsed_or("min_height_m", 0.0)?;
+    let max_height_m: f64 = args.parsed_or("max_height_m", 0.0)?;
     let max_gap_ns = (args.parsed_or("max_pose_gap_ms", 60.0f64)? * 1e6) as i64;
     let pose_wait = Duration::from_secs_f64(args.parsed_or("pose_wait_ms", 300.0f64)? * 1e-3);
     let record = args.string("record");

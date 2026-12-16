@@ -25,10 +25,12 @@
 //! as people standing close to a low camera lose their heads first. Their
 //! height is then only a lower bound.
 //!
-//! A person placed shorter than `min_height_m` or taller than `max_height_m`
-//! is dropped (only the second for a box cut at the top): a false detection,
-//! or a person not standing on the floor taken for it (on a platform, the
-//! ray through their feet meets the floor's height too near the camera).
+//! With `min_height_m` or `max_height_m` set, a person placed shorter or
+//! taller is dropped (only the second for a box cut at the top). Both are
+//! off by default: a person standing above or below the floor's height
+//! (on a platform) is placed with a wrong height too, and would be dropped.
+//! On EuRoC MH_02, an operator on a platform was placed 0.3-2.9 m tall,
+//! and 1.0-2.3 m kept 14 of their 191 placements but 21 of 23 false ones.
 
 use std::collections::HashMap;
 
@@ -66,9 +68,9 @@ pub struct PeopleConfig {
     /// image tracks').
     pub reid_forget_s: f64,
     /// People placed shorter than this are dropped, unless the box is cut at
-    /// the top (1.0 m; 0: none).
+    /// the top (0: none, the default).
     pub min_height_m: f64,
-    /// People placed taller than this are dropped (2.3 m; 0: none).
+    /// People placed taller than this are dropped (0: none, the default).
     pub max_height_m: f64,
 }
 
@@ -83,8 +85,8 @@ impl Default for PeopleConfig {
             reid_gate_m: 0.4,
             reid_keep_m: 0.6,
             reid_forget_s: 60.0,
-            min_height_m: 1.0,
-            max_height_m: 2.3,
+            min_height_m: 0.0,
+            max_height_m: 0.0,
         }
     }
 }
@@ -474,6 +476,8 @@ mod tests {
         ]];
         let config = PeopleConfig {
             camera_height_m: Some(1.0),
+            min_height_m: 1.0,
+            max_height_m: 2.3,
             ..PeopleConfig::default()
         };
         let mut people = PeoplePerception::new(
@@ -485,7 +489,7 @@ mod tests {
         let placed = people.process(0, &image(), &imu).unwrap();
         assert_eq!(placed.len(), 1, "{placed:?}");
         assert!((placed[0].height - 1.7).abs() < 0.05, "{placed:?}");
-        // Without the bounds, all three.
+        // Without the bounds (the default), all three.
         let config = PeopleConfig {
             min_height_m: 0.0,
             max_height_m: 0.0,
