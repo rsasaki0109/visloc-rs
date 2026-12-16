@@ -96,11 +96,13 @@ fn features(get: &dyn Fn(&str) -> Option<f64>, class_id: u32) -> Vec<f64> {
 /// number of points.
 /// With `real_type`, only candidates of that type are real (e.g. `tree`
 /// from `evaluate_kitti_landmarks.py`); otherwise any type is. With
-/// `gradients`, the `hog_*` columns are features too.
+/// `gradients`, the `hog_*` columns are features too. With `causal`, the
+/// track features see only the track up to each candidate (online).
 fn read_obstacles(
     path: &str,
     real_type: Option<&str>,
     gradients: bool,
+    causal: bool,
 ) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text.lines();
@@ -240,8 +242,19 @@ fn read_obstacles(
         for (key, sample) in &tracked {
             tracks.entry(key).or_default().push(sample);
         }
-        for (candidate, (key, _)) in out.iter_mut().zip(&tracked) {
-            candidate.features.extend(track_features(&tracks[key]));
+        for (candidate, (key, sample)) in out.iter_mut().zip(&tracked) {
+            let track = &tracks[key];
+            candidate.features.extend(if causal {
+                // Online: only what the track has seen up to this frame.
+                let seen: Vec<&TrackSample> = track
+                    .iter()
+                    .filter(|s| s.time <= sample.time)
+                    .copied()
+                    .collect();
+                track_features(&seen)
+            } else {
+                track_features(track)
+            });
         }
     }
     Ok(out)
@@ -264,7 +277,9 @@ struct TrackSample {
 
 /// Features of the whole track a candidate belongs to: how long it lasts,
 /// how much its size wavers, how fast it moves, and how often the detector
-/// saw it. They use the track's later frames too, as an offline verifier.
+/// saw it. They use the track's later frames too, as an offline verifier;
+/// with `--causal` only the frames up to the candidate's, as one that runs
+/// while the track grows.
 fn track_features(track: &[&TrackSample]) -> Vec<f64> {
     let n = track.len() as f64;
     let spread = |k: usize| {
@@ -397,7 +412,7 @@ impl Counts {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
-        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T] [--gradients]] \
+        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T] [--gradients] [--causal]] \
                  [--predictions OUT.csv] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
@@ -405,6 +420,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut obstacles = false;
     let mut real_type: Option<String> = None;
     let mut gradients = false;
+    let mut causal = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || -> Result<f64, String> {
@@ -419,6 +435,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--seed" => params.seed = number()? as u64,
             "--obstacles" => obstacles = true,
             "--gradients" => gradients = true,
+            "--causal" => causal = true,
             "--real-type" => real_type = Some(args.next().ok_or(usage)?),
             "--predictions" => predictions = Some(args.next().ok_or(usage)?),
             _ => paths.push(arg),
@@ -430,7 +447,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut all = Vec::new();
     for p in &paths {
         all.extend(if obstacles {
-            read_obstacles(p, real_type.as_deref(), gradients)?
+            read_obstacles(p, real_type.as_deref(), gradients, causal)?
         } else {
             read(p)?
         });

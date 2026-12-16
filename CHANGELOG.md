@@ -10,6 +10,11 @@ All notable changes to `visloc-rs` will be documented here.
   --prior-sigma-scale S`: weight a pose graph prior as if its sigmas were S
   times its own while still dropping it past three of its own, so a prior
   corrects most of a metre of drift over hundreds of tight VIO edges.
+- `objects_verifier_eval --causal`: the track features see only the
+  track up to each candidate, as a verifier running while the track grows.
+  On SemanticKITTI trees the F1 goes from 0.62 to 0.61 and a tree is first
+  accepted 0.2 s after it is first seen at the median
+  (docs/object_pipeline_plan.md, Phase 4).
 - The breast-height scan builds its window costs once per image row
   (`stereo::RowCosts`) and the texture test reads whole rows: on KITTI
   06, one thread, a frame with `--scan-candidates` takes 91 ms instead of
