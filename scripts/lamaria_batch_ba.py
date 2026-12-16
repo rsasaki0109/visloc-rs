@@ -2701,7 +2701,7 @@ def cmd_init_from(a):
     from scipy.spatial.transform import Rotation, Slerp
     ns, p, r = load_tum(a.tum)
     d = np.loadtxt(a.ref)
-    rns = d[:, 0].astype(np.int64) if d[0, 0] > 1e12 else np.round(d[:, 0] * 1e9).astype(np.int64)
+    rns = d[:, 0].astype(np.int64) if d[0, 0] > 1e7 else np.round(d[:, 0] * 1e9).astype(np.int64)
     order = np.argsort(rns)
     rns, rp, rq = rns[order], d[order, 1:4], d[order, 4:8]
     t = np.clip(ns, rns[0], rns[-1]).astype(np.float64)
