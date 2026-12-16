@@ -4,7 +4,8 @@
 //! ```text
 //! cargo run --release --example obstacles_offline -- --mav0 SEQ/mav0 \
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
-//!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates]
+//!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates] \
+//!   [--width-profile]
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -45,6 +46,12 @@
 //! candidates, as upright boxes as wide as the trunk and 1.6 m tall: the
 //! `source` column is 1 for them (0 for the clustered boxes) and `rises`
 //! their share that goes on up.
+//!
+//! With `--width-profile`, the width is also measured as at breast height
+//! but 0.3-0.8, 1.8-2.4 and 2.6-3.2 m above the ground, in the last columns
+//! `width_low,width_upper,width_top` (empty when not found, or when the box
+//! is under 0.8 m for the lowest, 1.6 m for the others): a pole stays as
+//! thin, a wall or a crown does not.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -62,12 +69,13 @@ use visloc_rs::objects::{
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
-                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates]";
+                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile]";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
     let mut trunk_scan: Option<PathBuf> = None;
     let mut scan_candidates = false;
+    let mut width_profile = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -82,6 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--boxes" => boxes = Some(PathBuf::from(value()?)),
             "--trunk-scan" => trunk_scan = Some(PathBuf::from(value()?)),
             "--scan-candidates" => scan_candidates = true,
+            "--width-profile" => width_profile = true,
             "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
         }
@@ -195,61 +204,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|o| canopy(&high, &ground, o, &band))
                 .collect();
             // The trunk's width at breast height (1.0-1.6 m), at the
-            // box's centre: meaningful for trees and poles.
+            // box's centre: meaningful for trees and poles; and at the
+            // other heights of `WIDTH_BANDS`, where a pole stays as thin
+            // and a wall or a crown does not.
             lap(4);
             let world_to_camera = pose.inverse();
-            let trunks = obstacles
+            let width_at = |o: &Obstacle, (bottom, top): (f64, f64)| -> Option<f64> {
+                // The boxes stop at 3 m (`ObstacleParams::max_height`) while
+                // a trunk or a pole goes on: above breast height, a box as
+                // tall as a trunk's is enough.
+                if o.height < top.min(1.6) {
+                    return None;
+                }
+                let middle = 0.5 * (bottom + top);
+                let in_camera = |dx: f64, dy: f64, z: f64| {
+                    world_to_camera * Point3::new(o.center.x + dx, o.center.y + dy, o.center.z + z)
+                };
+                let (low, high) = (
+                    camera.project(&in_camera(0.0, 0.0, bottom))?,
+                    camera.project(&in_camera(0.0, 0.0, top))?,
+                );
+                if high.y < 0.0 || low.y >= f64::from(left.height()) {
+                    return None;
+                }
+                let rows: Vec<usize> = (high.y.max(0.0) as usize..=low.y as usize)
+                    .step_by(2)
+                    .collect();
+                // Columns: the footprint's corners at the band's middle.
+                let (s, c) = o.yaw.sin_cos();
+                let mut us = Vec::new();
+                for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)] {
+                    let (dx, dy) = (a * o.length / 2.0, b * o.width / 2.0);
+                    us.push(
+                        camera
+                            .project(&in_camera(c * dx - s * dy, s * dx + c * dy, middle))?
+                            .x,
+                    );
+                }
+                let (u0, u1) = us
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(a, b), &u| (a.min(u), b.max(u)));
+                if u1 < 0.0 || u0 >= f64::from(left.width()) {
+                    return None;
+                }
+                // The disparity the box's centre should have.
+                let depth = in_camera(0.0, 0.0, middle).z;
+                if depth <= 0.5 {
+                    return None;
+                }
+                trunk_width(
+                    &l,
+                    &r,
+                    (u0.max(0.0) as usize, u1 as usize),
+                    &rows,
+                    focal_baseline / depth,
+                    &TrunkParams::default(),
+                )
+                .map(|w| w.metres(baseline))
+            };
+            let trunks = obstacles.iter().map(|o| width_at(o, (1.0, 1.6))).collect();
+            let widths = obstacles
                 .iter()
                 .map(|o| {
-                    if o.height < 1.6 {
-                        return None;
+                    if width_profile {
+                        WIDTH_BANDS.map(|band| width_at(o, band))
+                    } else {
+                        [None; WIDTH_BANDS.len()]
                     }
-                    let in_camera = |dx: f64, dy: f64, z: f64| {
-                        world_to_camera
-                            * Point3::new(o.center.x + dx, o.center.y + dy, o.center.z + z)
-                    };
-                    // Rows: breast height, 1.0-1.6 m above the ground.
-                    let (low, high) = (
-                        camera.project(&in_camera(0.0, 0.0, 1.0))?,
-                        camera.project(&in_camera(0.0, 0.0, 1.6))?,
-                    );
-                    if high.y < 0.0 || low.y >= f64::from(left.height()) {
-                        return None;
-                    }
-                    let rows: Vec<usize> = (high.y.max(0.0) as usize..=low.y as usize)
-                        .step_by(2)
-                        .collect();
-                    // Columns: the footprint's corners at 1.3 m.
-                    let (s, c) = o.yaw.sin_cos();
-                    let mut us = Vec::new();
-                    for (a, b) in [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)] {
-                        let (dx, dy) = (a * o.length / 2.0, b * o.width / 2.0);
-                        us.push(
-                            camera
-                                .project(&in_camera(c * dx - s * dy, s * dx + c * dy, 1.3))?
-                                .x,
-                        );
-                    }
-                    let (u0, u1) = us
-                        .iter()
-                        .fold((f64::MAX, f64::MIN), |(a, b), &u| (a.min(u), b.max(u)));
-                    if u1 < 0.0 || u0 >= f64::from(left.width()) {
-                        return None;
-                    }
-                    // The disparity the box's centre should have.
-                    let depth = in_camera(0.0, 0.0, 1.3).z;
-                    if depth <= 0.5 {
-                        return None;
-                    }
-                    trunk_width(
-                        &l,
-                        &r,
-                        (u0.max(0.0) as usize, u1 as usize),
-                        &rows,
-                        focal_baseline / depth,
-                        &TrunkParams::default(),
-                    )
-                    .map(|w| w.metres(baseline))
                 })
                 .collect();
             // What each box looks like in camera 0's image: grey-level
@@ -278,6 +299,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 obstacles,
                 canopies,
                 trunks,
+                widths,
                 looks,
                 gradients,
             })
@@ -300,12 +322,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for i in 0..hog_len {
         write!(header, ",hog_{i}")?;
     }
+    if width_profile {
+        header += ",width_low,width_upper,width_top";
+    }
     let mut csv = header + "\n";
     let mut count = 0;
     for (frame, ids) in per_frame.iter().zip(&track_ids) {
         let (t, pose) = (&frame.time, &frame.pose);
         let c = Point3::from(pose.translation.vector);
-        for ((((((o, id), above), trunk), look), gradients), source) in frame
+        for (((((((o, id), above), trunk), look), gradients), source), widths) in frame
             .obstacles
             .iter()
             .zip(ids)
@@ -314,6 +339,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .zip(&frame.looks)
             .zip(&frame.gradients)
             .zip(&frame.sources)
+            .zip(&frame.widths)
         {
             count += 1;
             let image_box = projected_box(o, pose, &camera);
@@ -327,7 +353,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .filter(|(iou, _, _)| *iou > 0.0)
                 .unwrap_or((0.0, 0.0, -1));
-            writeln!(
+            write!(
                 csv,
                 "{t},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.4},{},{:.3},{:.3},{:.3},{iou:.3},{score:.3},{class},{id},{},{},{:.2},{:.2},{},{},{},{}",
                 o.center.x,
@@ -369,6 +395,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     None => ",".repeat(hog_len - 1),
                 }
             )?;
+            if width_profile {
+                for w in widths {
+                    csv.push(',');
+                    if let Some(w) = w {
+                        write!(csv, "{w:.3}")?;
+                    }
+                }
+            }
+            csv.push('\n');
         }
     }
     fs::write(&out, csv)?;
@@ -465,6 +500,10 @@ const STAGES: [&str; 7] = [
 ];
 
 /// One frame's boxes and what was measured for each.
+/// The heights above the ground (m) where `--width-profile` measures a
+/// box's width, besides breast height.
+const WIDTH_BANDS: [(f64, f64); 3] = [(0.3, 0.8), (1.8, 2.4), (2.6, 3.2)];
+
 struct Frame {
     /// When each stage ended (s from the frame's start).
     stages: [f64; STAGES.len()],
@@ -476,6 +515,9 @@ struct Frame {
     canopies: Vec<Canopy>,
     /// Each box's trunk width (m), when one was found.
     trunks: Vec<Option<f64>>,
+    /// Each box's width (m) at the heights of `WIDTH_BANDS`
+    /// (`--width-profile`).
+    widths: Vec<[Option<f64>; WIDTH_BANDS.len()]>,
     /// What each box looks like in camera 0's image.
     looks: Vec<Option<Appearance>>,
     /// Each box's histogram of oriented gradients in camera 0's image.
