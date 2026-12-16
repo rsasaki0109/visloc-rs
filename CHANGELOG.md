@@ -8,13 +8,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 - RGB-D SLAM on TUM RGB-D with the Basalt port, compared against RTAB-Map
   0.25.5 on eight sequences (docs/tum_rgbd_vs_rtabmap.md): ATE lower than
-  RTAB-Map's in every RTAB-Map run on fr1_xyz (0.0094 vs 0.0108–0.0113 m),
-  fr1_desk (0.0184 vs 0.038–0.067 m), fr1_desk2 (0.0348 vs 0.041–0.059 m)
-  fr1_room (0.0592 vs 0.064–0.085 m) and fr2_desk (0.0718 vs 0.1243 m,
-  SE(3); Sim(3) 0.0219 vs 0.0162 m); behind
-  on fr3_long_office_household (0.0326 vs 0.0216 m) and
-  fr3_nostructure_texture_near_withloop (0.0521 vs 0.018–0.019 m), and 2.3×
-  slower per frame. `examples/basalt_tum_rgbd_slam_demo.rs` feeds the depth
+  every RTAB-Map run on all seven sequences both finish: fr1_xyz (0.0092 vs
+  0.0108–0.0113 m), fr1_desk (0.0174 vs 0.038–0.067 m), fr1_desk2 (0.0250
+  vs 0.041–0.059 m), fr1_room (0.0615 vs 0.064–0.085 m), fr2_desk (0.0741
+  vs 0.1243 m, SE(3); Sim(3) 0.0251 vs 0.0162 m), fr3_long_office_household
+  (0.0206 vs 0.0216 m) and fr3_nostructure_texture_near_withloop (0.0134 vs
+  0.018–0.019 m); 2.4× slower per frame. `examples/basalt_tum_rgbd_slam_demo.rs` feeds the depth
   map as a virtual right camera (`u - b * fx / d`) to the estimator's new
   stereo visual-only mode (`config.vio_visual_only` with two cameras; one
   camera keeps the monocular mode) and runs the online mapper with
@@ -28,6 +27,17 @@ All notable changes to `visloc-rs` will be documented here.
   a forward-backward check and an optional per-pixel search prediction. On
   TUM fr1 it keeps 96% of the tracks from frame to frame, Basalt's patch KLT
   77%.
+- `OnlineMapperConfig::feature_pyramid_levels` / `feature_pyramid_scale`
+  (default 1, off): keyframe features over an image pyramid
+  (`features::extract_mapper_features_pyramid`), so keyframes seen from
+  different distances match; each feature's level scale widens its pixel
+  noise in global BA (`MapperObservation::pixel_scale`). Closes the
+  fr3_nostructure loop (0.0521 → 0.0134 m with the depth term).
+- `GlobalBaConfig::depth_inverse_std` (default 0, off): an inverse-depth
+  residual in the mapper's global BA for every observation with a
+  depth-sensor depth (`MapperObservation::depth`, from
+  `NfrMapper::feature_depths`, which `OnlineNfrMapper::add_depth_image`
+  fills). `MapperObservation` gains the `depth` and `pixel_scale` fields.
 - `OnlineMapperConfig::loop_candidates_top_k` (default 0, off): also match
   the best-scoring BoW keyframes older than `loop_gap_keyframes`, which the
   most similar recent keyframes otherwise crowd out of `match_top_k`.

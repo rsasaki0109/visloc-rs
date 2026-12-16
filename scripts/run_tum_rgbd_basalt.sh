@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 # RGB-D SLAM on TUM RGB-D sequences with the Basalt port (no ML runtime):
 # dense LK tracking, depth as a virtual right camera, stereo visual-only
-# odometry, and the online mapper for loop closure and global BA. Prints the
+# odometry, and the online mapper for loop closure and global BA (multi-scale
+# keyframe features, depth residuals in the BA). Prints the
 # ATE RMSE (evo_ape, SE(3) alignment) of the odometry and of the SLAM
 # trajectory per sequence. The settings are the ones compared against
 # RTAB-Map in docs/tum_rgbd_vs_rtabmap.md.
@@ -33,6 +34,8 @@ for seq_dir in "$@"; do
         --mapper \
         --mapper-relative-pose-weight 0.03 \
         --loop-candidates 5 \
+        --mapper-pyramid-levels 8 \
+        --mapper-depth-std 0.0015 \
         ${TUM_EXTRA_ARGS:-} > "$out/run.log" 2>&1
     vo=$("$evo_ape" tum "$seq_dir/groundtruth.txt" "$out/trajectory.tum" -a | awk '/rmse/{print $2}')
     slam=$("$evo_ape" tum "$seq_dir/groundtruth.txt" "$out/trajectory_online.tum" -a | awk '/rmse/{print $2}')

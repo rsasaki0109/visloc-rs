@@ -58,12 +58,13 @@ Measured on public real data. ATE / error: lower is better.
 | 3DGS training (CUDA) | Mip-NeRF 360, Tanks and Temples, Deep Blending (13 scenes) | **27.84 / 24.55 / 30.01 dB**, LPIPS lower on 3/3 | 3DGS paper 27.21 / 23.14 / 29.41 dB |
 | Map localization | EuRoC MH_02 in an MH_01 map | **3,039 / 3,040** frames, 1.9 cm | — |
 | Stereo VO | KITTI 00 / 09 | **1.23 m / 2.07 m** | ORB-SLAM2 1.3 m / 3.2 m |
-| RGB-D SLAM | TUM RGB-D, 8 sequences, same machine (RTAB-Map did not finish fr2_xyz) | lower ATE on **5 of 7** (fr1_xyz, fr1_desk, fr1_desk2, fr1_room, fr2_desk) | RTAB-Map 0.25.5 lower on fr3_long_office and fr3_nostructure |
+| RGB-D SLAM | TUM RGB-D, 8 sequences, same machine (RTAB-Map did not finish fr2_xyz) | lower ATE on **7 of 7** (below every RTAB-Map run; fr3_long_office and fr1_room by 5%) | RTAB-Map 0.25.5 |
 
 **Where it still loses:** COLMAP CUDA is more accurate on 3/8 EuRoC
 sequences; ORB-SLAM3 wins MH_04 and MH_05; five methods are ahead on
-LaMAria's test set; RTAB-Map is ahead on two TUM RGB-D sequences and about
-2× faster per frame ([TUM RGB-D vs RTAB-Map](docs/tum_rgbd_vs_rtabmap.md)). All tables, figures and the sensor-support matrix are in
+LaMAria's test set; RTAB-Map is 2.4× faster per frame on TUM RGB-D and
+ahead on fr2_desk once the depth scale is removed (Sim(3))
+([TUM RGB-D vs RTAB-Map](docs/tum_rgbd_vs_rtabmap.md)). All tables, figures and the sensor-support matrix are in
 **[docs/results.md](docs/results.md)**.
 
 ## Try it
