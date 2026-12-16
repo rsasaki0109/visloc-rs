@@ -41,6 +41,11 @@ pub struct PeopleTaskConfig {
     pub body_radius_m: f64,
     pub reid_forget_s: f64,
     pub reid_gate_m: f64,
+    /// People placed shorter than this are dropped, unless the box is cut at
+    /// the top (0: none).
+    pub min_height_m: f64,
+    /// People placed taller than this are dropped (0: none).
+    pub max_height_m: f64,
     /// Detect in every N-th frame (the detector takes a while).
     pub detect_every: usize,
     /// The map pose used is within this of the image's stamp (ms).
@@ -68,6 +73,8 @@ impl Default for PeopleTaskConfig {
             body_radius_m: people.body_radius_m,
             reid_forget_s: people.reid_forget_s,
             reid_gate_m: people.reid_gate_m,
+            min_height_m: people.min_height_m,
+            max_height_m: people.max_height_m,
             detect_every: 1,
             max_pose_gap_ms: 60.0,
             pose_wait_ms: 300.0,
@@ -85,6 +92,8 @@ impl PeopleTaskConfig {
             body_radius_m: self.body_radius_m,
             reid_forget_s: self.reid_forget_s,
             reid_gate_m: self.reid_gate_m,
+            min_height_m: self.min_height_m,
+            max_height_m: self.max_height_m,
             ..PeopleConfig::default()
         }
     }

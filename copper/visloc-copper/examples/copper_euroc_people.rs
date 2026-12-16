@@ -16,11 +16,12 @@
 //!
 //! Options: `--calibration <json>`, `--config <json>`, `--max-frames <n>`,
 //! `--localize-every <n>` (5), `--input-size <px>` (416; 640 for YOLOX s and
-//! up), `--detect-every <n>` (1), `--min-score <s>`, `--threaded` (VIO and
-//! localization on their own threads too), `--inline-detection` (YOLOX in the
-//! cycle instead of on its own thread), `--rate <hz>` (20 by default: the
-//! detector and, with `--threaded`, the VIO and the localization keep up with
-//! a camera's pace, not with the playback's), `--log <file.copper>`.
+//! up), `--detect-every <n>` (1), `--min-score <s>`, `--min-height <m>`
+//! and `--max-height <m>` (1.0 and 2.3; 0: no bound), `--threaded` (VIO
+//! and localization on their own threads too), `--inline-detection` (YOLOX
+//! in the cycle instead of on its own thread), `--rate <hz>` (20 by default:
+//! the detector and, with `--threaded`, the VIO and the localization keep up
+//! with a camera's pace, not with the playback's), `--log <file.copper>`.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -43,6 +44,8 @@ struct Args {
     input_size: u64,
     detect_every: u64,
     min_score: Option<f64>,
+    min_height_m: Option<f64>,
+    max_height_m: Option<f64>,
     threaded: bool,
     inline_detection: bool,
     rate_hz: f64,
@@ -52,7 +55,7 @@ struct Args {
 const USAGE: &str = "usage: copper_euroc_people --dataset <euroc seq dir> --map <saved map dir> \
     --model <yolox.onnx> [--output map.txt] [--people-output people.csv] [--calibration json] \
     [--config json] [--max-frames n] [--localize-every n] [--input-size px] [--detect-every n] \
-    [--min-score s] [--threaded] [--inline-detection] [--rate hz] [--log file.copper]";
+    [--min-score s] [--min-height m] [--max-height m] [--threaded] [--inline-detection] [--rate hz] [--log file.copper]";
 
 fn parse_args() -> Result<Args, String> {
     let configs = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -70,6 +73,8 @@ fn parse_args() -> Result<Args, String> {
         input_size: 416,
         detect_every: 1,
         min_score: None,
+        min_height_m: None,
+        max_height_m: None,
         threaded: false,
         inline_detection: false,
         rate_hz: 20.0,
@@ -102,6 +107,8 @@ fn parse_args() -> Result<Args, String> {
             "--input-size" => args.input_size = number(value()?)? as u64,
             "--detect-every" => args.detect_every = number(value()?)? as u64,
             "--min-score" => args.min_score = Some(number(value()?)?),
+            "--min-height" => args.min_height_m = Some(number(value()?)?),
+            "--max-height" => args.max_height_m = Some(number(value()?)?),
             "--threaded" => args.threaded = true,
             "--inline-detection" => args.inline_detection = true,
             "--rate" => args.rate_hz = number(value()?)?,
@@ -157,6 +164,12 @@ fn graph_config(args: &Args) -> CuResult<CuConfig> {
     people.set_param("threaded", u8::from(!args.inline_detection));
     if let Some(min_score) = args.min_score {
         people.set_param("min_score", min_score);
+    }
+    if let Some(min_height_m) = args.min_height_m {
+        people.set_param("min_height_m", min_height_m);
+    }
+    if let Some(max_height_m) = args.max_height_m {
+        people.set_param("max_height_m", max_height_m);
     }
     node(graph, "map_trajectory")?.set_param("path", text(&args.output));
     node(graph, "people_csv")?.set_param("path", text(&args.people_output));
