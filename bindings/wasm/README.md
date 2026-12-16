@@ -61,44 +61,13 @@ demo".
 
 ## The simulator
 
-`web/sim/` (on Pages at <https://rsasaki0109.github.io/visloc-rs/slam/sim/>)
-runs the same session (`../pkg`, the single-threaded build) on synthetic
-data with exact ground truth, so no phone, camera or dataset is needed:
-
-- `scenes.js`: the environments, built from textured quads and boxes: a
-  living room, a 40 m office corridor, a warehouse with racks, and a city
-  street outdoors (plus the first version's test room of random shapes).
-  Each has its lights (lamps, or the sun and sky), the camera paths that
-  fit it, and routes for people walking through.
-- `textures.js`: every texture drawn on a canvas from a seeded generator
-  (wood floor, paint, brick, concrete, bookshelves, posters, windows, rack
-  bays with labelled boxes, facades, cars, trees, sky, ...), so the page
-  loads no images.
-- `render.js`: a WebGL2 renderer through the pinhole intrinsics: lamps and
-  sun with a light falloff, ambient occlusion where surfaces meet, people
-  walking, and the image drawn in bands of rows, each at its own time
-  (rolling shutter). `Lens` maps the camera's pixels into that render
-  through radial-tangential distortion (the rig the VIO gets carries the
-  same coefficients) and adds vignetting.
-- `world.js`: the camera's poses on a 240 Hz IMU clock (a scene path, or
-  driven by the keys) and the IMU readings they produce (central
-  differences, so they agree with the poses exactly; then EuRoC-like noise,
-  bias and bias random walk). Scripted paths start at rest, as Basalt's
-  window does.
-- `sim.js`: renders each frame (averaged over the exposure for motion
-  blur), applies the lens, auto exposure and pixel noise, hands the grey
-  image with the IMU samples to `worker.js`, and draws the estimate against
-  ground truth: aligned by yaw and translation at the first tracked frame
-  (the drift view), and the ATE after the best 4-DoF alignment over the
-  run.
-
-The environment, path, lens, image size, frame rate, field of view, IMU
-noise and camera-IMU time offset apply on Start. Speed, image noise,
-exposure, rolling shutter, vignetting, auto exposure, the lighting (steady,
-flickering, lights off for 2 s in every 12, passing clouds), the number of
-people walking, the biases and the watchdog change live; **Shake** and
-**Cover the lens** perturb the run for a moment. Serve `web/` with
-`serve.py` and open `/sim/`.
+The simulator that ran this VIO on a virtual camera now lives in Robot
+Native Engine, with the scenes and sensor models: source in
+[`web/vio_sim/`](https://github.com/rsasaki0109/RobotNativeEngine/tree/main/web/vio_sim),
+on Pages at <https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>. It
+builds this crate's single-threaded wasm from the visloc-rs commit pinned in
+its `VISLOC_REV`, so a change to the `Vio` API in `src/web.rs` needs that
+page updated when the pin moves. `web/sim/` here only redirects there.
 
 The sensor-free demo (`web/demo/`: advio-02's first 60 s, a few MB; ADVIO is
 CC BY-NC 4.0, see `web/demo/README.md`) is built from an ADVIO sequence:

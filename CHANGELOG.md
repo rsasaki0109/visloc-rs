@@ -6,12 +6,6 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
-- The browser SLAM simulator (`slam/sim/`) gets realistic environments: a
-  living room, an office corridor, a warehouse and a city street, with
-  procedural textures, lamps and sun, ambient occlusion and walking people;
-  and a camera model with lens distortion (passed to the VIO's rig),
-  rolling shutter, vignetting, auto exposure and changing light
-  (flickering lamps, lights going off, passing clouds).
 - A visual-inertial SLAM simulator in the browser
   (`bindings/wasm/web/sim/`, on GitHub Pages at `slam/sim/`): the wasm VIO
   on a virtual camera in a synthetic room with exact ground truth. Camera
@@ -174,6 +168,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- The browser SLAM simulator moves to Robot Native Engine
+  (<https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>, source in
+  RNE's `web/vio_sim/`), where the scenes and sensor models belong. It
+  gains a living room, an office corridor, a warehouse and a city street,
+  lens distortion, rolling shutter, vignetting, auto exposure, walking
+  people and changing light, and still runs this repository's wasm VIO,
+  pinned to a commit. `slam/sim/` redirects there.
 - The transport-agnostic cores of `visloc_localize_node` and
   `visloc_people_node` moved from the ROS 2 crate to
   `visloc_map_localize::colmap_localize` and `visloc_map_localize::people`,

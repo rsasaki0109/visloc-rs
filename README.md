@@ -23,7 +23,7 @@
 It is the same Rust VIO, compiled to WebAssembly and run on your device.
 On a phone, press **Start** to track the phone's own camera and motion
 sensors live; on any device, press **Watch a demo** to run it on a recorded
-iPhone walk. Or **[open the simulator](https://rsasaki0109.github.io/visloc-rs/slam/sim/)**:
+iPhone walk. Or **[open the simulator](https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/)** (in [Robot Native Engine](https://github.com/rsasaki0109/RobotNativeEngine)):
 the same VIO on a virtual camera in a living room, an office corridor, a
 warehouse or a city street, with exact ground truth. Change the lens
 distortion, rolling shutter, motion blur, exposure, lighting, people walking
