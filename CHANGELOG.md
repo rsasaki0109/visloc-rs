@@ -10,6 +10,10 @@ All notable changes to `visloc-rs` will be documented here.
   the obstacle candidates, the ones the online verifier accepts as trees or
   poles, and where they fall against the labelled landmarks
   (docs/object_pipeline_plan.md, Phase 5).
+- `PoseGraphConfig::prior_sigma_scale` and `basalt_vio_stream_server
+  --prior-sigma-scale S`: weight a pose graph prior as if its sigmas were S
+  times its own while still dropping it past three of its own, so a prior
+  corrects most of a metre of drift over hundreds of tight VIO edges.
 - `objects_verifier_eval --causal`: the track features see only the
   track up to each candidate, as a verifier running while the track grows.
   On SemanticKITTI trees the F1 goes from 0.62 to 0.61 and a tree is first
