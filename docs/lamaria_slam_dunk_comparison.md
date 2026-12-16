@@ -1175,3 +1175,34 @@ So the heading trend visloc-rs shows on sequence_3_18 is not a term SLAM Dunk ad
 baseline (no G, no camera path, no clock, no thermal term) does not have it. It comes from something in
 visloc-rs's own chain that SLAM Dunk's baseline does differently. On sequence_2_12 the trend is shared, and
 it is the gyroscope matrix together with the camera path that halves it.
+
+### visloc-rs's pass from SLAM Dunk's baseline: the heading comes from the start (runs 49662252299, 49682797490)
+
+The default chain's pass started from SLAM Dunk's baseline trajectory (`--ba-experiment-pass-init sdinit`,
+`SD_INIT_RUN` 49633319987, config `baseline`: no G, no camera path, no clock, no thermal term; diagnosis on the
+training recordings only). `init-from` read sequence_3_18's nanosecond timestamps as seconds, since the
+recording starts at 83 s; fixed (the threshold is now 1e7). Heading trend against the pseudo-GT as above:
+
+| sequence_3_18 | heading trend | rms h | CP |
+|---|---:|---:|---:|
+| VIO | +1.069°/min | 14.21 m | |
+| online windows (the default start) | +0.149 | 1.93 m | |
+| → visloc-rs's pass (default chain) | +0.095 | 1.40 m | 62.61 |
+| SLAM Dunk baseline (the other start) | +0.005 | 1.21 m | 63.11 |
+| → visloc-rs's pass | +0.022 | **0.50 m** | **81.79** |
+| SLAM Dunk full, for reference | −0.000 | 0.35 m | 88.77 |
+
+| sequence_2_12 | heading trend | rms h | CP |
+|---|---:|---:|---:|
+| online windows | −0.084°/min | 1.51 m | |
+| → visloc-rs's pass (default chain) | −0.102 | 1.63 m | 54.39 |
+| SLAM Dunk baseline | −0.082 | 2.18 m | 43.22 |
+| → visloc-rs's pass | −0.121 | 2.38 m | 43.69 |
+
+The pass hardly moves the heading trend it is given: it keeps about what the start has (+0.149 → +0.095,
++0.005 → +0.022, −0.084 → −0.102, −0.082 → −0.121), and on sequence_2_12 adds about −0.02°/min from either
+start. What it does fix is the rest: from SLAM Dunk's baseline on sequence_3_18 it takes out the 5 % / 3.8 %
+scale of the first 240 s (as SLAM Dunk's camera path does) and reaches 81.79, 19 points above the default chain
+and 7 below SLAM Dunk's full config. On sequence_3_18, then, the default chain loses its points to the heading
+its online windows hand the pass (+0.149°/min, from a VIO at +1.07°/min); the pass's cost does not constrain
+that direction (as on R_12_10cp above). The place to fix it is the start, not the pass's terms.
