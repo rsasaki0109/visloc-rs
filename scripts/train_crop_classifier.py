@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Train a small CNN that names what an obstacle candidate's box shows in
+camera 0, with SemanticKITTI's LiDAR labels as the answers, and add its
+held-out class probabilities to the candidates as `crop_*` columns for
+`objects_verifier_eval --obstacles`.
+
+    python3 scripts/train_crop_classifier.py --candidates lm_candidates.csv \\
+        --work WORK --raw data/kitti_raw --semantic data/semantickitti/sequences \\
+        --out lm_candidates_crop.csv [--epochs 8] [--seed 0]
+
+- **Answers:** for each candidate, the SemanticKITTI classes of the LiDAR
+  points inside its footprint grown by 0.3 m, from every labelled scan read
+  (as `semantic_kitti_landmarks.py` reads them): the most common of pole,
+  sign, trunk, vegetation, building, fence, other (structure or object),
+  vehicle and person, or `none` under 5 points.
+- **Input:** the candidate's box in camera 0 (`u_min..v_max`), grown by 10 %
+  and resized to 64 x 64 grey levels. Only the camera is needed to run the
+  network; the LiDAR only makes the answers.
+- **Network:** four blocks of two 3 x 3 convolutions (16 to 96 channels),
+  global pooling and a linear layer; class weights by the inverse square root
+  of the class's share. Leave one drive out: each drive's probabilities come
+  from a network trained on the others.
+
+`--work` holds one directory per sequence (`00`, `05`, ...) with
+`kitti_raw_to_euroc.py`'s output in `euroc/`. `--raw` holds the KITTI raw
+days (`2011_09_30/...`), `--semantic` SemanticKITTI's `sequences/`. The
+sequence-to-drive table is `DRIVES` below. Needs PyTorch (CPU is enough:
+about 20 minutes a drive held out on 4 cores for 90,000 candidates).
+
+The network is trained on SemanticKITTI (CC BY-NC-SA 4.0): keep the weights
+and the probabilities for evaluation.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from semantic_kitti_landmarks import read_calib, read_tum  # noqa: E402
+
+# SemanticKITTI sequence -> (raw day, raw drive).
+DRIVES = {
+    "00": ("2011_10_03", "2011_10_03_drive_0027"),
+    "05": ("2011_09_30", "2011_09_30_drive_0018"),
+    "06": ("2011_09_30", "2011_09_30_drive_0020"),
+    "07": ("2011_09_30", "2011_09_30_drive_0027"),
+    "09": ("2011_09_30", "2011_09_30_drive_0033"),
+}
+NAMES = ["none", "pole", "sign", "trunk", "vegetation", "building", "fence", "other", "vehicle", "person"]
+CLASSES = {
+    80: "pole", 81: "sign", 71: "trunk", 70: "vegetation", 50: "building", 51: "fence",
+    52: "other", 99: "other", 10: "vehicle", 11: "vehicle", 13: "vehicle", 15: "vehicle",
+    18: "vehicle", 20: "vehicle", 30: "person", 31: "person", 32: "person",
+}
+SIZE = 64
+
+
+def labelled_points(raw: Path, semantic: Path, euroc: Path, day: str, drive: str):
+    """The world (x, y) and class index of the labelled points, sorted by a
+    2 m grid cell key for lookups."""
+    t_imu_velo = np.linalg.inv(read_calib(raw / day / "calib_imu_to_velo.txt"))
+    poses = read_tum(euroc / "gt_imu.tum")
+    frame_time = {int(r["frame"]): int(r["timestamp_ns"]) for r in csv.DictReader(open(euroc / "frames.csv"))}
+    lookup = np.zeros(256, np.int8)
+    for k, name in CLASSES.items():
+        lookup[k] = NAMES.index(name)
+    points, classes = [], []
+    for label_path in sorted(semantic.glob("*.label")):
+        frame = int(label_path.stem)
+        velodyne = raw / day / f"{drive}_sync/velodyne_points/data/{frame:010d}.bin"
+        pose = poses.get(frame_time.get(frame, -1))
+        if not velodyne.exists() or pose is None:
+            continue
+        xyz = np.fromfile(velodyne, np.float32).reshape(-1, 4)[:, :3].astype(float)
+        sem = np.fromfile(label_path, np.uint32) & 0xFFFF
+        keep = np.isin(sem, list(CLASSES)) & (np.linalg.norm(xyz[:, :2], axis=1) <= 40)
+        world = (pose @ t_imu_velo @ np.column_stack([xyz[keep], np.ones(keep.sum())]).T).T[:, :2]
+        points.append(world)
+        classes.append(lookup[sem[keep]])
+    points, classes = np.concatenate(points), np.concatenate(classes)
+    cell = np.floor(points / 2).astype(np.int64)
+    key = cell[:, 0] * 1_000_003 + cell[:, 1]
+    order = np.argsort(key)
+    return key[order], points[order], classes[order]
+
+
+def answer(c: dict, key, points, classes) -> int:
+    """The most common class inside the candidate's footprint grown 0.3 m."""
+    x, y = float(c["x"]), float(c["y"])
+    r = math.hypot(float(c["length"]), float(c["width"])) / 2 + 0.3
+    idx = []
+    for cx in range(math.floor((x - r) / 2), math.floor((x + r) / 2) + 1):
+        for cy in range(math.floor((y - r) / 2), math.floor((y + r) / 2) + 1):
+            k = cx * 1_000_003 + cy
+            a, b = np.searchsorted(key, [k, k + 1])
+            idx.append(np.arange(a, b))
+    idx = np.concatenate(idx)
+    dx, dy = points[idx, 0] - x, points[idx, 1] - y
+    co, si = math.cos(float(c["yaw"])), math.sin(float(c["yaw"]))
+    u, v = co * dx + si * dy, -si * dx + co * dy
+    inside = (np.abs(u) <= float(c["length"]) / 2 + 0.3) & (np.abs(v) <= float(c["width"]) / 2 + 0.3)
+    counts = np.bincount(classes[idx][inside], minlength=len(NAMES))
+    return int(counts.argmax()) if counts.sum() >= 5 else 0
+
+
+def crop(image: Image.Image, c: dict) -> np.ndarray | None:
+    if not c.get("u_min"):
+        return None
+    u0, v0, u1, v1 = (float(c[k]) for k in ("u_min", "v_min", "u_max", "v_max"))
+    w, h = u1 - u0, v1 - v0
+    u0, u1, v0, v1 = u0 - 0.1 * w, u1 + 0.1 * w, v0 - 0.1 * h, v1 + 0.1 * h
+    if u1 - u0 < 4 or v1 - v0 < 4:
+        return None
+    box = (max(u0, 0), max(v0, 0), min(u1, image.width), min(v1, image.height))
+    return np.asarray(image.resize((SIZE, SIZE), Image.BILINEAR, box=box))
+
+
+def network(classes: int):
+    import torch.nn as nn
+
+    def block(a: int, b: int):
+        return nn.Sequential(
+            nn.Conv2d(a, b, 3, padding=1, bias=False), nn.BatchNorm2d(b), nn.ReLU(),
+            nn.Conv2d(b, b, 3, padding=1, bias=False), nn.BatchNorm2d(b), nn.ReLU(),
+            nn.MaxPool2d(2),
+        )
+
+    return nn.Sequential(
+        block(1, 16), block(16, 32), block(32, 64), block(64, 96),
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Dropout(0.3), nn.Linear(96, classes),
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--candidates", required=True, type=Path)
+    parser.add_argument("--work", required=True, type=Path)
+    parser.add_argument("--raw", required=True, type=Path)
+    parser.add_argument("--semantic", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--epochs", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+
+    import torch
+    import torch.nn as nn
+
+    torch.manual_seed(args.seed)
+    rng = np.random.default_rng(args.seed)
+    rows = list(csv.DictReader(args.candidates.open()))
+    labels = np.zeros(len(rows), np.int64)
+    crops = np.zeros((len(rows), SIZE, SIZE), np.uint8)
+    has_crop = np.zeros(len(rows), bool)
+    drives = np.array([r["drive"] for r in rows])
+    for seq in sorted(set(drives)):
+        day, drive = DRIVES[seq]
+        euroc = args.work / seq / "euroc"
+        key, points, classes = labelled_points(args.raw, args.semantic / seq / "labels", euroc, day, drive)
+        current = (None, None)
+        for i, c in enumerate(rows):
+            if c["drive"] != seq:
+                continue
+            labels[i] = answer(c, key, points, classes)
+            if current[0] != c["timestamp_ns"]:
+                path = euroc / "mav0/cam0/data" / f"{c['timestamp_ns']}.png"
+                current = (c["timestamp_ns"], Image.open(path).convert("L"))
+            patch = crop(current[1], c)
+            if patch is not None:
+                crops[i], has_crop[i] = patch, True
+        print(f"{seq}: answers and crops", flush=True)
+    print("answers: " + ", ".join(f"{n} {int((labels == k).sum())}" for k, n in enumerate(NAMES)), flush=True)
+
+    def batch(idx: np.ndarray, augment: bool):
+        x = torch.from_numpy(crops[idx]).float().unsqueeze(1) / 255.0
+        if augment:
+            flip = torch.rand(len(idx)) < 0.5
+            x[flip] = x[flip].flip(-1)
+            x = x * (0.8 + 0.4 * torch.rand(len(idx), 1, 1, 1)) + 0.1 * (torch.rand(len(idx), 1, 1, 1) - 0.5)
+        return (x - 0.45) / 0.25
+
+    probs = np.zeros((len(rows), len(NAMES)), np.float32)
+    for held in sorted(set(drives)):
+        train = np.where((drives != held) & has_crop)[0]
+        test = np.where((drives == held) & has_crop)[0]
+        counts = np.bincount(labels[train], minlength=len(NAMES)).astype(float)
+        weight = torch.tensor((counts.max() / np.maximum(counts, 1)) ** 0.5, dtype=torch.float32)
+        model = network(len(NAMES))
+        opt = torch.optim.AdamW(model.parameters(), 2e-3, weight_decay=1e-4)
+        steps = args.epochs * ((len(train) + 255) // 256)
+        schedule = torch.optim.lr_scheduler.OneCycleLR(opt, 4e-3, total_steps=steps)
+        loss_f = nn.CrossEntropyLoss(weight=weight)
+        started = time.time()
+        for epoch in range(args.epochs):
+            model.train()
+            order = rng.permutation(train)
+            for b in range(0, len(order), 256):
+                idx = order[b:b + 256]
+                loss = loss_f(model(batch(idx, True)), torch.from_numpy(labels[idx]))
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+                schedule.step()
+        model.eval()
+        with torch.no_grad():
+            for b in range(0, len(test), 1024):
+                idx = test[b:b + 1024]
+                probs[idx] = torch.softmax(model(batch(idx, False)), 1).numpy()
+        accuracy = (probs[test].argmax(1) == labels[test]).mean()
+        print(f"{held} held out: accuracy {accuracy:.3f} ({time.time() - started:.0f} s)", flush=True)
+
+    with args.candidates.open() as f, args.out.open("w", newline="") as g:
+        reader, writer = csv.reader(f), csv.writer(g)
+        writer.writerow(next(reader) + [f"crop_{n}" for n in NAMES])
+        for i, row in enumerate(reader):
+            writer.writerow(row + [f"{p:.4f}" for p in probs[i]])
+    print(f"{args.out}: {len(rows)} candidates with crop_* columns")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

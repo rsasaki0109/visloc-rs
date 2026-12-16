@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/train_crop_classifier.py`: a small CNN from each obstacle
+  candidate's camera crop to the SemanticKITTI class of the LiDAR points in
+  its footprint, leave one drive out, written as `crop_*` columns that
+  `objects_verifier_eval --obstacles` takes as features. Trees: F1 0.62 to
+  0.68 on 06/07/09, 0.44 to 0.55 on all five; poles 0.50 to 0.55
+  (docs/object_pipeline_plan.md, Phase 6).
 - A visual-inertial SLAM simulator in the browser
   (`bindings/wasm/web/sim/`, on GitHub Pages at `slam/sim/`): the wasm VIO
   on a virtual camera in a synthetic room with exact ground truth. Camera
