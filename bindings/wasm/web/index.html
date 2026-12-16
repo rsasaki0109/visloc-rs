@@ -237,6 +237,7 @@
   </ul>
   <button class="big" id="b-start">Start camera &amp; motion sensors</button>
   <button class="ghost" id="b-demo" hidden>Watch a demo (recorded iPhone walk, no sensors needed)</button>
+  <a class="ghost" href="sim/" style="text-align:center;text-decoration:none">Simulator: a virtual camera in a synthetic room, against ground truth</a>
   <div class="err" id="start-err"></div>
   <p class="note">Calibration is loaded for your phone model where known (focal length from the manufacturer's 35&nbsp;mm-equivalent figure). Tune it under ⚙ if tracking drifts. Uses wasm threads when the page is cross-origin isolated. Served by <code>serve.py</code>, the page sends it diagnostics (timings, counters, errors and phone model; no images); <code>?telemetry=0</code> turns that off.</p>
 </section>
