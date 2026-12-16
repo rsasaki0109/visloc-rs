@@ -376,7 +376,7 @@ time):
 | `keep_head_cut` | `true` | keep boxes cut only by the top of the image |
 | `body_radius_m` | `0.15` | put the person this far beyond the box's bottom |
 | `reid_forget_s`, `reid_gate_m` | `60`, `0.4` | IDs in the map (`reid_forget_s` 0: the image tracks' IDs) |
-| `min_height_m`, `max_height_m` | `1.0`, `2.3` | drop people placed shorter (not boxes cut at the top) or taller (0: no bound) |
+| `min_height_m`, `max_height_m` | `0`, `0` | drop people placed shorter (not boxes cut at the top) or taller (0: no bound) |
 | `detect_every` | `1` | detect in every N-th frame |
 | `max_pose_gap_ms` | `60` | the map pose used is within this of the image's stamp |
 | `pose_wait_ms` | `300` | an image waits for its map pose until frames this much later (sensor time) have come |
@@ -451,16 +451,14 @@ On MH_02 in the MH_01 map, with YOLOX nano and ONNX Runtime 1.29 on 4 CPU
 cores, all 3040 frames ran at 20 fps. The cycle took 2.8 ms (median),
 7.5 ms (p99) and 9.1 ms at most. The map-frame trajectory's ATE was
 0.020 m (SE(3) alignment, 2556 poses). The machine hall has an operator
-on a raised platform, and YOLOX finds them. Placed with the floor's height
-under the camera, they came out too near and too short (0.3-0.8 m), and the
-false detections (pipes, railings) as 0.3-0.8 m or 2.6-2.9 m tall: 214
-rows, 28 IDs. With people outside `min_height_m`..`max_height_m`
-(1.0-2.3 m) dropped, 41 rows and 10 IDs are left. 12 rows are boxes cut
-at the top, kept with heights that are only lower bounds (0.3-0.7 m), near
-where the operator was placed; the rest are 1.2-2.3 m tall, mostly false
-detections. Which frames the threaded
-detector picks depends on timing, so the people differ a little from run
-to run.
+on a raised platform, and YOLOX finds them: 191 of the 214 rows placed are
+theirs, and the other 23 are pipes. Placed with the floor's height under
+the camera, the operator comes out at distances and heights that jump
+around (0.3-2.9 m tall), so they get 21 IDs instead of one. Dropping
+people outside 1.0-2.3 m (`--min-height 1 --max-height 2.3`) makes it
+worse: it keeps 14 of the operator's rows and 21 of the pipes'. Which
+frames the threaded detector picks depends on timing, so the people differ
+a little from run to run.
 
 ## Using the VIO + online mapper task
 
