@@ -650,7 +650,7 @@ def main() -> int:
                         help="the submitted chain only: options of the pass's revisit search (e.g. \"--max-dist,25\")")
     parser.add_argument("--ba-experiment-online-args", default="",
                         help="the submitted chain only: options of its online windows, which it then solves itself "
-                             "(e.g. \"--gyro-rw-warmup,1\")")
+                             "(e.g. \"--gyro-rw-warmup,1\"; {temperature}: the cameras' temperature CSV)")
     parser.add_argument("--ba-experiment-pass-from-vio", action="store_true",
                         help="the submitted chain only: its pass starts from the VIO, not the online windows")
     parser.add_argument("--ba-experiment-raw-fisheye", action="store_true",
@@ -986,7 +986,12 @@ def main() -> int:
                     if args.ba_experiment_pass_loop_args:
                         main_options["pass_loop_args"] = words(args.ba_experiment_pass_loop_args)
                     if args.ba_experiment_online_args:
-                        main_options["online_args"] = words(args.ba_experiment_online_args)
+                        # "{temperature}" stands for the SLAM cameras' temperature CSV (the day tracks' pass input)
+                        online = words(args.ba_experiment_online_args)
+                        if any("{temperature}" in w for w in online) and not temperature:
+                            log(f"{seq}: no temperature here, so the online windows' options are the default's")
+                            online = []
+                        main_options["online_args"] = [w.replace("{temperature}", str(temperature)) for w in online]
                     if args.ba_experiment_pass_from_vio:
                         main_options["pass_from_vio"] = True
                     if args.ba_experiment_pass_init:
