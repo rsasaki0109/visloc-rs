@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- The breast-height scan builds its window costs once per image row
+  (`stereo::RowCosts`) and the texture test reads whole rows: on KITTI
+  06, one thread, a frame with `--scan-candidates` takes 91 ms instead of
+  166 ms (43 instead of 59 ms without), with the same output
+  (docs/object_pipeline_plan.md, Phase 4).
 - `obstacles_offline` prints the milliseconds per frame of each stage.
   The stereo window costs are now summed for all disparities at once
   (`stereo::sad_costs`): on KITTI 06, one thread, a frame takes 59 ms

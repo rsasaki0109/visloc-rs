@@ -579,6 +579,27 @@ is byte for byte the one written before. With `--scan-candidates` the frame
 goes from 582 to 167 ms (the breast-height scan now 99 ms). At 59 ms one
 thread keeps up with KITTI's 10 Hz camera; the detector still needs a GPU.
 
+**Second step, done: the breast-height scan.** The scan matches every
+column of a band of rows, so the window costs are now built once per row
+(`stereo::RowCosts`: column sums, then sums of shifted column sums, in
+16-bit lanes) rather than per point, and the texture test reads rows
+instead of single pixels. Same machine, same settings, before and after
+(the machine was faster than the one of the first step):
+
+| Stage | Before | After |
+| --- | ---: | ---: |
+| disparity | 29.0 ms | 21.0 ms |
+| breast-height scan | 98.1 ms | 42.3 ms |
+| trunk width (with the scan's candidates) | 28.2 ms | 17.2 ms |
+| all, without `--scan-candidates` | 59 ms | 43 ms |
+| all, with `--scan-candidates` | 166 ms | 91 ms |
+
+Both `obstacles.csv` files are byte for byte the ones written before, and a
+test checks the row costs against the point costs. With the scan, one
+thread now keeps up with the 10 Hz camera too. The disparity grid samples
+every few pixels, where per-row costs would not save work, so it keeps the
+point costs.
+
 ### Phase 5: demo
 
 The KITTI GIF of `object_tracking.md`, with the verified objects' boxes,

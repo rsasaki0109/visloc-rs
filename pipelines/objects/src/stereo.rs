@@ -19,12 +19,6 @@ pub struct GrayView<'a> {
     pub pixels: &'a [u8],
 }
 
-impl GrayView<'_> {
-    fn at(&self, x: usize, y: usize) -> i32 {
-        i32::from(self.pixels[y * self.width + x])
-    }
-}
-
 /// Settings of [`box_disparity`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StereoParams {
@@ -74,32 +68,43 @@ pub(crate) fn match_point(
     p: &StereoParams,
 ) -> Option<f64> {
     let h = p.half_window;
-    if y < h || y + h >= left.height || x < h || x + h >= left.width {
-        return None;
-    }
-    let mean = {
-        let mut s = 0;
-        for yy in y - h..=y + h {
-            for xx in x - h..=x + h {
-                s += left.at(xx, yy);
-            }
-        }
-        f64::from(s) / ((2 * h + 1) * (2 * h + 1)) as f64
-    };
-    let mut dev = 0.0;
-    for yy in y - h..=y + h {
-        for xx in x - h..=x + h {
-            dev += (f64::from(left.at(xx, yy)) - mean).abs();
-        }
-    }
-    if dev / (((2 * h + 1) * (2 * h + 1)) as f64) < p.min_texture {
+    if !textured(left, x, y, p) {
         return None;
     }
     let max_d = p.max_disparity.min(x - h);
     if max_d < 2 {
         return None;
     }
-    let costs = sad_costs(left, right, x, y, h, max_d, Direction::Left);
+    pick_disparity(&sad_costs(left, right, x, y, h, max_d, Direction::Left), p)
+}
+
+/// Whether the window around `(x, y)` is inside the image and has the
+/// texture [`match_point`] needs.
+pub(crate) fn textured(left: &GrayView, x: usize, y: usize, p: &StereoParams) -> bool {
+    let h = p.half_window;
+    if y < h || y + h >= left.height || x < h || x + h >= left.width {
+        return false;
+    }
+    let w = left.width;
+    let rows = (y - h..=y + h).map(|yy| &left.pixels[yy * w + x - h..=yy * w + x + h]);
+    let mean = {
+        let s: i32 = rows.clone().flatten().map(|&v| i32::from(v)).sum();
+        f64::from(s) / ((2 * h + 1) * (2 * h + 1)) as f64
+    };
+    let mut dev = 0.0;
+    for &v in rows.flatten() {
+        dev += (f64::from(v) - mean).abs();
+    }
+    dev / (((2 * h + 1) * (2 * h + 1)) as f64) >= p.min_texture
+}
+
+/// The disparity [`match_point`] picks from the window costs of disparities
+/// `0..costs.len()` (at least 3): the best if unique, refined to sub-pixel.
+pub(crate) fn pick_disparity(costs: &[i32], p: &StereoParams) -> Option<f64> {
+    let max_d = costs.len().checked_sub(1)?;
+    if max_d < 2 {
+        return None;
+    }
     let (best, &c0) = costs.iter().enumerate().min_by_key(|(_, c)| **c)?;
     let second = costs
         .iter()
@@ -127,6 +132,109 @@ pub(crate) fn match_point(
         0.0
     };
     Some(best as f64 + offset.clamp(-0.5, 0.5))
+}
+
+/// The left-image window costs of a whole row: for each column `u` of
+/// `columns.0..columns.1`, the costs [`sad_costs`] gives for disparities
+/// `0..=max_disparity.min(u - h)`. The window sums are built once per row
+/// (column sums, then sums of shifted column sums) rather than per point.
+pub(crate) struct RowCosts {
+    columns: (usize, usize),
+    half_window: usize,
+    max_disparity: usize,
+    /// `costs[d * n + (u - columns.0)]`, `n` the number of columns.
+    costs: Vec<u32>,
+}
+
+impl RowCosts {
+    pub(crate) fn new(
+        left: &GrayView,
+        right: &GrayView,
+        y: usize,
+        columns: (usize, usize),
+        h: usize,
+        max_disparity: usize,
+    ) -> Self {
+        let columns = (columns.0, columns.1.min(left.width).max(columns.0));
+        let n = columns.1 - columns.0;
+        let mut row = Self {
+            columns,
+            half_window: h,
+            max_disparity,
+            costs: vec![0; n * (max_disparity + 1)],
+        };
+        if y < h || y + h >= left.height || n == 0 {
+            return row;
+        }
+        // 16-bit sums while they cannot overflow (windows up to 15 x 15).
+        if (2 * h + 1) * (2 * h + 1) * 255 <= usize::from(u16::MAX) {
+            row.fill::<u16>(left, right, y);
+        } else {
+            row.fill::<u32>(left, right, y);
+        }
+        row
+    }
+
+    fn fill<T>(&mut self, left: &GrayView, right: &GrayView, y: usize)
+    where
+        T: Copy + Default + From<u8> + std::ops::AddAssign + Into<u32>,
+    {
+        let (h, columns) = (self.half_window, self.columns);
+        let n = columns.1 - columns.0;
+        // The columns whose windows are summed: x in x0..x1.
+        let x0 = columns.0.saturating_sub(h);
+        let x1 = (columns.1 + h).min(left.width);
+        let w = left.width;
+        let mut sums = vec![T::default(); x1 - x0];
+        let mut window = vec![T::default(); x1 - x0];
+        for d in 0..=self.max_disparity {
+            // Column sums for x >= d (the right pixel x - d exists).
+            let start = x0.max(d);
+            if start + 2 * h >= x1 {
+                break;
+            }
+            let sums = &mut sums[..x1 - start];
+            sums.fill(T::default());
+            for yy in y - h..=y + h {
+                let a = &left.pixels[yy * w + start..yy * w + x1];
+                let b = &right.pixels[yy * w + start - d..yy * w + x1 - d];
+                for ((s, &u), &v) in sums.iter_mut().zip(a).zip(b) {
+                    *s += T::from(u.abs_diff(v));
+                }
+            }
+            // Window sums: window[i] is centred on u = start + i + h.
+            let len = sums.len() - 2 * h;
+            let window = &mut window[..len];
+            window.copy_from_slice(&sums[..len]);
+            for k in 1..=2 * h {
+                for (c, &s) in window.iter_mut().zip(&sums[k..k + len]) {
+                    *c += s;
+                }
+            }
+            let first = (start + h).max(columns.0);
+            let last = (start + h + len).min(columns.1);
+            if first < last {
+                let out = &mut self.costs[d * n..(d + 1) * n];
+                let src = &window[first - start - h..last - start - h];
+                for (o, &c) in out[first - columns.0..last - columns.0].iter_mut().zip(src) {
+                    *o = c.into();
+                }
+            }
+        }
+    }
+
+    /// The costs of column `u` into `out`, as [`sad_costs`] gives them with
+    /// `max_d = max_disparity.min(u - h)` (empty outside the columns).
+    pub(crate) fn at(&self, u: usize, out: &mut Vec<i32>) {
+        out.clear();
+        if !(self.columns.0..self.columns.1).contains(&u) || u < self.half_window {
+            return;
+        }
+        let n = self.columns.1 - self.columns.0;
+        let max_d = self.max_disparity.min(u - self.half_window);
+        let i = u - self.columns.0;
+        out.extend((0..=max_d).map(|d| self.costs[d * n + i] as i32));
+    }
 }
 
 /// The median disparity (px) of the points matched in the middle of `bbox`
@@ -269,6 +377,38 @@ mod tests {
             }
         }
         (left, right, w, h)
+    }
+
+    #[test]
+    fn row_costs_are_the_point_costs() {
+        let (l, r, w, h) = pair();
+        let left = GrayView {
+            width: w,
+            height: h,
+            pixels: &l,
+        };
+        let right = GrayView {
+            width: w,
+            height: h,
+            pixels: &r,
+        };
+        let mut column = Vec::new();
+        for (half, max_d, columns) in [(2, 40, (0, w)), (4, 160, (30, 200)), (8, 20, (250, 400))] {
+            for y in [0, half, 60, h - 1 - half, h - 1] {
+                let row = RowCosts::new(&left, &right, y, columns, half, max_d);
+                for x in columns.0..columns.1.min(w) {
+                    row.at(x, &mut column);
+                    let inside = y >= half && y + half < h && x >= half && x + half < w;
+                    if inside {
+                        let max_d = max_d.min(x - half);
+                        let point = sad_costs(&left, &right, x, y, half, max_d, Direction::Left);
+                        assert_eq!(column, point, "x {x} y {y} h {half}");
+                    } else if !column.is_empty() {
+                        assert!(column.iter().all(|&c| c == 0));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
