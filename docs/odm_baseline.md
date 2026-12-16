@@ -51,10 +51,10 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 | DSM vs laser scan (11.2 cm grid): NMAD / RMSE | 2.75 / 3.73 cm; **2.14 / 2.79 cm** with the full-resolution dense run below | 2.31 / 3.35 cm |
 | DSM at the check points − surveyed Z: NMAD / RMSE | 3.5 / 19.5 cm; 3.2 / 6.2 cm with `--max-normal-tilt 60`; full-resolution run: **2.6** / 24.6 cm (5.0 cm without gcp99947); end-to-end run with holes measured from a looser fusion and cliff tops closed: **2.4 / 3.9 cm** bilinear, **3.0 / 4.5 cm** nearest cell | 3.2 / 4.7 cm bilinear, 3.3 / 5.2 cm nearest cell |
 | DTM vs laser scan: NMAD / RMSE; share of cells > 0.5 m low | 2.7 / 3.9 cm; 0.03 % (`--slope 0.4`) · 3.0 / 31.9 cm; 6.2 % (default slope 0.15); **2.0 / 2.9 cm; 0.02 %** from the full-resolution cloud with `--min-quantile 0.05` (end-to-end run below) | 2.4 / 8.6 cm; 0.68 % (default slope 0.15) |
-| Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); 46 min at 1218 px with the lighter schedule below; **39.9 min** (dense and mesh stage) with the faster cost evaluation | 56 min (OpenMVS, 609 px) |
+| Dense matching time (4 CPU cores) | 68 min (`mvs`, 609 px); 46 min at 1218 px with the lighter schedule below; 39.9 min (dense and mesh stage) with the faster cost evaluation; **15.8 min** with AVX-512 PatchMatch ([rematch](#rematch-latest-build-each-block-on-one-host-16-dec-2026)) | 56 min (OpenMVS, 609 px); 55.2 min in the rematch |
 | Sparse reconstruction (4 CPU cores) | **4.8 min** with the speed flags below (16.2 min with the defaults) | 7.3 min (OpenSfM) |
 | Texturing ODM's own mesh (394,558 triangles), 4 CPU cores | **9.0 s** (`texture_mesh`); seam step **1.40**, per-edge 3.30 grey levels | 42.0 s (`texrecon`); 1.54, **3.26** |
-| Whole run, photos to DSM, orthomosaic, DTM, textured mesh, LAZ and report (4 CPU cores) | **47.1 min** with the faster cost evaluation (62.2 min before; `scripts/survey/run_survey.sh`, below) | 73.5 min |
+| Whole run, photos to DSM, orthomosaic, DTM, textured mesh, LAZ and report (4 CPU cores) | 47.1 min with the faster cost evaluation (62.2 min before; `scripts/survey/run_survey.sh`, below); **21.6 min** in the [rematch](#rematch-latest-build-each-block-on-one-host-16-dec-2026) | 73.5 min; 71.9 min in the rematch |
 
 - **Geometry.** visloc-rs's cameras place the check points three times
   closer horizontally. Both rest on the same control points. ODM holds its
@@ -86,6 +86,46 @@ ODM with the same methods as the visloc-rs evaluation scripts.
 Not compared: orthomosaic planimetry (visloc-rs: 0.65 cm XY at the check
 points, see [orthomosaic_dsm.md](orthomosaic_dsm.md)), and ODM with its own
 GNSS-only georeferencing.
+
+## Rematch: latest build, each block on one host (16 Dec 2026)
+
+Both blocks again with `run_survey.sh` at commit `eb5157e` (the faster
+matcher and AVX-512 PatchMatch) and ODM (`opendronemap/odm:latest`,
+image `sha256:c0d9a0c5…`), one after the other on one host, with
+nothing else running. ODM's time is the sum of its `benchmark.txt`
+stages. The host rebooted between the blocks, so compare within a
+block, not across them.
+
+| Helenenschacht (15 Dec) | visloc-rs | ODM |
+|---|---:|---:|
+| Whole run | **746.1 s (12.4 min)** | 2164.8 s (36.1 min) |
+| SfM (ODM: OpenSfM, undistortion included) | 303.5 s (+ undistort 7.4) | **301.8 s** |
+| Dense (ODM: OpenMVS) | **353.6 s** | 1354.3 s |
+| Check points: RMSE XY / Z | **12.5 / 20.1 cm** | 14.7 / 100.2 cm |
+| DSM at the points: RMSE (mean, std) | **20.4 cm** (+19.5, **5.91**) | 90.3 cm (−90.1, 5.93) |
+| DTM at the points: RMSE (mean, std) | **21.3 cm** (+20.0, 7.1) | 94.3 cm (−94.2, **5.7**) |
+
+| Gravel block (16 Dec) | visloc-rs | ODM |
+|---|---:|---:|
+| Whole run | **1293.8 s (21.6 min)** | 4314.8 s (71.9 min) |
+| SfM (visloc-rs: then `georeference`, 30.3 s) | **243.5 s** | 388.1 s |
+| Dense (ODM: OpenMVS) | **947.8 s** | 3312.2 s |
+| Check points: RMSE XY / Z (n = 101) | **0.49 / 1.23 cm** | 1.58 / 1.42 cm |
+| DSM vs laser scan: NMAD / RMSE | **2.15 / 2.81 cm** | 2.33 / 3.37 cm |
+| DSM at the check points: NMAD / RMSE | **2.4 / 3.9 cm** | 3.4 / 4.9 cm |
+| DTM vs laser scan: NMAD / RMSE | **2.0 / 2.9 cm** | 2.4 / 7.3 cm |
+
+- visloc-rs's outputs (model, clouds, DSM, orthomosaic, DTM) are
+  byte-identical to the earlier runs on each block (`helen_v6`,
+  `survey_v4`). Only the times changed.
+- ODM's own numbers moved a little from its earlier runs (Helenenschacht
+  check-point Z 99.7 → 100.2 cm; gravel Z 1.51 → 1.42 cm).
+- Where ODM still leads: Helenenschacht's SfM by 1.7 s (0.6 %), and its
+  DTM's spread at the five points (5.7 against 7.1 cm). ODM's DTM sits
+  94 cm low there, which visloc-rs's does not. Everything else in the two
+  tables goes to visloc-rs.
+- Scope: two blocks, five check points on the second. One host per
+  block.
 
 ## Speeding up the sparse reconstruction
 
