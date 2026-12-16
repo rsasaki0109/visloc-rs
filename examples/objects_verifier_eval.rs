@@ -215,6 +215,18 @@ fn read_obstacles(
                 .features
                 .extend([get("source"), get("rises")]);
         }
+        // The width at the other heights (`obstacles_offline
+        // --width-profile`): whether one was found and how wide, low on the
+        // box, and above breast height. A pole stays as thin all the way.
+        if col.contains_key("width_low") {
+            let candidate = out.last_mut().expect("just pushed");
+            for k in ["width_low", "width_upper", "width_top"] {
+                let w = col.get(k).and_then(|&i| cells[i].parse::<f64>().ok());
+                candidate
+                    .features
+                    .extend([if w.is_some() { 1.0 } else { 0.0 }, w.unwrap_or(0.0)]);
+            }
+        }
         // The box's histogram of oriented gradients (`hog_*`), with
         // `--gradients`: it helps trees, not poles or signs.
         out.last_mut()

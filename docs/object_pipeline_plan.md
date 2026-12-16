@@ -984,6 +984,33 @@ found in a frame when an accepted candidate holds it:
   shares. The scan is for where the clustering fails, a forest's wall,
   where there is no ground truth yet.
 
+#### Width at several heights (for poles)
+
+In the demo (Phase 5) poles are accepted wrongly as often as rightly, so
+`obstacles_offline --width-profile` measures each box's width as at
+breast height but also 0.3-0.8, 1.8-2.4 and 2.6-3.2 m above the ground
+(`width_low,width_upper,width_top`; the boxes stop at 3 m, so above
+breast height a box 1.6 m tall is enough). The idea: a pole stays as thin
+all the way up, a wall or a crown does not. The verifier takes, per
+height, whether a width was found and the width. Same candidates (`lm7`
+plus the three columns, all others identical), leave one drive out,
+mean of three seeds, offline:
+
+| Real type | Without: P / R / F1 | With the widths: P / R / F1 |
+| --- | ---: | ---: |
+| pole (06/07/09) | 52 % / 52 % / 0.52 | 49 % / 54 % / 0.51 |
+| pole (all five) | 46 % / 45 % / 0.46 | 45 % / 46 % / 0.46 |
+| tree (06/07/09) | 65 % / 59 % / 0.62 | 65 % / 60 % / 0.62 |
+| tree (all five) | 46 % / 43 % / 0.45 | 46 % / 44 % / 0.45 |
+
+No gain. The widths do not tell the types apart: on the candidates on no
+landmark a width is found 52-68 % of the time with a median of 0.21-0.23 m
+at every height, against 0.14-0.23 m on poles. The run around the box's
+centre at the expected disparity is as narrow on a wall's texture or a
+hedge as on a pole; only a run that fills the whole search is taken for a
+wall. It also costs: the trunk-width stage goes from 17 to 64 ms a frame
+(KITTI 06, one thread). It stays opt-in.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.

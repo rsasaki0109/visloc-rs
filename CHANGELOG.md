@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `obstacles_offline --width-profile`: each box's width also 0.3-0.8,
+  1.8-2.4 and 2.6-3.2 m above the ground (`width_low,width_upper,
+  width_top`), used by `objects_verifier_eval --obstacles` when present. It
+  does not help: pole F1 0.52 without, 0.51 with, on SemanticKITTI; the
+  widths are as narrow on walls and hedges (docs/object_pipeline_plan.md,
+  Phase 6).
 - `scripts/render_landmarks_gif.py`: a GIF of one SemanticKITTI drive with
   the obstacle candidates, the ones the online verifier accepts as trees or
   poles, and where they fall against the labelled landmarks
