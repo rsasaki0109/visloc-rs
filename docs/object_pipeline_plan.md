@@ -628,6 +628,33 @@ GPU; these obstacle candidates do not use it.
 The KITTI GIF of `object_tracking.md`, with the verified objects' boxes,
 their class and measurements, and the rejected candidates greyed out.
 
+**Done for trees and poles.** `scripts/render_landmarks_gif.py` draws one
+SemanticKITTI drive with the stereo obstacle candidates and the online
+verifier's verdicts (`objects_verifier_eval --causal`, one run per type):
+
+- **Top:** cam0 with every candidate box. An accepted one is coloured by
+  its type (the trunk's width at breast height on a tree, when found); a
+  rejected one is thin and grey.
+- **Bottom left:** a top view that follows the camera, heading up: the
+  labelled landmarks as hollow rings, this frame's candidates as dots.
+- **Bottom right:** the stretch of the drive, with every candidate accepted
+  so far over the labelled landmarks.
+
+```bash
+python3 scripts/render_landmarks_gif.py --euroc WORK/06/euroc \
+    --candidates lm7_candidates.csv --drive 06 \
+    --verdicts tree=tree_causal.csv pole=pole_causal.csv \
+    --landmarks WORK/06/landmarks.csv --width 720 --seconds 24 \
+    --out landmarks_06.gif
+```
+
+On drive 06 (the first 24 s, 116 frames, 8.9 MB; one seed) the street
+trees along the verge are accepted frame after frame: 210 tree candidates
+accepted right, 89 wrong (71 on no landmark, 16 on poles) and 56 missed.
+Poles fare worse: 89 right, 104 wrong (92 on no landmark, such as the
+scaffolding at 4 s) and 60 missed. The GIF is not in the
+repository: the labels are SemanticKITTI's (CC BY-NC-SA 4.0).
+
 ### Phase 6: trees
 
 The same stages on FoMo's forest loops (`docs/fomo_forest.md`), where the
