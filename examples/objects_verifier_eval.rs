@@ -108,6 +108,14 @@ fn read_obstacles(
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().ok_or("empty file")?.split(',').collect();
     let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    // Class probabilities from an image classifier of the box's crop
+    // (`crop_*`, e.g. `scripts/train_crop_classifier.py`), when present.
+    let crop_columns: Vec<usize> = header
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.starts_with("crop_"))
+        .map(|(i, _)| i)
+        .collect();
     let hog_columns: Vec<usize> = header
         .iter()
         .enumerate()
@@ -227,6 +235,11 @@ fn read_obstacles(
                     .extend([if w.is_some() { 1.0 } else { 0.0 }, w.unwrap_or(0.0)]);
             }
         }
+        out.last_mut().expect("just pushed").features.extend(
+            crop_columns
+                .iter()
+                .map(|&i| cells[i].parse().unwrap_or(0.0)),
+        );
         // The box's histogram of oriented gradients (`hog_*`), with
         // `--gradients`: it helps trees, not poles or signs.
         out.last_mut()

@@ -1059,6 +1059,47 @@ buildings and fences, as with trees. What tells them apart is still to be
 found; two geometric tries (the breast-height scan, the width profile)
 did not.
 
+#### What the box shows: a small CNN on the crop
+
+The false trees and poles are vegetation, buildings, fences and vehicles,
+which geometry did not tell apart; the camera might. The LiDAR classes
+inside each candidate's footprint (as above) give every candidate an
+answer, 87,675 in the five drives: vegetation 27,871, building 23,243,
+vehicle 15,962, fence 7,555, other 4,273, none 3,736, pole 2,574, trunk
+2,095, sign 313, person 53. `scripts/train_crop_classifier.py` trains a
+small CNN (four blocks of two 3 x 3 convolutions, 16 to 96 channels) from
+the box's 64 x 64 grey crop to that class, leave one drive out on the CPU
+(8 epochs, about 20 minutes a drive on 4 cores), and adds each candidate's
+held-out probabilities as `crop_*` columns, which `objects_verifier_eval
+--obstacles` takes as features.
+
+The CNN alone, held out: 69-76 % of the candidates right per drive;
+vehicle 0.84 recall / 0.84 precision, building 0.84 / 0.80, vegetation
+0.78 / 0.79, pole 0.54 / 0.50, trunk 0.51 / 0.51, fence 0.49 / 0.51, sign
+0.06 / 0.09. With its probabilities, the verifier (offline, three seeds,
+`lm7` candidates):
+
+| Real type | Without: P / R / F1 | With the CNN: P / R / F1 |
+| --- | ---: | ---: |
+| tree (06/07/09) | 65 % / 59 % / 0.62 | 75 % / 61 % / 0.68 |
+| tree (all five) | 46 % / 43 % / 0.44 | 58 % / 51 % / 0.55 |
+| pole (06/07/09) | 50 % / 51 % / 0.50 | 51 % / 59 % / 0.55 |
+| pole (all five) | 44 % / 44 % / 0.44 | 48 % / 50 % / 0.49 |
+
+The best so far for both (trees with HOG were 0.65, 0.49 on all five).
+Two cautions:
+
+- The verifier's training drives carry probabilities from networks that
+  saw the held-out drive's crops (with their LiDAR answers): nested
+  folds would remove that, at five times the training. The held-out
+  drive's own probabilities come from a network that did not see it.
+- The network costs 60 ms a frame of 18 crops on one thread (PyTorch,
+  CPU), more than the stereo stages; a smaller input or a batch across
+  threads would be needed to run it live.
+
+The network is trained on SemanticKITTI (CC BY-NC-SA 4.0); its weights and
+probabilities stay out of the repository.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.

@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/train_crop_classifier.py`: a small CNN from each obstacle
+  candidate's camera crop to the SemanticKITTI class of the LiDAR points in
+  its footprint, leave one drive out, written as `crop_*` columns that
+  `objects_verifier_eval --obstacles` takes as features. Trees: F1 0.62 to
+  0.68 on 06/07/09, 0.44 to 0.55 on all five; poles 0.50 to 0.55
+  (docs/object_pipeline_plan.md, Phase 6).
 - `obstacles_offline --width-profile`: each box's width also 0.3-0.8,
   1.8-2.4 and 2.6-3.2 m above the ground (`width_low,width_upper,
   width_top`), used by `objects_verifier_eval --obstacles` when present. It
