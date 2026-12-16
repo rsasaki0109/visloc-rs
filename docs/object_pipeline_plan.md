@@ -1030,20 +1030,34 @@ crops of camera 0:
 | A car or a van | 5 | nothing |
 | Unclear (far, small) | 1 | nothing |
 
-- A quarter are posts that a person would call poles; 9 of the 11 have
-  no landmark at all. `semantic_kitti_landmarks.py` keeps a cluster with
-  30 points from two scans (of every fifth scan read), which a thin post
-  may not reach; which of these posts carry pole points in the raw labels
-  was not checked. The measured pole precision may understate the
-  verifier's.
+- A quarter look like posts to the eye; 9 of the 11 have no landmark.
 - A third are vegetation, mostly hedges in wide boxes, and a fifth walls
-  and fences: these are the verifier's own errors, and neither the
-  breast-height scan nor the width profile told them apart.
+  and fences.
 - 12 % are vehicles, which a detector (Phase 4, GPU) would name.
 
-So part of the pole problem may be in the landmarks. Next: check the raw
-labels of these posts, and score with a lower `--min-points` or poles and
-signs together; the hedges and walls remain the verifier's to fix.
+**The labels are not the gap.** Two checks on the landmarks:
+
+- Rebuilt with `--min-points` 10 and 3 instead of 30, the drives gain 0-13
+  poles (06: 105 to 108, 07: 61 to 62, 09: 146 to 159), and the pole
+  verifier's score does not rise: P / R / F1 50 % / 51 % / 0.50 with the
+  usual landmarks, 48 % / 50 % / 0.49 with either (offline, three seeds,
+  06/07/09). Poles and signs scored together: 55 % / 46 % / 0.50 in all
+  three.
+- The SemanticKITTI classes of the LiDAR points inside each accepted
+  candidate's footprint (grown 0.3 m), from every labelled scan read:
+
+| Accepted pole candidates | Count | Most of the points are | With 5 or more pole points |
+| --- | ---: | --- | ---: |
+| On a pole landmark | 1,114 | pole 66 %, vegetation 21 %, fence 7 %, other object 5 % | 100 % |
+| On no landmark | 822 | vegetation 37 %, building 24 %, fence 17 %, vehicle 7 %, other structure 6 %, other object 3 %, pole 2 % | 5 % |
+
+So only about 5 % of the false poles stand on pole points the landmarks
+missed. Of the 11 "posts" of the crops, 4 hold 5 or more pole points (2
+of them on a sign's landmark); the others are labelled otherwise: other
+structure, fence, other object, vegetation, or nothing at all. The false poles are the verifier's own errors: vegetation,
+buildings and fences, as with trees. What tells them apart is still to be
+found; two geometric tries (the breast-height scan, the width profile)
+did not.
 
 ## Decisions
 
