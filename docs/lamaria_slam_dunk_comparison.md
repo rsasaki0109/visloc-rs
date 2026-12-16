@@ -1206,3 +1206,27 @@ scale of the first 240 s (as SLAM Dunk's camera path does) and reaches 81.79, 19
 and 7 below SLAM Dunk's full config. On sequence_3_18, then, the default chain loses its points to the heading
 its online windows hand the pass (+0.149°/min, from a VIO at +1.07°/min); the pass's cost does not constrain
 that direction (as on R_12_10cp above). The place to fix it is the start, not the pass's terms.
+
+### The online windows with the temperature terms (run 49796016868; not kept)
+
+The pass by day estimates the gyroscope bias's and scale's change per degree of the SLAM cameras' temperature;
+the online windows did not. The experiment gave them the same terms
+(`--ba-experiment-online-args=--imu-temp,{temperature},--est-gyro-bias-temp,--est-gyro-scale-temp`, `{temperature}`
+standing for the recording's temperature CSV), on the nine day recordings:
+
+| Recording | Default | Online with temperature | Δ |
+|---|---:|---:|---:|
+| R_11_5cp | 84.92 | 84.58 | −0.34 |
+| R_12_10cp | 77.45 | 77.80 | +0.35 |
+| R_13_15cp | 76.81 | 77.38 | +0.57 |
+| sequence_1_19 | 92.58 | 85.12 | −7.46 |
+| sequence_1_20 | 87.52 | 90.68 | +3.16 |
+| sequence_2_11 | 85.74 | 86.96 | +1.23 |
+| sequence_2_12 | 54.39 | 53.14 | −1.25 |
+| sequence_3_17 | 83.53 | 81.57 | −1.96 |
+| sequence_3_18 | 62.61 | 57.03 | −5.58 |
+
+Mean −1.25; not kept. Heading trend against the pseudo-GT: sequence_2_12's online windows go from −0.084 to
+−0.048°/min and the final result from −0.102 to −0.055°/min, with no gain in rms (1.67 m against 1.63 m) or
+score; sequence_3_18's online windows get worse, +0.149 → +0.181°/min (final +0.095 → +0.122). The heading the
+online windows hand the pass on sequence_3_18 is not the gyroscope's thermal drift left unmodelled.
