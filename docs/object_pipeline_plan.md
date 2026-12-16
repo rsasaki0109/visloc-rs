@@ -1005,10 +1005,10 @@ mean of three seeds, offline:
 
 No gain. The widths do not tell the types apart: on the candidates on no
 landmark a width is found 52-68 % of the time with a median of 0.21-0.23 m
-at every height, against 0.14-0.23 m on poles. The run around the box's
-centre at the expected disparity is as narrow on a wall's texture or a
-hedge as on a pole; only a run that fills the whole search is taken for a
-wall. It also costs: the trunk-width stage goes from 17 to 64 ms a frame
+at every height, against 0.14-0.23 m on poles. A likely reason (not
+checked frame by frame): on a wall or a hedge, the matches at the expected
+disparity break into short runs too, and only a run that fills the whole
+search is taken for a wall. It also costs: the trunk-width stage goes from 17 to 64 ms a frame
 (KITTI 06, one thread). It stays opt-in.
 
 ## Decisions
