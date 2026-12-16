@@ -2384,6 +2384,7 @@ def cmd_online(a):
     t0 = time.time()
     states = None  # each window starts from the biases and velocities of the one before
     snapshots = []
+    snapshots_w = []
     with open(base + "_windows.log", "w") as log:
         first = min(max(a.step, getattr(a, "first_window", 0)), n)
         for k1 in [first] + [k for k in range(first + a.step, n, a.step)] + ([n] if first < n else []):
@@ -2396,11 +2397,21 @@ def cmd_online(a):
                 states = cmd_solve(w)
             os.replace(w.out, a.out)
             print(f"window {w.kf_range}: {time.time() - ti:.1f} s, {time.time() - t0:.0f} s in all", flush=True)
+            if getattr(a, "save_windows", ""):  # each window's span as that window solved it (a diagnostic)
+                if not snapshots_w:
+                    kf_ns = np.load(os.path.join(a.work, "features.npz"))["kf_ns"]
+                d = np.loadtxt(a.out)
+                ta, tb = kf_ns[max(0, k1 - a.window)] / 1e9, kf_ns[k1 - 1] / 1e9
+                d = d[(d[:, 0] >= ta - 1e-6) & (d[:, 0] <= tb + 1e-6)][::5]
+                snapshots_w.append({"kf_range": w.kf_range, "tum": d.round(9).tolist()})
             if getattr(a, "snapshot_s", 0) > 0:  # the start of the trajectory after each window (a diagnostic)
                 d = np.loadtxt(a.out)
                 d = d[d[:, 0] <= d[0, 0] + a.snapshot_s][::10]
                 snapshots.append({"kf_range": w.kf_range, "t": d[:, 0].tolist(), "xyz": d[:, 1:4].round(4).tolist()})
     os.remove(base + "_window_summary.json")
+    if snapshots_w:
+        with open(a.save_windows, "w") as f:
+            json.dump(snapshots_w, f)
     if snapshots:
         with open(base + "_snapshots_summary.json", "w") as f:
             json.dump(snapshots, f)
@@ -2964,6 +2975,8 @@ def main():
     solve_args(o)
     o.add_argument("--window", type=int, default=480, help="keyframes per window (the most recent ones)")
     o.add_argument("--step", type=int, default=60, help="keyframes between two windows")
+    o.add_argument("--save-windows", default="", help="a JSON of each window's span as that window solved it, "
+                   "every fifth pose (a diagnostic)")
     o.add_argument("--snapshot-s", type=float, default=0.0,
                    help="keep the first this many seconds of the trajectory after each window "
                         "(<out>_snapshots_summary.json; a diagnostic, 0: off)")
