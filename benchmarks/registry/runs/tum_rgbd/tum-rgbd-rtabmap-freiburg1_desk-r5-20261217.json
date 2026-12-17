@@ -1,0 +1,121 @@
+{
+  "artifacts": [
+    {
+      "exists": true,
+      "kind": "benchmark_doc",
+      "path": "docs/tum_rgbd_vs_rtabmap.md",
+      "sha256": "0cb70199577b310e86c6fc789304e718f06682fcf1f9eecb27caf6cb16d71097"
+    }
+  ],
+  "benchmark": {
+    "docs": [
+      "docs/tum_rgbd_vs_rtabmap.md"
+    ],
+    "id": "tum-rgbd-vs-rtabmap",
+    "name": "TUM RGB-D SLAM vs RTAB-Map 0.25.5",
+    "protocol": "TUM RGB-D sequence, RGB paired with the closest depth (<= 20 ms), depth = pixel/5000 for both tools; ATE RMSE from evo_ape tum groundtruth.txt EST -a (SE(3)) over all frames",
+    "script": null
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "a1ac13626085a34e4da1140c30012d74efed56d7cf87305f66a8f1f6252c37c7",
+    "features": [],
+    "profile": null,
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "supporting",
+  "command": {
+    "argv": [
+      "rtabmap-rgbd_dataset",
+      "--output",
+      "OUT",
+      "--quiet",
+      "--Rtabmap/PublishRAMUsage",
+      "true",
+      "--Rtabmap/DetectionRate",
+      "0",
+      "--RGBD/LinearUpdate",
+      "0",
+      "--RGBD/AngularUpdate",
+      "0",
+      "--Mem/STMSize",
+      "30",
+      "rgbd_dataset_freiburg1_desk"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "rtabmap-rgbd_dataset --output OUT --quiet --Rtabmap/PublishRAMUsage true --Rtabmap/DetectionRate 0 --RGBD/LinearUpdate 0 --RGBD/AngularUpdate 0 --Mem/STMSize 30 rgbd_dataset_freiburg1_desk"
+  },
+  "config": {
+    "config_files": [],
+    "params": {
+      "engine": "rtabmap",
+      "rtabmap_version": "0.25.5",
+      "run": 5
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-17T12:09:57Z",
+  "dataset": {
+    "checksum": "48c4fa61f5d78310ea579f404d31d296738c4210c19c2bdac4a5cdf6bff50831",
+    "checksum_method": "sha256_groundtruth_txt",
+    "name": "TUM RGB-D",
+    "path": null,
+    "sequence": "rgbd_dataset_freiburg1_desk",
+    "version": "cvg.cit.tum.de rgbd_dataset_freiburg1_desk.tgz"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/nice-newton-hq5gbt",
+    "commit": "8e93e94e5943091a8dbf66e0028f0b5dfacbc413",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": "4-core Intel Xeon @ 2.10GHz cloud container, no GPU; each run alone on the machine, one after the other (timing runs)",
+    "os": "Linux-6.18.44-fc-v2771-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": null,
+      "name": "ate_rmse_se3",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.062252
+    },
+    {
+      "implementation": null,
+      "name": "ate_rmse_sim3",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.049307
+    },
+    {
+      "implementation": null,
+      "name": "wall_seconds",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "s",
+      "value": 122.3
+    },
+    {
+      "implementation": null,
+      "name": "ms_per_frame",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "ms",
+      "value": 213.4
+    }
+  ],
+  "models": [],
+  "notes": "RTAB-Map 0.25.5 built from source, run 5 of the same command (not deterministic run to run). Wall time of the whole tool run, measured with date before and after. Run 6 (RTAB-Map's own RMSE 0.0262 m, 110.1 s) is in the doc; its pose file was overwritten.",
+  "result_kind": "external_rerun",
+  "run_id": "tum-rgbd-rtabmap-freiburg1_desk-r5-20261217",
+  "schema_version": 1,
+  "status": "success"
+}

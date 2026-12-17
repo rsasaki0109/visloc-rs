@@ -313,7 +313,7 @@
    "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
    "visloc_result": "0.0174 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
-   "reference_result": "0.0539, 0.0382, 0.0672, 0.0485 m",
+   "reference_result": "0.0539, 0.0382, 0.0672, 0.0485, 0.0623, 0.0262 (RTAB-Map's own RMSE; pose file overwritten), 0.0847 m",
    "verdict": "win",
    "claim_kind": "registered_run",
    "claim_scope": "supporting",
@@ -325,9 +325,35 @@
     "tum-rgbd-rtabmap-freiburg1_desk-r1-20261215",
     "tum-rgbd-rtabmap-freiburg1_desk-r2-20261215",
     "tum-rgbd-rtabmap-freiburg1_desk-r3-20261215",
-    "tum-rgbd-rtabmap-freiburg1_desk-r4-20261216"
+    "tum-rgbd-rtabmap-freiburg1_desk-r4-20261216",
+    "tum-rgbd-rtabmap-freiburg1_desk-r5-20261217",
+    "tum-rgbd-rtabmap-freiburg1_desk-r7-20261217"
    ],
-   "notes": "Below every RTAB-Map run; RTAB-Map varies run to run with the same command."
+   "notes": "Below every RTAB-Map run (seven); RTAB-Map varies run to run with the same command."
+  },
+  {
+   "comparison_id": "tum-rgbd-fr1-desk-runtime-rtabmap-0255",
+   "benchmark": "TUM RGB-D SLAM fr1_desk runtime",
+   "dataset": "TUM RGB-D",
+   "sequence": "fr1_desk",
+   "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
+   "metric": "wall time per frame, ms (whole tool run, 573 frames)",
+   "protocol": "Each tool alone on the same four-core machine, one run after the other, the same settings as the ATE comparison; wall time of the whole run (visloc: summary.json wall_seconds, image decoding included; RTAB-Map: date before and after the rtabmap-rgbd_dataset command).",
+   "visloc_result": "102-117 ms per frame (58.4, 59.8, 65.4, 67.2 s)",
+   "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
+   "reference_result": "192-213 ms per frame (122.3, 110.1, 113.8 s)",
+   "verdict": "win",
+   "claim_kind": "registered_run",
+   "claim_scope": "supporting",
+   "source_docs": [
+    "docs/tum_rgbd_vs_rtabmap.md"
+   ],
+   "evidence_run_ids": [
+    "tum-rgbd-visloc-freiburg1_desk-speed-20261217",
+    "tum-rgbd-rtabmap-freiburg1_desk-r5-20261217",
+    "tum-rgbd-rtabmap-freiburg1_desk-r7-20261217"
+   ],
+   "notes": "About 1.8x faster. The visloc runs give byte-identical trajectories (0.0174 m). Not real time for either tool; an earlier session on a faster machine had visloc 267 and RTAB-Map 109 ms per frame before the speed changes."
   },
   {
    "comparison_id": "tum-rgbd-fr1-desk2-rtabmap-0255",
