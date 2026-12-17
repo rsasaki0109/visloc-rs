@@ -479,7 +479,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if !verifiers.is_empty() {
+        let started = std::time::Instant::now();
         csv = verify(&csv, &spans, &names, &verifiers);
+        println!(
+            "verifiers: {:.2} ms per frame",
+            1000.0 * started.elapsed().as_secs_f64() / per_frame.len().max(1) as f64
+        );
     }
     fs::write(&out, csv)?;
     // Time per stage, the mean over the frames (one thread each).
