@@ -1230,3 +1230,32 @@ Mean −1.25; not kept. Heading trend against the pseudo-GT: sequence_2_12's onl
 −0.048°/min and the final result from −0.102 to −0.055°/min, with no gain in rms (1.67 m against 1.63 m) or
 score; sequence_3_18's online windows get worse, +0.149 → +0.181°/min (final +0.095 → +0.122). The heading the
 online windows hand the pass on sequence_3_18 is not the gyroscope's thermal drift left unmodelled.
+
+### Where sequence_3_18's heading comes from: the online windows' own solves (local reruns)
+
+The online windows rerun locally on run 49682797490's work directory (`online --save-windows`, a diagnostic that
+keeps each window's span as that window solved it; the rerun matches the run's online result to 0.35 mm). Yaw
+error per 60 s piece against the pseudo-GT, after one rotation of the whole trajectory (`yawseries.py`):
+
+| sequence_3_18 | yaw error std | range | trend |
+|---|---:|---|---:|
+| VIO | 8.71° | −16.5° … +9.8° | +1.069°/min |
+| online windows (default) | 1.32° | −2.6° … +2.0° | +0.149 |
+| online windows from the VIO with its yaw error taken out (diagnosis) | 0.96° | −1.8° … +1.7° | +0.103 |
+| online windows, gyroscope bias walk × 0.1 | 1.21° | +1.9° … −1.9° | −0.109 |
+| online windows, gyroscope bias walk × 10 | 1.43° | −2.9° … +2.0° | +0.162 |
+| online windows, gyroscope bias walk × 100 | 1.53° | −3.0° … +2.2° | +0.172 |
+| default chain (after the pass) | 0.92° | −2.0° … +1.6° | +0.095 |
+| visloc-rs's pass from SLAM Dunk's baseline | 0.40° | −0.6° … +1.2° | +0.022 |
+| SLAM Dunk baseline | 0.36° | −0.6° … +0.8° | +0.005 |
+
+- The heading is not put in where the windows join: each window as solved already has it (in-window trend
+  +0.192°/min on average, the final result over the same spans +0.181°/min).
+- Started from a VIO whose heading is right, the windows make the same shape again (same bumps at 810 s and
+  1,470 s): the windows' own data and IMU model produce it, not the VIO they start from.
+- The gyroscope bias walk moves it (×0.1 reverses the trend, ×10 and ×100 make it slightly worse) but no
+  setting removes it.
+- sequence_3_18 is an open path: no two pseudo-GT positions within 5 m are more than 60 s apart, and all 180
+  revisit pairs are 34–58 s apart. Nothing visual ties the heading over more than a minute; the pass's cost is
+  flat along it (it keeps SLAM Dunk's heading as it keeps the windows'), and the heading the pass ends with is
+  the one the online windows' IMU model gives it.
