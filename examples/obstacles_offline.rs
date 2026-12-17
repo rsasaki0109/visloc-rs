@@ -5,7 +5,7 @@
 //! cargo run --release --example obstacles_offline -- --mav0 SEQ/mav0 \
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
 //!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates] \
-//!   [--width-profile]
+//!   [--width-profile] [--crop-classifier WEIGHTS]
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -52,6 +52,12 @@
 //! `width_low,width_upper,width_top` (empty when not found, or when the box
 //! is under 0.8 m for the lowest, 1.6 m for the others): a pole stays as
 //! thin, a wall or a crown does not.
+//!
+//! With `--crop-classifier WEIGHTS` (`train_crop_classifier.py
+//! --save-weights`), each box's crop in camera 0 goes through the CNN
+//! (`visloc_objects::CropClassifier`), and its class probabilities follow
+//! in the last columns, `crop_<class>` (empty when the box is not in the
+//! image), which `objects_verifier_eval --obstacles` takes as features.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -63,19 +69,21 @@ use rayon::prelude::*;
 use visloc_rs::objects::{
     appearance, band_scan, breast_height_scan, canopy, cluster_obstacles, disparity_points,
     fit_ground_plane, oriented_gradients, scan_trunks, track_obstacles, trunk_width, Appearance,
-    BBox, Canopy, CanopyParams, GradientParams, GrayView, Obstacle, ObstacleParams,
+    BBox, Canopy, CanopyParams, CropClassifier, GradientParams, GrayView, Obstacle, ObstacleParams,
     ObstacleTrackParams, ScanParams, SegmentParams, StereoParams, TrunkParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
-                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile]";
+                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile] \
+                 [--crop-classifier WEIGHTS]";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
     let mut trunk_scan: Option<PathBuf> = None;
     let mut scan_candidates = false;
     let mut width_profile = false;
+    let mut crop_classifier: Option<CropClassifier> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -91,6 +99,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--trunk-scan" => trunk_scan = Some(PathBuf::from(value()?)),
             "--scan-candidates" => scan_candidates = true,
             "--width-profile" => width_profile = true,
+            "--crop-classifier" => {
+                crop_classifier = Some(CropClassifier::from_bytes(&fs::read(value()?)?)?)
+            }
             "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
         }
@@ -290,6 +301,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .unzip();
             lap(6);
+            // The CNN's class probabilities for each box's crop.
+            let crops = obstacles
+                .iter()
+                .map(|o| {
+                    let net = crop_classifier.as_ref()?;
+                    let b = projected_box(o, &pose, &camera)?;
+                    let crop = net.crop(&l, (b.x_min, b.y_min, b.x_max, b.y_max))?;
+                    Some(net.probabilities(&crop))
+                })
+                .collect();
+            lap(7);
             Some(Frame {
                 stages,
                 time: t,
@@ -302,6 +324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 widths,
                 looks,
                 gradients,
+                crops,
             })
         })
         .collect();
@@ -325,12 +348,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if width_profile {
         header += ",width_low,width_upper,width_top";
     }
+    let crop_classes = crop_classifier.as_ref().map_or(0, |n| n.classes().len());
+    for class in crop_classifier.iter().flat_map(|n| n.classes()) {
+        write!(header, ",crop_{class}")?;
+    }
     let mut csv = header + "\n";
     let mut count = 0;
     for (frame, ids) in per_frame.iter().zip(&track_ids) {
         let (t, pose) = (&frame.time, &frame.pose);
         let c = Point3::from(pose.translation.vector);
-        for (((((((o, id), above), trunk), look), gradients), source), widths) in frame
+        for ((((((((o, id), above), trunk), look), gradients), source), widths), crop) in frame
             .obstacles
             .iter()
             .zip(ids)
@@ -340,6 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .zip(&frame.gradients)
             .zip(&frame.sources)
             .zip(&frame.widths)
+            .zip(&frame.crops)
         {
             count += 1;
             let image_box = projected_box(o, pose, &camera);
@@ -402,6 +430,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         write!(csv, "{w:.3}")?;
                     }
                 }
+            }
+            match crop {
+                Some(p) => p.iter().try_for_each(|v| write!(csv, ",{v:.4}"))?,
+                None => csv.push_str(&",".repeat(crop_classes)),
             }
             csv.push('\n');
         }
@@ -489,7 +521,7 @@ fn projected_box(
 }
 
 /// The stages timed per frame, in order.
-const STAGES: [&str; 7] = [
+const STAGES: [&str; 8] = [
     "load",
     "disparity",
     "ground, clusters",
@@ -497,6 +529,7 @@ const STAGES: [&str; 7] = [
     "canopy",
     "trunk width",
     "look",
+    "crop cnn",
 ];
 
 /// One frame's boxes and what was measured for each.
@@ -522,6 +555,9 @@ struct Frame {
     looks: Vec<Option<Appearance>>,
     /// Each box's histogram of oriented gradients in camera 0's image.
     gradients: Vec<Option<Vec<f64>>>,
+    /// The CNN's class probabilities for each box's crop
+    /// (`--crop-classifier`).
+    crops: Vec<Option<Vec<f32>>>,
     /// The trunks of the breast-height scan (`--trunk-scan`).
     scanned: Vec<Scanned>,
     /// For each box from the scan (`--scan-candidates`), the share of it

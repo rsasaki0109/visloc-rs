@@ -6,7 +6,8 @@ held-out class probabilities to the candidates as `crop_*` columns for
 
     python3 scripts/train_crop_classifier.py --candidates lm_candidates.csv \\
         --work WORK --raw data/kitti_raw --semantic data/semantickitti/sequences \\
-        --out lm_candidates_crop.csv [--epochs 8] [--seed 0] [--nested]
+        --out lm_candidates_crop.csv [--epochs 8] [--seed 0] [--nested] \\
+        [--save-weights DIR]
 
 - **Answers:** for each candidate, the SemanticKITTI classes of the LiDAR
   points inside its footprint grown by 0.3 m, from every labelled scan read
@@ -32,6 +33,11 @@ held-out class probabilities to the candidates as `crop_*` columns for
 days (`2011_09_30/...`), `--semantic` SemanticKITTI's `sequences/`. The
 sequence-to-drive table is `DRIVES` below. Needs PyTorch (CPU is enough:
 about 20 minutes a drive held out on 4 cores for 90,000 candidates).
+
+With `--save-weights DIR`, each leave-one-out network goes to
+`DIR/held_<drive>.bin`, and one more, trained on every drive, to
+`DIR/all.bin`, for `obstacles_offline --crop-classifier`
+(`visloc_objects::CropClassifier`, the same network in Rust).
 
 The network is trained on SemanticKITTI (CC BY-NC-SA 4.0): keep the weights
 and the probabilities for evaluation.
@@ -145,6 +151,31 @@ def network(classes: int):
     )
 
 
+def save_weights(model, path: Path) -> None:
+    """Writes `model` for `visloc_objects::CropClassifier`: a text header,
+    then little-endian f32s, the batch normalisation folded into each
+    convolution (as in evaluation)."""
+    import torch.nn as nn
+
+    convs = [m for m in model.modules() if isinstance(m, nn.Conv2d)]
+    norms = [m for m in model.modules() if isinstance(m, nn.BatchNorm2d)]
+    linear = [m for m in model.modules() if isinstance(m, nn.Linear)][0]
+    header = (f"visloc-crop-cnn 1\nsize {SIZE}\nmean 0.45\nstd 0.25\nclasses {','.join(NAMES)}\n"
+              f"channels {','.join(str(c.out_channels) for c in convs[::2])}\nend\n")
+    parts = []
+    for conv, norm in zip(convs, norms):
+        w = conv.weight.detach().double().numpy()
+        scale = norm.weight.detach().double().numpy() / np.sqrt(norm.running_var.double().numpy() + norm.eps)
+        bias = norm.bias.detach().double().numpy() - norm.running_mean.double().numpy() * scale
+        parts += [w * scale[:, None, None, None], bias]
+    parts += [linear.weight.detach().double().numpy(), linear.bias.detach().double().numpy()]
+    with path.open("wb") as f:
+        f.write(header.encode())
+        for part in parts:
+            f.write(part.astype("<f4").ravel().tobytes())
+    print(f"{path}: weights", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -155,9 +186,14 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--save-weights", type=Path, metavar="DIR",
+                        help="write each network for obstacles_offline --crop-classifier: "
+                             "held_<drive>.bin, and all.bin trained on every drive")
     parser.add_argument("--nested", action="store_true",
                         help="also write OUT_held_<drive> tables for nested evaluation")
     args = parser.parse_args()
+    if args.save_weights:
+        args.save_weights.mkdir(parents=True, exist_ok=True)
 
     import torch
     import torch.nn as nn
@@ -195,7 +231,7 @@ def main() -> int:
             x = x * (0.8 + 0.4 * torch.rand(len(idx), 1, 1, 1)) + 0.1 * (torch.rand(len(idx), 1, 1, 1) - 0.5)
         return (x - 0.45) / 0.25
 
-    def fit(train: np.ndarray, test: np.ndarray, probs: np.ndarray, name: str) -> None:
+    def fit(train: np.ndarray, test: np.ndarray, probs: np.ndarray, name: str):
         counts = np.bincount(labels[train], minlength=len(NAMES)).astype(float)
         weight = torch.tensor((counts.max() / np.maximum(counts, 1)) ** 0.5, dtype=torch.float32)
         model = network(len(NAMES))
@@ -219,8 +255,10 @@ def main() -> int:
             for b in range(0, len(test), 1024):
                 idx = test[b:b + 1024]
                 probs[idx] = torch.softmax(model(batch(idx, False)), 1).numpy()
-        accuracy = (probs[test].argmax(1) == labels[test]).mean()
-        print(f"{name} held out: accuracy {accuracy:.3f} ({time.time() - started:.0f} s)", flush=True)
+        if len(test):
+            accuracy = (probs[test].argmax(1) == labels[test]).mean()
+            print(f"{name} held out: accuracy {accuracy:.3f} ({time.time() - started:.0f} s)", flush=True)
+        return model
 
     def write(path: Path, probs: np.ndarray) -> None:
         with args.candidates.open() as f, path.open("w", newline="") as g:
@@ -233,8 +271,13 @@ def main() -> int:
     probs = np.zeros((len(rows), len(NAMES)), np.float32)
     seqs = sorted(set(drives))
     for held in seqs:
-        fit(np.where((drives != held) & has_crop)[0], np.where((drives == held) & has_crop)[0], probs, held)
+        model = fit(np.where((drives != held) & has_crop)[0], np.where((drives == held) & has_crop)[0], probs, held)
+        if args.save_weights:
+            save_weights(model, args.save_weights / f"held_{held}.bin")
     write(args.out, probs)
+    if args.save_weights:
+        model = fit(np.where(has_crop)[0], np.array([], np.int64), probs.copy(), "all")
+        save_weights(model, args.save_weights / "all.bin")
     if not args.nested:
         return 0
 

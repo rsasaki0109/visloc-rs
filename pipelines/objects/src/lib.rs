@@ -35,6 +35,7 @@ pub mod appearance;
 pub mod assignment;
 pub mod bbox;
 pub mod byte_track;
+pub mod crop_classifier;
 pub mod detector;
 pub mod ground;
 pub mod ground_box;
@@ -56,6 +57,7 @@ pub use appearance::{appearance, oriented_gradients, Appearance, GradientParams}
 pub use assignment::{assign_with_cost_limit, Assignment};
 pub use bbox::{BBox, Detection};
 pub use byte_track::{ByteTrackConfig, ByteTracker, TrackId, TrackedObject};
+pub use crop_classifier::{CropClassifier, CropClassifierError};
 pub use detector::{ObjectDetector, ReplayDetector, ReplayExhausted};
 pub use ground::{
     estimate_ground_height, place_on_ground, place_on_local_ground, plausible_height,
