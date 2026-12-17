@@ -84,15 +84,16 @@ instead of 5000. Both tools read 5000 here. RTAB-Map's fr2_desk trajectory
 has the same error and more (SE(3) 0.1243 m); with Sim(3) alignment, which
 removes the scale error, RTAB-Map is ahead on fr2_desk (0.0162 vs 0.0251 m).
 
-**Runtime.** fr1_desk, each tool alone on the same four-core machine, run
-in turn twice: visloc 58.4–65.4 s (102–114 ms per frame), RTAB-Map
-110.1–122.3 s (192–213 ms per frame), so visloc is about 1.9× faster. The
-other sequences, visloc alone: 88–117 ms per frame on fr1 and fr3, 148 ms on
-fr2_desk and 168 ms on fr2_xyz (the mapper grows with the 5,000 loop pairs
-there), against RTAB-Map's 10.2 h on fr2_desk. Neither runs at the camera's 30 Hz in these
-settings. (An earlier session, on a faster machine, measured visloc 267 ms
-and RTAB-Map 109 ms per frame on fr1_desk, before the changes in item 12.) RTAB-Map's time per frame grows with the map
-(fr2_desk took 10.2 h, the last frames over 20 s each; fr2_xyz above); visloc's mapper also grows but finished every sequence.
+**Runtime.** fr1_desk, each tool alone on the same four-core machine, one
+run after the other: visloc four times (58.4–67.2 s, 102–117 ms per frame),
+RTAB-Map three times (110.1–122.3 s, 192–213 ms per frame). visloc is about
+1.8× faster. On the other sequences visloc takes 88–117 ms per frame on fr1
+and fr3, 148 ms on fr2_desk and 168 ms on fr2_xyz, where the mapper grows
+with 5,000 loop pairs. RTAB-Map's time per frame grows with its map: fr2_desk
+took 10.2 h, the last frames over 20 s each, and fr2_xyz did not finish.
+Neither tool runs at the camera's 30 Hz in these settings. An earlier
+session, on a faster machine and before the changes in item 12, measured
+visloc at 267 ms and RTAB-Map at 109 ms per frame on fr1_desk.
 
 ## What it took
 
@@ -161,7 +162,7 @@ on TUM (nearly all on motion-blurred frames). Measured changes, in order:
     column's x interpolation and each row's y interpolation once instead of
     per pixel (tracking 26 → 10 s, a test holds it to the per-pixel sample
     bit for bit); and image decoding, undistortion and mapper ingestion run
-    on their own threads, in frame order. fr1_desk 423 → 102–114 ms per
+    on their own threads, in frame order. fr1_desk 423 → 102–117 ms per
     frame on this machine.
 
 ## Where it still loses, or nearly

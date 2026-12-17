@@ -13,7 +13,7 @@ All notable changes to `visloc-rs` will be documented here.
   vs 0.041–0.059 m), fr1_room (0.0615 vs 0.064–0.085 m), fr2_desk (0.0741
   vs 0.1243 m, SE(3); Sim(3) 0.0251 vs 0.0162 m), fr3_long_office_household
   (0.0206 vs 0.0216 m) and fr3_nostructure_texture_near_withloop (0.0134 vs
-  0.018–0.019 m); about 1.9× faster per frame on fr1_desk (102–114 vs
+  0.018–0.019 m); about 1.8× faster per frame on fr1_desk (102–117 vs
   192–213 ms, the same machine). `examples/basalt_tum_rgbd_slam_demo.rs` feeds the depth
   map as a virtual right camera (`u - b * fx / d`) to the estimator's new
   stereo visual-only mode (`config.vio_visual_only` with two cameras; one
@@ -90,7 +90,7 @@ All notable changes to `visloc-rs` will be documented here.
 ### Changed
 
 - `basalt_tum_rgbd_slam_demo` runs about 4× faster with byte-identical
-  trajectories on all eight TUM sequences (fr1_desk 423 → 102–114 ms per
+  trajectories on all eight TUM sequences (fr1_desk 423 → 102–117 ms per
   frame): it uses the estimator's lean MargData path, reads and undistorts
   frames ahead on one thread and runs the mapper's ingestion on another, in
   frame order. `summary.json` gains the main thread's `stage_seconds`, and
