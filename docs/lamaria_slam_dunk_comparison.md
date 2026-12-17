@@ -1245,6 +1245,8 @@ error per 60 s piece against the pseudo-GT, after one rotation of the whole traj
 | online windows, gyroscope bias walk × 0.1 | 1.21° | +1.9° … −1.9° | −0.109 |
 | online windows, gyroscope bias walk × 10 | 1.43° | −2.9° … +2.0° | +0.162 |
 | online windows, gyroscope bias walk × 100 | 1.53° | −3.0° … +2.2° | +0.172 |
+| online windows, biases constant per 5 s chunk (SLAM Dunk's model, `--bias-chunk-seconds 5`) | 1.07° | −1.7° … +2.0° | +0.110 |
+| online windows, gyroscope matrix (`--est-gyro-m`) | 1.68° | −3.3° … +2.4° | +0.197 |
 | default chain (after the pass) | 0.92° | −2.0° … +1.6° | +0.095 |
 | visloc-rs's pass from SLAM Dunk's baseline | 0.40° | −0.6° … +1.2° | +0.022 |
 | SLAM Dunk baseline | 0.36° | −0.6° … +0.8° | +0.005 |
