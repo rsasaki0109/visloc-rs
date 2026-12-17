@@ -307,7 +307,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|o| {
                     let net = crop_classifier.as_ref()?;
                     let b = projected_box(o, &pose, &camera)?;
-                    let crop = net.crop(&l, (b.x_min, b.y_min, b.x_max, b.y_max))?;
+                    // The box as the CSV writes it (two decimals), which is what
+                    // train_crop_classifier.py crops from: a hundredth of a pixel
+                    // moves the probabilities by up to 0.06.
+                    let csv = |x: f64| format!("{x:.2}").parse().unwrap_or(x);
+                    let crop =
+                        net.crop(&l, (csv(b.x_min), csv(b.y_min), csv(b.x_max), csv(b.y_max)))?;
                     Some(net.probabilities(&crop))
                 })
                 .collect();

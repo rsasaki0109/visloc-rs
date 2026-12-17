@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::CropClassifier` and `obstacles_offline --crop-classifier
+  WEIGHTS`: the crop CNN in Rust, from weights that
+  `scripts/train_crop_classifier.py --save-weights DIR` writes. On the five
+  SemanticKITTI drives its `crop_*` columns match the script's on all
+  87,675 candidates (within 1e-4); about 2.8 ms a crop on one thread. The
+  weights stay out of the repository (docs/object_pipeline_plan.md,
+  Phase 6).
 - `objects_verifier_eval --crop-skip C1,C2`: leave `crop_*` classes out of
   the features. Without `other`, trees online (nested) go from F1 0.59 to
   0.66 on 06/07/09: drive 06's young trees stand on stakes the LiDAR calls

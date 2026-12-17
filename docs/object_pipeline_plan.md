@@ -1094,8 +1094,8 @@ Two cautions:
   drive's own probabilities come from a network that did not see it.
   Nested folds remove the leak; see "Without the leak" below.
 - The network costs 60 ms a frame of 18 crops on one thread (PyTorch,
-  CPU), more than the stereo stages; a smaller input or a batch across
-  threads would be needed to run it live.
+  CPU), more than the stereo stages; see "In Rust" below for it in the
+  pipeline.
 
 The network is trained on SemanticKITTI (CC BY-NC-SA 4.0); its weights and
 probabilities stay out of the repository.
@@ -1170,6 +1170,28 @@ little less (online: 0.64, 0.55). For the poles, `other` helps offline (0.578 ag
 One caution: `other` was chosen after looking at these held-out drives,
 so the trees' numbers flatter it somewhat. A drive with a kind of tree
 unseen in training will still be missed; the stakes are one example.
+
+**In Rust.** `visloc_objects::CropClassifier` runs the network in the
+pipeline. `train_crop_classifier.py --save-weights DIR` writes each
+leave-one-out network (`held_<drive>.bin`) and one trained on every drive
+(`all.bin`), with the batch normalisation folded into the convolutions.
+`obstacles_offline --crop-classifier WEIGHTS` then writes the `crop_*`
+columns itself. The crop copies Pillow's bilinear resize with a box,
+down to its single-precision box and fixed-point weights, from the box as
+the CSV writes it (two decimals). Each detail mattered: without them, a
+pixel of the 64 x 64 crop is off by one here and there, and a probability
+by up to 0.06.
+
+Run with each held-out network on its own drive, the Rust columns match
+the training script's on all 87,675 candidates of the five drives: the
+same crops, every probability within 1e-4 (the CSV's four decimals), the
+same most likely class everywhere. The network costs about 2.8 ms a crop
+on one thread (PyTorch: 3.3 ms): 34 ms a frame on drive 06 (12 boxes),
+47-50 ms on drives 00, 05 and 07 (16-17 boxes). On one thread, drive 06
+goes from 52 to 84 ms a frame. The network is then the costliest stage,
+ahead of the disparity (25 ms). The weights are trained on SemanticKITTI
+(CC BY-NC-SA 4.0) and stay out of the repository; train them with the
+script.
 
 ## Decisions
 

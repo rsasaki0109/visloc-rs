@@ -120,7 +120,7 @@ impl CropClassifier {
                 channels.len()
             )));
         }
-        if rest.len() % 4 != 0 {
+        if !rest.len().is_multiple_of(4) {
             return Err(error("weights are not whole f32s"));
         }
         let floats: Vec<f32> = rest
@@ -315,9 +315,12 @@ const PRECISION_BITS: u32 = 32 - 8 - 2;
 /// line of `length` pixels to `out` samples: for each sample, the first
 /// pixel and the fixed-point weights.
 fn bilinear_taps(length: usize, start: f64, end: f64, out: usize) -> Vec<(usize, Vec<i64>)> {
-    let scale = (end - start) / out as f64;
+    // Pillow takes the box's length in C floats.
+    let scale = f64::from(end as f32 - start as f32) / out as f64;
     let filter_scale = scale.max(1.0);
     let support = filter_scale;
+    // Pillow multiplies by the inverse, which can round differently.
+    let inverse = 1.0 / filter_scale;
     (0..out)
         .map(|k| {
             let center = start + (k as f64 + 0.5) * scale;
@@ -327,7 +330,7 @@ fn bilinear_taps(length: usize, start: f64, end: f64, out: usize) -> Vec<(usize,
                 .min(length as i64)
                 .max(first as i64) as usize;
             let weights: Vec<f64> = (first..last)
-                .map(|x| (1.0 - ((x as f64 - center + 0.5) / filter_scale).abs()).max(0.0))
+                .map(|x| (1.0 - ((x as f64 - center + 0.5) * inverse).abs()).max(0.0))
                 .collect();
             let total: f64 = weights.iter().sum();
             let fixed = weights
@@ -359,7 +362,17 @@ fn sample(values: impl Iterator<Item = u8>, weights: &[i64]) -> u8 {
 
 /// Pillow's `resize((size, size), BILINEAR, box=area)` of a grey image:
 /// horizontal pass first, rounded to 8 bits, then the vertical pass.
+/// (Pillow goes vertical first when the height shrinks more than twice as
+/// much as the width, which a camera image wider than tall never does.)
 fn resize_bilinear(image: &GrayView, area: (f64, f64, f64, f64), size: usize) -> Vec<u8> {
+    // Pillow holds the box in C floats.
+    let f32_box = |x: f64| f64::from(x as f32);
+    let area = (
+        f32_box(area.0),
+        f32_box(area.1),
+        f32_box(area.2),
+        f32_box(area.3),
+    );
     let columns = bilinear_taps(image.width, area.0, area.2, size);
     let rows = bilinear_taps(image.height, area.1, area.3, size);
     let top = rows.first().map_or(0, |r| r.0);
@@ -499,6 +512,10 @@ mod tests {
         // of the filter's scale.
         let crop = resize_bilinear(&image, (3.0, 2.0, 7.5, 6.0), 8);
         assert_eq!(crop, PILLOW_ENLARGED);
+        // A box Pillow holds in single precision: in double precision one
+        // pixel comes out one grey level off.
+        let crop = resize_bilinear(&image, (0.81, 3.39, 16.41, 8.57), 8);
+        assert_eq!(crop, PILLOW_SINGLE);
     }
 
     #[test]
@@ -527,5 +544,11 @@ mod tests {
         48, 56, 65, 70, 75, 82, 88, 95, 51, 58, 67, 73, 78, 85, 92, 99, 55, 60, 66, 72, 77, 84, 91,
         98, 60, 65, 69, 75, 80, 88, 94, 100, 66, 72, 77, 83, 89, 97, 102, 105, 69, 75, 80, 87, 93,
         101, 107, 110, 68, 73, 79, 86, 92, 100, 108, 115, 71, 76, 82, 89, 96, 102, 110, 119,
+    ];
+    const PILLOW_SINGLE: [u8; 64] = [
+        43, 63, 82, 106, 129, 152, 173, 193, 47, 71, 93, 112, 131, 150, 175, 198, 52, 72, 94, 117,
+        138, 159, 180, 202, 56, 74, 96, 121, 144, 167, 186, 206, 61, 85, 105, 125, 143, 165, 190,
+        214, 65, 87, 109, 130, 150, 171, 194, 216, 68, 87, 112, 134, 159, 179, 199, 217, 77, 98,
+        117, 137, 157, 181, 204, 227,
     ];
 }
