@@ -6,7 +6,7 @@ held-out class probabilities to the candidates as `crop_*` columns for
 
     python3 scripts/train_crop_classifier.py --candidates lm_candidates.csv \\
         --work WORK --raw data/kitti_raw --semantic data/semantickitti/sequences \\
-        --out lm_candidates_crop.csv [--epochs 8] [--seed 0]
+        --out lm_candidates_crop.csv [--epochs 8] [--seed 0] [--nested]
 
 - **Answers:** for each candidate, the SemanticKITTI classes of the LiDAR
   points inside its footprint grown by 0.3 m, from every labelled scan read
@@ -20,6 +20,12 @@ held-out class probabilities to the candidates as `crop_*` columns for
   global pooling and a linear layer; class weights by the inverse square root
   of the class's share. Leave one drive out: each drive's probabilities come
   from a network trained on the others.
+- **`--nested`:** the verifier, held out on drive H, trains on the other
+  drives' probabilities, and those came from networks that saw H. With
+  `--nested` one more network per pair of drives (ten for five) is trained
+  on the rest, and `OUT_held_H.csv` gives every drive but H the
+  probabilities of the network that saw neither: run the verifier on it
+  and keep only drive H's predictions.
 
 `--work` holds one directory per sequence (`00`, `05`, ...) with
 `kitti_raw_to_euroc.py`'s output in `euroc/`. `--raw` holds the KITTI raw
@@ -149,6 +155,8 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--nested", action="store_true",
+                        help="also write OUT_held_<drive> tables for nested evaluation")
     args = parser.parse_args()
 
     import torch
@@ -187,10 +195,7 @@ def main() -> int:
             x = x * (0.8 + 0.4 * torch.rand(len(idx), 1, 1, 1)) + 0.1 * (torch.rand(len(idx), 1, 1, 1) - 0.5)
         return (x - 0.45) / 0.25
 
-    probs = np.zeros((len(rows), len(NAMES)), np.float32)
-    for held in sorted(set(drives)):
-        train = np.where((drives != held) & has_crop)[0]
-        test = np.where((drives == held) & has_crop)[0]
+    def fit(train: np.ndarray, test: np.ndarray, probs: np.ndarray, name: str) -> None:
         counts = np.bincount(labels[train], minlength=len(NAMES)).astype(float)
         weight = torch.tensor((counts.max() / np.maximum(counts, 1)) ** 0.5, dtype=torch.float32)
         model = network(len(NAMES))
@@ -215,16 +220,45 @@ def main() -> int:
                 idx = test[b:b + 1024]
                 probs[idx] = torch.softmax(model(batch(idx, False)), 1).numpy()
         accuracy = (probs[test].argmax(1) == labels[test]).mean()
-        print(f"{held} held out: accuracy {accuracy:.3f} ({time.time() - started:.0f} s)", flush=True)
+        print(f"{name} held out: accuracy {accuracy:.3f} ({time.time() - started:.0f} s)", flush=True)
 
+    def write(path: Path, probs: np.ndarray) -> None:
+        with args.candidates.open() as f, path.open("w", newline="") as g:
+            reader, writer = csv.reader(f), csv.writer(g)
+            writer.writerow(next(reader) + [f"crop_{n}" for n in NAMES])
+            for i, row in enumerate(reader):
+                writer.writerow(row + [f"{p:.4f}" for p in probs[i]])
+        print(f"{path}: {len(rows)} candidates with crop_* columns", flush=True)
+
+    probs = np.zeros((len(rows), len(NAMES)), np.float32)
+    seqs = sorted(set(drives))
+    for held in seqs:
+        fit(np.where((drives != held) & has_crop)[0], np.where((drives == held) & has_crop)[0], probs, held)
+    write(args.out, probs)
+    if not args.nested:
+        return 0
+
+    # One network per pair of drives, trained on the rest: in the table for
+    # held drive H, every other drive T's rows come from the network that saw
+    # neither H nor T, so the verifier's training drives say nothing of H.
+    pair = {}
+    for i, a in enumerate(seqs):
+        for b in seqs[i + 1:]:
+            p = np.zeros_like(probs)
+            fit(np.where((drives != a) & (drives != b) & has_crop)[0],
+                np.where(((drives == a) | (drives == b)) & has_crop)[0], p, f"{a}+{b}")
+            pair[a, b] = pair[b, a] = p
+    for held in seqs:
+        p = probs.copy()
+        for other in seqs:
+            if other != held:
+                p[drives == other] = pair[held, other][drives == other]
+        write(args.out.with_name(f"{args.out.stem}_held_{held}{args.out.suffix}"), p)
+    return 0
     with args.candidates.open() as f, args.out.open("w", newline="") as g:
         reader, writer = csv.reader(f), csv.writer(g)
         writer.writerow(next(reader) + [f"crop_{n}" for n in NAMES])
         for i, row in enumerate(reader):
             writer.writerow(row + [f"{p:.4f}" for p in probs[i]])
-    print(f"{args.out}: {len(rows)} candidates with crop_* columns")
-    return 0
-
-
 if __name__ == "__main__":
     raise SystemExit(main())
