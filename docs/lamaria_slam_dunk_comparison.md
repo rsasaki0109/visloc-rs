@@ -1261,3 +1261,22 @@ error per 60 s piece against the pseudo-GT, after one rotation of the whole traj
   revisit pairs are 34–58 s apart. Nothing visual ties the heading over more than a minute; the pass's cost is
   flat along it (it keeps SLAM Dunk's heading as it keeps the windows'), and the heading the pass ends with is
   the one the online windows' IMU model gives it.
+
+### The online windows with 5 s bias chunks on the training set (run 49943738121; not kept)
+
+`--ba-experiment-online-args=--bias-chunk-seconds,5` (the online windows' biases constant per 5 s chunk; the
+pass unchanged). Cancelled after seven recordings, already clearly worse:
+
+| recording | baseline | 5 s chunks | Δ |
+|---|---:|---:|---:|
+| R_11_5cp | 84.95 | 85.13 | +0.17 |
+| R_12_10cp | 76.96 | 75.18 | −1.78 |
+| R_13_15cp | 77.02 | 76.73 | −0.29 |
+| sequence_1_19 | 92.58 | 83.96 | −8.62 |
+| sequence_1_20 | 87.52 | 75.89 | −11.63 |
+| sequence_2_11 | 85.79 | 86.19 | +0.41 |
+| sequence_2_12 | 54.39 | 21.64 | −32.75 |
+| mean of the seven | | | −7.78 |
+
+The local 3_18 improvement (yaw std 1.32° → 1.07°) does not carry over: without the per-sample bias walk the
+windows lose the bias's in-window changes, which the day recordings need.
