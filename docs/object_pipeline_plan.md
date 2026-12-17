@@ -1142,6 +1142,35 @@ their gain, slightly larger without the leak (0.50 to 0.58 offline). For
 the poles, then, the CNN's gain is real. For the trees, it is real only
 over all five drives.
 
+**Staked young trees.** Online, against no CNN, the nested CNN loses
+trees mostly in drive 06: 420 of the 701 it loses, against 82 it gains
+there (seed 1). Most of
+06's trees are young trees on tripod stakes. In 1,226 tree candidates
+of 06, the LiDAR class of the footprint is `other` 922 times (the
+stakes), against 19 trunk. In the other four drives it is mostly trunk
+or vegetation. The CNN, not trained on 06, also calls 643 of them
+`other`. The verifier, trained on drives where `other` is never a tree,
+learns to reject `other`, and with it 06's young trees. The leaky run hid
+this: its training drives' probabilities came from networks that had seen
+06's stakes.
+
+`objects_verifier_eval --crop-skip other` leaves that class's column out.
+Nested, three seeds each, F1 on 06/07/09 (all five; drive 06 alone):
+
+| Real type | Verifier | All `crop_*` | Without `other` |
+| --- | --- | ---: | ---: |
+| tree | offline | 0.646 (0.560; 0.723) | 0.681 (0.581; 0.785) |
+| tree | online (`--causal`) | 0.589 (0.514; 0.626) | 0.663 (0.555; 0.765) |
+| pole | offline | 0.578 (0.519; 0.625) | 0.544 (0.503; 0.594) |
+| pole | online (`--causal`) | 0.529 (0.489; 0.534) | 0.519 (0.486; 0.535) |
+
+Without `other`, trees online come back to where the leaky run had them
+(0.67, 0.54). Keeping only the pole, trunk and vegetation columns does a
+little less (online: 0.64, 0.55). For the poles, `other` helps offline (0.578 against 0.544); keep it.
+One caution: `other` was chosen after looking at these held-out drives,
+so the trees' numbers flatter it somewhat. A drive with a kind of tree
+unseen in training will still be missed; the stakes are one example.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.

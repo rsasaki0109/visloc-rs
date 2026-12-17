@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `objects_verifier_eval --crop-skip C1,C2`: leave `crop_*` classes out of
+  the features. Without `other`, trees online (nested) go from F1 0.59 to
+  0.66 on 06/07/09: drive 06's young trees stand on stakes the LiDAR calls
+  `other`, a class the other drives' trees never have
+  (docs/object_pipeline_plan.md, Phase 6).
 - `scripts/train_crop_classifier.py --nested`: one more network per pair
   of drives, and one table per held drive, so the verifier's training
   drives carry no probabilities from networks that saw the held drive.
