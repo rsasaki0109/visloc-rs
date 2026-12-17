@@ -98,11 +98,13 @@ fn features(get: &dyn Fn(&str) -> Option<f64>, class_id: u32) -> Vec<f64> {
 /// from `evaluate_kitti_landmarks.py`); otherwise any type is. With
 /// `gradients`, the `hog_*` columns are features too. With `causal`, the
 /// track features see only the track up to each candidate (online).
+/// `crop_skip` names `crop_*` classes to leave out (e.g. `other`).
 fn read_obstacles(
     path: &str,
     real_type: Option<&str>,
     gradients: bool,
     causal: bool,
+    crop_skip: &[String],
 ) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text.lines();
@@ -113,7 +115,10 @@ fn read_obstacles(
     let crop_columns: Vec<usize> = header
         .iter()
         .enumerate()
-        .filter(|(_, h)| h.starts_with("crop_"))
+        .filter(|(_, h)| {
+            h.strip_prefix("crop_")
+                .is_some_and(|class| !crop_skip.iter().any(|s| s == class))
+        })
         .map(|(i, _)| i)
         .collect();
     let hog_columns: Vec<usize> = header
@@ -450,7 +455,7 @@ impl Counts {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
-        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T] [--gradients] [--causal]] \
+        "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T] [--gradients] [--causal] [--crop-skip C1,C2]] \
                  [--predictions OUT.csv] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
@@ -459,6 +464,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut real_type: Option<String> = None;
     let mut gradients = false;
     let mut causal = false;
+    let mut crop_skip: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = || -> Result<f64, String> {
@@ -475,6 +481,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--gradients" => gradients = true,
             "--causal" => causal = true,
             "--real-type" => real_type = Some(args.next().ok_or(usage)?),
+            "--crop-skip" => {
+                crop_skip = args
+                    .next()
+                    .ok_or(usage)?
+                    .split(',')
+                    .map(str::to_string)
+                    .collect()
+            }
             "--predictions" => predictions = Some(args.next().ok_or(usage)?),
             _ => paths.push(arg),
         }
@@ -485,7 +499,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut all = Vec::new();
     for p in &paths {
         all.extend(if obstacles {
-            read_obstacles(p, real_type.as_deref(), gradients, causal)?
+            read_obstacles(p, real_type.as_deref(), gradients, causal, &crop_skip)?
         } else {
             read(p)?
         });
