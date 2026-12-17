@@ -1278,5 +1278,5 @@ pass unchanged). Cancelled after seven recordings, already clearly worse:
 | sequence_2_12 | 54.39 | 21.64 | −32.75 |
 | mean of the seven | | | −7.78 |
 
-The local 3_18 improvement (yaw std 1.32° → 1.07°) does not carry over: without the per-sample bias walk the
-windows lose the bias's in-window changes, which the day recordings need.
+The local 3_18 improvement (yaw std 1.32° → 1.07°) does not carry over. A likely reason (not checked): without the
+per-sample bias walk the windows lose the bias's in-window changes, which the day recordings may need.
