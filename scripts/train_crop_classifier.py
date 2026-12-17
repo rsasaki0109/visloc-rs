@@ -123,7 +123,7 @@ def answer(c: dict, key, points, classes) -> int:
     return int(counts.argmax()) if counts.sum() >= 5 else 0
 
 
-def crop(image: Image.Image, c: dict) -> np.ndarray | None:
+def crop(image: Image.Image, c: dict, size: int = SIZE) -> np.ndarray | None:
     if not c.get("u_min"):
         return None
     u0, v0, u1, v1 = (float(c[k]) for k in ("u_min", "v_min", "u_max", "v_max"))
@@ -132,10 +132,10 @@ def crop(image: Image.Image, c: dict) -> np.ndarray | None:
     if u1 - u0 < 4 or v1 - v0 < 4:
         return None
     box = (max(u0, 0), max(v0, 0), min(u1, image.width), min(v1, image.height))
-    return np.asarray(image.resize((SIZE, SIZE), Image.BILINEAR, box=box))
+    return np.asarray(image.resize((size, size), Image.BILINEAR, box=box))
 
 
-def network(classes: int):
+def network(classes: int, channels: tuple[int, ...] = (16, 32, 64, 96)):
     import torch.nn as nn
 
     def block(a: int, b: int):
@@ -146,12 +146,12 @@ def network(classes: int):
         )
 
     return nn.Sequential(
-        block(1, 16), block(16, 32), block(32, 64), block(64, 96),
-        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Dropout(0.3), nn.Linear(96, classes),
+        *(block(a, b) for a, b in zip((1, *channels), channels)),
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Dropout(0.3), nn.Linear(channels[-1], classes),
     )
 
 
-def save_weights(model, path: Path) -> None:
+def save_weights(model, path: Path, size: int = SIZE) -> None:
     """Writes `model` for `visloc_objects::CropClassifier`: a text header,
     then little-endian f32s, the batch normalisation folded into each
     convolution (as in evaluation)."""
@@ -160,7 +160,7 @@ def save_weights(model, path: Path) -> None:
     convs = [m for m in model.modules() if isinstance(m, nn.Conv2d)]
     norms = [m for m in model.modules() if isinstance(m, nn.BatchNorm2d)]
     linear = [m for m in model.modules() if isinstance(m, nn.Linear)][0]
-    header = (f"visloc-crop-cnn 1\nsize {SIZE}\nmean 0.45\nstd 0.25\nclasses {','.join(NAMES)}\n"
+    header = (f"visloc-crop-cnn 1\nsize {size}\nmean 0.45\nstd 0.25\nclasses {','.join(NAMES)}\n"
               f"channels {','.join(str(c.out_channels) for c in convs[::2])}\nend\n")
     parts = []
     for conv, norm in zip(convs, norms):
@@ -186,12 +186,18 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--size", type=int, default=SIZE, help="crop side in pixels (default 64)")
+    parser.add_argument("--channels", default="16,32,64,96",
+                        help="channels of each block of two convolutions (default 16,32,64,96)")
     parser.add_argument("--save-weights", type=Path, metavar="DIR",
                         help="write each network for obstacles_offline --crop-classifier: "
                              "held_<drive>.bin, and all.bin trained on every drive")
     parser.add_argument("--nested", action="store_true",
                         help="also write OUT_held_<drive> tables for nested evaluation")
     args = parser.parse_args()
+    args.channels = tuple(int(c) for c in args.channels.split(","))
+    if args.size % 2 ** len(args.channels):
+        parser.error(f"--size must be a multiple of {2 ** len(args.channels)} for {len(args.channels)} blocks")
     if args.save_weights:
         args.save_weights.mkdir(parents=True, exist_ok=True)
 
@@ -202,7 +208,7 @@ def main() -> int:
     rng = np.random.default_rng(args.seed)
     rows = list(csv.DictReader(args.candidates.open()))
     labels = np.zeros(len(rows), np.int64)
-    crops = np.zeros((len(rows), SIZE, SIZE), np.uint8)
+    crops = np.zeros((len(rows), args.size, args.size), np.uint8)
     has_crop = np.zeros(len(rows), bool)
     drives = np.array([r["drive"] for r in rows])
     for seq in sorted(set(drives)):
@@ -217,7 +223,7 @@ def main() -> int:
             if current[0] != c["timestamp_ns"]:
                 path = euroc / "mav0/cam0/data" / f"{c['timestamp_ns']}.png"
                 current = (c["timestamp_ns"], Image.open(path).convert("L"))
-            patch = crop(current[1], c)
+            patch = crop(current[1], c, args.size)
             if patch is not None:
                 crops[i], has_crop[i] = patch, True
         print(f"{seq}: answers and crops", flush=True)
@@ -234,7 +240,7 @@ def main() -> int:
     def fit(train: np.ndarray, test: np.ndarray, probs: np.ndarray, name: str):
         counts = np.bincount(labels[train], minlength=len(NAMES)).astype(float)
         weight = torch.tensor((counts.max() / np.maximum(counts, 1)) ** 0.5, dtype=torch.float32)
-        model = network(len(NAMES))
+        model = network(len(NAMES), args.channels)
         opt = torch.optim.AdamW(model.parameters(), 2e-3, weight_decay=1e-4)
         steps = args.epochs * ((len(train) + 255) // 256)
         schedule = torch.optim.lr_scheduler.OneCycleLR(opt, 4e-3, total_steps=steps)
@@ -273,11 +279,11 @@ def main() -> int:
     for held in seqs:
         model = fit(np.where((drives != held) & has_crop)[0], np.where((drives == held) & has_crop)[0], probs, held)
         if args.save_weights:
-            save_weights(model, args.save_weights / f"held_{held}.bin")
+            save_weights(model, args.save_weights / f"held_{held}.bin", args.size)
     write(args.out, probs)
     if args.save_weights:
         model = fit(np.where(has_crop)[0], np.array([], np.int64), probs.copy(), "all")
-        save_weights(model, args.save_weights / "all.bin")
+        save_weights(model, args.save_weights / "all.bin", args.size)
     if not args.nested:
         return 0
 
