@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/train_crop_classifier.py --size N --channels C1,C2,...`: a
+  smaller crop CNN. At 32 x 32 it is about 2.3 times faster in
+  `obstacles_offline` (16 ms a frame on drive 06, one thread). Verifier
+  F1 (nested, 06/07/09): offline within 0.01 of 64 x 64, online trees
+  0.66 to 0.63, poles 0.53 to 0.56 (docs/object_pipeline_plan.md,
+  Phase 6).
 - `visloc_objects::CropClassifier` and `obstacles_offline --crop-classifier
   WEIGHTS`: the crop CNN in Rust, from weights that
   `scripts/train_crop_classifier.py --save-weights DIR` writes. On the five

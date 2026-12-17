@@ -7,7 +7,7 @@ held-out class probabilities to the candidates as `crop_*` columns for
     python3 scripts/train_crop_classifier.py --candidates lm_candidates.csv \\
         --work WORK --raw data/kitti_raw --semantic data/semantickitti/sequences \\
         --out lm_candidates_crop.csv [--epochs 8] [--seed 0] [--nested] \\
-        [--save-weights DIR]
+        [--save-weights DIR] [--size 64] [--channels 16,32,64,96]
 
 - **Answers:** for each candidate, the SemanticKITTI classes of the LiDAR
   points inside its footprint grown by 0.3 m, from every labelled scan read

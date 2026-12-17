@@ -1193,6 +1193,27 @@ ahead of the disparity (25 ms). The weights are trained on SemanticKITTI
 (CC BY-NC-SA 4.0) and stay out of the repository; train them with the
 script.
 
+**Smaller.** `--size` and `--channels` change the crop and the network.
+A 32 x 32 crop with the same channels is right on 52-73 % of a held-out
+drive's candidates (64 x 64: 58-77 %). In the verifier it gives up little.
+The table below is nested, three seeds each; trees use `--crop-skip
+other`. It shows F1 on 06/07/09 (all five; drive 06 alone):
+
+| Real type | Verifier | No CNN | 64 x 64 | 32 x 32 |
+| --- | --- | ---: | ---: | ---: |
+| tree | offline | 0.615 (0.444) | 0.681 (0.581; 0.785) | 0.672 (0.597; 0.746) |
+| tree | online (`--causal`) | 0.606 (0.439) | 0.663 (0.555; 0.765) | 0.632 (0.555; 0.707) |
+| pole | offline | 0.503 (0.438) | 0.578 (0.519; 0.625) | 0.574 (0.509; 0.634) |
+| pole | online (`--causal`) | 0.474 (0.427) | 0.529 (0.489; 0.534) | 0.558 (0.502; 0.616) |
+
+Online, trees lose 0.03 on 06/07/09 (seeds 0.617-0.640, all below the
+64 x 64 mean), most of it on drive 06; on all five drives they tie
+(0.555). Poles online gain 0.03 (seeds 0.555-0.560). Offline both stay
+within 0.01. In `obstacles_offline` on one thread, drive 06,
+the network takes 16 ms a frame against 38 ms in the same run of the
+64 x 64 one: about 1.3 ms a crop. That is less than the disparity
+(28 ms).
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
