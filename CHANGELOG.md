@@ -178,6 +178,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- The browser SLAM simulator moves to Robot Native Engine
+  (<https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>, source in
+  RNE's `web/vio_sim/`), where the scenes and sensor models belong. It
+  gains a living room, an office corridor, a warehouse and a city street,
+  lens distortion, rolling shutter, vignetting, auto exposure, walking
+  people and changing light, and still runs this repository's wasm VIO,
+  pinned to a commit. `slam/sim/` redirects there.
 - The transport-agnostic cores of `visloc_localize_node` and
   `visloc_people_node` moved from the ROS 2 crate to
   `visloc_map_localize::colmap_localize` and `visloc_map_localize::people`,

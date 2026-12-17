@@ -61,27 +61,13 @@ demo".
 
 ## The simulator
 
-`web/sim/` (on Pages at <https://rsasaki0109.github.io/visloc-rs/slam/sim/>)
-runs the same session (`../pkg`, the single-threaded build) on synthetic
-data with exact ground truth, so no phone, camera or dataset is needed:
-
-- `world.js`: a textured room (procedural textures, rich, sparse or faint),
-  camera paths sampled on a 240 Hz IMU clock (an orbit, a figure eight, a
-  hand-held walk, a pan in place, or driven by the keys), the IMU readings
-  those poses produce (central differences, so they agree with the poses
-  exactly; then EuRoC-like noise, bias and bias random walk), and a WebGL2
-  renderer that draws the camera's view through the pinhole intrinsics.
-  Scripted paths start at rest, as Basalt's window does.
-- `sim.js`: renders each frame (averaged over the exposure for motion
-  blur, plus pixel noise), hands it with the IMU samples to `worker.js`,
-  and draws the estimate against ground truth: aligned by yaw and
-  translation at the first tracked frame (the drift view), and the ATE
-  after the best 4-DoF alignment over the run.
-
-Image size, frame rate, field of view, IMU noise and the camera-IMU time
-offset apply on Start; speed, image noise, exposure, the biases and the
-watchdog change live, and **Shake** and **Cover the lens** perturb the run
-for a moment. Serve `web/` with `serve.py` and open `/sim/`.
+The simulator that ran this VIO on a virtual camera now lives in Robot
+Native Engine, with the scenes and sensor models: source in
+[`web/vio_sim/`](https://github.com/rsasaki0109/RobotNativeEngine/tree/main/web/vio_sim),
+on Pages at <https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>. It
+builds this crate's single-threaded wasm from the visloc-rs commit pinned in
+its `VISLOC_REV`, so a change to the `Vio` API in `src/web.rs` needs that
+page updated when the pin moves. `web/sim/` here only redirects there.
 
 The sensor-free demo (`web/demo/`: advio-02's first 60 s, a few MB; ADVIO is
 CC BY-NC 4.0, see `web/demo/README.md`) is built from an ADVIO sequence:
