@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/train_crop_classifier.py --nested`: one more network per pair
+  of drives, and one table per held drive, so the verifier's training
+  drives carry no probabilities from networks that saw the held drive.
+  Without that leak, the CNN's gain holds for poles (offline F1 0.50 to
+  0.58 on 06/07/09) but roughly halves for trees offline (0.62 to 0.65)
+  and is gone for trees online on 06/07/09 (docs/object_pipeline_plan.md,
+  Phase 6).
 - `objects_verifier_eval`: with `crop_*` columns, their mean over the
   track is a track feature too (over the frames so far with `--causal`).
   Offline it lifts trees on all five SemanticKITTI drives from F1 0.55 to

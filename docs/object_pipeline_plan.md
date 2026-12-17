@@ -1090,9 +1090,9 @@ The best so far for both (trees with HOG were 0.65, 0.49 on all five).
 Two cautions:
 
 - The verifier's training drives carry probabilities from networks that
-  saw the held-out drive's crops (with their LiDAR answers): nested
-  folds would remove that, at five times the training. The held-out
+  saw the held-out drive's crops (with their LiDAR answers). The held-out
   drive's own probabilities come from a network that did not see it.
+  Nested folds remove the leak; see "Without the leak" below.
 - The network costs 60 ms a frame of 18 crops on one thread (PyTorch,
   CPU), more than the stereo stages; a smaller input or a batch across
   threads would be needed to run it live.
@@ -1117,6 +1117,30 @@ all five drives 0.55 to 0.58); online, the frames before add nothing to
 the frame's own crop. Online with the CNN loses little against offline
 (trees 0.67 against 0.68), and half the trees are accepted on first sight
 either way.
+
+**Without the leak.** `train_crop_classifier.py --nested` also trains one
+network per pair of drives on the other three (ten networks, 8 epochs,
+about 2.3 hours on 4 cores). It writes one table per held drive H. In
+that table, every other drive's probabilities come from the network that
+saw neither it nor H. The verifier runs once per table, and only drive H's
+predictions are kept. The pair networks score like the first ones on the
+drives they did not see: 53-76 % right against 58-76 %. With the track
+mean, three seeds each, F1 on 06/07/09 (all five):
+
+| Real type | Verifier | No CNN | CNN, leaky | CNN, nested |
+| --- | --- | ---: | ---: | ---: |
+| tree | offline | 0.62 (0.44) | 0.68 (0.58) | 0.65 (0.56) |
+| tree | online (`--causal`) | 0.61 (0.44) | 0.67 (0.54) | 0.59 (0.51) |
+| pole | offline | 0.50 (0.44) | 0.56 (0.50) | 0.58 (0.52) |
+| pole | online (`--causal`) | 0.47 (0.43) | 0.53 (0.49) | 0.53 (0.49) |
+
+The leak flattered the trees. Their gain over no CNN roughly halves
+offline (0.62 to 0.65 on 06/07/09, seeds 0.62-0.68). Online on 06/07/09
+it is gone (0.61 to 0.59, seeds 0.58-0.61), from recall: 59 % to 51 %.
+Only on all five drives does it hold (0.44 to 0.51). The poles keep
+their gain, slightly larger without the leak (0.50 to 0.58 offline). For
+the poles, then, the CNN's gain is real. For the trees, it is real only
+over all five drives.
 
 ## Decisions
 
