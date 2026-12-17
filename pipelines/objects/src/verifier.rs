@@ -184,6 +184,58 @@ impl Verifier {
         Some(v)
     }
 
+    /// The number of features the verifier takes.
+    pub fn inputs(&self) -> usize {
+        self.mean.len()
+    }
+
+    /// The verifier as text: its sizes, then each array on its own line,
+    /// every number written so that [`Verifier::from_text`] reads it back
+    /// exactly.
+    pub fn to_text(&self) -> String {
+        let line = |name: &str, values: &[f64]| {
+            let values: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+            format!("{name} {}\n", values.join(" "))
+        };
+        format!("inputs {}\nhidden {}\n", self.mean.len(), self.b1.len())
+            + &line("mean", &self.mean)
+            + &line("scale", &self.scale)
+            + &line("w1", &self.w1)
+            + &line("b1", &self.b1)
+            + &line("w2", &self.w2)
+            + &line("b2", &[self.b2])
+    }
+
+    /// Reads what [`Verifier::to_text`] writes. `None` when a line is
+    /// missing or malformed, or an array has the wrong length.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        let mut next = |name: &str| -> Option<Vec<f64>> {
+            let line = lines.next()?;
+            let rest = line.strip_prefix(name)?.strip_prefix(' ')?;
+            rest.split(' ').map(|v| v.parse().ok()).collect()
+        };
+        let size = |v: Vec<f64>| -> Option<usize> {
+            (v.len() == 1 && v[0] >= 1.0 && v[0].fract() == 0.0).then_some(v[0] as usize)
+        };
+        let inputs = size(next("inputs")?)?;
+        let hidden = size(next("hidden")?)?;
+        let v = Self {
+            mean: next("mean")?,
+            scale: next("scale")?,
+            w1: next("w1")?,
+            b1: next("b1")?,
+            w2: next("w2")?,
+            b2: *next("b2")?.first()?,
+        };
+        (v.mean.len() == inputs
+            && v.scale.len() == inputs
+            && v.w1.len() == inputs * hidden
+            && v.b1.len() == hidden
+            && v.w2.len() == hidden)
+            .then_some(v)
+    }
+
     /// The probability that a track with these features is real.
     pub fn predict(&self, features: &[f64]) -> f64 {
         let d = self.mean.len();
@@ -246,6 +298,23 @@ mod tests {
             right as f64 / tx.len() as f64 > 0.9,
             "accuracy {right} / 400"
         );
+    }
+
+    #[test]
+    fn text_round_trips_exactly() {
+        let (x, y) = data(100, 6);
+        let p = VerifierParams {
+            epochs: 50,
+            ..VerifierParams::default()
+        };
+        let v = Verifier::fit(&x, &y, &p).expect("trained");
+        let read = Verifier::from_text(&v.to_text()).expect("read back");
+        assert_eq!(read, v);
+        assert_eq!(read.inputs(), 3);
+        let text = v.to_text();
+        assert!(Verifier::from_text(&text.replace("hidden 16", "hidden 15")).is_none());
+        assert!(Verifier::from_text(&text.replace("b2 ", "b3 ")).is_none());
+        assert!(Verifier::from_text("").is_none());
     }
 
     #[test]

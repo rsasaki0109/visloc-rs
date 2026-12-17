@@ -5,7 +5,7 @@
 //! cargo run --release --example obstacles_offline -- --mav0 SEQ/mav0 \
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
 //!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates] \
-//!   [--width-profile] [--crop-classifier WEIGHTS]
+//!   [--width-profile] [--crop-classifier WEIGHTS] [--verifier FILE]...
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -58,6 +58,15 @@
 //! (`visloc_objects::CropClassifier`), and its class probabilities follow
 //! in the last columns, `crop_<class>` (empty when the box is not in the
 //! image), which `objects_verifier_eval --obstacles` takes as features.
+//!
+//! With `--verifier FILE` (`objects_verifier_eval --obstacles --save`;
+//! repeat it for several), each row goes through the verifier
+//! (`visloc_objects::ObstacleVerifier`), and two columns follow for each:
+//! `<type>_probability` and `<type>_accepted` (1 at the verifier's
+//! threshold or above), e.g. `tree_probability,tree_accepted`. The
+//! verifier reads the row's own columns as written, so it must have been
+//! trained on columns this run writes (the same flags). A causal verifier
+//! sees the track up to the row's frame, an offline one the whole track.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -68,15 +77,16 @@ use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaterni
 use rayon::prelude::*;
 use visloc_rs::objects::{
     appearance, band_scan, breast_height_scan, canopy, cluster_obstacles, disparity_points,
-    fit_ground_plane, oriented_gradients, scan_trunks, track_obstacles, trunk_width, Appearance,
-    BBox, Canopy, CanopyParams, CropClassifier, GradientParams, GrayView, Obstacle, ObstacleParams,
-    ObstacleTrackParams, ScanParams, SegmentParams, StereoParams, TrunkParams,
+    fit_ground_plane, oriented_gradients, scan_trunks, track_features, track_obstacles,
+    trunk_width, Appearance, BBox, Canopy, CanopyParams, CropClassifier, GradientParams, GrayView,
+    Obstacle, ObstacleParams, ObstacleTrackParams, ObstacleVerifier, ScanParams, SegmentParams,
+    StereoParams, TrackSample, TrunkParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
                  --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile] \
-                 [--crop-classifier WEIGHTS]";
+                 [--crop-classifier WEIGHTS] [--verifier FILE]...";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
@@ -84,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut scan_candidates = false;
     let mut width_profile = false;
     let mut crop_classifier: Option<CropClassifier> = None;
+    let mut verifiers: Vec<ObstacleVerifier> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -101,6 +112,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--width-profile" => width_profile = true,
             "--crop-classifier" => {
                 crop_classifier = Some(CropClassifier::from_bytes(&fs::read(value()?)?)?)
+            }
+            "--verifier" => {
+                verifiers.push(ObstacleVerifier::from_text(&fs::read_to_string(value()?)?)?)
             }
             "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
@@ -357,7 +371,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for class in crop_classifier.iter().flat_map(|n| n.classes()) {
         write!(header, ",crop_{class}")?;
     }
+    // The verifiers read the columns as written: check they are all here.
+    let columns: Vec<String> = header.split(',').map(String::from).collect();
+    let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+    for v in &verifiers {
+        let missing = v.missing_columns(&names);
+        if !missing.is_empty() {
+            return Err(format!(
+                "the {} verifier reads columns this run does not write: {}",
+                v.real_type,
+                missing.join(",")
+            )
+            .into());
+        }
+    }
+    for v in &verifiers {
+        write!(header, ",{0}_probability,{0}_accepted", v.real_type)?;
+    }
     let mut csv = header + "\n";
+    // Each row's span in `csv`, for the verifiers.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut count = 0;
     for (frame, ids) in per_frame.iter().zip(&track_ids) {
         let (t, pose) = (&frame.time, &frame.pose);
@@ -375,6 +408,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .zip(&frame.crops)
         {
             count += 1;
+            let start = csv.len();
             let image_box = projected_box(o, pose, &camera);
             let (iou, score, class) = image_box
                 .and_then(|b| {
@@ -440,8 +474,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(p) => p.iter().try_for_each(|v| write!(csv, ",{v:.4}"))?,
                 None => csv.push_str(&",".repeat(crop_classes)),
             }
+            spans.push((start, csv.len()));
             csv.push('\n');
         }
+    }
+    if !verifiers.is_empty() {
+        csv = verify(&csv, &spans, &names, &verifiers);
     }
     fs::write(&out, csv)?;
     // Time per stage, the mean over the frames (one thread each).
@@ -526,6 +564,64 @@ fn projected_box(
 }
 
 /// The stages timed per frame, in order.
+/// `csv` with each verifier's probability and verdict appended to each row
+/// (`spans`, in time order), from the row's columns as written. Rows of a
+/// track are its samples: a causal verifier sees those up to the row's
+/// frame, an offline one all of them.
+fn verify(
+    csv: &str,
+    spans: &[(usize, usize)],
+    header: &[&str],
+    verifiers: &[ObstacleVerifier],
+) -> String {
+    let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    let rows: Vec<Vec<&str>> = spans
+        .iter()
+        .map(|&(a, b)| csv[a..b].split(',').collect())
+        .collect();
+    let mut appended = vec![String::new(); rows.len()];
+    for v in verifiers {
+        let mut samples: Vec<(Vec<f64>, TrackSample, &str)> = rows
+            .iter()
+            .map(|cells| {
+                let (x, s) = v.features.row(|k| col.get(k).map(|&i| cells[i]));
+                (x, s, cells[col["track_id"]])
+            })
+            .collect();
+        let mut tracks: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, (_, _, id)) in samples.iter().enumerate() {
+            tracks.entry(id).or_default().push(i);
+        }
+        let mut extra: Vec<Vec<f64>> = vec![Vec::new(); rows.len()];
+        if v.features.tracked() {
+            for (i, (_, sample, id)) in samples.iter().enumerate() {
+                let track: Vec<&TrackSample> = tracks[id]
+                    .iter()
+                    .map(|&j| &samples[j].1)
+                    .filter(|s| !v.causal || s.time <= sample.time)
+                    .collect();
+                extra[i] = track_features(&track);
+            }
+        }
+        for ((x, _, _), e) in samples.iter_mut().zip(extra) {
+            x.extend(e);
+        }
+        for ((x, _, _), out) in samples.iter().zip(&mut appended) {
+            let p = v.verifier.predict(x);
+            let _ = write!(out, ",{p:.4},{}", u8::from(p >= v.threshold));
+        }
+    }
+    let mut text = String::with_capacity(csv.len() + rows.len() * 16);
+    let mut last = 0;
+    for (&(_, end), extra) in spans.iter().zip(&appended) {
+        text.push_str(&csv[last..end]);
+        text.push_str(extra);
+        last = end;
+    }
+    text.push_str(&csv[last..]);
+    text
+}
+
 const STAGES: [&str; 8] = [
     "load",
     "disparity",

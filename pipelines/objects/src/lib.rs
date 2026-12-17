@@ -43,6 +43,7 @@ pub mod image;
 pub mod kalman;
 pub mod metric;
 pub mod mot_eval;
+pub mod obstacle_features;
 pub mod obstacles;
 pub mod riders;
 pub mod scan;
@@ -75,6 +76,9 @@ pub use metric::{
     BoxFitParams, ObjectEstimate, ScaleSource, TriangulationParams, UprightBox,
 };
 pub use mot_eval::{MotAccumulator, MotSummary};
+pub use obstacle_features::{
+    track_features, ObstacleFeatures, ObstacleVerifier, ObstacleVerifierError, TrackSample,
+};
 pub use obstacles::{
     canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Canopy,
     CanopyParams, Obstacle, ObstacleParams, ObstacleTrackParams,

@@ -16,11 +16,19 @@
 //! threshold, the MLP's the network and then its threshold, each for the
 //! best F1), then both are scored on the drive left out. The counts are
 //! summed over the drives.
+//!
+//! With `--obstacles --save DIR`, each drive's verifier, with its threshold,
+//! goes to `DIR/held_<drive>.txt`, and one more trained on every drive to
+//! `DIR/all.txt`, for `obstacles_offline --verifier`
+//! (`visloc_objects::ObstacleVerifier`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 
-use visloc_rs::objects::{size_prior, Verifier, VerifierParams};
+use visloc_rs::objects::{
+    size_prior, track_features, ObstacleFeatures, ObstacleVerifier, TrackSample, Verifier,
+    VerifierParams,
+};
 
 /// One candidate track.
 struct Candidate {
@@ -93,7 +101,7 @@ fn features(get: &dyn Fn(&str) -> Option<f64>, class_id: u32) -> Vec<f64> {
 /// Candidates from `evaluate_kitti_obstacles.py --candidates`: boxes of
 /// stereo points standing on the ground, with no detector behind them. Real
 /// when they lie on a tracklet (`type`); the baseline thresholds their
-/// number of points.
+/// number of points. The features are [`ObstacleFeatures`]'.
 /// With `real_type`, only candidates of that type are real (e.g. `tree`
 /// from `evaluate_kitti_landmarks.py`); otherwise any type is. With
 /// `gradients`, the `hog_*` columns are features too. With `causal`, the
@@ -105,28 +113,12 @@ fn read_obstacles(
     gradients: bool,
     causal: bool,
     crop_skip: &[String],
-) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
+) -> Result<(Vec<Candidate>, ObstacleFeatures), Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().ok_or("empty file")?.split(',').collect();
     let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
-    // Class probabilities from an image classifier of the box's crop
-    // (`crop_*`, e.g. `scripts/train_crop_classifier.py`), when present.
-    let crop_columns: Vec<usize> = header
-        .iter()
-        .enumerate()
-        .filter(|(_, h)| {
-            h.strip_prefix("crop_")
-                .is_some_and(|class| !crop_skip.iter().any(|s| s == class))
-        })
-        .map(|(i, _)| i)
-        .collect();
-    let hog_columns: Vec<usize> = header
-        .iter()
-        .enumerate()
-        .filter(|(_, h)| gradients && h.starts_with("hog_"))
-        .map(|(i, _)| i)
-        .collect();
+    let layout = ObstacleFeatures::new(&header, gradients, crop_skip);
     let mut out = Vec::new();
     // Per candidate: (drive, track), and what the track features need.
     let mut tracked: Vec<((String, String), TrackSample)> = Vec::new();
@@ -135,19 +127,11 @@ fn read_obstacles(
         if cells.len() != header.len() || cells[col["drive"]] == "drive" {
             continue;
         }
-        let get = |k: &str| -> f64 {
-            col.get(k)
-                .and_then(|&i| cells[i].parse().ok())
-                .unwrap_or(0.0)
-        };
-        let (l, w, h) = (
-            get("length").max(0.05),
-            get("width").max(0.05),
-            get("height").max(0.05),
-        );
-        let points = get("points").max(1.0);
-        let distance = (get("x") - get("camera_x"))
-            .hypot(get("y") - get("camera_y"))
+        let cell = |k: &str| col.get(k).map(|&i| cells[i]);
+        let (features, sample) = layout.row(cell);
+        let points = cell("points")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
             .max(1.0);
         out.push(Candidate {
             drive: cells[col["drive"]].to_string(),
@@ -157,121 +141,16 @@ fn read_obstacles(
                 None => !cells[col["type"]].is_empty(),
             },
             score_max: points.ln(),
-            features: vec![
-                l.ln(),
-                w.ln(),
-                h.ln(),
-                points.ln(),
-                distance.ln(),
-                // Points per square metre of footprint, scaled by distance
-                // squared (a far object gets fewer grid points).
-                (points / (l * w) * distance * distance).ln(),
-                h / l.max(w),
-                l / w,
-                l * w,
-            ],
+            features,
         });
-        // The detector's box that overlaps this one in the image, when the
-        // file has it (`obstacles_offline --boxes`): its IoU, score and
-        // class (COCO: person; bicycle or motorcycle; car, bus or truck).
-        if col.contains_key("detector_iou") {
-            let class = get("detector_class") as i64;
-            let flag = |hit: bool| if hit { 1.0 } else { 0.0 };
-            out.last_mut().expect("just pushed").features.extend([
-                get("detector_iou"),
-                get("detector_score"),
-                flag(class == 0),
-                flag(class == 1 || class == 3),
-                flag(matches!(class, 2 | 5 | 7)),
-            ]);
-        }
-        // What stands over the box (`obstacles_offline`'s canopy columns):
-        // a tree's crown.
-        if col.contains_key("canopy_points") {
-            out.last_mut().expect("just pushed").features.extend([
-                get("canopy_points").ln_1p(),
-                get("canopy_top"),
-                get("canopy_radius"),
-            ]);
-        }
-        // The trunk's width at breast height (`obstacles_offline`'s
-        // `trunk_width`, empty when none was found): whether there is one,
-        // and how wide.
-        let trunk = col
-            .get("trunk_width")
-            .and_then(|&i| cells[i].parse::<f64>().ok());
-        if col.contains_key("trunk_width") {
-            out.last_mut().expect("just pushed").features.extend([
-                if trunk.is_some() { 1.0 } else { 0.0 },
-                trunk.unwrap_or(0.0),
-            ]);
-        }
-        // What the box looks like in the image (`obstacles_offline`'s
-        // appearance columns): a trunk or a pole is a band of vertical
-        // edges, a bush a tangle.
-        if col.contains_key("look_vertical") {
-            out.last_mut().expect("just pushed").features.extend([
-                get("look_gradient_x").ln_1p(),
-                get("look_gradient_y").ln_1p(),
-                get("look_vertical"),
-                get("look_columns"),
-                get("look_mean") / 255.0,
-                get("look_std") / 255.0,
-            ]);
-        }
-        // Whether the box comes from the breast-height scan
-        // (`obstacles_offline --scan-candidates`), and how much of it goes
-        // on up.
-        if col.contains_key("source") {
-            out.last_mut()
-                .expect("just pushed")
-                .features
-                .extend([get("source"), get("rises")]);
-        }
-        // The width at the other heights (`obstacles_offline
-        // --width-profile`): whether one was found and how wide, low on the
-        // box, and above breast height. A pole stays as thin all the way.
-        if col.contains_key("width_low") {
-            let candidate = out.last_mut().expect("just pushed");
-            for k in ["width_low", "width_upper", "width_top"] {
-                let w = col.get(k).and_then(|&i| cells[i].parse::<f64>().ok());
-                candidate
-                    .features
-                    .extend([if w.is_some() { 1.0 } else { 0.0 }, w.unwrap_or(0.0)]);
-            }
-        }
-        out.last_mut().expect("just pushed").features.extend(
-            crop_columns
-                .iter()
-                .map(|&i| cells[i].parse().unwrap_or(0.0)),
-        );
-        // The box's histogram of oriented gradients (`hog_*`), with
-        // `--gradients`: it helps trees, not poles or signs.
-        out.last_mut()
-            .expect("just pushed")
-            .features
-            .extend(hog_columns.iter().map(|&i| cells[i].parse().unwrap_or(0.0)));
         if let Some(&i) = col.get("track_id") {
             tracked.push((
                 (cells[col["drive"]].to_string(), cells[i].to_string()),
-                TrackSample {
-                    time: get("timestamp_ns") * 1e-9,
-                    x: get("x"),
-                    y: get("y"),
-                    size: [l.ln(), w.ln(), h.ln()],
-                    canopy: get("canopy_points").ln_1p(),
-                    trunk,
-                    iou: get("detector_iou"),
-                    score: get("detector_score"),
-                    crop: crop_columns
-                        .iter()
-                        .map(|&i| cells[i].parse().unwrap_or(0.0))
-                        .collect(),
-                },
+                sample,
             ));
         }
     }
-    if tracked.len() == out.len() {
+    if layout.tracked() {
         let mut tracks: HashMap<&(String, String), Vec<&TrackSample>> = HashMap::new();
         for (key, sample) in &tracked {
             tracks.entry(key).or_default().push(sample);
@@ -291,77 +170,7 @@ fn read_obstacles(
             });
         }
     }
-    Ok(out)
-}
-
-/// One candidate's share of its track's features.
-struct TrackSample {
-    time: f64,
-    x: f64,
-    y: f64,
-    /// ln length, ln width, ln height.
-    size: [f64; 3],
-    /// ln(1 + canopy points), 0 without the column.
-    canopy: f64,
-    /// The trunk's width (m), when one was found.
-    trunk: Option<f64>,
-    iou: f64,
-    score: f64,
-    /// The crop classifier's class probabilities (`crop_*`), empty without.
-    crop: Vec<f64>,
-}
-
-/// Features of the whole track a candidate belongs to: how long it lasts,
-/// how much its size wavers, how fast it moves, and how often the detector
-/// saw it. They use the track's later frames too, as an offline verifier;
-/// with `--causal` only the frames up to the candidate's, as one that runs
-/// while the track grows.
-fn track_features(track: &[&TrackSample]) -> Vec<f64> {
-    let n = track.len() as f64;
-    let spread = |k: usize| {
-        let mean = track.iter().map(|s| s.size[k]).sum::<f64>() / n;
-        (track
-            .iter()
-            .map(|s| (s.size[k] - mean).powi(2))
-            .sum::<f64>()
-            / n)
-            .sqrt()
-    };
-    let by_time = |a: &&&TrackSample, b: &&&TrackSample| a.time.total_cmp(&b.time);
-    let first = track.iter().min_by(by_time).expect("a track");
-    let last = track.iter().max_by(by_time).expect("a track");
-    let duration = last.time - first.time;
-    let speed = if duration > 1e-6 {
-        (last.x - first.x).hypot(last.y - first.y) / duration
-    } else {
-        0.0
-    };
-    // The trunk widths found along the track, sorted: their share and
-    // median.
-    let mut widths: Vec<f64> = track.iter().filter_map(|s| s.trunk).collect();
-    widths.sort_by(f64::total_cmp);
-    // The crop classifier's probabilities, averaged over the track: one
-    // frame's crop can be cut by an occluder or the image's edge.
-    let classes = track[0].crop.len();
-    let crop_mean = (0..classes).map(|k| track.iter().map(|s| s.crop[k]).sum::<f64>() / n);
-    vec![
-        n.ln(),
-        duration,
-        spread(0),
-        spread(1),
-        spread(2),
-        speed.ln_1p(),
-        track.iter().filter(|s| s.iou > 0.1).count() as f64 / n,
-        track.iter().map(|s| s.iou).sum::<f64>() / n,
-        track.iter().map(|s| s.score).fold(0.0, f64::max),
-        track.iter().map(|s| s.canopy).sum::<f64>() / n,
-        track.iter().map(|s| s.canopy).fold(0.0, f64::max),
-        widths.len() as f64 / n,
-        widths.get(widths.len() / 2).copied().unwrap_or(0.0),
-    ]
-    .into_iter()
-    .chain(crop_mean)
-    .collect()
+    Ok((out, layout))
 }
 
 fn read(path: &str) -> Result<Vec<Candidate>, Box<dyn std::error::Error>> {
@@ -456,10 +265,11 @@ impl Counts {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage =
         "usage: objects_verifier_eval [--hidden N] [--epochs N] [--weight-decay W] [--seed S] [--obstacles [--real-type T] [--gradients] [--causal] [--crop-skip C1,C2]] \
-                 [--predictions OUT.csv] CANDIDATES.csv...";
+                 [--predictions OUT.csv] [--save DIR] CANDIDATES.csv...";
     let mut params = VerifierParams::default();
     let mut paths = Vec::new();
     let mut predictions: Option<String> = None;
+    let mut save: Option<std::path::PathBuf> = None;
     let mut obstacles = false;
     let mut real_type: Option<String> = None;
     let mut gradients = false;
@@ -490,20 +300,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect()
             }
             "--predictions" => predictions = Some(args.next().ok_or(usage)?),
+            "--save" => save = Some(args.next().ok_or(usage)?.into()),
             _ => paths.push(arg),
         }
     }
     if paths.is_empty() {
         return Err(usage.into());
     }
+    if save.is_some() && !obstacles {
+        return Err(format!("--save needs --obstacles\n{usage}").into());
+    }
     let mut all = Vec::new();
+    let mut layout: Option<ObstacleFeatures> = None;
     for p in &paths {
         all.extend(if obstacles {
-            read_obstacles(p, real_type.as_deref(), gradients, causal, &crop_skip)?
+            let (candidates, features) =
+                read_obstacles(p, real_type.as_deref(), gradients, causal, &crop_skip)?;
+            if layout.as_ref().is_some_and(|l| *l != features) {
+                return Err(format!("{p}: other columns than the first file's").into());
+            }
+            layout = Some(features);
+            candidates
         } else {
             read(p)?
         });
     }
+    // With --save, a verifier as obstacles_offline --verifier reads it.
+    let write_verifier = |name: &str, verifier: &Verifier, threshold: f64| {
+        let (Some(dir), Some(features)) = (&save, &layout) else {
+            return Ok::<(), std::io::Error>(());
+        };
+        fs::create_dir_all(dir)?;
+        let file = ObstacleVerifier {
+            real_type: real_type.clone().unwrap_or_else(|| "any".to_string()),
+            causal,
+            threshold,
+            features: features.clone(),
+            verifier: verifier.clone(),
+        };
+        fs::write(dir.join(format!("{name}.txt")), file.to_text())
+    };
     let drives: BTreeSet<String> = all.iter().map(|c| c.drive.clone()).collect();
     let real = all.iter().filter(|c| c.real).count();
     println!(
@@ -552,6 +388,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let p = v.predict(&c.features);
                         verdicts[index[&(**c as *const Candidate)]] = Some((p, p >= t));
                     }
+                    write_verifier(&format!("held_{held}"), v, t)?;
                     Counts::of(te.iter().map(|c| (v.predict(&c.features) >= t, c.real)))
                 }
                 None => Counts::of(te.iter().map(|c| (true, c.real))),
@@ -590,6 +427,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         100.0 * tm.recall(),
         tm.f1()
     );
+    if save.is_some() {
+        // One more, trained on every drive, with its threshold from them.
+        let x: Vec<Vec<f64>> = all.iter().map(|c| c.features.clone()).collect();
+        let y: Vec<bool> = all.iter().map(|c| c.real).collect();
+        if let Some(v) = Verifier::fit(&x, &y, &params) {
+            let t = best_threshold(
+                &all.iter()
+                    .map(|c| (v.predict(&c.features), c.real))
+                    .collect::<Vec<_>>(),
+            );
+            write_verifier("all", &v, t)?;
+        }
+    }
     if let Some(path) = predictions {
         let mut out = String::from("drive,real,probability,accepted\n");
         for (c, v) in all.iter().zip(&verdicts) {
