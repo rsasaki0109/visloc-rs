@@ -602,6 +602,66 @@ fn write_tum(path: &Path, poses: &BTreeMap<i64, SE3>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// One frame read ahead of the odometry.
+struct PreparedFrame {
+    timestamp_ns: i64,
+    cam0: RawU16Image,
+    depth: DepthImage,
+    /// The undistorted depth for the mapper's depth residuals.
+    mapper_depth: Option<MapperDepthImage>,
+    /// The undistorted image for the mapper's keyframe features.
+    of_images: Option<Vec<OfImageData>>,
+}
+
+enum MapperMessage {
+    Depth(i64, MapperDepthImage),
+    Packet(Box<visloc_basalt::vio::MargData>),
+}
+
+fn prepare_frame(
+    args: &Args,
+    undistort_map: Option<&UndistortMap>,
+    index: usize,
+    stamp: f64,
+    rgb_name: &str,
+    depth_name: &str,
+) -> Result<PreparedFrame, String> {
+    let timestamp_ns = (stamp * 1e9).round() as i64;
+    let cam0 = grey_image(&args.tum_dir.join(rgb_name))?;
+    let depth = DepthImage::open(&args.tum_dir.join(depth_name), args.depth_scale)?;
+    let mapper_depth = match (undistort_map, args.mapper_depth_std.is_some()) {
+        (Some(map), true) => Some(MapperDepthImage {
+            width: map.width,
+            height: map.height,
+            depth: map
+                .apply_depth(&depth, args.min_depth, args.max_depth)
+                .into(),
+        }),
+        _ => None,
+    };
+    // The mapper detects and matches keyframe features under the pinhole
+    // model, so it gets the undistorted image.
+    let of_images = match undistort_map {
+        Some(map) => Some(vec![OfImageData::new(
+            index as u64,
+            timestamp_ns,
+            0,
+            cam0.width(),
+            cam0.height(),
+            map.apply(&cam0),
+        )
+        .ok_or("invalid image for the mapper")?]),
+        None => None,
+    };
+    Ok(PreparedFrame {
+        timestamp_ns,
+        cam0,
+        depth,
+        mapper_depth,
+        of_images,
+    })
+}
+
 fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&args.out_dir)?;
     let camera = args
@@ -631,6 +691,10 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             .insert("config.optical_flow_imu_seed_rotation".into(), json!(true));
     }
     let mut adapter = BasaltVioEstimatorAdapter::from_config(&calibration, &config)?;
+    // The mapper needs MargData's post-solve factors, not the diagnostic LM
+    // payloads: the lean path gives the same trajectory without
+    // re-factorizing every landmark per LM trial.
+    adapter.estimator.set_lean_marg_data(true);
     let mut mapper = if args.mapper {
         let mut mapper_config = config.mapper_config()?;
         mapper_config.joint_relative_pose = args.mapper_joint_factors;
@@ -664,10 +728,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let undistort_map = mapper
         .is_some()
         .then(|| UndistortMap::new(&camera, first.width(), first.height()));
-    let mut sent_images = SentImageFilter::new();
     let mut vio_trajectory: BTreeMap<u64, (i64, SE3)> = BTreeMap::new();
-    let mut mapper_packets = 0usize;
-    let (mut temporal_pairs, mut loop_pairs) = (0usize, 0usize);
     let mut tracker = (args.frontend == Frontend::DenseLk).then(|| DenseLkTracker::new(args.lk));
 
     let mut trajectory = BTreeMap::new();
@@ -676,121 +737,153 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     let (mut retained_total, mut previous_total) = (0usize, 0usize);
     let mut previous_tracks = 0usize;
     let started = Instant::now();
-    for (index, (stamp, rgb_name, depth_name)) in pairs.iter().take(frame_count).enumerate() {
-        let timestamp_ns = (stamp * 1e9).round() as i64;
-        let cam0 = grey_image(&args.tum_dir.join(rgb_name))?;
-        let depth = DepthImage::open(&args.tum_dir.join(depth_name), args.depth_scale)?;
-        if let (Some(mapper), Some(map), true) = (
-            mapper.as_mut(),
-            undistort_map.as_ref(),
-            args.mapper_depth_std.is_some(),
-        ) {
-            mapper.add_depth_image(
-                timestamp_ns,
-                MapperDepthImage {
-                    width: map.width,
-                    height: map.height,
-                    depth: map
-                        .apply_depth(&depth, args.min_depth, args.max_depth)
-                        .into(),
-                },
-            );
-        }
-        // The mapper detects and matches keyframe features under the
-        // pinhole model, so it gets the undistorted image.
-        let of_images = match undistort_map.as_ref() {
-            Some(map) => Some(vec![OfImageData::new(
-                index as u64,
-                timestamp_ns,
-                0,
-                cam0.width(),
-                cam0.height(),
-                map.apply(&cam0),
-            )
-            .ok_or("invalid image for the mapper")?]),
-            None => None,
-        };
-        let rotation = (!args.no_rotation_seed)
-            .then(|| predicted_rotation(&last_two, timestamp_ns))
-            .flatten();
-        let mut tracks = match tracker.as_mut() {
-            Some(tracker) => {
-                // Where the rotation since the last frame moves each pixel:
-                // undistort, rotate the bearing, distort again.
-                let predict = rotation.map(|rotation| {
-                    let inverse = rotation.inverse().cast::<f32>();
-                    move |pixel: Vector2<f32>| -> Vector2<f32> {
-                        let (u, v) = camera.undistort(f64::from(pixel.x), f64::from(pixel.y));
-                        let [fx, fy, cx, cy] = camera.k;
-                        let bearing =
-                            Vector3::new(((u - cx) / fx) as f32, ((v - cy) / fy) as f32, 1.0);
-                        let rotated = inverse * bearing;
-                        if rotated.z <= 1e-3 {
-                            return pixel;
+    // Main-thread seconds per stage: waiting for the next read-ahead frame,
+    // tracking, the estimator, handing packets to the mapper thread.
+    let mut stage = [0f64; 4];
+    // Image decoding and the mapper's undistorted copies are read ahead on
+    // one thread, and the mapper ingests its packets on another, in frame
+    // order: neither feeds back into the odometry, so the outputs are the
+    // same as in one thread.
+    let (frame_sender, frames) = std::sync::mpsc::sync_channel::<Result<PreparedFrame, String>>(4);
+    let (mapper_sender, mapper_receiver) = std::sync::mpsc::channel::<MapperMessage>();
+    let outcome = std::thread::scope(|scope| -> Result<_, Box<dyn std::error::Error>> {
+        let undistort_map = undistort_map.as_ref();
+        let pairs = &pairs;
+        scope.spawn(move || {
+            for (index, (stamp, rgb_name, depth_name)) in pairs.iter().take(frame_count).enumerate()
+            {
+                let frame = prepare_frame(args, undistort_map, index, *stamp, rgb_name, depth_name);
+                let failed = frame.is_err();
+                if frame_sender.send(frame).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let mapper_thread = mapper.take().map(|mut mapper| {
+            scope.spawn(move || -> Result<_, String> {
+                let mut sent_images = SentImageFilter::new();
+                let (mut packets, mut temporal_pairs, mut loop_pairs) = (0usize, 0usize, 0usize);
+                for message in mapper_receiver {
+                    match message {
+                        MapperMessage::Depth(timestamp_ns, image) => {
+                            mapper.add_depth_image(timestamp_ns, image)
                         }
-                        let (x, y) = camera.distort(
-                            f64::from(rotated.x / rotated.z),
-                            f64::from(rotated.y / rotated.z),
-                        );
-                        Vector2::new(x as f32, y as f32)
+                        MapperMessage::Packet(mut marg_data) => {
+                            sent_images.strip_sent(&mut marg_data);
+                            let report = mapper
+                                .ingest_packet(&mut marg_data, None)
+                                .map_err(|error| format!("{error:?}"))?;
+                            packets += 1;
+                            temporal_pairs += report.accepted_temporal_pair_count;
+                            loop_pairs += report.accepted_loop_pair_count;
+                        }
                     }
-                });
-                tracker.process(
-                    index as u64,
-                    timestamp_ns,
-                    &cam0,
-                    predict
-                        .as_ref()
-                        .map(|f| f as &(dyn Fn(Vector2<f32>) -> Vector2<f32> + Sync)),
-                )
+                }
+                Ok((mapper, packets, temporal_pairs, loop_pairs))
+            })
+        });
+        let mapper_sender = mapper_thread.is_some().then_some(mapper_sender);
+        for index in 0..frame_count {
+            let t0 = Instant::now();
+            let PreparedFrame {
+                timestamp_ns,
+                cam0,
+                depth,
+                mapper_depth,
+                of_images,
+            } = frames.recv().map_err(|_| "frame reader stopped")??;
+            if let (Some(sender), Some(image)) = (mapper_sender.as_ref(), mapper_depth) {
+                sender
+                    .send(MapperMessage::Depth(timestamp_ns, image))
+                    .map_err(|_| "mapper stopped")?;
             }
-            None => adapter.frontend.process_frame_with_timing_imu(
-                StereoFrame::new(index as u64, timestamp_ns, cam0, None),
-                &rotation
-                    .map(|r| pseudo_gyro(&r, &last_two, timestamp_ns))
-                    .unwrap_or_default(),
-                Vector3::zeros(),
-                &mut TimingBreakdown::default(),
-            )?,
-        };
-        let cam0_observations = tracks.observations.len();
-        retained_total += tracks.retained_track_ids.len();
-        previous_total += previous_tracks;
-        previous_tracks = cam0_observations;
-        let tracking = format!(
-            "created={} retained={} rejected={}",
-            tracks.created_track_ids.len(),
-            tracks.retained_track_ids.len(),
-            tracks.rejected_track_ids.len(),
-        );
-        let right = add_virtual_right(&mut tracks.observations, &depth, &camera, args);
-        depth_observations += right;
-        let output = adapter.process_tracks(tracks, &[], None, of_images)?;
-        // Each frame's last in-window pose: a frame keeps being refined
-        // while it is in the window, and its pose when it leaves is the one
-        // the mapper receives for a keyframe.
-        vio_trajectory.insert(
-            index as u64,
-            (timestamp_ns, output.estimator.state.imu_to_world.clone()),
-        );
-        for frame in &output.estimator.window_frames {
-            vio_trajectory.insert(
-                frame.frame_id,
-                (frame.timestamp_ns, frame.imu_to_world.clone()),
+            stage[0] += t0.elapsed().as_secs_f64();
+            let t0 = Instant::now();
+            let rotation = (!args.no_rotation_seed)
+                .then(|| predicted_rotation(&last_two, timestamp_ns))
+                .flatten();
+            let mut tracks = match tracker.as_mut() {
+                Some(tracker) => {
+                    // Where the rotation since the last frame moves each pixel:
+                    // undistort, rotate the bearing, distort again.
+                    let predict = rotation.map(|rotation| {
+                        let inverse = rotation.inverse().cast::<f32>();
+                        move |pixel: Vector2<f32>| -> Vector2<f32> {
+                            let (u, v) = camera.undistort(f64::from(pixel.x), f64::from(pixel.y));
+                            let [fx, fy, cx, cy] = camera.k;
+                            let bearing =
+                                Vector3::new(((u - cx) / fx) as f32, ((v - cy) / fy) as f32, 1.0);
+                            let rotated = inverse * bearing;
+                            if rotated.z <= 1e-3 {
+                                return pixel;
+                            }
+                            let (x, y) = camera.distort(
+                                f64::from(rotated.x / rotated.z),
+                                f64::from(rotated.y / rotated.z),
+                            );
+                            Vector2::new(x as f32, y as f32)
+                        }
+                    });
+                    tracker.process(
+                        index as u64,
+                        timestamp_ns,
+                        &cam0,
+                        predict
+                            .as_ref()
+                            .map(|f| f as &(dyn Fn(Vector2<f32>) -> Vector2<f32> + Sync)),
+                    )
+                }
+                None => adapter.frontend.process_frame_with_timing_imu(
+                    StereoFrame::new(index as u64, timestamp_ns, cam0, None),
+                    &rotation
+                        .map(|r| pseudo_gyro(&r, &last_two, timestamp_ns))
+                        .unwrap_or_default(),
+                    Vector3::zeros(),
+                    &mut TimingBreakdown::default(),
+                )?,
+            };
+            stage[1] += t0.elapsed().as_secs_f64();
+            let cam0_observations = tracks.observations.len();
+            retained_total += tracks.retained_track_ids.len();
+            previous_total += previous_tracks;
+            previous_tracks = cam0_observations;
+            let tracking = format!(
+                "created={} retained={} rejected={}",
+                tracks.created_track_ids.len(),
+                tracks.retained_track_ids.len(),
+                tracks.rejected_track_ids.len(),
             );
-        }
-        if let Some(mapper) = mapper.as_mut() {
-            if output.estimator.marg_data.is_mapper_packet() {
-                let mut marg_data = output.estimator.marg_data.clone();
-                sent_images.strip_sent(&mut marg_data);
-                let report = mapper.ingest_packet(&mut marg_data, None)?;
-                mapper_packets += 1;
-                temporal_pairs += report.accepted_temporal_pair_count;
-                loop_pairs += report.accepted_loop_pair_count;
+            let right = add_virtual_right(&mut tracks.observations, &depth, &camera, args);
+            depth_observations += right;
+            let t0 = Instant::now();
+            let output = adapter.process_tracks(tracks, &[], None, of_images)?;
+            stage[2] += t0.elapsed().as_secs_f64();
+            let t0 = Instant::now();
+            // Each frame's last in-window pose: a frame keeps being refined
+            // while it is in the window, and its pose when it leaves is the one
+            // the mapper receives for a keyframe.
+            vio_trajectory.insert(
+                index as u64,
+                (timestamp_ns, output.estimator.state.imu_to_world.clone()),
+            );
+            for frame in &output.estimator.window_frames {
+                vio_trajectory.insert(
+                    frame.frame_id,
+                    (frame.timestamp_ns, frame.imu_to_world.clone()),
+                );
             }
-        }
-        if std::env::var_os("TUM_RGBD_DEBUG").is_some() {
-            eprintln!(
+            if let Some(sender) = mapper_sender.as_ref() {
+                if output.estimator.marg_data.is_mapper_packet() {
+                    sender
+                        .send(MapperMessage::Packet(Box::new(
+                            output.estimator.marg_data.clone(),
+                        )))
+                        .map_err(|_| "mapper stopped")?;
+                }
+            }
+            stage[3] += t0.elapsed().as_secs_f64();
+            if std::env::var_os("TUM_RGBD_DEBUG").is_some() {
+                eprintln!(
                 "dbg {index} cam0={cam0_observations} cam1={right} kf={} connected={} unconnected={} lms={} {tracking} status={} failure={:?} visual_cost={:.1} lm={:?}",
                 output.estimator.is_keyframe,
                 output.estimator.connected_cam0,
@@ -801,20 +894,34 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 output.estimator.window.visual_cost,
                 output.estimator.window.lm.iter().map(|r| format!("{r:?}").chars().take(200).collect::<String>()).collect::<Vec<_>>(),
             );
+            }
+            trajectory.insert(timestamp_ns, output.estimator.state.imu_to_world.clone());
+            last_two.push((timestamp_ns, output.estimator.state.imu_to_world.clone()));
+            if last_two.len() > 2 {
+                last_two.remove(0);
+            }
+            if index % 100 == 0 {
+                eprintln!(
+                    "frame {index}/{frame_count} depth_obs/frame={:.0}",
+                    depth_observations as f64 / (index + 1) as f64
+                );
+            }
         }
-        trajectory.insert(timestamp_ns, output.estimator.state.imu_to_world.clone());
-        last_two.push((timestamp_ns, output.estimator.state.imu_to_world.clone()));
-        if last_two.len() > 2 {
-            last_two.remove(0);
-        }
-        if index % 100 == 0 {
-            eprintln!(
-                "frame {index}/{frame_count} depth_obs/frame={:.0}",
-                depth_observations as f64 / (index + 1) as f64
-            );
-        }
-    }
+        drop(mapper_sender);
+        let mapper = match mapper_thread {
+            Some(thread) => Some(thread.join().map_err(|_| "mapper thread panicked")??),
+            None => None,
+        };
+        Ok(mapper)
+    });
+    let (mapper, mapper_packets, temporal_pairs, loop_pairs) = match outcome? {
+        Some((mapper, packets, temporal, loops)) => (Some(mapper), packets, temporal, loops),
+        None => (None, 0, 0, 0),
+    };
     let vo_seconds = started.elapsed().as_secs_f64();
+    if let Some(path) = std::env::var_os("TUM_RGBD_TIMING_JSON") {
+        adapter.timing_breakdown_with_estimator().write_json(path)?;
+    }
     write_tum(&args.out_dir.join("trajectory.tum"), &trajectory)?;
     let refined: Vec<(i64, SE3)> = vio_trajectory.values().cloned().collect();
     fs::write(
@@ -861,6 +968,12 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         "mapper_keyframes": keyframes,
         "mapper_temporal_pairs": temporal_pairs,
         "mapper_loop_pairs": loop_pairs,
+        "stage_seconds": {
+            "frame_wait": stage[0],
+            "tracking": stage[1],
+            "estimator": stage[2],
+            "mapper_handoff": stage[3],
+        },
         "ms_per_frame": 1e3 * seconds / frame_count as f64,
         "depth_observations_per_frame": depth_observations as f64 / frame_count as f64,
         "track_survival": retained_total as f64 / previous_total.max(1) as f64,

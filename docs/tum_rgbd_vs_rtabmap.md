@@ -56,13 +56,17 @@ ATE RMSE (m), SE(3). Lower is better.
 | sequence | frames | visloc odometry | **visloc SLAM** | RTAB-Map (each run) | verdict |
 | --- | ---: | ---: | ---: | --- | --- |
 | fr1_xyz | 792 | 0.0360 | **0.0092** | 0.0113, 0.0108, 0.0109 | win |
-| fr1_desk | 573 | 0.0429 | **0.0174** | 0.0539, 0.0382, 0.0672, 0.0485 | win |
+| fr1_desk | 573 | 0.0429 | **0.0174** | 0.0539, 0.0382, 0.0672, 0.0485, 0.0623, 0.0262¹, 0.0847 | win |
 | fr1_desk2 | 620 | 0.0790 | **0.0250** | 0.0411, 0.0587, 0.0443 | win |
 | fr1_room | 1,352 | 0.2578 | **0.0615** | 0.0645, 0.0799, 0.0850 | win (narrow) |
 | fr2_xyz | 3,615 | 0.0257 | **0.0180** | did not finish (stopped at 1,355 of 3,615 frames after 9.5 h) | – |
 | fr2_desk | 2,893 | 0.0795 | **0.0741** | 0.1243 | win (SE(3); see below) |
 | fr3_long_office_household | 2,488 | 0.2850 | **0.0206** | 0.0216 | win (narrow) |
 | fr3_nostructure_texture_near_withloop | 1,639 | 0.0598 | **0.0134** | 0.0188, 0.0178 | win |
+
+¹ RTAB-Map's own RMSE for that run (its pose file was overwritten by the
+next run; for the other two runs of that session RTAB-Map's own RMSE and
+evo's agree to 0.05 mm).
 
 On all seven sequences both tools finished, visloc's ATE is below every
 RTAB-Map run. Two margins are thin: fr3_long_office (5%) and fr1_room (5%
@@ -80,10 +84,14 @@ instead of 5000. Both tools read 5000 here. RTAB-Map's fr2_desk trajectory
 has the same error and more (SE(3) 0.1243 m); with Sim(3) alignment, which
 removes the scale error, RTAB-Map is ahead on fr2_desk (0.0162 vs 0.0251 m).
 
-**Runtime.** fr1_desk alone on the same idle machine (four cores): visloc
-267 ms per frame (most of it the synchronous, deterministic mapper),
-RTAB-Map 109 ms (62.3 s). Neither runs at the camera's 30 Hz in these
-settings. RTAB-Map's time per frame grows with the map
+**Runtime.** fr1_desk, each tool alone on the same four-core machine, run
+in turn twice: visloc 58.4–65.4 s (102–114 ms per frame), RTAB-Map
+110.1–122.3 s (192–213 ms per frame), so visloc is about 1.9× faster. The
+other sequences, visloc alone: 88–117 ms per frame on fr1 and fr3, 148 ms on
+fr2_desk and 168 ms on fr2_xyz (the mapper grows with the 5,000 loop pairs
+there), against RTAB-Map's 10.2 h on fr2_desk. Neither runs at the camera's 30 Hz in these
+settings. (An earlier session, on a faster machine, measured visloc 267 ms
+and RTAB-Map 109 ms per frame on fr1_desk, before the changes in item 12.) RTAB-Map's time per frame grows with the map
 (fr2_desk took 10.2 h, the last frames over 20 s each; fr2_xyz above); visloc's mapper also grows but finished every sequence.
 
 ## What it took
@@ -145,10 +153,19 @@ on TUM (nearly all on motion-blurred frames). Measured changes, in order:
     full image, so its reprojection residual is whitened by that factor, as
     ORB-SLAM does. fr1_room 0.0637 → 0.0615 m, fr3_nostructure 0.0152 →
     0.0134 m, fr3_long_office 0.0198 → 0.0206 m.
+12. **Speed, with the same output** (every trajectory of the eight
+    sequences byte-identical before and after): the demo now uses the
+    estimator's lean MargData path (`set_lean_marg_data`, as the EuRoC demos
+    do), which skips re-factorizing every landmark per LM trial (estimator
+    time on fr1_desk 216 → 46 s); the dense LK tracker computes each window
+    column's x interpolation and each row's y interpolation once instead of
+    per pixel (tracking 26 → 10 s, a test holds it to the per-pixel sample
+    bit for bit); and image decoding, undistortion and mapper ingestion run
+    on their own threads, in frame order. fr1_desk 423 → 102–114 ms per
+    frame on this machine.
 
 ## Where it still loses, or nearly
 
-- **Speed**: 2.4× RTAB-Map's time per frame on fr1_desk (267 vs 109 ms).
 - **fr2_desk with Sim(3) alignment**: 0.0251 vs 0.0162 m (the shared fr2
   depth-scale error favours neither tool under SE(3), but RTAB-Map's shape is
   better once scale is removed).

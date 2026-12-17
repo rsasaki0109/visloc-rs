@@ -90,7 +90,10 @@ impl Level {
 
     /// Bilinear sample of `values` (one of the level's images), with the
     /// border replicated outside the image (a window may overhang it, as in
-    /// OpenCV). `None` only for a non-finite position.
+    /// OpenCV). `None` only for a non-finite position. Tracking uses the
+    /// split form (`axis_x`, `axis_y`, `sample_split`); this one is the
+    /// reference the tests hold it to.
+    #[cfg(test)]
     fn sample(&self, values: &[f32], x: f32, y: f32) -> Option<f32> {
         if !(x.is_finite() && y.is_finite()) {
             return None;
@@ -104,6 +107,39 @@ impl Level {
         let bottom =
             values[i + self.width] + fx * (values[i + self.width + 1] - values[i + self.width]);
         Some(top + fy * (bottom - top))
+    }
+
+    /// The integer cell and fraction `sample` uses along x for position
+    /// `x`: the same arithmetic, split so that a window computes it once per
+    /// column instead of once per pixel. `None` for a non-finite position.
+    fn axis_x(&self, x: f32) -> Option<(usize, f32)> {
+        if !x.is_finite() {
+            return None;
+        }
+        let x = x.clamp(0.0, (self.width - 2) as f32 + 0.999);
+        let x0 = x.floor() as usize;
+        Some((x0, x - x0 as f32))
+    }
+
+    /// As `axis_x`, along y.
+    fn axis_y(&self, y: f32) -> Option<(usize, f32)> {
+        if !y.is_finite() {
+            return None;
+        }
+        let y = y.clamp(0.0, (self.height - 2) as f32 + 0.999);
+        let y0 = y.floor() as usize;
+        Some((y0, y - y0 as f32))
+    }
+
+    /// `sample` at a position split by `axis_x` and `axis_y`: the same
+    /// value, bit for bit.
+    #[inline]
+    fn sample_split(&self, values: &[f32], (x0, fx): (usize, f32), (y0, fy): (usize, f32)) -> f32 {
+        let i = y0 * self.width + x0;
+        let top = values[i] + fx * (values[i + 1] - values[i]);
+        let bottom =
+            values[i + self.width] + fx * (values[i + self.width + 1] - values[i + self.width]);
+        top + fy * (bottom - top)
     }
 
     /// Half resolution after a 5-tap binomial blur.
@@ -170,6 +206,10 @@ fn track(
     let half = config.half_window as isize;
     let mut displacement = Vector2::zeros();
     let top = from.levels.len() - 1;
+    let mut template = Vec::new();
+    let mut gradients = Vec::new();
+    let mut columns = Vec::new();
+    let mut rows = Vec::new();
     for level_index in (0..from.levels.len()).rev() {
         let scale = (1_u32 << level_index) as f32;
         let source = &from.levels[level_index];
@@ -184,15 +224,21 @@ fn track(
         // Template and its gradients (inverse compositional: the Hessian is
         // the template's, fixed over the iterations).
         let side = (2 * half + 1) as usize;
-        let mut template = Vec::with_capacity(side * side);
-        let mut gradients = Vec::with_capacity(side * side);
+        template.clear();
+        gradients.clear();
+        // Each window column shares its x interpolation, each row its y.
+        columns.clear();
+        rows.clear();
+        for d in -half..=half {
+            columns.push(source.axis_x(p.x + d as f32)?);
+            rows.push(source.axis_y(p.y + d as f32)?);
+        }
         let (mut h00, mut h01, mut h11) = (0.0_f32, 0.0_f32, 0.0_f32);
-        for dy in -half..=half {
-            for dx in -half..=half {
-                let (x, y) = (p.x + dx as f32, p.y + dy as f32);
-                let value = source.sample(&source.pixels, x, y)?;
-                let gx = source.sample(&source.gx, x, y)?;
-                let gy = source.sample(&source.gy, x, y)?;
+        for &row in &rows {
+            for &column in &columns {
+                let value = source.sample_split(&source.pixels, column, row);
+                let gx = source.sample_split(&source.gx, column, row);
+                let gy = source.sample_split(&source.gy, column, row);
                 template.push(value);
                 gradients.push((gx, gy));
                 h00 += gx * gx;
@@ -207,11 +253,17 @@ fn track(
         }
         for _ in 0..config.max_iterations {
             let q = p + displacement;
+            columns.clear();
+            rows.clear();
+            for d in -half..=half {
+                columns.push(target.axis_x(q.x + d as f32)?);
+                rows.push(target.axis_y(q.y + d as f32)?);
+            }
             let (mut b0, mut b1) = (0.0_f32, 0.0_f32);
             let mut index = 0;
-            for dy in -half..=half {
-                for dx in -half..=half {
-                    let value = target.sample(&target.pixels, q.x + dx as f32, q.y + dy as f32)?;
+            for &row in &rows {
+                for &column in &columns {
+                    let value = target.sample_split(&target.pixels, column, row);
                     let error = value - template[index];
                     let (gx, gy) = gradients[index];
                     b0 += gx * error;
@@ -427,6 +479,34 @@ mod tests {
             })
             .collect();
         RawU16Image::new(width, height, pixels).expect("image")
+    }
+
+    #[test]
+    fn split_sampling_is_the_reference_sample_bit_for_bit() {
+        let pyramid = Pyramid::new(&textured(64, 48, 0.0, 0.0), 1);
+        let level = &pyramid.levels[0];
+        for &(x, y) in &[
+            (10.3_f32, 7.71_f32),
+            (-3.2, 5.5),
+            (62.9, 47.6),
+            (100.0, -20.0),
+            (31.999_9, 0.000_1),
+        ] {
+            for d in -10..=10 {
+                let (px, py) = (x + d as f32 * 0.37, y - d as f32);
+                for values in [&level.pixels, &level.gx, &level.gy] {
+                    let split = level.sample_split(
+                        values,
+                        level.axis_x(px).expect("finite"),
+                        level.axis_y(py).expect("finite"),
+                    );
+                    let reference = level.sample(values, px, py).expect("finite");
+                    assert_eq!(split.to_bits(), reference.to_bits());
+                }
+            }
+        }
+        assert!(level.axis_x(f32::NAN).is_none());
+        assert!(level.axis_y(f32::INFINITY).is_none());
     }
 
     #[test]
