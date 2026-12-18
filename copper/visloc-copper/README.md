@@ -45,7 +45,7 @@ cargo test
 
 The tests run real Copper graphs (`#[copper_runtime]`):
 
-- `tests/copper_graph.rs`: a synthetic static stereo rig → `BasaltVioTask` →
+- `src/main.rs`: a synthetic static stereo rig → `BasaltVioTask` →
   a collecting sink. Every frame is estimated in the cycle it arrives, stays
   near the origin and is gravity-aligned. The threaded estimator gives the
   same poses as the inline one.

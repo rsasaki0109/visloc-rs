@@ -8,6 +8,7 @@
 # Build it with `cargo build --manifest-path copper/visloc-copper/Cargo.toml`.
 [package]
 name = "cu-visloc"
+default-run = "cu-visloc"
 version = "0.6.0"
 edition = "2021"
 rust-version = "1.98"
@@ -50,6 +51,7 @@ path = "examples/copper_euroc_people.rs"
 required-features = ["people"]
 
 [dependencies]
+tempfile = "3"
 cu29 = "1.4"
 serde = { version = "1", features = ["derive"] }
 nalgebra = "0.33"
@@ -70,7 +72,6 @@ people = ["visloc-objects/onnx-inference"]
 cu29-build = "1.4"
 
 [dev-dependencies]
-tempfile = "3"
 # Reads Copper logs back for the replay test.
 cu29-export = { version = "1.4", default-features = false }
 visloc-io = { path = "../../crates/io" }
