@@ -10,7 +10,9 @@ All notable changes to `visloc-rs` will be documented here.
   phone's camera too. Up to 40 frames, the sharpest of three moments in
   each share of the video, go through the same SfM; with no EXIF, the
   mapper starts from a phone's 27 mm. The page scrolls on phones, with the
-  3D view below the panel.
+  3D view below the panel. A video's frames are matched with their next 8
+  and every 4th with every other 4th, not every pair: 54 s instead of 80 s
+  for 38 frames (Pixel 7 emulation, CPU), all still placed.
 - `obstacles_offline --map-static` and
   `scripts/evaluate_kitti_landmark_localization.py`: a map layer of every
   candidate the crop CNN does not call a vehicle or a person, and 2D ICP

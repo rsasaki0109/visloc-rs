@@ -209,7 +209,8 @@ $("sample").addEventListener("click", async () => {
 // (a phone blurs as it moves), as JPEGs at most `size` px on the long side.
 // Its frames carry no EXIF: the mapper starts from `mm35`, a phone's main
 // camera, and refines it.
-const VIDEO = { frames: 40, perSecond: 2, tries: 3, size: 1600, quality: 0.92, mm35: 27, sharpSize: 200 };
+const VIDEO = { frames: 40, perSecond: 2, tries: 3, size: 1600, quality: 0.92, mm35: 27, sharpSize: 200,
+  window: 8, keyframes: 4 };
 
 function seek(video, t) {
   return new Promise((ok, fail) => {
@@ -299,7 +300,7 @@ async function runVideo(file) {
     log(`${file.name}: ${frames.length} frames from ${duration.toFixed(1)} s, ${size[0]} x ${size[1]} ` +
       `(${((performance.now() - t0) / 1000).toFixed(1)} s)`);
     const head = $("log").textContent;
-    run(frames, 0, { mm35: VIDEO.mm35 });
+    run(frames, 0, { mm35: VIDEO.mm35, window: VIDEO.window, keyframes: VIDEO.keyframes });
     $("log").textContent = head;
   } catch (err) {
     $("result").textContent = `Stopped: ${err instanceof Error ? err.message : err}`;

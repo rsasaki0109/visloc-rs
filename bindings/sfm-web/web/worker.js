@@ -5,7 +5,9 @@
 // browser has it (and `cpu` is not set), else on the CPU. Without a given
 // focal length, the photos' EXIF 35 mm equivalent gives the mapper's start.
 //   in:  { photos: [{ name, bytes: ArrayBuffer }], maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu,
-//          mm35 (a 35 mm equivalent to start from when no photo has one, e.g. a video's frames) }
+//          mm35 (a 35 mm equivalent to start from when no photo has one, e.g. a video's frames),
+//          keyframes (frames in time order, as a video's: match each with the next `window` and
+//          every pair of each `keyframes`-th frame, not all pairs) }
 //   out: { type: "backend", gpu (adapter label, or null), reason } | { type: "photo", i, name, keypoints, ms }
 //        | { type: "focal", px, from ("given" | "exif" | "hint" | "prior"), mm35 }
 //        | { type: "match", done, total, verified, ms } | { type: "mapping", verified }
@@ -45,7 +47,7 @@ const median = (v) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];
 
 onmessage = async (e) => {
   await ready;
-  const { photos, maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu, mm35: mm35Hint } = e.data;
+  const { photos, maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu, mm35: mm35Hint, keyframes } = e.data;
   const session = new Session(maxKeypoints, focal);
   const t0 = performance.now();
   try {
@@ -95,7 +97,7 @@ onmessage = async (e) => {
       }
     }
     postMessage({ type: "focal", ...start });
-    const total = session.plan_pairs(window, exhaustiveMax);
+    const total = keyframes > 0 ? session.plan_sequential(window, keyframes) : session.plan_pairs(window, exhaustiveMax);
     const tm = performance.now();
     // the CPU reports more often
     const batch = gpu !== null ? GPU_BATCH : 4;

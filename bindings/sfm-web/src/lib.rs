@@ -140,6 +140,25 @@ pub fn candidate_pairs(n: usize, window: usize, exhaustive_max: usize) -> Vec<(u
         .collect()
 }
 
+/// The image pairs to match in a video's frames (in time order): each frame
+/// with the next `window`, and every pair of keyframes (every `stride`-th
+/// frame), so that a path coming back past an earlier view is linked to it.
+pub fn sequential_pairs(n: usize, window: usize, stride: usize) -> Vec<(usize, usize)> {
+    let mut pairs = candidate_pairs(n, window, 0);
+    if stride > 0 {
+        let keys: Vec<usize> = (0..n).step_by(stride).collect();
+        for (k, &i) in keys.iter().enumerate() {
+            for &j in &keys[k + 1..] {
+                if j - i > window.max(1) {
+                    pairs.push((i, j));
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs
+}
+
 /// Match two photos (ratio 0.8, mutual) and keep the matches a two-view
 /// geometry explains (`gsplat_photos`' `verify_pair`, 4 px), as point2D
 /// index pairs; `None` below `min_matches`.
@@ -754,9 +773,23 @@ mod web {
         /// List the pairs to match (see [`candidate_pairs`]) and, on the
         /// GPU, upload every photo's descriptors; returns the pair count.
         pub fn plan_pairs(&self, window: u32, exhaustive_max: u32) -> u32 {
+            let n = self.state.borrow().photos.len();
+            self.plan(candidate_pairs(n, window as usize, exhaustive_max as usize))
+        }
+
+        /// As [`Session::plan_pairs`], for a video's frames in time order
+        /// (see [`sequential_pairs`]).
+        pub fn plan_sequential(&self, window: u32, stride: u32) -> u32 {
+            let n = self.state.borrow().photos.len();
+            self.plan(sequential_pairs(n, window as usize, stride as usize))
+        }
+    }
+
+    impl Session {
+        fn plan(&self, pairs: Vec<(usize, usize)>) -> u32 {
             let mut s = self.state.borrow_mut();
             let s = &mut *s;
-            s.todo = candidate_pairs(s.photos.len(), window as usize, exhaustive_max as usize);
+            s.todo = pairs;
             s.todo.reverse();
             s.verified.clear();
             if let Some(gpu) = s.gpu.as_mut() {
@@ -771,7 +804,10 @@ mod web {
             }
             s.todo.len() as u32
         }
+    }
 
+    #[wasm_bindgen]
+    impl Session {
         /// Match up to `count` planned pairs (on the GPU, in one dispatch:
         /// keep it short of the OS's GPU watchdog) and verify them; resolves
         /// to how many remain.
@@ -1071,6 +1107,17 @@ mod tests {
         let d = 3600f64.hypot(2400.0);
         let (w, h) = ((0.8 * d).round() as u32, (0.6 * d).round() as u32);
         assert!((focal_from_35mm(36.0, w, h) - 3600.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn sequential_pairs_add_the_keyframes() {
+        // window 1, keyframes 0, 2, 4: (0, 2), (0, 4), (2, 4) join the
+        // neighbours
+        assert_eq!(
+            sequential_pairs(5, 1, 2),
+            vec![(0, 1), (0, 2), (0, 4), (1, 2), (2, 3), (2, 4), (3, 4)]
+        );
+        assert_eq!(sequential_pairs(5, 1, 0), candidate_pairs(5, 1, 0));
     }
 
     #[test]
