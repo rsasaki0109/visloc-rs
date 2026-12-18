@@ -384,6 +384,15 @@ impl DenseLkTracker {
         }
     }
 
+    /// Stops tracking `ids` (e.g. tracks a later geometric check rejected):
+    /// they are not tracked into the next image and their cells can take
+    /// new corners again.
+    pub fn drop_tracks(&mut self, ids: &[TrackId]) {
+        for id in ids {
+            self.tracks.remove(id);
+        }
+    }
+
     /// Tracks one cam0 image. `predict` maps a previous pixel to where the
     /// search starts in this image (e.g. a rotation prediction); identity
     /// when `None`.

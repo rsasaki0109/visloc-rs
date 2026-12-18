@@ -83,6 +83,9 @@ struct Args {
     /// mapper's global BA (`--mapper-depth-std`,
     /// `GlobalBaConfig::depth_inverse_std`); `None` keeps the BA bearing-only.
     mapper_depth_std: Option<f64>,
+    /// Drop the tracks whose 3D motion between consecutive depth frames
+    /// disagrees with a RANSAC rigid motion (`--rigid-track-check`).
+    rigid_track_check: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +104,7 @@ impl Args {
          [--match-top-k N] [--loop-gap-keyframes N] [--feature-quality Q] [--lk-fb-threshold PX] [--lk-levels N] \
          [--mapper-joint-factors] [--mapper-relative-pose-weight W] \
          [--loop-candidates N] [--mapper-pyramid-levels N] [--mapper-pyramid-scale S] \
-         [--mapper-depth-std S]"
+         [--mapper-depth-std S] [--rigid-track-check]"
     }
 
     fn parse() -> Result<Self, String> {
@@ -127,6 +130,7 @@ impl Args {
         let mut pyramid_levels = OnlineMapperConfig::default().feature_pyramid_levels;
         let mut pyramid_scale = OnlineMapperConfig::default().feature_pyramid_scale;
         let mut mapper_depth_std = None;
+        let mut rigid_track_check = false;
         let mut arguments = std::env::args().skip(1);
         fn number(option: &str, value: Option<String>) -> Result<f64, String> {
             value
@@ -189,6 +193,7 @@ impl Args {
                 "--mapper-depth-std" => {
                     mapper_depth_std = Some(number(&argument, arguments.next())?)
                 }
+                "--rigid-track-check" => rigid_track_check = true,
                 "--lk-levels" => lk.levels = number(&argument, arguments.next())? as usize,
                 "--frontend" => {
                     frontend = match arguments.next().as_deref() {
@@ -224,6 +229,7 @@ impl Args {
             pyramid_levels,
             pyramid_scale,
             mapper_depth_std,
+            rigid_track_check,
         })
     }
 }
@@ -602,6 +608,135 @@ fn write_tum(path: &Path, poses: &BTreeMap<i64, SE3>) -> std::io::Result<()> {
     Ok(())
 }
 
+fn drop_contains(ids: &[u64], id: u64) -> bool {
+    ids.contains(&id)
+}
+
+/// The camera-frame 3D point of each cam0 track with a valid depth.
+fn track_points(
+    observations: &[TrackObservation],
+    depth: &DepthImage,
+    camera: &RadTan,
+    args: &Args,
+) -> BTreeMap<u64, Vector3<f64>> {
+    observations
+        .iter()
+        .filter(|o| o.camera_id == 0)
+        .filter_map(|o| {
+            let d = depth.at(o.pixel.x, o.pixel.y, args.min_depth, args.max_depth)?;
+            let (u, v) = camera.undistort(o.pixel.x, o.pixel.y);
+            let [fx, fy, cx, cy] = camera.k;
+            Some((
+                o.track_id,
+                Vector3::new((u - cx) / fx * d, (v - cy) / fy * d, d),
+            ))
+        })
+        .collect()
+}
+
+/// The rigid motion `q = R p + t` through three point pairs (Kabsch).
+fn kabsch(
+    p: &[Vector3<f64>],
+    q: &[Vector3<f64>],
+) -> Option<(nalgebra::Matrix3<f64>, Vector3<f64>)> {
+    let n = p.len() as f64;
+    let (mp, mq) = (
+        p.iter().sum::<Vector3<f64>>() / n,
+        q.iter().sum::<Vector3<f64>>() / n,
+    );
+    let mut h = nalgebra::Matrix3::zeros();
+    for (a, b) in p.iter().zip(q) {
+        h += (a - mp) * (b - mq).transpose();
+    }
+    let svd = h.svd(true, true);
+    let (u, v_t) = (svd.u?, svd.v_t?);
+    let mut d = nalgebra::Matrix3::identity();
+    if (v_t.transpose() * u.transpose()).determinant() < 0.0 {
+        d[(2, 2)] = -1.0;
+    }
+    let r = v_t.transpose() * d * u.transpose();
+    Some((r, mq - r * mp))
+}
+
+/// Tracks whose depth points in the previous and this frame disagree with
+/// the best rigid motion of a deterministic RANSAC (the tolerance grows
+/// with depth as Kinect noise does). Empty when too few tracks have depth
+/// in both frames or no motion gathers a clear consensus.
+fn rigid_outliers(
+    previous: &BTreeMap<u64, Vector3<f64>>,
+    current: &BTreeMap<u64, Vector3<f64>>,
+    seed: u64,
+) -> Vec<u64> {
+    const MIN_PAIRS: usize = 10;
+    const ITERATIONS: usize = 300;
+    let pairs: Vec<(u64, Vector3<f64>, Vector3<f64>)> = current
+        .iter()
+        .filter_map(|(id, q)| previous.get(id).map(|p| (*id, *p, *q)))
+        .collect();
+    if pairs.len() < MIN_PAIRS {
+        return Vec::new();
+    }
+    let tolerance = |q: &Vector3<f64>| 0.02 + 0.005 * q.z * q.z;
+    let inliers_of = |r: &nalgebra::Matrix3<f64>, t: &Vector3<f64>| -> Vec<bool> {
+        pairs
+            .iter()
+            .map(|(_, p, q)| (r * p + t - q).norm() <= tolerance(q))
+            .collect()
+    };
+    let mut state = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as usize) % n
+    };
+    let mut best: Option<Vec<bool>> = None;
+    let mut best_count = 0;
+    for _ in 0..ITERATIONS {
+        let (a, b, c) = (next(pairs.len()), next(pairs.len()), next(pairs.len()));
+        if a == b || b == c || a == c {
+            continue;
+        }
+        let p = [pairs[a].1, pairs[b].1, pairs[c].1];
+        let q = [pairs[a].2, pairs[b].2, pairs[c].2];
+        let Some((r, t)) = kabsch(&p, &q) else {
+            continue;
+        };
+        let inliers = inliers_of(&r, &t);
+        let count = inliers.iter().filter(|&&x| x).count();
+        if count > best_count {
+            best_count = count;
+            best = Some(inliers);
+        }
+    }
+    let Some(best) = best else {
+        return Vec::new();
+    };
+    // Refit on the consensus and classify again.
+    let (p, q): (Vec<_>, Vec<_>) = pairs
+        .iter()
+        .zip(&best)
+        .filter(|(_, inlier)| **inlier)
+        .map(|((_, p, q), _)| (*p, *q))
+        .unzip();
+    let Some((r, t)) = kabsch(&p, &q) else {
+        return Vec::new();
+    };
+    let inliers = inliers_of(&r, &t);
+    let count = inliers.iter().filter(|&&x| x).count();
+    if count < 6 || count * 2 < pairs.len() {
+        return Vec::new();
+    }
+    pairs
+        .iter()
+        .zip(inliers)
+        .filter(|(_, inlier)| !*inlier)
+        .map(|((id, _, _), _)| *id)
+        .collect()
+}
+
 /// One frame read ahead of the odometry.
 struct PreparedFrame {
     timestamp_ns: i64,
@@ -740,6 +875,8 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     // Main-thread seconds per stage: waiting for the next read-ahead frame,
     // tracking, the estimator, handing packets to the mapper thread.
     let mut stage = [0f64; 4];
+    let mut previous_points: BTreeMap<u64, Vector3<f64>> = BTreeMap::new();
+    let mut rigid_rejected = 0usize;
     // Image decoding and the mapper's undistorted copies are read ahead on
     // one thread, and the mapper ingests its packets on another, in frame
     // order: neither feeds back into the odometry, so the outputs are the
@@ -842,6 +979,24 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                     &mut TimingBreakdown::default(),
                 )?,
             };
+            if args.rigid_track_check {
+                let points = track_points(&tracks.observations, &depth, &camera, args);
+                let outliers = rigid_outliers(&previous_points, &points, index as u64);
+                if !outliers.is_empty() {
+                    rigid_rejected += outliers.len();
+                    let drop: std::collections::BTreeSet<u64> = outliers.iter().copied().collect();
+                    tracks.observations.retain(|o| !drop.contains(&o.track_id));
+                    tracks.retained_track_ids.retain(|id| !drop.contains(id));
+                    tracks.rejected_track_ids.extend(outliers.iter().copied());
+                    if let Some(tracker) = tracker.as_mut() {
+                        tracker.drop_tracks(&outliers);
+                    }
+                }
+                previous_points = points
+                    .into_iter()
+                    .filter(|(id, _)| !drop_contains(&outliers, *id))
+                    .collect();
+            }
             stage[1] += t0.elapsed().as_secs_f64();
             let cam0_observations = tracks.observations.len();
             retained_total += tracks.retained_track_ids.len();
@@ -976,6 +1131,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         },
         "ms_per_frame": 1e3 * seconds / frame_count as f64,
         "depth_observations_per_frame": depth_observations as f64 / frame_count as f64,
+        "rigid_rejected_tracks": rigid_rejected,
         "track_survival": retained_total as f64 / previous_total.max(1) as f64,
     });
     fs::write(
@@ -997,5 +1153,38 @@ fn main() {
     if let Err(error) = run(&args) {
         eprintln!("error: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rigid_check_rejects_only_the_tracks_that_moved_against_the_motion() {
+        let rotation = UnitQuaternion::from_euler_angles(0.02, -0.03, 0.01);
+        let translation = Vector3::new(0.03, -0.01, 0.02);
+        let mut previous = BTreeMap::new();
+        let mut current = BTreeMap::new();
+        for id in 0..30_u64 {
+            let f = id as f64;
+            let p = Vector3::new(
+                (f * 0.37).sin(),
+                (f * 0.53).cos() * 0.6,
+                1.0 + (f * 0.29).sin().abs() * 2.0,
+            );
+            let mut q = rotation * p + translation;
+            if id % 10 == 3 {
+                // A track that slid along an edge: 15 cm off.
+                q.x += 0.15;
+            }
+            previous.insert(id, p);
+            current.insert(id, q);
+        }
+        assert_eq!(rigid_outliers(&previous, &current, 7), vec![3, 13, 23]);
+        // Too few tracks with depth in both frames: no decision.
+        let few: BTreeMap<u64, Vector3<f64>> =
+            current.iter().take(5).map(|(id, q)| (*id, *q)).collect();
+        assert!(rigid_outliers(&previous, &few, 7).is_empty());
     }
 }
