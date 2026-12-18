@@ -45,6 +45,10 @@
 //! - `A t_ns sigma_m sigma_deg tx ty tz qx qy qz qw`: an absolute measurement
 //!   of the IMU-to-world pose of the frame sent at `t_ns`, in this VIO world,
 //!   with its position and yaw noise; with `--pose-graph` (below).
+//! - `W t_ns`: where the frame sent at `t_ns` is now: its VIO pose moved
+//!   with the newest pose graph solution's correction of the keyframe at or
+//!   before it (a meeting or loop since corrects earlier frames too), in
+//!   the same gauge as the `P` answers; with `--pose-graph`.
 //! - `Q`: finish: run the mapper's final optimization, write the
 //!   trajectories (and the map) and exit.
 //!
@@ -55,7 +59,8 @@
 //! the mapper has made. The VIO world is gravity-aligned (z up) at the first
 //! frame's IMU position, with its yaw. `M` is answered with
 //! `M inliers tx ty tz qx qy qz qw` (or `M 0`), `A` with `A ok` (or
-//! `A unknown` for a time no frame was sent at).
+//! `A unknown` for a time no frame was sent at), `W` with
+//! `W tx ty tz qx qy qz qw` (or `W unknown`).
 //!
 //! Several robots: each runs its own server, and the one driving them finds
 //! when one robot sees what another saw. `M` matches the query image's ORB
@@ -135,6 +140,34 @@ struct MergedAnchor {
     newest: (u64, SE3),
     first: (u64, SE3),
     merges: usize,
+}
+
+/// The newest pose graph solution: each keyframe's pose by frame id.
+type Solution = Arc<Mutex<BTreeMap<u64, SE3>>>;
+
+/// Where frame `frame` (VIO pose `vio`) is by `solution`: moved by the
+/// correction of the keyframe at or before it, in the gauge of the `P`
+/// answers (the first keyframe's yaw and position held at its VIO pose).
+fn corrected_frame(
+    solution: &BTreeMap<u64, SE3>,
+    vio_trajectory: &BTreeMap<u64, (i64, SE3)>,
+    frame: u64,
+    vio: &SE3,
+) -> SE3 {
+    let (Some((&key, key_pose)), Some((&first, first_pose))) =
+        (solution.range(..=frame).next_back(), solution.iter().next())
+    else {
+        return vio.clone();
+    };
+    match (vio_trajectory.get(&key), vio_trajectory.get(&first)) {
+        (Some((_, vio_at_key)), Some((_, vio_at_first))) => {
+            yaw_and_translation(&vio_at_first.compose(&first_pose.inverse()))
+                .compose(key_pose)
+                .compose(&vio_at_key.inverse())
+                .compose(vio)
+        }
+        _ => vio.clone(),
+    }
 }
 
 /// An `A` measurement: the frame, the measured pose, the VIO's pose of the
@@ -550,6 +583,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (sender, receiver) = mpsc::sync_channel::<MargData>(64);
     let anchor: Anchor = Arc::new(Mutex::new(None));
     let anchor_for_mapper = Arc::clone(&anchor);
+    let solved: Solution = Arc::new(Mutex::new(BTreeMap::new()));
+    let solved_for_mapper = Arc::clone(&solved);
     let priors: Arc<Mutex<Vec<FramePrior>>> = Arc::new(Mutex::new(Vec::new()));
     let priors_for_mapper = Arc::clone(&priors);
     let pose_graph = args.pose_graph;
@@ -598,6 +633,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 merges,
                             });
                         }
+                        (*solved_for_mapper.lock().expect("lock")).clone_from(&solution.poses);
                         eprintln!(
                             "pose graph: {} keyframes, {} loops used, {} dropped, {} priors used, {} dropped, {:.1} ms",
                             solution.poses.len(),
@@ -783,6 +819,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 out.flush()?;
             }
+            Some("W") if fields.len() == 2 => {
+                let t_ns: i64 = fields[1].parse()?;
+                match frame_at
+                    .get(&t_ns)
+                    .and_then(|id| Some((*id, &vio_trajectory.get(id)?.1)))
+                {
+                    Some((frame, vio)) => {
+                        let pose = corrected_frame(
+                            &solved.lock().expect("lock"),
+                            &vio_trajectory,
+                            frame,
+                            vio,
+                        );
+                        writeln!(out, "W {}", pose_fields(&pose))?;
+                    }
+                    None => writeln!(out, "W unknown")?,
+                }
+                out.flush()?;
+            }
             Some("Q") => break,
             Some(_) => return Err(format!("bad line {line:?}").into()),
             None => {}
@@ -841,4 +896,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         args.out_dir.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(x: f64, y: f64, yaw: f64) -> SE3 {
+        SE3 {
+            rotation: UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw),
+            translation: Vector3::new(x, y, 0.0),
+        }
+    }
+
+    #[test]
+    fn a_frame_moves_with_the_keyframe_before_it() {
+        // Frames 0..4 along x on the VIO; the graph holds keyframe 0 and
+        // moves keyframe 2 half a metre sideways.
+        let vio: BTreeMap<u64, (i64, SE3)> = (0..5)
+            .map(|i| (i, (i as i64, at(i as f64, 0.0, 0.0))))
+            .collect();
+        let solution: BTreeMap<u64, SE3> = [(0, at(0.0, 0.0, 0.0)), (2, at(2.0, 0.5, 0.0))]
+            .into_iter()
+            .collect();
+        let before = corrected_frame(&solution, &vio, 1, &vio[&1].1);
+        let after = corrected_frame(&solution, &vio, 3, &vio[&3].1);
+        assert!((before.translation - Vector3::new(1.0, 0.0, 0.0)).norm() < 1e-9);
+        assert!((after.translation - Vector3::new(3.0, 0.5, 0.0)).norm() < 1e-9);
+    }
+
+    #[test]
+    fn without_a_solution_a_frame_stays_at_its_vio_pose() {
+        let vio: BTreeMap<u64, (i64, SE3)> = [(0, (0, at(1.0, 2.0, 0.3)))].into_iter().collect();
+        let pose = corrected_frame(&BTreeMap::new(), &vio, 0, &vio[&0].1);
+        assert!((pose.translation - Vector3::new(1.0, 2.0, 0.0)).norm() < 1e-9);
+    }
 }

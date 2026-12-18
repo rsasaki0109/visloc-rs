@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server`'s `W t_ns`: where a frame sent earlier is
+  now, moved with the newest pose graph solution's correction of the
+  keyframe at or before it. A robot can re-place what it shared with
+  others (a frame for a meeting) after later loops and priors.
 - Browser VIO (`bindings/wasm`, the site's `slam/`): loop closure
   (`src/loops.rs`). Keyframes keep ORB descriptors at their landmarks and a
   bag of words; a place seen again is placed by P3P RANSAC, confirmed by
