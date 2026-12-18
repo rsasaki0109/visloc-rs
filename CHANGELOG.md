@@ -6,6 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser VIO (`bindings/wasm`, the site's `slam/`): loop closure
+  (`src/loops.rs`). Keyframes keep ORB descriptors at their landmarks and a
+  bag of words; a place seen again is placed by P3P RANSAC, confirmed by
+  the next keyframe, and the Basalt port's 4-DoF pose graph moves the path
+  and the map points onto the loop. On the ADVIO sequences that come back
+  to places, the path's gap at the revisits went from 4.21 to 1.62 m
+  (advio-03), 2.80 to 1.58 m (advio-06) and 1.57 to 0.57 m (advio-13), with
+  no false loops; the whole path's error did not always drop (README,
+  "Loop closure"). `examples/advio.rs --loops` scores it.
 - Browser VIO (`bindings/wasm`, the site's `slam/`): the map view keeps
   the points the VIO has mapped, not only the window's: a landmark seen in
   two snapshots and within 12 m stays once it leaves the window

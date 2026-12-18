@@ -14,6 +14,8 @@ setting). Everything runs on the phone.
 - `src/sync.rs`: online camera-IMU time offset (and focal length) estimate:
   visual frame-to-frame rotation from the tracked points against the
   gyroscope.
+- `src/loops.rs`: loop closure on the VIO's keyframes (see "Loop
+  closure").
 - `src/recording.rs`: the `.vrec` format the page records (frames, IMU,
   rig).
 - `src/web.rs`: the wasm-bindgen API (`Vio`), used by `web/worker.js`.
@@ -68,11 +70,62 @@ keyframe, or every 15 frames) and lies within 12 m of the camera, and stays
 where the window last put it after it drops out. The window's own points
 are drawn bright, the rest grey. A restarted estimator numbers its
 landmarks afresh (`Vio.landmarkIds`), but the watchdog re-anchors it to
-the last good pose, so its points join the same map. Points are not merged
-or corrected when the phone comes back to a place: there is no loop
-closure, so a long walk's map drifts with the path. On the demo
+the last good pose, so its points join the same map. Points are not
+merged when the phone comes back to a place, but loop closure (below)
+moves them, with the path, onto the loop. On the demo
 (advio-02's first 60 s), in headless Chromium emulating a Pixel 7, the map
 held about 3,600 points.
+
+## Loop closure
+
+`src/loops.rs` closes loops the way VINS-Mono does, on what the VIO
+already has. It is on by default (the settings' "Close loops"; `enableLoops`
+in the wasm API, `--loops` in `examples/advio.rs`).
+
+- **Keyframes.** Every 0.5 s of tracking, a VIO keyframe is kept: its pose,
+  a hashed bag of words of 1000 ORB corners (the Basalt mapper's frontend),
+  and an ORB descriptor at each tracked point the VIO has a landmark for,
+  with that landmark in the keyframe's camera frame. No pixels are kept.
+- **Candidates.** A new keyframe's bag of words is scored against the
+  keyframes older than 20 s that the map puts within 8 m (plus 10 % of the
+  path walked since); the best three are verified.
+- **Verification.** Its corners are matched to a candidate's landmarks
+  (Hamming distance at most 80, ratio test 0.9) and placed by P3P RANSAC
+  (Lambda Twist), refined by Gauss-Newton: at least 12 inliers within
+  3 px, and the gravity the loop implies within 5 degrees of the VIO's.
+- **Confirmation.** A loop is taken once the next keyframe also closes one
+  on the same old place (within 6 keyframes) and puts the new keyframe
+  within 0.3 m and 3 degrees of where the first did.
+- **Correction.** The loops and the keyframe chain go to the Basalt port's
+  4-DoF pose graph (`mapper_pose_graph`: position and yaw, since gravity
+  fixes roll and pitch), which drops loops that disagree with the rest.
+  Each keyframe's correction then moves the path and the map points seen
+  from it; the window's points, the phone and the cube take the newest.
+  The AR view stays in the VIO's frame.
+
+Replayed natively on the ADVIO sequences that come back to places (with
+`--td-ms -300`, `-312` for advio-13, `--noise-scale 3 --bias-scale 0.1`),
+where the ground truth comes back within 2 m of a place passed 30 s or more
+before, how far apart the path puts the two:
+
+| Sequence | Loops kept | Ground truth | VIO | After the loops | ATE SE(3), VIO → loops |
+| --- | ---: | ---: | ---: | ---: | --- |
+| advio-02 | 0 | 1.05 m | 4.43 m | 4.43 m | 2.33 → 2.33 m |
+| advio-03 | 20 | 0.47 m | 4.21 m | 1.62 m | 2.99 → 2.02 m |
+| advio-05 | 2 | 0.51 m | 1.42 m | 1.49 m | 1.48 → 1.85 m |
+| advio-06 | 10 | 0.38 m | 2.80 m | 1.58 m | 6.06 → 6.41 m |
+| advio-13 | 2 | 0.30 m | 1.57 m | 0.57 m | 1.81 → 1.86 m |
+| advio-23 | 0 | 0.71 m | 3.61 m | 3.61 m | 4.68 → 4.68 m |
+
+Every loop taken joined keyframes at most 2.1 m apart in the ground truth.
+Where it finds loops, the map comes back together at the revisit, but
+the whole path's error does not always drop: the graph cannot undo the
+VIO's scale drift (Sim(3) scales of 0.985 to 1.088 here), so pulling one
+place together bends the rest. advio-02 comes back to its place 12 to 60
+degrees off; neither it nor advio-23 found a loop.
+Natively it added 2.2 ms to the mean frame (22.9 to 25.1 ms on advio-13).
+In headless Chromium, advio-06 played as a demo closed 12 loops at 210 to
+230 s, as the native replay does.
 
 ## The simulator
 
@@ -714,9 +767,11 @@ other frame.
 - **Hold still, then move:** the estimator starts at rest, then needs
   sideways motion to triangulate landmarks and observe scale. Waving the
   phone through the start is the commonest failure (see "Still start").
-- **No relocalization:** there is no loop closure. After a watchdog reset
-  the trajectory continues from the last good pose, but drift is not
-  corrected.
+- **Loops, not relocalization:** loop closure (above) corrects the map
+  and the path drawn on it, not the pose the AR view and the VIO use, and
+  only where a place is seen again from a similar angle. After a watchdog
+  reset the trajectory continues from the last good pose; a lost phone is
+  not relocalized against the map.
 - **Browser IMU:** motion events arrive at about 60 Hz with jittery
   timestamps, one or two per frame (see "60 Hz"). Rolling shutter is not
   modelled.
