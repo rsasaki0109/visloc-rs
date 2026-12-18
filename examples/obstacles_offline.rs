@@ -6,6 +6,7 @@
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
 //!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates] \
 //!   [--width-profile] [--crop-classifier WEIGHTS] [--verifier FILE]...
+//!   [--map FILE [--map-min-sightings 3] [--map-merge 1.0]]
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -67,6 +68,13 @@
 //! verifier reads the row's own columns as written, so it must have been
 //! trained on columns this run writes (the same flags). A causal verifier
 //! sees the track up to the row's frame, an offline one the whole track.
+//!
+//! With `--map FILE`, what the verifiers accepted becomes a map of
+//! landmarks (`visloc_objects::landmark_map`): each track accepted at least
+//! `--map-min-sightings` times is one landmark at the median of its
+//! accepted positions, and tracks within `--map-merge` m are merged. FILE
+//! gets `kind,x,y,z,sightings,tracks,trunk_width`, `tracks` the merged
+//! track ids joined by `;`.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -77,16 +85,17 @@ use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaterni
 use rayon::prelude::*;
 use visloc_rs::objects::{
     appearance, band_scan, breast_height_scan, canopy, cluster_obstacles, disparity_points,
-    fit_ground_plane, oriented_gradients, scan_trunks, track_features, track_obstacles,
-    trunk_width, Appearance, BBox, Canopy, CanopyParams, CropClassifier, GradientParams, GrayView,
-    Obstacle, ObstacleParams, ObstacleTrackParams, ObstacleVerifier, ScanParams, SegmentParams,
-    StereoParams, TrackSample, TrunkParams,
+    fit_ground_plane, landmark_map, oriented_gradients, scan_trunks, track_features,
+    track_obstacles, trunk_width, Appearance, BBox, Canopy, CanopyParams, CropClassifier,
+    GradientParams, GrayView, LandmarkMapParams, Obstacle, ObstacleParams, ObstacleTrackParams,
+    ObstacleVerifier, ScanParams, SegmentParams, Sighting, StereoParams, TrackSample, TrunkParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
                  --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile] \
-                 [--crop-classifier WEIGHTS] [--verifier FILE]...";
+                 [--crop-classifier WEIGHTS] [--verifier FILE]... \
+                 [--map FILE [--map-min-sightings N] [--map-merge M]]";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
@@ -95,6 +104,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut width_profile = false;
     let mut crop_classifier: Option<CropClassifier> = None;
     let mut verifiers: Vec<ObstacleVerifier> = Vec::new();
+    let mut map: Option<PathBuf> = None;
+    let mut map_params = LandmarkMapParams::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -115,6 +126,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--verifier" => {
                 verifiers.push(ObstacleVerifier::from_text(&fs::read_to_string(value()?)?)?)
+            }
+            "--map" => map = Some(PathBuf::from(value()?)),
+            "--map-min-sightings" => {
+                map_params.min_sightings = value()?.parse().map_err(|_| usage.to_string())?
+            }
+            "--map-merge" => {
+                map_params.merge_radius = value()?.parse().map_err(|_| usage.to_string())?
             }
             "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
@@ -480,11 +498,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !verifiers.is_empty() {
         let started = std::time::Instant::now();
-        csv = verify(&csv, &spans, &names, &verifiers);
+        let accepted;
+        (csv, accepted) = verify(&csv, &spans, &names, &verifiers);
         println!(
             "verifiers: {:.2} ms per frame",
             1000.0 * started.elapsed().as_secs_f64() / per_frame.len().max(1) as f64
         );
+        if let Some(path) = &map {
+            write_map(path, &accepted, &verifiers, &map_params)?;
+        }
+    } else if map.is_some() {
+        return Err(format!("--map needs --verifier\n{usage}").into());
     }
     fs::write(&out, csv)?;
     // Time per stage, the mean over the frames (one thread each).
@@ -578,14 +602,17 @@ fn verify(
     spans: &[(usize, usize)],
     header: &[&str],
     verifiers: &[ObstacleVerifier],
-) -> String {
+) -> (String, Vec<Vec<Sighting>>) {
     let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
     let rows: Vec<Vec<&str>> = spans
         .iter()
         .map(|&(a, b)| csv[a..b].split(',').collect())
         .collect();
     let mut appended = vec![String::new(); rows.len()];
+    // What each verifier accepted, for the map.
+    let mut accepted: Vec<Vec<Sighting>> = Vec::new();
     for v in verifiers {
+        let mut kept = Vec::new();
         let mut samples: Vec<(Vec<f64>, TrackSample, &str)> = rows
             .iter()
             .map(|cells| {
@@ -611,10 +638,23 @@ fn verify(
         for ((x, _, _), e) in samples.iter_mut().zip(extra) {
             x.extend(e);
         }
-        for ((x, _, _), out) in samples.iter().zip(&mut appended) {
+        for (((x, _, _), out), cells) in samples.iter().zip(&mut appended).zip(&rows) {
             let p = v.verifier.predict(x);
             let _ = write!(out, ",{p:.4},{}", u8::from(p >= v.threshold));
+            if p >= v.threshold {
+                let get = |k: &str| cells[col[k]].parse::<f64>().ok();
+                kept.push(Sighting {
+                    track: cells[col["track_id"]].parse().unwrap_or(0),
+                    position: [
+                        get("x").unwrap_or(0.0),
+                        get("y").unwrap_or(0.0),
+                        get("z").unwrap_or(0.0),
+                    ],
+                    trunk_width: get("trunk_width"),
+                });
+            }
         }
+        accepted.push(kept);
     }
     let mut text = String::with_capacity(csv.len() + rows.len() * 16);
     let mut last = 0;
@@ -624,7 +664,43 @@ fn verify(
         last = end;
     }
     text.push_str(&csv[last..]);
-    text
+    (text, accepted)
+}
+
+/// Writes the map of what each verifier accepted.
+fn write_map(
+    path: &PathBuf,
+    accepted: &[Vec<Sighting>],
+    verifiers: &[ObstacleVerifier],
+    params: &LandmarkMapParams,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut text = String::from("kind,x,y,z,sightings,tracks,trunk_width\n");
+    for (sightings, v) in accepted.iter().zip(verifiers) {
+        let map = landmark_map(sightings, params);
+        for l in &map {
+            let tracks: Vec<String> = l.tracks.iter().map(u64::to_string).collect();
+            writeln!(
+                text,
+                "{},{:.3},{:.3},{:.3},{},{},{}",
+                v.real_type,
+                l.position[0],
+                l.position[1],
+                l.position[2],
+                l.sightings,
+                tracks.join(";"),
+                l.trunk_width
+                    .map_or_else(String::new, |w| format!("{w:.3}"))
+            )?;
+        }
+        println!(
+            "map: {} {}s from {} accepted rows",
+            map.len(),
+            v.real_type,
+            sightings.len()
+        );
+    }
+    fs::write(path, text)?;
+    Ok(())
 }
 
 const STAGES: [&str; 8] = [

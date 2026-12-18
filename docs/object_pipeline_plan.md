@@ -1236,6 +1236,47 @@ CNN's probabilities as Python wrote them against Rust's. F1 on 06/07/09
 from `obstacles_offline`'s own columns: trees 0.617, poles 0.555, the
 same as the evaluation's seed 1. The two verifiers cost 0.2 ms a frame.
 
+**A map of trees and poles.** `obstacles_offline --map FILE` turns what
+the verifiers accepted into landmarks (`visloc_objects::landmark_map`).
+Each track accepted at least `--map-min-sightings` times (3) becomes one
+landmark at the median of its accepted positions. Tracks within
+`--map-merge` m (1) are merged, weighted by sightings, the best-seen
+first: the tracker loses a tree and finds it again as a new track.
+`scripts/evaluate_kitti_landmark_map.py` scores the map against the
+SemanticKITTI landmarks seen from the trajectory (3-25 m ahead, within
+38 degrees of the heading). The two are paired one to one, nearest first,
+up to 1.5 m apart on the ground.
+
+With the same runs as above (32 x 32 CNN, causal verifiers held out on
+each drive, seed 1):
+
+| Kind | Drives | Map | Seen | Matched | Precision | Recall | Mean error |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tree | 06/07/09 | 186 | 271 | 128 | 0.69 | 0.47 | 0.46 m |
+| tree | all five | 431 | 607 | 249 | 0.58 | 0.41 | 0.43 m |
+| pole | 06/07/09 | 260 | 283 | 149 | 0.57 | 0.53 | 0.40 m |
+| pole | all five | 548 | 602 | 308 | 0.56 | 0.51 | 0.41 m |
+
+Per drive, trees range from precision 0.29 and recall 0.25 (05) to 0.75
+and 0.83 (06). Of the unmatched landmarks, 40 trees and 63 poles stand
+within 1.5 m of a true landmark of another kind. Many of the poles are
+signs, which stand on poles. The minimum of sightings trades precision
+for recall (all five drives; it was chosen looking at them):
+
+| Min sightings | Tree: P / R | Pole: P / R |
+| ---: | ---: | ---: |
+| 1 | 0.32 / 0.52 | 0.29 / 0.68 |
+| 2 | 0.48 / 0.47 | 0.45 / 0.57 |
+| 3 | 0.58 / 0.41 | 0.56 / 0.51 |
+| 5 | 0.72 / 0.30 | 0.67 / 0.36 |
+
+Merging matters: without it, at 3 sightings, the trees' precision is
+0.45 instead of 0.58. The candidates themselves cap the recall. A map of
+every track, unverified, would reach 75 % of the seen trees and 91 % of
+the poles. The verifier keeps about half of what the candidates reach.
+The matched positions are off by about 0.4 m on average. Whether that is
+good enough to localise against is not yet tested.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
