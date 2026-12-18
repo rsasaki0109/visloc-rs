@@ -6,7 +6,7 @@
     tasks: [
         (
             id: "euroc",
-            type: "visloc_copper::tasks::EurocSource",
+            type: "cu_visloc::tasks::EurocSource",
             config: {
                 "dataset": "/path/to/MH_01_easy",
                 "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
@@ -15,7 +15,7 @@
         ),
         (
             id: "vio",
-            type: "visloc_copper::tasks::BasaltVioTask",
+            type: "cu_visloc::tasks::BasaltVioTask",
             config: {
                 "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
                 "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
@@ -26,15 +26,15 @@
         ),
         (
             id: "trajectory",
-            type: "visloc_copper::tasks::TumTrajectorySink",
+            type: "cu_visloc::tasks::TumTrajectorySink",
             config: {"path": "copper_vio_trajectory.txt"},
         ),
     ],
     cnx: [
         // Output/input order matters: IMU first, then the camera frame.
-        (src: "euroc", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
-        (src: "euroc", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "vio", dst: "trajectory", msg: "visloc_copper::msgs::VioPose"),
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "trajectory", msg: "cu_visloc::msgs::VioPose"),
     ],
     logging: (enable_task_logging: false),
 )

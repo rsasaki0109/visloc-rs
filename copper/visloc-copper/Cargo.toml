@@ -7,19 +7,24 @@
 # `cargo deny`, MSRV and packaging checks never see its dependency tree.
 # Build it with `cargo build --manifest-path copper/visloc-copper/Cargo.toml`.
 [package]
-name = "visloc-copper"
+name = "cu-visloc"
 version = "0.6.0"
 edition = "2021"
 rust-version = "1.98"
 license = "MIT OR Apache-2.0"
-description = "Copper (copper-rs) tasks for visloc-rs: the Basalt stereo-inertial VIO as a Copper task."
+description = "Copper tasks for stereo visual-inertial odometry, SLAM and map localization with visloc-rs"
+authors = ["visloc-rs contributors"]
+keywords = ["robotics", "middleware", "copper", "real-time", "slam"]
+categories = ["science::robotics"]
+homepage = "https://github.com/copper-project"
+readme = "README.md"
 repository = "https://github.com/rsasaki0109/visloc-rs"
 publish = false
 
 [workspace]
 
 [lib]
-name = "visloc_copper"
+name = "cu_visloc"
 path = "src/lib.rs"
 
 [[example]]

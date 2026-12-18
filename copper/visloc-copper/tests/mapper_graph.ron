@@ -3,14 +3,14 @@
 (
     tasks: [
         (id: "rig", type: "SyntheticRig"),
-        (id: "slam", type: "visloc_copper::tasks::BasaltVioMapperTask"),
+        (id: "slam", type: "cu_visloc::tasks::BasaltVioMapperTask"),
         (id: "out", type: "PoseCollector"),
     ],
     cnx: [
-        (src: "rig", dst: "slam", msg: "visloc_copper::msgs::ImuBatch"),
-        (src: "rig", dst: "slam", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "slam", dst: "out", msg: "visloc_copper::msgs::VioPose"),
-        (src: "slam", dst: "out", msg: "visloc_copper::msgs::MapPose"),
+        (src: "rig", dst: "slam", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "rig", dst: "slam", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "slam", dst: "out", msg: "cu_visloc::msgs::VioPose"),
+        (src: "slam", dst: "out", msg: "cu_visloc::msgs::MapPose"),
     ],
     logging: (enable_task_logging: false),
 )

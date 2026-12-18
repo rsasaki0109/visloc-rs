@@ -8,8 +8,8 @@ use std::sync::Mutex;
 
 use common::*;
 use cu29::prelude::*;
-use visloc_copper::msgs::{CameraFrame, ImuBatch, MapPose, VioPose};
-use visloc_copper::tasks::{BasaltVioConfig, BasaltVioMapperTask, BasaltVioTask, MapperConfig};
+use cu_visloc::msgs::{CameraFrame, ImuBatch, MapPose, VioPose};
+use cu_visloc::tasks::{BasaltVioConfig, BasaltVioMapperTask, BasaltVioTask, MapperConfig};
 
 static OUTPUTS: Mutex<Vec<(Option<VioPose>, Option<MapPose>)>> = Mutex::new(Vec::new());
 
@@ -193,7 +193,7 @@ fn mapper_task_keeps_the_vio_trajectory_and_feeds_the_mapper() {
 
 #[test]
 fn mapper_config_splits_vio_and_mapper_keys() {
-    use visloc_copper::tasks::split_mapper_config;
+    use cu_visloc::tasks::split_mapper_config;
     let mut config = ComponentConfig::new();
     config.set("calibration", "c.json".to_string());
     config.set("threaded", 1);

@@ -9,22 +9,22 @@
     tasks: [
         (
             id: "euroc",
-            type: "visloc_copper::tasks::EurocSource",
+            type: "cu_visloc::tasks::EurocSource",
             config: {
                 "dataset": "/path/to/MH_02_easy",
                 "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
                 "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
             },
         ),
-        (id: "wheels", type: "visloc_copper::tasks::NoWheelOdometry"),
+        (id: "wheels", type: "cu_visloc::tasks::NoWheelOdometry"),
         (
             id: "feedback_in",
-            type: "visloc_copper::feedback::VioFeedbackLoopSource",
+            type: "cu_visloc::feedback::VioFeedbackLoopSource",
             config: {"channel": "map_feedback"},
         ),
         (
             id: "vio",
-            type: "visloc_copper::tasks::BasaltVioFusionTask",
+            type: "cu_visloc::tasks::BasaltVioFusionTask",
             config: {
                 "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
                 "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
@@ -33,39 +33,39 @@
         ),
         (
             id: "localize",
-            type: "visloc_copper::tasks::MapLocalizeFusionTask",
+            type: "cu_visloc::tasks::MapLocalizeFusionTask",
             config: {"map": "/path/to/mh01_map"},
         ),
         (
             id: "feedback_out",
-            type: "visloc_copper::feedback::VioFeedbackLoopSink",
+            type: "cu_visloc::feedback::VioFeedbackLoopSink",
             config: {"channel": "map_feedback"},
         ),
         (
             id: "vio_trajectory",
-            type: "visloc_copper::tasks::TumTrajectorySink",
+            type: "cu_visloc::tasks::TumTrajectorySink",
             config: {"path": "copper_vio_trajectory.txt"},
         ),
         (
             id: "map_trajectory",
-            type: "visloc_copper::tasks::TumMapPoseSink",
+            type: "cu_visloc::tasks::TumMapPoseSink",
             config: {"path": "copper_map_trajectory.txt"},
         ),
     ],
     cnx: [
         // The VIO's inputs in order: IMU, camera, wheels, feedback.
-        (src: "euroc", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
-        (src: "euroc", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "wheels", dst: "vio", msg: "visloc_copper::msgs::WheelOdometry"),
-        (src: "feedback_in", dst: "vio", msg: "visloc_copper::msgs::VioFeedback"),
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "wheels", dst: "vio", msg: "cu_visloc::msgs::WheelOdometry"),
+        (src: "feedback_in", dst: "vio", msg: "cu_visloc::msgs::VioFeedback"),
         // The localization's: camera, VIO pose, wheels; outputs: map pose,
         // then the feedback.
-        (src: "euroc", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
-        (src: "wheels", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
-        (src: "vio", dst: "vio_trajectory", msg: "visloc_copper::msgs::VioPose"),
-        (src: "localize", dst: "map_trajectory", msg: "visloc_copper::msgs::MapPose"),
-        (src: "localize", dst: "feedback_out", msg: "visloc_copper::msgs::VioFeedback"),
+        (src: "euroc", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "localize", msg: "cu_visloc::msgs::VioPose"),
+        (src: "wheels", dst: "localize", msg: "cu_visloc::msgs::WheelOdometry"),
+        (src: "vio", dst: "vio_trajectory", msg: "cu_visloc::msgs::VioPose"),
+        (src: "localize", dst: "map_trajectory", msg: "cu_visloc::msgs::MapPose"),
+        (src: "localize", dst: "feedback_out", msg: "cu_visloc::msgs::VioFeedback"),
     ],
     logging: (enable_task_logging: false),
 )

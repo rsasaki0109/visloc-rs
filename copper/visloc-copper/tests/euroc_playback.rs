@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use cu29::prelude::*;
+use cu_visloc::vio::{VioOptions, VioSetup};
 use visloc_basalt::{BasaltCalibration, BasaltVioEstimatorAdapter, EurocSensorDataset};
-use visloc_copper::vio::{VioOptions, VioSetup};
 
 #[copper_runtime(config = "examples/copperconfig.ron")]
 struct PlaybackApp {}

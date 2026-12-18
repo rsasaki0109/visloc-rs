@@ -3,13 +3,13 @@
 (
     tasks: [
         (id: "rig", type: "SyntheticRig"),
-        (id: "vio", type: "visloc_copper::tasks::BasaltVioTask"),
+        (id: "vio", type: "cu_visloc::tasks::BasaltVioTask"),
         (id: "poses", type: "PoseCollector"),
     ],
     cnx: [
-        (src: "rig", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
-        (src: "rig", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "vio", dst: "poses", msg: "visloc_copper::msgs::VioPose"),
+        (src: "rig", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "rig", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "poses", msg: "cu_visloc::msgs::VioPose"),
     ],
     logging: (enable_task_logging: false),
 )

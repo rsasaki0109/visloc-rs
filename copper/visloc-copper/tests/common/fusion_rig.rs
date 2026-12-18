@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use cu29::prelude::*;
-use visloc_copper::msgs::{
+use cu_visloc::msgs::{
     CameraFrame, GrayImage16, ImuBatch, MapPose, VioFeedback, VioPose, WheelOdometry,
 };
 
@@ -46,7 +46,7 @@ impl MapStereo {
         let stamp_ns = START_NS + index * CAMERA_PERIOD_NS;
         let mut samples = Vec::new();
         while self.next_imu_ns <= stamp_ns {
-            samples.push(visloc_copper::msgs::ImuMeasurement::new(
+            samples.push(cu_visloc::msgs::ImuMeasurement::new(
                 self.next_imu_ns,
                 [0.0; 3],
                 [9.81, 0.0, 0.0],

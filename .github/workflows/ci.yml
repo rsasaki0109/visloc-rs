@@ -97,7 +97,7 @@ jobs:
   # lockfile like the ROS 2 nodes, and pinned to Rust 1.98 (Copper's floor)
   # by its own rust-toolchain.toml.
   copper-tasks:
-    name: Copper tasks (visloc-copper)
+    name: Copper tasks (cu-visloc)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:

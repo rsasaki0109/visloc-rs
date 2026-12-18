@@ -9,9 +9,9 @@ use std::sync::Mutex;
 
 use common::colmap_map::*;
 use cu29::prelude::*;
+use cu_visloc::msgs::{CameraFrame, CameraLocalization, GrayImage16};
+use cu_visloc::tasks::{ColmapLocalizeConfig, ColmapLocalizeTask};
 use nalgebra::Vector3;
-use visloc_copper::msgs::{CameraFrame, CameraLocalization, GrayImage16};
-use visloc_copper::tasks::{ColmapLocalizeConfig, ColmapLocalizeTask};
 
 static FIXES: Mutex<Vec<CameraLocalization>> = Mutex::new(Vec::new());
 

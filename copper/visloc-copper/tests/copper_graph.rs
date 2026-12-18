@@ -8,9 +8,9 @@ use std::sync::Mutex;
 
 use common::*;
 use cu29::prelude::*;
-use visloc_copper::msgs::{CameraFrame, ImuBatch, VioPose};
-use visloc_copper::pipeline::{ThreadedVio, VioEvent};
-use visloc_copper::tasks::BasaltVioConfig;
+use cu_visloc::msgs::{CameraFrame, ImuBatch, VioPose};
+use cu_visloc::pipeline::{ThreadedVio, VioEvent};
+use cu_visloc::tasks::BasaltVioConfig;
 
 static POSES: Mutex<Vec<VioPose>> = Mutex::new(Vec::new());
 

@@ -18,8 +18,8 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use visloc_copper::msgs::{CameraFrame, GrayImage16, MapPose};
-use visloc_copper::tasks::{PeopleTaskConfig, YoloxPeopleTask};
+use cu_visloc::msgs::{CameraFrame, GrayImage16, MapPose};
+use cu_visloc::tasks::{PeopleTaskConfig, YoloxPeopleTask};
 use visloc_objects::yolox::YoloxConfig;
 use visloc_objects::{Detection, ObjectDetector, RgbImage, YoloxOnnxDetector};
 

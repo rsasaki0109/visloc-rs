@@ -7,7 +7,7 @@ pub mod fusion_rig;
 
 use std::path::PathBuf;
 
-use visloc_copper::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement};
+use cu_visloc::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement};
 
 pub const CAMERA_PERIOD_NS: i64 = 50_000_000; // 20 Hz
 pub const IMU_PERIOD_NS: i64 = 5_000_000; // 200 Hz

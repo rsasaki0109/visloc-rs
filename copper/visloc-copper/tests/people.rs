@@ -6,9 +6,9 @@
 use std::sync::Mutex;
 
 use cu29::prelude::*;
+use cu_visloc::msgs::{CameraFrame, GrayImage16, MapPose, PeopleInMap};
+use cu_visloc::tasks::{PeopleDetector, PeopleTask, PeopleTaskConfig, YoloxPeopleTask};
 use nalgebra::{UnitQuaternion, Vector3};
-use visloc_copper::msgs::{CameraFrame, GrayImage16, MapPose, PeopleInMap};
-use visloc_copper::tasks::{PeopleDetector, PeopleTask, PeopleTaskConfig, YoloxPeopleTask};
 use visloc_objects::{BBox, Detection, ObjectDetector, RgbImage};
 
 /// The Basalt calibration of `visloc_map_localize::people`'s tests: 640x480,

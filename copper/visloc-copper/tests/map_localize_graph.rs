@@ -9,9 +9,9 @@ use std::sync::Mutex;
 
 use common::*;
 use cu29::prelude::*;
+use cu_visloc::msgs::{CameraFrame, GrayImage16, MapPose, VioPose};
+use cu_visloc::tasks::{feed_session, MapLocalizeConfig};
 use nalgebra::{UnitQuaternion, Vector3};
-use visloc_copper::msgs::{CameraFrame, GrayImage16, MapPose, VioPose};
-use visloc_copper::tasks::{feed_session, MapLocalizeConfig};
 use visloc_core::geometry::SE3;
 
 static POSES: Mutex<Vec<MapPose>> = Mutex::new(Vec::new());

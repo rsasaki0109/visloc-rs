@@ -3,13 +3,13 @@
 (
     tasks: [
         (id: "rig", type: "MapRig"),
-        (id: "localize", type: "visloc_copper::tasks::MapLocalizeTask"),
+        (id: "localize", type: "cu_visloc::tasks::MapLocalizeTask"),
         (id: "poses", type: "MapPoseCollector"),
     ],
     cnx: [
-        (src: "rig", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "rig", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
-        (src: "localize", dst: "poses", msg: "visloc_copper::msgs::MapPose"),
+        (src: "rig", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "rig", dst: "localize", msg: "cu_visloc::msgs::VioPose"),
+        (src: "localize", dst: "poses", msg: "cu_visloc::msgs::MapPose"),
     ],
     logging: (enable_task_logging: false),
 )

@@ -6,7 +6,7 @@
     tasks: [
         (
             id: "euroc",
-            type: "visloc_copper::tasks::EurocSource",
+            type: "cu_visloc::tasks::EurocSource",
             config: {
                 "dataset": "/path/to/MH_02_easy",
                 "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
@@ -15,7 +15,7 @@
         ),
         (
             id: "vio",
-            type: "visloc_copper::tasks::BasaltVioTask",
+            type: "cu_visloc::tasks::BasaltVioTask",
             config: {
                 "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
                 "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
@@ -23,30 +23,30 @@
         ),
         (
             id: "localize",
-            type: "visloc_copper::tasks::MapLocalizeTask",
+            type: "cu_visloc::tasks::MapLocalizeTask",
             // A map saved by `basalt_euroc_online_slam_demo --save-map`.
             config: {"map": "/path/to/mh01_map"},
         ),
         (
             id: "vio_trajectory",
-            type: "visloc_copper::tasks::TumTrajectorySink",
+            type: "cu_visloc::tasks::TumTrajectorySink",
             config: {"path": "copper_vio_trajectory.txt"},
         ),
         (
             id: "map_trajectory",
-            type: "visloc_copper::tasks::TumMapPoseSink",
+            type: "cu_visloc::tasks::TumMapPoseSink",
             config: {"path": "copper_map_trajectory.txt"},
         ),
     ],
     cnx: [
         // Order matters: the VIO takes the IMU first, then the camera; the
         // localization takes the camera first, then the VIO pose.
-        (src: "euroc", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
-        (src: "euroc", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "euroc", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
-        (src: "vio", dst: "vio_trajectory", msg: "visloc_copper::msgs::VioPose"),
-        (src: "localize", dst: "map_trajectory", msg: "visloc_copper::msgs::MapPose"),
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "euroc", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "localize", msg: "cu_visloc::msgs::VioPose"),
+        (src: "vio", dst: "vio_trajectory", msg: "cu_visloc::msgs::VioPose"),
+        (src: "localize", dst: "map_trajectory", msg: "cu_visloc::msgs::MapPose"),
     ],
     logging: (enable_task_logging: false),
 )

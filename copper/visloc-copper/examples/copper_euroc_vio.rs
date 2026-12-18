@@ -121,14 +121,13 @@ fn graph_config(args: &Args) -> CuResult<CuConfig> {
 }
 
 fn frame_count(args: &Args) -> Result<usize, String> {
-    let source =
-        visloc_copper::tasks::EurocSource::open(&visloc_copper::tasks::EurocSourceConfig {
-            dataset: Some(args.dataset.clone()),
-            calibration: Some(args.calibration.clone()),
-            config: Some(args.config.clone()),
-            mono: false,
-            max_frames: args.max_frames,
-        })?;
+    let source = cu_visloc::tasks::EurocSource::open(&cu_visloc::tasks::EurocSourceConfig {
+        dataset: Some(args.dataset.clone()),
+        calibration: Some(args.calibration.clone()),
+        config: Some(args.config.clone()),
+        mono: false,
+        max_frames: args.max_frames,
+    })?;
     Ok(source.frame_count())
 }
 

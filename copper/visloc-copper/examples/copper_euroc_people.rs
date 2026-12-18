@@ -220,19 +220,18 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(2);
     });
-    let frames =
-        visloc_copper::tasks::EurocSource::open(&visloc_copper::tasks::EurocSourceConfig {
-            dataset: Some(args.dataset.clone()),
-            calibration: Some(args.calibration.clone()),
-            config: Some(args.config.clone()),
-            mono: false,
-            max_frames: args.max_frames,
-        })
-        .map(|source| source.frame_count())
-        .unwrap_or_else(|error| {
-            eprintln!("{error}");
-            std::process::exit(1);
-        });
+    let frames = cu_visloc::tasks::EurocSource::open(&cu_visloc::tasks::EurocSourceConfig {
+        dataset: Some(args.dataset.clone()),
+        calibration: Some(args.calibration.clone()),
+        config: Some(args.config.clone()),
+        mono: false,
+        max_frames: args.max_frames,
+    })
+    .map(|source| source.frame_count())
+    .unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(1);
+    });
     if let Err(error) = run(&args, frames) {
         eprintln!("copper_euroc_people: {error}");
         std::process::exit(1);

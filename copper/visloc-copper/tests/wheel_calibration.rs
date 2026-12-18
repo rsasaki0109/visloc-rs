@@ -1,9 +1,9 @@
 //! `WheelCalibrationTask`: the wheel odometry calibrated against the VIO
 //! and map localization's localizations, on a synthetic drive.
 
+use cu_visloc::msgs::{MapFix, VioFeedback, VioPose, WheelOdometry};
+use cu_visloc::tasks::{WheelCalibrationTask, WheelCalibrationTaskConfig};
 use nalgebra::{UnitQuaternion, Vector2, Vector3};
-use visloc_copper::msgs::{MapFix, VioFeedback, VioPose, WheelOdometry};
-use visloc_copper::tasks::{WheelCalibrationTask, WheelCalibrationTaskConfig};
 use visloc_core::geometry::SE3;
 use visloc_localization::CalibrationSource;
 

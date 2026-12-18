@@ -453,6 +453,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f1b42a1d79b168249f3caadd610bda4d0563d028c661b65ca7d272a133e6dd"
 
 [[package]]
+name = "cu-visloc"
+version = "0.6.0"
+dependencies = [
+ "cu29",
+ "cu29-build",
+ "cu29-export",
+ "image",
+ "nalgebra",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "visloc-basalt",
+ "visloc-core",
+ "visloc-io",
+ "visloc-localization",
+ "visloc-map-localize",
+ "visloc-objects",
+ "visloc-vision",
+]
+
+[[package]]
 name = "cu29"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2091,27 +2112,6 @@ dependencies = [
  "serde_json",
  "thiserror",
  "visloc-core",
-]
-
-[[package]]
-name = "visloc-copper"
-version = "0.6.0"
-dependencies = [
- "cu29",
- "cu29-build",
- "cu29-export",
- "image",
- "nalgebra",
- "serde",
- "serde_json",
- "tempfile",
- "visloc-basalt",
- "visloc-core",
- "visloc-io",
- "visloc-localization",
- "visloc-map-localize",
- "visloc-objects",
- "visloc-vision",
 ]
 
 [[package]]

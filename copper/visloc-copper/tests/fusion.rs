@@ -9,13 +9,13 @@ mod common;
 use common::fusion_rig::*;
 use common::*;
 use cu29::prelude::*;
-use nalgebra::Vector3;
-use visloc_copper::feedback;
-use visloc_copper::msgs::{CameraFrame, GrayImage16, OdomFix, VioFeedback, VioPose};
-use visloc_copper::tasks::{
+use cu_visloc::feedback;
+use cu_visloc::msgs::{CameraFrame, GrayImage16, OdomFix, VioFeedback, VioPose};
+use cu_visloc::tasks::{
     BasaltVioConfig, BasaltVioFusionTask, BasaltVioTask, MapLocalizeConfig,
     MapLocalizeFusionConfig, MapLocalizeFusionTask, VioFusionConfig,
 };
+use nalgebra::Vector3;
 
 fn vio_config() -> BasaltVioConfig {
     BasaltVioConfig {
@@ -196,7 +196,7 @@ fn map_fixes_become_priors_and_a_recovery_resets_the_vio() {
 
 #[test]
 fn fusion_config_keys_split_and_validate() {
-    use visloc_copper::tasks::{split_map_fusion_config, split_vio_fusion_config};
+    use cu_visloc::tasks::{split_map_fusion_config, split_vio_fusion_config};
     let mut config = ComponentConfig::new();
     config.set("calibration", "c.json".to_string());
     config.set("wheel_bridge", 1);

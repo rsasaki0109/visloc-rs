@@ -123,7 +123,7 @@ impl ObjectDetector for YoloxPeople {
 
 impl TypePath for YoloxPeople {
     fn type_path() -> &'static str {
-        "visloc_copper::tasks::YoloxPeople"
+        "cu_visloc::tasks::YoloxPeople"
     }
 
     fn short_type_path() -> &'static str {

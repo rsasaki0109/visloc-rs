@@ -1,4 +1,4 @@
-# visloc-copper
+# cu-visloc
 
 [Copper](https://github.com/copper-project/copper-rs) (`cu29`) tasks for
 visloc-rs: the repository's Basalt stereo-inertial VIO port
@@ -11,23 +11,23 @@ running them on recorded data.
 
 | task | Copper kind | inputs → outputs |
 |---|---|---|
-| `visloc_copper::tasks::BasaltVioTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose` |
-| `visloc_copper::tasks::BasaltVioMapperTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose`, `MapPose` |
-| `visloc_copper::tasks::MapLocalizeTask` | `CuTask` | `CameraFrame`, `VioPose` → `MapPose` |
-| `visloc_copper::tasks::BasaltVioFusionTask` | `CuTask` | `ImuBatch`, `CameraFrame`, `WheelOdometry`, `VioFeedback` → `VioPose` |
-| `visloc_copper::tasks::MapLocalizeFusionTask` | `CuTask` | `CameraFrame`, `VioPose`, `WheelOdometry` → `MapPose`, `VioFeedback` |
-| `visloc_copper::tasks::ColmapLocalizeTask` | `CuTask` | `CameraFrame` → `CameraLocalization` |
-| `visloc_copper::tasks::YoloxPeopleTask` (`PeopleTask<D>`) | `CuTask` | `CameraFrame`, `MapPose` → `PeopleInMap` |
-| `visloc_copper::tasks::WheelCalibrationTask` | `CuTask` | `WheelOdometry`, `ImuBatch`, `VioPose`, `VioFeedback` → `WheelOdometry` (calibrated) |
-| `visloc_copper::tasks::NoWheelOdometry` | `CuSrcTask` | → `WheelOdometry` (never sent) |
-| `visloc_copper::feedback::VioFeedbackLoopSink` | `CuSinkTask` | `VioFeedback` → loop channel |
-| `visloc_copper::feedback::VioFeedbackLoopSource` | `CuSrcTask` | loop channel → `VioFeedback` |
-| `visloc_copper::tasks::EurocSource` | `CuSrcTask` | → `ImuBatch`, `CameraFrame` |
-| `visloc_copper::tasks::TumTrajectorySink` | `CuSinkTask` | `VioPose` → TUM file |
-| `visloc_copper::tasks::TumMapPoseSink` | `CuSinkTask` | `MapPose` → TUM file |
-| `visloc_copper::tasks::PeopleCsvSink` | `CuSinkTask` | `PeopleInMap` → CSV |
+| `cu_visloc::tasks::BasaltVioTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose` |
+| `cu_visloc::tasks::BasaltVioMapperTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose`, `MapPose` |
+| `cu_visloc::tasks::MapLocalizeTask` | `CuTask` | `CameraFrame`, `VioPose` → `MapPose` |
+| `cu_visloc::tasks::BasaltVioFusionTask` | `CuTask` | `ImuBatch`, `CameraFrame`, `WheelOdometry`, `VioFeedback` → `VioPose` |
+| `cu_visloc::tasks::MapLocalizeFusionTask` | `CuTask` | `CameraFrame`, `VioPose`, `WheelOdometry` → `MapPose`, `VioFeedback` |
+| `cu_visloc::tasks::ColmapLocalizeTask` | `CuTask` | `CameraFrame` → `CameraLocalization` |
+| `cu_visloc::tasks::YoloxPeopleTask` (`PeopleTask<D>`) | `CuTask` | `CameraFrame`, `MapPose` → `PeopleInMap` |
+| `cu_visloc::tasks::WheelCalibrationTask` | `CuTask` | `WheelOdometry`, `ImuBatch`, `VioPose`, `VioFeedback` → `WheelOdometry` (calibrated) |
+| `cu_visloc::tasks::NoWheelOdometry` | `CuSrcTask` | → `WheelOdometry` (never sent) |
+| `cu_visloc::feedback::VioFeedbackLoopSink` | `CuSinkTask` | `VioFeedback` → loop channel |
+| `cu_visloc::feedback::VioFeedbackLoopSource` | `CuSrcTask` | loop channel → `VioFeedback` |
+| `cu_visloc::tasks::EurocSource` | `CuSrcTask` | → `ImuBatch`, `CameraFrame` |
+| `cu_visloc::tasks::TumTrajectorySink` | `CuSinkTask` | `VioPose` → TUM file |
+| `cu_visloc::tasks::TumMapPoseSink` | `CuSinkTask` | `MapPose` → TUM file |
+| `cu_visloc::tasks::PeopleCsvSink` | `CuSinkTask` | `PeopleInMap` → CSV |
 
-The message types (`visloc_copper::msgs`) are plain data: a camera or IMU
+The message types (`cu_visloc::msgs`) are plain data: a camera or IMU
 driver task can produce them without depending on visloc.
 
 This crate is **not** a member of the root Cargo workspace (listed in the
@@ -204,7 +204,7 @@ both.
         (id: "camera", type: "my_drivers::Stereo"),  // outputs CameraFrame
         (
             id: "vio",
-            type: "visloc_copper::tasks::BasaltVioTask",
+            type: "cu_visloc::tasks::BasaltVioTask",
             config: {
                 "calibration": "/path/to/basalt_calib.json",
                 "config": "/path/to/basalt_config.json",
@@ -215,9 +215,9 @@ both.
     ],
     cnx: [
         // The VIO task's inputs in this order: IMU first, then the camera.
-        (src: "imu", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
-        (src: "camera", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
-        (src: "vio", dst: "...", msg: "visloc_copper::msgs::VioPose"),
+        (src: "imu", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "camera", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "...", msg: "cu_visloc::msgs::VioPose"),
     ],
 )
 ```
@@ -267,12 +267,12 @@ Behaviour:
 Connect the camera first, then the VIO pose:
 
 ```ron
-(id: "localize", type: "visloc_copper::tasks::MapLocalizeTask",
+(id: "localize", type: "cu_visloc::tasks::MapLocalizeTask",
  config: {"map": "/path/to/saved_map", "threaded": true}),
 // ...
-(src: "camera", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
-(src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
-(src: "localize", dst: "...", msg: "visloc_copper::msgs::MapPose"),
+(src: "camera", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+(src: "vio", dst: "localize", msg: "cu_visloc::msgs::VioPose"),
+(src: "localize", dst: "...", msg: "cu_visloc::msgs::MapPose"),
 ```
 
 | key | default | meaning |
@@ -303,12 +303,12 @@ its own, with no odometry: SIFT (the repository's pure-Rust SIFT), matching
 against the map's landmark descriptors, PnP RANSAC.
 
 ```ron
-(id: "localize", type: "visloc_copper::tasks::ColmapLocalizeTask",
+(id: "localize", type: "cu_visloc::tasks::ColmapLocalizeTask",
  config: {"map": "/path/to/colmap/sparse/0",
           "descriptors": "/path/to/landmark_descriptors.txt"}),
 // ...
-(src: "camera", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
-(src: "localize", dst: "...", msg: "visloc_copper::msgs::CameraLocalization"),
+(src: "camera", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+(src: "localize", dst: "...", msg: "cu_visloc::msgs::CameraLocalization"),
 ```
 
 | key | default | meaning |
@@ -355,14 +355,14 @@ changes, and when seen again within `reid_forget_s`.
 time):
 
 ```ron
-(id: "people", type: "visloc_copper::tasks::YoloxPeopleTask",
+(id: "people", type: "cu_visloc::tasks::YoloxPeopleTask",
  config: {"model": "/path/to/yolox_nano.onnx",
           "calibration": "/path/to/calibration.json",
           "map": "/path/to/saved_map"}),
 // ...
-(src: "camera", dst: "people", msg: "visloc_copper::msgs::CameraFrame"),
-(src: "localize", dst: "people", msg: "visloc_copper::msgs::MapPose"),
-(src: "people", dst: "...", msg: "visloc_copper::msgs::PeopleInMap"),
+(src: "camera", dst: "people", msg: "cu_visloc::msgs::CameraFrame"),
+(src: "localize", dst: "people", msg: "cu_visloc::msgs::MapPose"),
+(src: "people", dst: "...", msg: "cu_visloc::msgs::PeopleInMap"),
 ```
 
 | key | default | meaning |
@@ -466,15 +466,15 @@ Same inputs (IMU first, then the camera) and configuration keys as
 `BasaltVioTask`, plus the mapper's; two outputs, the odometry pose first:
 
 ```ron
-(id: "slam", type: "visloc_copper::tasks::BasaltVioMapperTask",
+(id: "slam", type: "cu_visloc::tasks::BasaltVioMapperTask",
  config: {
      "calibration": "/path/to/basalt_calib.json",
      "config": "/path/to/basalt_config.json",
      "mapper_trajectory_out": "/path/to/slam.txt",
  }),
 // ...
-(src: "slam", dst: "...", msg: "visloc_copper::msgs::VioPose"),
-(src: "slam", dst: "...", msg: "visloc_copper::msgs::MapPose"),
+(src: "slam", dst: "...", msg: "cu_visloc::msgs::VioPose"),
+(src: "slam", dst: "...", msg: "cu_visloc::msgs::MapPose"),
 ```
 
 | key | default | meaning |
@@ -506,7 +506,7 @@ corrects every VIO frame (interpolated between keyframes, as the demo's
 the VIO's external factors (map fixes as pose priors, the wheel velocity,
 the static hold), the lost-tracking monitor with the wheel bridge, and the
 recovery request. The shared, transport-agnostic parts are
-`visloc_basalt::vio_live` and `visloc_map_localize`; `visloc_copper::fusion`
+`visloc_basalt::vio_live` and `visloc_map_localize`; `cu_visloc::fusion`
 is the Copper-independent wrapper. Every feature is off by default, and
 with all of them off the tasks give exactly the plain tasks' poses.
 
@@ -527,28 +527,28 @@ VIO runs. Feedback that has not been taken is merged. The channel name
 per graph in a process.
 
 ```ron
-(id: "wheels", type: "visloc_copper::tasks::NoWheelOdometry"),
-(id: "feedback_in", type: "visloc_copper::feedback::VioFeedbackLoopSource",
+(id: "wheels", type: "cu_visloc::tasks::NoWheelOdometry"),
+(id: "feedback_in", type: "cu_visloc::feedback::VioFeedbackLoopSource",
  config: {"channel": "map_feedback"}),
-(id: "vio", type: "visloc_copper::tasks::BasaltVioFusionTask",
+(id: "vio", type: "cu_visloc::tasks::BasaltVioFusionTask",
  config: {"calibration": "...", "config": "...", "map_prior": true}),
-(id: "localize", type: "visloc_copper::tasks::MapLocalizeFusionTask",
+(id: "localize", type: "cu_visloc::tasks::MapLocalizeFusionTask",
  config: {"map": "/path/to/saved_map"}),
-(id: "feedback_out", type: "visloc_copper::feedback::VioFeedbackLoopSink",
+(id: "feedback_out", type: "cu_visloc::feedback::VioFeedbackLoopSink",
  config: {"channel": "map_feedback"}),
 // ...
 // The VIO's inputs, in order: IMU, camera, wheels, feedback.
-(src: "euroc", dst: "vio", msg: "visloc_copper::msgs::ImuBatch"),
-(src: "euroc", dst: "vio", msg: "visloc_copper::msgs::CameraFrame"),
-(src: "wheels", dst: "vio", msg: "visloc_copper::msgs::WheelOdometry"),
-(src: "feedback_in", dst: "vio", msg: "visloc_copper::msgs::VioFeedback"),
+(src: "euroc", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+(src: "euroc", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+(src: "wheels", dst: "vio", msg: "cu_visloc::msgs::WheelOdometry"),
+(src: "feedback_in", dst: "vio", msg: "cu_visloc::msgs::VioFeedback"),
 // The localization's: camera, VIO pose, wheels; outputs: map pose, then
 // the feedback.
-(src: "euroc", dst: "localize", msg: "visloc_copper::msgs::CameraFrame"),
-(src: "vio", dst: "localize", msg: "visloc_copper::msgs::VioPose"),
-(src: "wheels", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
-(src: "localize", dst: "...", msg: "visloc_copper::msgs::MapPose"),
-(src: "localize", dst: "feedback_out", msg: "visloc_copper::msgs::VioFeedback"),
+(src: "euroc", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+(src: "vio", dst: "localize", msg: "cu_visloc::msgs::VioPose"),
+(src: "wheels", dst: "localize", msg: "cu_visloc::msgs::WheelOdometry"),
+(src: "localize", dst: "...", msg: "cu_visloc::msgs::MapPose"),
+(src: "localize", dst: "feedback_out", msg: "cu_visloc::msgs::VioFeedback"),
 ```
 
 Without map feedback, connect `VioFeedbackLoopSource` on a channel nothing
@@ -619,11 +619,11 @@ and `VioFeedback` from the loop source (its `map_fixes`). The output goes to
 raw wheels. Connected this way the graph stays acyclic:
 
 ```ron
-(src: "wheels", dst: "calibrate", msg: "visloc_copper::msgs::WheelOdometry"),
-(src: "imu", dst: "calibrate", msg: "visloc_copper::msgs::ImuBatch"),
-(src: "vio", dst: "calibrate", msg: "visloc_copper::msgs::VioPose"),
-(src: "feedback_in", dst: "calibrate", msg: "visloc_copper::msgs::VioFeedback"),
-(src: "calibrate", dst: "localize", msg: "visloc_copper::msgs::WheelOdometry"),
+(src: "wheels", dst: "calibrate", msg: "cu_visloc::msgs::WheelOdometry"),
+(src: "imu", dst: "calibrate", msg: "cu_visloc::msgs::ImuBatch"),
+(src: "vio", dst: "calibrate", msg: "cu_visloc::msgs::VioPose"),
+(src: "feedback_in", dst: "calibrate", msg: "cu_visloc::msgs::VioFeedback"),
+(src: "calibrate", dst: "localize", msg: "cu_visloc::msgs::WheelOdometry"),
 ```
 
 | key | default | meaning |
