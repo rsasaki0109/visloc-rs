@@ -86,6 +86,9 @@ struct Args {
     /// Drop the tracks whose 3D motion between consecutive depth frames
     /// disagrees with a RANSAC rigid motion (`--rigid-track-check`).
     rigid_track_check: bool,
+    /// `OnlineMapperConfig::match_distinct_radius_px`
+    /// (`--mapper-match-distinct-px`).
+    match_distinct_px: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +107,7 @@ impl Args {
          [--match-top-k N] [--loop-gap-keyframes N] [--feature-quality Q] [--lk-fb-threshold PX] [--lk-levels N] \
          [--mapper-joint-factors] [--mapper-relative-pose-weight W] \
          [--loop-candidates N] [--mapper-pyramid-levels N] [--mapper-pyramid-scale S] \
-         [--mapper-depth-std S] [--rigid-track-check]"
+         [--mapper-depth-std S] [--rigid-track-check] [--mapper-match-distinct-px PX]"
     }
 
     fn parse() -> Result<Self, String> {
@@ -131,6 +134,7 @@ impl Args {
         let mut pyramid_scale = OnlineMapperConfig::default().feature_pyramid_scale;
         let mut mapper_depth_std = None;
         let mut rigid_track_check = false;
+        let mut match_distinct_px = 0.0;
         let mut arguments = std::env::args().skip(1);
         fn number(option: &str, value: Option<String>) -> Result<f64, String> {
             value
@@ -194,6 +198,9 @@ impl Args {
                     mapper_depth_std = Some(number(&argument, arguments.next())?)
                 }
                 "--rigid-track-check" => rigid_track_check = true,
+                "--mapper-match-distinct-px" => {
+                    match_distinct_px = number(&argument, arguments.next())?
+                }
                 "--lk-levels" => lk.levels = number(&argument, arguments.next())? as usize,
                 "--frontend" => {
                     frontend = match arguments.next().as_deref() {
@@ -230,6 +237,7 @@ impl Args {
             pyramid_scale,
             mapper_depth_std,
             rigid_track_check,
+            match_distinct_px,
         })
     }
 }
@@ -854,6 +862,7 @@ fn run(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
                 feature_quality_level: args.feature_quality,
                 feature_pyramid_levels: args.pyramid_levels,
                 feature_pyramid_scale: args.pyramid_scale,
+                match_distinct_radius_px: args.match_distinct_px,
                 ..OnlineMapperConfig::default()
             },
         ))

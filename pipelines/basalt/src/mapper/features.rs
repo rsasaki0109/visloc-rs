@@ -2749,6 +2749,88 @@ pub fn mutual_descriptor_matches_fused(
         .collect()
 }
 
+/// `mutual_descriptor_matches_fused`, except that the ratio test's second
+/// best ignores candidates within `radius` pixels of the best one in the
+/// same image. A corner detected on several pyramid levels has near-equal
+/// descriptors at nearly the same position; against the plain ratio test
+/// its copies make every match to it ambiguous. `radius <= 0` is the plain
+/// matcher.
+pub fn mutual_descriptor_matches_distinct(
+    left: &[[u8; 32]],
+    left_corners: &[Point2<f64>],
+    right: &[[u8; 32]],
+    right_corners: &[Point2<f64>],
+    config: OfflineMapperConfig,
+    radius: f64,
+) -> Vec<DescriptorMatch> {
+    if !(radius > 0.0) || left_corners.len() != left.len() || right_corners.len() != right.len() {
+        return mutual_descriptor_matches_fused(left, right, config);
+    }
+    const NONE: usize = usize::MAX;
+    let threshold = config.max_hamming;
+    let ratio = config.second_best_ratio;
+    let radius2 = radius * radius;
+    let near = |a: &Point2<f64>, b: &Point2<f64>| (a - b).norm_squared() <= radius2;
+    let accept = |best_index: usize, best: u32, second: u32| {
+        best_index != NONE && best < threshold && best as f64 * ratio <= second as f64
+    };
+    // Pass 1: the best per row and per column (ties: the latest wins, as in
+    // the fused matcher).
+    let mut row_best = vec![(500_u32, NONE); left.len()];
+    let mut col_best = vec![(500_u32, NONE); right.len()];
+    for (i, l) in left.iter().enumerate() {
+        for (j, r) in right.iter().enumerate() {
+            let distance = hamming_distance(l, r);
+            if distance <= row_best[i].0 {
+                row_best[i] = (distance, j);
+            }
+            if distance <= col_best[j].0 {
+                col_best[j] = (distance, i);
+            }
+        }
+    }
+    // Pass 2: the second best, away from the best's position.
+    let mut row_second = vec![500_u32; left.len()];
+    let mut col_second = vec![500_u32; right.len()];
+    for (i, l) in left.iter().enumerate() {
+        for (j, r) in right.iter().enumerate() {
+            let (rb, rj) = row_best[i];
+            let (cb, ci) = col_best[j];
+            if j == rj && i == ci {
+                continue;
+            }
+            let distance = hamming_distance(l, r);
+            if j != rj && distance < row_second[i] && !near(&right_corners[j], &right_corners[rj]) {
+                row_second[i] = distance.max(rb);
+            }
+            if i != ci && distance < col_second[j] && !near(&left_corners[i], &left_corners[ci]) {
+                col_second[j] = distance.max(cb);
+            }
+        }
+    }
+    let mut forward_accepted = BTreeMap::new();
+    for (i, &(best, j)) in row_best.iter().enumerate() {
+        if accept(j, best, row_second[i]) {
+            forward_accepted.insert(i, j);
+        }
+    }
+    libstdcxx_unordered_keys(forward_accepted.keys().map(|&key| key as u64))
+        .into_iter()
+        .filter_map(|key| {
+            let left_index = key as usize;
+            let right_index = forward_accepted[&left_index];
+            let (best, i) = col_best[right_index];
+            (accept(i, best, col_second[right_index]) && i == left_index).then_some(
+                DescriptorMatch {
+                    left: left_index as u64,
+                    right: right_index as u64,
+                    distance: hamming_distance(&left[left_index], &right[right_index]),
+                },
+            )
+        })
+        .collect()
+}
+
 pub fn mutual_descriptor_matches(
     left: &[[u8; 32]],
     right: &[[u8; 32]],
@@ -3611,6 +3693,67 @@ mod fused_matching_tests {
                 "seed {seed} varying {varying} {n}x{m}"
             );
         }
+    }
+
+    #[test]
+    fn distinct_matcher_keeps_a_match_whose_runner_up_is_its_own_copy() {
+        use super::mutual_descriptor_matches_distinct;
+        use nalgebra::Point2;
+        let config = OfflineMapperConfig::default();
+        let left = descriptors(40, 11, 32);
+        let mut right = descriptors(40, 12, 32);
+        let mut right_corners: Vec<Point2<f64>> = (0..40)
+            .map(|i| Point2::new(10.0 + 15.0 * i as f64, 50.0))
+            .collect();
+        let left_corners: Vec<Point2<f64>> = (0..40)
+            .map(|i| Point2::new(12.0 + 15.0 * i as f64, 60.0))
+            .collect();
+        // Right 5 is left 5 up to 10 bits; right 6 is the same corner one
+        // pyramid level up (one more bit, 1 px away).
+        // Distances 10 and 11: the plain ratio test (1.2) rejects the pair.
+        right[5] = left[5];
+        right[5][1] ^= 0xff;
+        right[5][2] ^= 0x03;
+        right[6] = right[5];
+        right[6][3] ^= 0x01;
+        right_corners[6] = Point2::new(right_corners[5].x + 1.0, 50.0);
+        let has = |matches: &[crate::mapper::DescriptorMatch]| {
+            matches.iter().any(|m| m.left == 5 && m.right == 5)
+        };
+        assert!(!has(&mutual_descriptor_matches_fused(
+            &left, &right, config
+        )));
+        let distinct = mutual_descriptor_matches_distinct(
+            &left,
+            &left_corners,
+            &right,
+            &right_corners,
+            config,
+            4.0,
+        );
+        assert!(has(&distinct));
+        // Radius 0 is the plain matcher.
+        assert_eq!(
+            mutual_descriptor_matches_distinct(
+                &left,
+                &left_corners,
+                &right,
+                &right_corners,
+                config,
+                0.0
+            ),
+            mutual_descriptor_matches_fused(&left, &right, config)
+        );
+        // Copies far apart stay ambiguous.
+        right_corners[6] = Point2::new(right_corners[5].x + 40.0, 50.0);
+        assert!(!has(&mutual_descriptor_matches_distinct(
+            &left,
+            &left_corners,
+            &right,
+            &right_corners,
+            config,
+            4.0,
+        )));
     }
 }
 

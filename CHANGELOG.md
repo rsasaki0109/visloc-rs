@@ -103,6 +103,12 @@ All notable changes to `visloc-rs` will be documented here.
   points, and the ones that disagree are dropped before the solve and from
   the tracker (`DenseLkTracker::drop_tracks`). TUM fr1_room 0.0615 → 0.0465
   m, fr3_long_office 0.0206 → 0.0170 m, fr2_desk Sim(3) 0.0251 → 0.0193 m.
+- `OnlineMapperConfig::match_distinct_radius_px` (default 0, off;
+  `--mapper-match-distinct-px` in the TUM demo) and
+  `features::mutual_descriptor_matches_distinct`: the keyframe matcher's
+  ratio test can ignore runner-up candidates within a radius of the best one,
+  i.e. the same corner found on another pyramid level. Measured on TUM, not
+  adopted (docs/tum_rgbd_vs_rtabmap.md, negative results).
 - `visloc_basalt::dense_lk` computes a tracking window's bilinear
   interpolation weights once per column and row instead of per pixel, with
   the same values bit for bit (tracking time on fr1_desk 26 → 10 s).

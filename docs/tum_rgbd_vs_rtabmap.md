@@ -242,7 +242,15 @@ on TUM (nearly all on motion-blurred frames). Measured changes, in order:
   0.0137 m, fr1_room 0.0465 m, but fr3_nostructure 0.0303 m (2400 points:
   0.0489 m, its end-of-sequence loop not closed; 3600 points with 10 loop
   candidates: 0.0301 m). 1600 points: fr3_nostructure 0.0165, fr2_desk
-  Sim(3) 0.0187 m. 800 is kept.
+  Sim(3) 0.0187 m. 800 is kept. At 3600 points fr3_nostructure's error is
+  spread over the whole run (not one bad loop) and the mapper accepts fewer
+  consecutive-keyframe pairs (601 vs 672). Not the cause: corners repeated
+  across pyramid levels making the ratio test ambiguous
+  (`OnlineMapperConfig::match_distinct_radius_px` 4 px, which ignores such
+  copies: fr3_nostructure 0.0301 m with 10 loop pairs instead of 4, fr2_desk
+  Sim(3) 0.0176 m, fr1_room 0.0459 m; at 800 points fr3_nostructure 0.0137
+  m); the depth residuals (none: 0.0281 m; σ 0.004: 0.0290 m); 4 instead of
+  8 levels (0.0330 m; fr2_desk Sim(3) 0.0174 m).
 - Fewer, coarser pyramid levels (4 levels, 1.4× apart): fr3_nostructure
   0.0156 m, fr1_room 0.0680 m with depth, worse than 9.
 - A constant-velocity prior on each new frame in the odometry (σ 1–2 cm,

@@ -249,6 +249,12 @@ pub struct OnlineMapperConfig {
     /// 0.7 on EuRoC), while the VIO's relative rotation is within 0.5 degrees
     /// of the ground truth. Default off.
     pub rotation_prior_ransac: bool,
+    /// Ratio test of the keyframe matcher: the second best ignores
+    /// candidates within this many pixels of the best one in the same image
+    /// (`features::mutual_descriptor_matches_distinct`), so a corner found on
+    /// several pyramid levels does not make its own matches ambiguous.
+    /// `0` (the default) is the plain matcher.
+    pub match_distinct_radius_px: f64,
     /// Before each optimize pass, drop feature tracks whose observations do
     /// not meet at one point under the keyframes' first VIO poses: a track
     /// is triangulated from its rays, and dropped when any ray misses the
@@ -486,6 +492,7 @@ impl Default for OnlineMapperConfig {
             loop_max_map_distance_m: 0.0,
             loop_max_map_distance_per_m: 0.0,
             rotation_prior_ransac: false,
+            match_distinct_radius_px: 0.0,
             track_check_max_residual_deg: 0.0,
             loop_metric_check_max_m: 0.0,
             loop_metric_check_per_m: 0.0,
@@ -1509,6 +1516,7 @@ impl OnlineNfrMapper {
             })
             .collect::<Vec<_>>();
         let feature_corners = &self.mapper.feature_corners;
+        let distinct_radius = self.config.match_distinct_radius_px;
         let outcomes: Vec<Option<CandidateMatchOutcome>> = candidates
             .par_iter()
             .zip(rotation_priors.par_iter())
@@ -1525,6 +1533,7 @@ impl OnlineNfrMapper {
                         })
                         .or(seed),
                     *rotation_prior,
+                    distinct_radius,
                 )
             })
             .collect();
@@ -3626,6 +3635,7 @@ fn evaluate_match_candidate(
     match_config: OfflineMapperConfig,
     seed: Option<u32>,
     rotation_prior: Option<Matrix3<f64>>,
+    distinct_radius: f64,
 ) -> Option<CandidateMatchOutcome> {
     if candidate.image.frame_id == query_id.frame_id
         || candidate.score <= config.frames_to_match_threshold
@@ -3640,8 +3650,18 @@ fn evaluate_match_candidate(
     // The mutual matches are computed once and serve the gate
     // (`match_temporal_stage`'s count), RANSAC (in the order
     // `match_temporal_ransac_seeded` would compute them) and the output.
-    let mutual =
-        mutual_descriptor_matches_fused(&left.descriptors, &right.descriptors, match_config);
+    let mutual = if distinct_radius > 0.0 {
+        crate::mapper::features::mutual_descriptor_matches_distinct(
+            &left.descriptors,
+            &left.corners,
+            &right.descriptors,
+            &right.corners,
+            match_config,
+            distinct_radius,
+        )
+    } else {
+        mutual_descriptor_matches_fused(&left.descriptors, &right.descriptors, match_config)
+    };
     if mutual.len() <= match_config.min_matches {
         return None;
     }
