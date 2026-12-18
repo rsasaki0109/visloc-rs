@@ -285,8 +285,8 @@
    "sequence": "fr1_xyz",
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "ATE RMSE SE(3), m",
-   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
-   "visloc_result": "0.0092 m",
+   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA, tracks checked against the rigid motion of their depth points) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
+   "visloc_result": "0.0089 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
    "reference_result": "0.0113, 0.0108, 0.0109 m",
    "verdict": "win",
@@ -296,7 +296,7 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg1_xyz-20261216",
+    "tum-rgbd-visloc-freiburg1_xyz-20261218",
     "tum-rgbd-rtabmap-freiburg1_xyz-r1-20261215",
     "tum-rgbd-rtabmap-freiburg1_xyz-r2-20261215",
     "tum-rgbd-rtabmap-freiburg1_xyz-r3-20261215"
@@ -310,10 +310,10 @@
    "sequence": "fr1_desk",
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "ATE RMSE SE(3), m",
-   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
-   "visloc_result": "0.0174 m",
+   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA, tracks checked against the rigid motion of their depth points) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
+   "visloc_result": "0.0176 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
-   "reference_result": "0.0539, 0.0382, 0.0672, 0.0485, 0.0623, 0.0262 (RTAB-Map's own RMSE; pose file overwritten), 0.0847 m",
+   "reference_result": "0.0539, 0.0382, 0.0672, 0.0485, 0.0623, 0.0262 (RTAB-Map's own RMSE; pose file overwritten), 0.0847, 0.0482, 0.0507 m",
    "verdict": "win",
    "claim_kind": "registered_run",
    "claim_scope": "supporting",
@@ -321,15 +321,17 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg1_desk-20261216",
+    "tum-rgbd-visloc-freiburg1_desk-20261218",
     "tum-rgbd-rtabmap-freiburg1_desk-r1-20261215",
     "tum-rgbd-rtabmap-freiburg1_desk-r2-20261215",
     "tum-rgbd-rtabmap-freiburg1_desk-r3-20261215",
     "tum-rgbd-rtabmap-freiburg1_desk-r4-20261216",
     "tum-rgbd-rtabmap-freiburg1_desk-r5-20261217",
-    "tum-rgbd-rtabmap-freiburg1_desk-r7-20261217"
+    "tum-rgbd-rtabmap-freiburg1_desk-r7-20261217",
+    "tum-rgbd-rtabmap-freiburg1_desk-r8-20261218",
+    "tum-rgbd-rtabmap-freiburg1_desk-r9-20261218"
    ],
-   "notes": "Below every RTAB-Map run (seven); RTAB-Map varies run to run with the same command."
+   "notes": "Below every RTAB-Map run (nine); RTAB-Map varies run to run with the same command."
   },
   {
    "comparison_id": "tum-rgbd-fr1-desk-runtime-rtabmap-0255",
@@ -339,9 +341,9 @@
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "wall time per frame, ms (whole tool run, 573 frames)",
    "protocol": "Each tool alone on the same four-core machine, one run after the other, the same settings as the ATE comparison; wall time of the whole run (visloc: summary.json wall_seconds, image decoding included; RTAB-Map: date before and after the rtabmap-rgbd_dataset command).",
-   "visloc_result": "102-117 ms per frame (58.4, 59.8, 65.4, 67.2 s)",
+   "visloc_result": "60-61 ms per frame (34.6, 35.1 s)",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
-   "reference_result": "192-213 ms per frame (122.3, 110.1, 113.8 s)",
+   "reference_result": "125-141 ms per frame (80.7, 71.7 s)",
    "verdict": "win",
    "claim_kind": "registered_run",
    "claim_scope": "supporting",
@@ -349,11 +351,11 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg1_desk-speed-20261217",
-    "tum-rgbd-rtabmap-freiburg1_desk-r5-20261217",
-    "tum-rgbd-rtabmap-freiburg1_desk-r7-20261217"
+    "tum-rgbd-visloc-freiburg1_desk-speed-20261218",
+    "tum-rgbd-rtabmap-freiburg1_desk-r8-20261218",
+    "tum-rgbd-rtabmap-freiburg1_desk-r9-20261218"
    ],
-   "notes": "About 1.8x faster. The visloc runs give byte-identical trajectories (0.0174 m). Not real time for either tool; an earlier session on a faster machine had visloc 267 and RTAB-Map 109 ms per frame before the speed changes."
+   "notes": "About 2.2x faster on a 2.3 GHz Xeon; on a 2.1 GHz Xeon, before the rigid track check, 102-117 vs 192-213 ms (runs tum-rgbd-visloc-freiburg1_desk-speed-20261217, rtabmap r5/r7-20261217). Not real time for either tool."
   },
   {
    "comparison_id": "tum-rgbd-fr1-desk2-rtabmap-0255",
@@ -362,8 +364,8 @@
    "sequence": "fr1_desk2",
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "ATE RMSE SE(3), m",
-   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
-   "visloc_result": "0.0250 m",
+   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA, tracks checked against the rigid motion of their depth points) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
+   "visloc_result": "0.0249 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
    "reference_result": "0.0411, 0.0587, 0.0443 m",
    "verdict": "win",
@@ -373,7 +375,7 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg1_desk2-20261216",
+    "tum-rgbd-visloc-freiburg1_desk2-20261218",
     "tum-rgbd-rtabmap-freiburg1_desk2-r1-20261215",
     "tum-rgbd-rtabmap-freiburg1_desk2-r2-20261215",
     "tum-rgbd-rtabmap-freiburg1_desk2-r3-20261215"
@@ -387,8 +389,8 @@
    "sequence": "fr1_room",
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "ATE RMSE SE(3), m",
-   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
-   "visloc_result": "0.0615 m",
+   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA, tracks checked against the rigid motion of their depth points) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
+   "visloc_result": "0.0465 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
    "reference_result": "0.0645, 0.0799, 0.0850 m",
    "verdict": "win",
@@ -398,12 +400,12 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg1_room-20261216",
+    "tum-rgbd-visloc-freiburg1_room-20261218",
     "tum-rgbd-rtabmap-freiburg1_room-r1-20261215",
     "tum-rgbd-rtabmap-freiburg1_room-r2-20261215",
     "tum-rgbd-rtabmap-freiburg1_room-r3-20261215"
    ],
-   "notes": "Narrow: 5% below RTAB-Map's best run. The odometry breaks on a motion-blurred bare cabinet at 28 s; per-frame RPE is higher for visloc (13.7 vs 9.6 mm)."
+   "notes": "28% below RTAB-Map's best run. Was 0.0615 m (5%) until the rigid track check dropped the LK tracks that slide on the motion-blurred cabinet at 28 s (odometry 0.258 -> 0.119 m)."
   },
   {
    "comparison_id": "tum-rgbd-fr2-desk-rtabmap-0255",
@@ -412,8 +414,8 @@
    "sequence": "fr2_desk",
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "ATE RMSE SE(3), m",
-   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
-   "visloc_result": "0.0741 m",
+   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA, tracks checked against the rigid motion of their depth points) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
+   "visloc_result": "0.0691 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
    "reference_result": "0.1243 m",
    "verdict": "win",
@@ -423,10 +425,10 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg2_desk-20261216",
+    "tum-rgbd-visloc-freiburg2_desk-20261218",
     "tum-rgbd-rtabmap-freiburg2_desk-r1-20261215"
    ],
-   "notes": "SE(3) win only: both tools read depth/5000 and fr2 depth is ~4% off; with Sim(3) alignment RTAB-Map is ahead (0.0162 vs 0.0251 m). RTAB-Map took 10.2 h."
+   "notes": "SE(3) win only: both tools read depth/5000 and fr2 depth is ~4% off; with Sim(3) alignment RTAB-Map is ahead (0.0162 vs 0.0193 m; 0.0251 m before the rigid track check)."
   },
   {
    "comparison_id": "tum-rgbd-fr3-long-office-household-rtabmap-0255",
@@ -435,8 +437,8 @@
    "sequence": "fr3_long_office_household",
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "ATE RMSE SE(3), m",
-   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
-   "visloc_result": "0.0206 m",
+   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA, tracks checked against the rigid motion of their depth points) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
+   "visloc_result": "0.0170 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
    "reference_result": "0.0216 m",
    "verdict": "win",
@@ -446,10 +448,10 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg3_long_office_household-20261216",
+    "tum-rgbd-visloc-freiburg3_long_office_household-20261218",
     "tum-rgbd-rtabmap-freiburg3_long_office_household-r1-20261215"
    ],
-   "notes": "Narrow (5%). Was behind (0.0326 m) until multi-scale mapper features and depth residuals in the mapper BA."
+   "notes": "21% below RTAB-Map. Was behind (0.0326 m) until multi-scale mapper features and depth residuals in the BA (0.0206 m), then the rigid track check (odometry 0.285 -> 0.097 m)."
   },
   {
    "comparison_id": "tum-rgbd-fr3-nostructure-texture-near-withloop-rtabmap-0255",
@@ -458,8 +460,8 @@
    "sequence": "fr3_nostructure_texture_near_withloop",
    "sensor_mode": "RGB-D (depth as a virtual right camera, Basalt port, online mapper)",
    "metric": "ATE RMSE SE(3), m",
-   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
-   "visloc_result": "0.0134 m",
+   "protocol": "Both tools on the same machine and the same RGB/depth pairs, depth = pixel/5000; evo_ape -a over all frames; visloc (scripts/run_tum_rgbd_basalt.sh: multi-scale mapper features, depth residuals in the mapper BA, tracks checked against the rigid motion of their depth points) is deterministic, RTAB-Map is listed per run (rtabmap-rgbd_dataset, every frame a node, Mem/STMSize 30).",
+   "visloc_result": "0.0139 m",
    "reference_system": "RTAB-Map 0.25.5 (built from source, same machine)",
    "reference_result": "0.0188, 0.0178 m",
    "verdict": "win",
@@ -469,7 +471,7 @@
     "docs/tum_rgbd_vs_rtabmap.md"
    ],
    "evidence_run_ids": [
-    "tum-rgbd-visloc-freiburg3_nostructure_texture_near_withloop-20261216",
+    "tum-rgbd-visloc-freiburg3_nostructure_texture_near_withloop-20261218",
     "tum-rgbd-rtabmap-freiburg3_nostructure_texture_near_withloop-r1-20261215",
     "tum-rgbd-rtabmap-freiburg3_nostructure_texture_near_withloop-r2-20261215"
    ],

@@ -1,0 +1,135 @@
+{
+  "artifacts": [
+    {
+      "exists": true,
+      "kind": "benchmark_doc",
+      "path": "docs/tum_rgbd_vs_rtabmap.md",
+      "sha256": "a51207670ec5d259a28d2b1be59231fcd2ce292a8d5311950a3f6085898aa6a1"
+    }
+  ],
+  "benchmark": {
+    "docs": [
+      "docs/tum_rgbd_vs_rtabmap.md"
+    ],
+    "id": "tum-rgbd-vs-rtabmap",
+    "name": "TUM RGB-D SLAM vs RTAB-Map 0.25.5",
+    "protocol": "TUM RGB-D sequence, RGB paired with the closest depth (<= 20 ms), depth = pixel/5000 for both tools; ATE RMSE from evo_ape tum groundtruth.txt EST -a (SE(3)) over all frames",
+    "script": "scripts/run_tum_rgbd_basalt.sh"
+  },
+  "build": {
+    "cargo": "cargo 1.94.0 (85eff7c80 2026-01-15)",
+    "cargo_lock_sha256": "a1ac13626085a34e4da1140c30012d74efed56d7cf87305f66a8f1f6252c37c7",
+    "features": [],
+    "profile": "release",
+    "rustc": "rustc 1.94.0 (4a4ef493e 2026-03-02)",
+    "target": null
+  },
+  "claim_scope": "supporting",
+  "command": {
+    "argv": [
+      "scripts/run_tum_rgbd_basalt.sh",
+      "rgbd_dataset_freiburg2_desk",
+      "(basalt_tum_rgbd_slam_demo",
+      "--config",
+      "configs/basalt/tum_rgbd/tum_rgbd_config.json",
+      "--mapper",
+      "--mapper-relative-pose-weight",
+      "0.03",
+      "--loop-candidates",
+      "5",
+      "--mapper-pyramid-levels",
+      "8",
+      "--mapper-depth-std",
+      "0.0015",
+      "--rigid-track-check)"
+    ],
+    "cwd": "/home/user/visloc-rs",
+    "raw": "scripts/run_tum_rgbd_basalt.sh rgbd_dataset_freiburg2_desk (basalt_tum_rgbd_slam_demo --config configs/basalt/tum_rgbd/tum_rgbd_config.json --mapper --mapper-relative-pose-weight 0.03 --loop-candidates 5 --mapper-pyramid-levels 8 --mapper-depth-std 0.0015 --rigid-track-check)"
+  },
+  "config": {
+    "config_files": [
+      {
+        "exists": true,
+        "kind": "config",
+        "path": "configs/basalt/tum_rgbd/tum_rgbd_config.json",
+        "sha256": "eb347b7bd66b5846a3ee5e5257791477631c9cfe63f71fcf8b07f0bafd76bfcd"
+      }
+    ],
+    "params": {
+      "engine": "visloc-basalt",
+      "frames": 2893
+    },
+    "seed": null
+  },
+  "created_utc": "2026-12-18T12:31:21Z",
+  "dataset": {
+    "checksum": "0d8e0119a4e9592b886c5ca954472c3270c01814dd2059fbe196d5c24c8f3d17",
+    "checksum_method": "sha256_groundtruth_txt",
+    "name": "TUM RGB-D",
+    "path": null,
+    "sequence": "rgbd_dataset_freiburg2_desk",
+    "version": "cvg.cit.tum.de rgbd_dataset_freiburg2_desk.tgz"
+  },
+  "failure_reason": null,
+  "git": {
+    "branch": "claude/nice-newton-hq5gbt",
+    "commit": "d272d1ae825d0818a8ec0e0aa52a1546e2786e66",
+    "dirty": false
+  },
+  "hardware": {
+    "gpu": null,
+    "hostname": "vm",
+    "machine": "x86_64",
+    "notes": "4-core Intel Xeon @ 2.30GHz cloud container, no GPU; each run alone on the machine",
+    "os": "Linux-6.18.44-fc-v2836-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "metrics": [
+    {
+      "implementation": null,
+      "name": "ate_rmse_se3",
+      "primary": true,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.069053
+    },
+    {
+      "implementation": null,
+      "name": "odometry_ate_rmse_se3",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.068718
+    },
+    {
+      "implementation": null,
+      "name": "ate_rmse_sim3",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "m",
+      "value": 0.019275
+    },
+    {
+      "implementation": null,
+      "name": "ms_per_frame",
+      "primary": false,
+      "source_artifact": null,
+      "unit": "ms",
+      "value": 85.4
+    },
+    {
+      "implementation": null,
+      "name": "mapper_loop_pairs",
+      "primary": false,
+      "source_artifact": null,
+      "unit": null,
+      "value": 334
+    }
+  ],
+  "models": [],
+  "notes": "Deterministic (all eight sequences repeated with a rebuilt binary: byte-identical trajectories). SLAM trajectory is trajectory_online.tum.",
+  "result_kind": "visloc_run",
+  "run_id": "tum-rgbd-visloc-freiburg2_desk-20261218",
+  "schema_version": 1,
+  "status": "success"
+}
