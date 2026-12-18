@@ -34,6 +34,7 @@ use visloc_basalt::{
 use visloc_core::geometry::SE3;
 
 use crate::gpu_flow::{GpuContext, GpuFlow};
+use crate::loops::{LoopCloser, LoopConfig, Pinhole};
 use crate::sync::{SyncEstimate, TimeSync};
 
 /// The pinned EuRoC configuration the phone settings start from.
@@ -474,6 +475,11 @@ pub struct FrameUpdate {
     pub held: bool,
     /// Watchdog restarts so far.
     pub resets: u32,
+    /// The loop closer kept this frame as its keyframe with this id
+    /// ([`Session::enable_loops`]); what the frame saw is anchored to it.
+    pub loop_keyframe: Option<u64>,
+    /// A loop closed on this frame: [`Session::loop_corrections`] changed.
+    pub loop_closed: bool,
 }
 
 /// Bilinear remap of distorted frames to the rig's pinhole camera: per
@@ -636,6 +642,12 @@ pub struct Session {
     hold: HoldState,
     resets: u32,
     sync: TimeSync,
+    /// Loop closure, when enabled, and the last few frames' pixels for it.
+    loops: Option<LoopCloser>,
+    loop_frames: VecDeque<(i64, Vec<u16>)>,
+    /// What the loop closer tried, one line per keyframe that had
+    /// candidates (the last 100); the caller may drain it.
+    pub loop_log: Vec<String>,
 }
 
 impl Session {
@@ -684,6 +696,9 @@ impl Session {
             still_hold: StillHold::default(),
             hold: HoldState::default(),
             resets: 0,
+            loops: None,
+            loop_frames: VecDeque::new(),
+            loop_log: Vec::new(),
         })
     }
 
@@ -762,7 +777,111 @@ impl Session {
         self.anchor = None;
         self.world_from_estimator = SE3::identity();
         self.recent.clear();
+        if let Some(loops) = self.loops.take() {
+            self.loops = Some(LoopCloser::new(loops.camera, loops.config));
+        }
+        self.loop_frames.clear();
         Ok(())
+    }
+
+    /// Turns on loop closure ([`crate::loops`]): keyframes are kept and
+    /// matched against older ones, and [`Self::loop_corrections`] moves
+    /// the path and the map onto the loops.
+    pub fn enable_loops(&mut self, config: LoopConfig) {
+        let r = &self.rig;
+        let camera = Pinhole {
+            width: r.width,
+            height: r.height,
+            fx: r.fx,
+            fy: r.fy,
+            cx: r.cx,
+            cy: r.cy,
+        };
+        self.loops = Some(LoopCloser::new(camera, config));
+    }
+
+    pub fn loops(&self) -> Option<&LoopCloser> {
+        self.loops.as_ref()
+    }
+
+    /// Every loop keyframe's correction (its id, and `T` taking the VIO
+    /// world to the corrected one for what was seen from it); empty with
+    /// loop closure off.
+    pub fn loop_corrections(&self) -> Vec<(u64, SE3)> {
+        self.loops
+            .as_ref()
+            .map(LoopCloser::corrections)
+            .unwrap_or_default()
+    }
+
+    /// The correction of whatever comes after the last loop.
+    pub fn loop_correction_latest(&self) -> SE3 {
+        self.loops
+            .as_ref()
+            .map(LoopCloser::correction_latest)
+            .unwrap_or_else(SE3::identity)
+    }
+
+    fn keep_for_loops(&mut self, timestamp_ns: i64, pixels: &[u16]) {
+        if self.loops.is_none() {
+            return;
+        }
+        // The GPU pipeline estimates a frame while the next is on the GPU.
+        while self.loop_frames.len() >= 3 {
+            self.loop_frames.pop_front();
+        }
+        self.loop_frames.push_back((timestamp_ns, pixels.to_vec()));
+    }
+
+    /// Offers a tracking keyframe to the loop closer.
+    fn close_loops(&mut self, update: &mut FrameUpdate) {
+        if !update.is_keyframe || update.status != Status::Tracking || self.loops.is_none() {
+            return;
+        }
+        let Some(k) = self
+            .loop_frames
+            .iter()
+            .position(|(t, _)| *t == update.timestamp_ns)
+        else {
+            return;
+        };
+        let (_, pixels) = self.loop_frames.remove(k).expect("found");
+        let (w, h) = (self.rig.width as usize, self.rig.height as usize);
+        let Ok(image) = RawU16Image::new(w, h, pixels) else {
+            return;
+        };
+        let world: std::collections::HashMap<u64, Vector3<f64>> = self
+            .adapter
+            .estimator
+            .landmark_positions_world()
+            .into_iter()
+            .map(|(id, p)| {
+                (
+                    id,
+                    self.world_from_estimator.transform_point(&p.into()).coords,
+                )
+            })
+            .collect();
+        let landmarks: Vec<(f32, f32, Vector3<f64>)> = update
+            .tracks
+            .iter()
+            .filter_map(|&(id, x, y)| world.get(&id).map(|p| (x, y, *p)))
+            .collect();
+        let loops = self.loops.as_mut().expect("checked");
+        let outcome = loops.add_keyframe(
+            update.timestamp_ns,
+            &update.camera_to_world,
+            &image,
+            &landmarks,
+        );
+        update.loop_keyframe = outcome.kept;
+        update.loop_closed = outcome.closed;
+        if !outcome.detail.is_empty() {
+            if self.loop_log.len() >= 100 {
+                self.loop_log.remove(0);
+            }
+            self.loop_log.push(outcome.detail);
+        }
     }
 
     /// A new estimator from the next frame; the caller's world is kept.
@@ -1037,6 +1156,7 @@ impl Session {
             return Err("frame is not ready (IMU behind or timestamp not increasing)".into());
         }
         let pixels = self.pixels(gray)?;
+        self.keep_for_loops(timestamp_ns, &pixels);
         let (w, h) = (self.rig.width as usize, self.rig.height as usize);
         let cam0 = RawU16Image::new(w, h, pixels).map_err(|e| e.to_string())?;
         let tracks = self
@@ -1101,7 +1221,8 @@ impl Session {
             .adapter
             .process_tracks_no_trace(tracks, &p.imu, p.initialization_imu)
             .map_err(|e| e.to_string())?;
-        let update = self.finish(p, output)?;
+        let mut update = self.finish(p, output)?;
+        self.close_loops(&mut update);
         self.last_update = Some(update.clone());
         Ok(update)
     }
@@ -1172,6 +1293,8 @@ impl Session {
             },
             held: last.held,
             resets: self.resets,
+            loop_keyframe: None,
+            loop_closed: false,
         }
     }
 
@@ -1217,6 +1340,7 @@ impl Session {
             return Err("frame timestamp is not increasing".into());
         }
         let pixels = self.pixels(gray)?;
+        self.keep_for_loops(timestamp_ns, &pixels);
         let seq = self.gpu_seq;
         self.gpu.as_mut().ok_or("no GPU frontend")?.submit(
             seq,
@@ -1493,6 +1617,8 @@ impl Session {
             status,
             held,
             resets: self.resets,
+            loop_keyframe: None,
+            loop_closed: false,
         })
     }
 

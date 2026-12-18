@@ -7,12 +7,13 @@
 // (WebGPU), one frame ahead of the estimator (see gpuLoop).
 //
 // Messages in:  init { threads }, start { rig, overrides, watchdog, gpu,
-//               estimateEvery },
+//               estimateEvery, loops },
 //               imu { samples: Float64Array buffer }, frame { t, gray, width,
 //               height }, reset, stop.
 // Messages out: ready { threaded, threads, webgpu }, started { gpu: adapter
 //               description or null }, result { ...update, ms, gpuWaitMs?,
-//               landmarks?, landmarkIds? }, dropped { count }, error { message },
+//               landmarks?, landmarkIds?, loopKeyframe?, loopClosed,
+//               corrections?, loopStats? }, dropped { count }, error { message },
 //               log { level, message }, stats { ... } (every second, also a
 //               heartbeat: none arrive while the worker is stuck).
 
@@ -231,6 +232,8 @@ function post(v, u, frame, timing) {
     status: u.status,
     held: u.held,
     resets: u.resets,
+    loopKeyframe: u.loopKeyframe,
+    loopClosed: u.loopClosed,
     width: frame.width,
     height: frame.height,
   };
@@ -241,8 +244,13 @@ function post(v, u, frame, timing) {
     message.landmarkIds = v.landmarkIds();
     framesSinceLandmarks = 0;
   }
+  if (u.loopClosed) {
+    message.corrections = v.loopCorrections();
+    message.loopStats = v.loopStats();
+  }
   const transfer = [message.trackIds.buffer, message.trackXY.buffer];
   if (message.landmarks) transfer.push(message.landmarks.buffer, message.landmarkIds.buffer);
+  if (message.corrections) transfer.push(message.corrections.buffer);
   postMessage(message, transfer);
 }
 
@@ -286,6 +294,7 @@ onmessage = async (event) => {
           const v = new wasm.Vio(m.rig, m.overrides);
           if (m.watchdog) v.setWatchdog(m.watchdog);
           if (m.estimateEvery > 1) v.setEstimateEvery(m.estimateEvery);
+          if (m.loops) v.enableLoops();
           const gpu = m.gpu ? await attachGpu(v) : null;
           vio = v;
           for (const samples of imuBacklog) stats.imuAccepted += vio.pushImu(samples);
