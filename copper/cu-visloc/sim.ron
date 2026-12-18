@@ -1,15 +1,15 @@
-// Simulation: a synthetic static stereo rig feeding the Basalt VIO task.
-// The VIO task's `calibration`/`config` paths are filled in by the application.
+// Replay the phone camera and IMU through the browser demo's native Basalt session.
 (
     tasks: [
-        (id: "rig", type: "SyntheticRig"),
-        (id: "vio", type: "cu_visloc::tasks::BasaltVioTask"),
-        (id: "poses", type: "PoseCollector"),
+        (id: "recording", type: "Advio"),
+        (id: "vio", type: "PhoneVio"),
+        (id: "viewer", type: "Viewer"),
     ],
     cnx: [
-        (src: "rig", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
-        (src: "rig", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
-        (src: "vio", dst: "poses", msg: "cu_visloc::msgs::VioPose"),
+        (src: "recording", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "recording", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "recording", dst: "viewer", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "viewer", msg: "Estimate"),
     ],
     logging: (enable_task_logging: false),
 )

@@ -1,208 +1,147 @@
-//! The Basalt VIO task inside a real Copper runtime: a synthetic static
-//! stereo rig -> `BasaltVioTask` -> a collecting sink, built by
-//! `#[copper_runtime]` from `sim.ron`.
+//! Replay the bundled ADVIO walk at sensor time through Copper.
+mod advio;
+mod viewer;
 
-mod rig;
-
-use std::sync::Mutex;
-
+use advio::{Advio, Recording};
+use cu29::bincode::{Decode, Encode};
 use cu29::prelude::*;
-use cu_visloc::msgs::{CameraFrame, ImuBatch, VioPose};
-use rig::*;
-static POSES: Mutex<Vec<VioPose>> = Mutex::new(Vec::new());
+use cu_visloc::msgs::{CameraFrame, ImuBatch};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+use viewer::Viewer;
+use visloc_wasm::vio::Session;
+
+#[derive(Default, Debug, Clone, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct Estimate {
+    position: [f32; 3],
+    tracks: Vec<[f32; 2]>,
+    landmarks: Vec<[f32; 3]>,
+    speed: f64,
+    latency_ms: f64,
+    resets: u32,
+}
 
 #[derive(Reflect)]
 #[reflect(from_reflect = false)]
-pub struct SyntheticRig {
+pub struct PhoneVio {
     #[reflect(ignore)]
-    rig: SyntheticStereo,
-    next: i64,
+    // Reflect requires Sync. The session has Cell counters, but Copper
+    // gives process exclusive access, so get_mut never needs to lock.
+    session: std::sync::Mutex<Session>,
+    #[reflect(ignore)]
+    rig: visloc_wasm::vio::PhoneRig,
 }
 
-impl Freezable for SyntheticRig {}
+impl Freezable for PhoneVio {}
 
-impl CuSrcTask for SyntheticRig {
+impl CuTask for PhoneVio {
     type Resources<'r> = ();
-    type Output<'m> = output_msg!(ImuBatch, CameraFrame);
+    type Input<'m> = input_msg!('m, ImuBatch, CameraFrame);
+    type Output<'m> = output_msg!(Estimate);
 
-    fn new(_config: Option<&ComponentConfig>, _resources: ()) -> CuResult<Self> {
+    fn new(_: Option<&ComponentConfig>, _: ()) -> CuResult<Self> {
+        let rig = Recording::load()?.rig()?;
+        let session = Session::new(rig.clone(), vec![]).map_err(CuError::from)?;
         Ok(Self {
-            rig: SyntheticStereo::new(),
-            next: 0,
+            session: session.into(),
+            rig,
         })
     }
 
-    fn process(&mut self, _ctx: &CuContext, output: &mut Self::Output<'_>) -> CuResult<()> {
-        let (imu, camera) = output;
-        let (batch, frame) = self.rig.frame(self.next);
-        self.next += 1;
-        imu.set_payload(batch);
-        camera.set_payload(frame);
-        Ok(())
-    }
-}
-
-#[derive(Reflect)]
-pub struct PoseCollector;
-
-impl Freezable for PoseCollector {}
-
-impl CuSinkTask for PoseCollector {
-    type Resources<'r> = ();
-    type Input<'m> = input_msg!(VioPose);
-
-    fn new(_config: Option<&ComponentConfig>, _resources: ()) -> CuResult<Self> {
-        Ok(Self)
-    }
-
-    fn process(&mut self, _ctx: &CuContext, input: &Self::Input<'_>) -> CuResult<()> {
-        if let Some(pose) = input.payload() {
-            POSES.lock().unwrap().push(pose.clone());
+    fn process(
+        &mut self,
+        _: &CuContext,
+        input: &Self::Input<'_>,
+        output: &mut Self::Output<'_>,
+    ) -> CuResult<()> {
+        let (Some(batch), Some(frame)) = (input.0.payload(), input.1.payload()) else {
+            output.clear_payload();
+            return Ok(());
+        };
+        let start = Instant::now();
+        let session = self.session.get_mut().map_err(|_| "VIO session poisoned")?;
+        for sample in &batch.samples {
+            session.push_imu(sample.to_basalt().ok_or("Invalid IMU sample")?);
         }
+        let gray: Vec<_> = frame.left.pixels.iter().map(|p| (p >> 8) as u8).collect();
+        let update = session
+            .process(frame.stamp_ns, &gray)
+            .map_err(CuError::from)?;
+        let latency_ms = start.elapsed().as_secs_f64() * 1000.;
+        let tracks = update
+            .tracks
+            .iter()
+            .map(|&(_, x, y)| advio::sensor_pixel(&self.rig, x, y))
+            .collect();
+        output.set_payload(Estimate {
+            position: update.camera_to_world.translation.cast::<f32>().into(),
+            tracks,
+            landmarks: session.landmarks(),
+            speed: update.state.velocity_world_m_s.norm(),
+            latency_ms,
+            resets: update.resets,
+        });
         Ok(())
     }
 }
 
 #[copper_runtime(config = "sim.ron")]
-struct VioApp {}
+struct Walk {}
 
-fn graph_config() -> CuConfig {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/sim.ron");
-    let mut config = read_configuration(path).unwrap();
-    let graph = config.get_graph_mut(None).unwrap();
-    let vio = graph.get_node_id_by_name("vio").unwrap();
-    let node = graph.get_node_mut(vio).unwrap();
-    node.set_param(
-        "calibration",
-        euroc_calibration_path().display().to_string(),
-    );
-    node.set_param("config", euroc_config_path().display().to_string());
-    config
-}
-
-fn simulate(cycles: usize) -> Vec<VioPose> {
-    let dir = tempfile::tempdir().unwrap();
-    let mut app = VioApp::builder()
-        .with_config(graph_config())
-        .with_log_path(dir.path().join("vio.copper"), Some(32 * 1024 * 1024))
-        .unwrap()
-        .build()
-        .unwrap()
-        .start()
-        .unwrap();
-
-    for _ in 0..cycles {
-        app.run_one_iteration().unwrap();
-    }
-    drop(app.stop().unwrap());
-    std::mem::take(&mut *POSES.lock().unwrap())
-}
-
-fn main() {
-    println!("Simulating a stationary stereo rig at 20 Hz with a 200 Hz IMU");
-    let poses = simulate(30);
-    assert_eq!(poses.len(), 30, "expected one pose per stereo frame");
-    for pose in poses {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data = Recording::load()?;
+    println!("{}\nhttps://github.com/AaltoVision/ADVIO", data.source);
+    let headless = std::env::args().any(|arg| arg == "--headless");
+    let rec = re_sdk::RecordingStreamBuilder::new("Copper • ADVIO 02");
+    std::fs::create_dir_all("target")?;
+    let rec = if headless {
+        rec.save("target/advio.rrd")?
+    } else {
+        rec.serve_grpc_opts("127.0.0.1", 9876, re_sdk::ServerOptions::default())?
+    };
+    viewer::layout(&rec)?;
+    re_sdk::RecordingStream::set_global(re_sdk::StoreKind::Recording, Some(rec.clone()));
+    let dir = tempfile::tempdir_in("target")?;
+    let mut app = Walk::builder()
+        .with_log_path(dir.path().join("walk.copper"), Some(32 * 1024 * 1024))?
+        .build()?
+        .start()?;
+    let _web = if headless {
+        None
+    } else {
+        let web = re_sdk::serve_web_viewer(re_sdk::web_viewer::WebViewerConfig {
+            bind_ip: "127.0.0.1".into(),
+            connect_to: vec!["rerun+http://127.0.0.1:9876/proxy".into()],
+            ..Default::default()
+        })?;
         println!(
-            "Frame {:02} | {:3} observations | position (m) {:.5?}",
-            pose.frame_id, pose.observation_count, pose.translation
+            "{}?url=rerun%2Bhttp%3A%2F%2F127.0.0.1%3A9876%2Fproxy",
+            web.server_url()
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use cu_visloc::pipeline::{ThreadedVio, VioEvent};
-    use cu_visloc::tasks::BasaltVioConfig;
-
-    fn assert_static_rig_trajectory(poses: &[VioPose]) {
-        for (index, pose) in poses.iter().enumerate() {
-            assert_eq!(pose.frame_id, index as u64);
-            assert_eq!(
-                pose.camera_stamp_ns,
-                START_NS + index as i64 * CAMERA_PERIOD_NS
+        Some(web)
+    };
+    let start = Instant::now();
+    for time in &data.frame_times {
+        if !headless {
+            std::thread::sleep(
+                Duration::from_secs_f64(time - data.frame_times[0]).saturating_sub(start.elapsed()),
             );
-            let t = nalgebra::Vector3::from(pose.translation);
-            assert!(t.iter().all(|v| v.is_finite()));
-            // A static rig must not drift far in 1.5 s.
-            assert!(t.norm() < 0.5, "frame {index}: drift {t:?}");
-            assert_eq!(pose.reset_count, 0);
         }
-        assert!(poses.iter().any(|pose| pose.observation_count > 20));
-        // Gravity alignment from the IMU: body +x (measured specific force)
-        // maps to world +z.
-        let up = poses.last().unwrap().rotation() * nalgebra::Vector3::x();
-        assert!(up.z > 0.99, "body x should point up, got {up:?}");
+        app.run_one_iteration()?;
     }
-
-    #[test]
-    fn copper_graph_runs_basalt_vio_on_a_static_synthetic_rig() {
-        let cycles = 30;
-        let poses = simulate(cycles);
-        // Each cycle's IMU batch reaches the frame stamp, so every frame is
-        // estimated in the cycle it arrives.
-        assert_eq!(poses.len(), cycles);
-        assert_static_rig_trajectory(&poses);
-    }
-
-    #[test]
-    fn threaded_estimator_matches_inline() {
-        let config = BasaltVioConfig {
-            calibration: Some(euroc_calibration_path()),
-            config: Some(euroc_config_path()),
-            // No frame may be dropped while the worker catches up.
-            max_queued_frames: 64,
-            ..BasaltVioConfig::default()
-        };
-        let frames = 20;
-        let poses = |events: Vec<VioEvent>| -> Vec<VioPose> {
-            events
-                .into_iter()
-                .map(|event| match event {
-                    VioEvent::Pose(pose) => pose,
-                    other => panic!("unexpected {other:?}"),
-                })
-                .collect()
-        };
-        let mut rig = SyntheticStereo::new();
-        let mut inline = config.build_pipeline().unwrap();
-        let mut inline_events = Vec::new();
-        for index in 0..frames {
-            let (batch, frame) = rig.frame(index);
-            for sample in &batch.samples {
-                inline.push_imu(sample.to_basalt().unwrap());
-            }
-            inline.push_frame(
-                frame.stamp_ns,
-                frame.left.to_basalt().unwrap(),
-                frame.right.map(|right| right.to_basalt().unwrap()),
-            );
-            inline_events.extend(inline.step());
+    drop(app.stop()?);
+    drop(dir);
+    re_sdk::RecordingStream::set_global(re_sdk::StoreKind::Recording, None);
+    rec.flush_blocking()?;
+    println!("Finished {} frames.", data.frame_times.len());
+    if headless {
+        println!("Saved target/advio.rrd");
+    } else {
+        println!("Scrub the recording in Rerun. Press Ctrl+C to stop serving.");
+        loop {
+            std::thread::park();
         }
-        let mut rig = SyntheticStereo::new();
-        let mut threaded = ThreadedVio::spawn(config.build_pipeline().unwrap()).unwrap();
-        let mut threaded_events = Vec::new();
-        for index in 0..frames {
-            let (batch, frame) = rig.frame(index);
-            threaded.push_imu(
-                batch
-                    .samples
-                    .iter()
-                    .map(|s| s.to_basalt().unwrap())
-                    .collect(),
-            );
-            threaded.push_frame(
-                frame.stamp_ns,
-                frame.left.to_basalt().unwrap(),
-                frame.right.map(|right| right.to_basalt().unwrap()),
-            );
-            threaded_events.extend(threaded.drain());
-        }
-        threaded_events.extend(threaded.finish());
-        let inline = poses(inline_events);
-        assert_eq!(inline.len(), frames as usize);
-        assert_static_rig_trajectory(&inline);
-        assert_eq!(poses(threaded_events), inline);
     }
+    Ok(())
 }

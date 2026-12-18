@@ -56,6 +56,9 @@ path = "examples/copper_euroc_people.rs"
 required-features = ["people"]
 
 [dependencies]
+re_sdk = { version = "=0.34.1", features = ["web_viewer", "server"] }
+re_sdk_types = "=0.34.1"
+visloc-wasm = { path = "../../bindings/wasm" }
 tempfile = "3"
 cu29 = "1.4"
 serde = { version = "1", features = ["derive"] }
