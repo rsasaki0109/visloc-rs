@@ -63,7 +63,9 @@ demo".
 
 ## The map
 
-The map view shows the path and the points mapped so far. The VIO keeps
+The map view shows the path and the points mapped so far: "follow" keeps
+the phone in view close up, "whole map" frames all of it from above (and
+keeps it framed as it grows). The VIO keeps
 only a short window of landmarks, so the page keeps the rest: a landmark
 joins the map once it has been in two of the window's snapshots (one per
 keyframe, or every 15 frames) and lies within 12 m of the camera, and stays

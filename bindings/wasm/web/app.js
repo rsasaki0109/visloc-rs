@@ -1388,7 +1388,12 @@ controls.target.set(0, 0, 0);
 let follow = true;
 let mapDirty = true;
 let mapVisible = localStorage.getItem("visloc-vio-map") !== "0";
-controls.addEventListener("start", () => setFollow(false));
+let overview = false;
+let overviewAt = 0;
+controls.addEventListener("start", () => {
+  setFollow(false);
+  setOverview(false);
+});
 controls.addEventListener("change", () => (mapDirty = true));
 
 const grid = new THREE.GridHelper(40, 40, 0x3a4048, 0x23272c);
@@ -1399,6 +1404,9 @@ trailGeometry.setAttribute("position", new THREE.BufferAttribute(trail, 3));
 trailGeometry.setDrawRange(0, 0);
 const trailLine = new THREE.Line(trailGeometry, new THREE.LineBasicMaterial({ color: 0xe0835c }));
 trailLine.frustumCulled = false;
+// Over the map points, which would hide it from above.
+trailLine.material.depthTest = false;
+trailLine.renderOrder = 1;
 const landmarkGeometry = new THREE.BufferGeometry();
 landmarkGeometry.setAttribute("position", new THREE.BufferAttribute(landmarkPositions, 3));
 landmarkGeometry.setDrawRange(0, 0);
@@ -1439,7 +1447,52 @@ function setFollow(on) {
   $("follow").setAttribute("aria-pressed", String(on));
   $("follow").textContent = on ? "following" : "follow";
 }
-$("follow").onclick = () => setFollow(true);
+$("follow").onclick = () => {
+  setOverview(false);
+  setFollow(true);
+};
+
+// The whole map from above: the path and the map points framed, kept
+// framed (once a second) as they grow.
+function setOverview(on) {
+  overview = on;
+  $("overview").setAttribute("aria-pressed", String(on));
+  if (on) {
+    setFollow(false);
+    overviewAt = performance.now();
+    frameWholeMap();
+  }
+}
+$("overview").onclick = () => setOverview(!overview);
+
+function frameWholeMap() {
+  // The extent of the path, and of the map points' middle 96 % (a few far
+  // monocular points would shrink the rest), from every 4th point.
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < trailCount; i++) {
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], trail[3 * i + k]);
+      hi[k] = Math.max(hi[k], trail[3 * i + k]);
+    }
+  }
+  if (mapCount > 0) {
+    for (let k = 0; k < 3; k++) {
+      const v = [];
+      for (let i = 0; i < mapCount; i += 4) v.push(mapPositions[3 * i + k]);
+      v.sort((a, b) => a - b);
+      lo[k] = Math.min(lo[k], v[Math.floor(0.02 * (v.length - 1))]);
+      hi[k] = Math.max(hi[k], v[Math.ceil(0.98 * (v.length - 1))]);
+    }
+  }
+  if (!(hi[0] >= lo[0])) return;
+  const center = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+  const half = Math.max((hi[0] - lo[0]) / Math.max(mapCamera.aspect, 0.1), hi[1] - lo[1], 4) / 2;
+  const d = (1.15 * half) / Math.tan((mapCamera.fov * Math.PI) / 360);
+  controls.target.copy(center);
+  // Nearly straight down, tilted a little so heights still show.
+  mapCamera.position.set(center.x, center.y - 0.25 * d, center.z + d);
+  mapDirty = true;
+}
 
 function renderMap() {
   if (!mapVisible) return;
@@ -1450,6 +1503,10 @@ function renderMap() {
     if (!imuOnly) phone.applyMatrix4(latestCorrection);
     grid.position.x = Math.round(pose.p[0]);
     grid.position.y = Math.round(pose.p[1]);
+    if (overview && performance.now() - overviewAt > 1000) {
+      overviewAt = performance.now();
+      frameWholeMap();
+    }
     if (follow) {
       const target = phone.position;
       const offset = mapCamera.position.clone().sub(controls.target);
