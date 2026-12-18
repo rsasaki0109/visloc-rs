@@ -8,13 +8,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 - RGB-D SLAM on TUM RGB-D with the Basalt port, compared against RTAB-Map
   0.25.5 on eight sequences (docs/tum_rgbd_vs_rtabmap.md): ATE lower than
-  every RTAB-Map run on all seven sequences both finish: fr1_xyz (0.0092 vs
-  0.0108–0.0113 m), fr1_desk (0.0174 vs 0.038–0.067 m), fr1_desk2 (0.0250
-  vs 0.041–0.059 m), fr1_room (0.0615 vs 0.064–0.085 m), fr2_desk (0.0741
-  vs 0.1243 m, SE(3); Sim(3) 0.0251 vs 0.0162 m), fr3_long_office_household
-  (0.0206 vs 0.0216 m) and fr3_nostructure_texture_near_withloop (0.0134 vs
-  0.018–0.019 m); about 1.8× faster per frame on fr1_desk (102–117 vs
-  192–213 ms, the same machine). `examples/basalt_tum_rgbd_slam_demo.rs` feeds the depth
+  every RTAB-Map run on all seven sequences both finish, by 21% or more:
+  fr1_xyz (0.0089 vs 0.0108–0.0113 m), fr1_desk (0.0176 vs 0.026–0.085 m),
+  fr1_desk2 (0.0249 vs 0.041–0.059 m), fr1_room (0.0465 vs 0.064–0.085 m),
+  fr2_desk (0.0691 vs 0.1243 m, SE(3); Sim(3) 0.0193 vs 0.0162 m),
+  fr3_long_office_household (0.0170 vs 0.0216 m) and
+  fr3_nostructure_texture_near_withloop (0.0139 vs 0.018–0.019 m); about
+  2.2× faster per frame on fr1_desk (60–61 vs 125–141 ms, the same machine).
+  `examples/basalt_tum_rgbd_slam_demo.rs` feeds the depth
   map as a virtual right camera (`u - b * fx / d`) to the estimator's new
   stereo visual-only mode (`config.vio_visual_only` with two cameras; one
   camera keeps the monocular mode) and runs the online mapper with
@@ -96,6 +97,12 @@ All notable changes to `visloc-rs` will be documented here.
   frame order. `summary.json` gains the main thread's `stage_seconds`, and
   `TUM_RGBD_TIMING_JSON` writes the estimator's timing breakdown when the
   `basalt-timing-breakdown` feature is built.
+- `basalt_tum_rgbd_slam_demo --rigid-track-check` (passed by
+  `scripts/run_tum_rgbd_basalt.sh`): tracks with depth in consecutive frames
+  are checked against a deterministic RANSAC rigid motion of their 3D
+  points, and the ones that disagree are dropped before the solve and from
+  the tracker (`DenseLkTracker::drop_tracks`). TUM fr1_room 0.0615 → 0.0465
+  m, fr3_long_office 0.0206 → 0.0170 m, fr2_desk Sim(3) 0.0251 → 0.0193 m.
 - `visloc_basalt::dense_lk` computes a tracking window's bilinear
   interpolation weights once per column and row instead of per pixel, with
   the same values bit for bit (tracking time on fr1_desk 26 → 10 s).

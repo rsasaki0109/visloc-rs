@@ -37,12 +37,11 @@ RTAB-Map is not deterministic run to run (fr1_desk: 0.054, 0.038, 0.067, then
 ```text
 basalt_tum_rgbd_slam_demo --tum-dir SEQ --config configs/basalt/tum_rgbd/tum_rgbd_config.json \
   --out-dir OUT --mapper --mapper-relative-pose-weight 0.03 --loop-candidates 5 \
-  --mapper-pyramid-levels 8 --mapper-depth-std 0.0015
+  --mapper-pyramid-levels 8 --mapper-depth-std 0.0015 --rigid-track-check
 ```
 
-One config for all eight sequences. The run is deterministic (fr1_desk,
-fr1_room, fr3_long_office and fr3_nostructure repeated with a rebuilt binary:
-the same ATE to the last digit).
+One config for all eight sequences. The run is deterministic (all eight
+sequences repeated with a rebuilt binary: byte-identical trajectories).
 
 **Metric.** ATE RMSE from `evo_ape tum groundtruth.txt EST -a` (SE(3)
 alignment) over all frames. visloc's SLAM trajectory is
@@ -55,45 +54,46 @@ ATE RMSE (m), SE(3). Lower is better.
 
 | sequence | frames | visloc odometry | **visloc SLAM** | RTAB-Map (each run) | verdict |
 | --- | ---: | ---: | ---: | --- | --- |
-| fr1_xyz | 792 | 0.0360 | **0.0092** | 0.0113, 0.0108, 0.0109 | win |
-| fr1_desk | 573 | 0.0429 | **0.0174** | 0.0539, 0.0382, 0.0672, 0.0485, 0.0623, 0.0262¹, 0.0847 | win |
-| fr1_desk2 | 620 | 0.0790 | **0.0250** | 0.0411, 0.0587, 0.0443 | win |
-| fr1_room | 1,352 | 0.2578 | **0.0615** | 0.0645, 0.0799, 0.0850 | win (narrow) |
-| fr2_xyz | 3,615 | 0.0257 | **0.0180** | did not finish (stopped at 1,355 of 3,615 frames after 9.5 h) | – |
-| fr2_desk | 2,893 | 0.0795 | **0.0741** | 0.1243 | win (SE(3); see below) |
-| fr3_long_office_household | 2,488 | 0.2850 | **0.0206** | 0.0216 | win (narrow) |
-| fr3_nostructure_texture_near_withloop | 1,639 | 0.0598 | **0.0134** | 0.0188, 0.0178 | win |
+| fr1_xyz | 792 | 0.0348 | **0.0089** | 0.0113, 0.0108, 0.0109 | win |
+| fr1_desk | 573 | 0.0416 | **0.0176** | 0.0539, 0.0382, 0.0672, 0.0485, 0.0623, 0.0262¹, 0.0847, 0.0482, 0.0507 | win |
+| fr1_desk2 | 620 | 0.0577 | **0.0249** | 0.0411, 0.0587, 0.0443 | win |
+| fr1_room | 1,352 | 0.1186 | **0.0465** | 0.0645, 0.0799, 0.0850 | win |
+| fr2_xyz | 3,615 | 0.0269 | **0.0161** | did not finish (stopped at 1,355 of 3,615 frames after 9.5 h) | – |
+| fr2_desk | 2,893 | 0.0687 | **0.0691** | 0.1243 | win (SE(3); see below) |
+| fr3_long_office_household | 2,488 | 0.0968 | **0.0170** | 0.0216 | win |
+| fr3_nostructure_texture_near_withloop | 1,639 | 0.0643 | **0.0139** | 0.0188, 0.0178 | win |
 
 ¹ RTAB-Map's own RMSE for that run (its pose file was overwritten by the
 next run; for the other two runs of that session RTAB-Map's own RMSE and
 evo's agree to 0.05 mm).
 
 On all seven sequences both tools finished, visloc's ATE is below every
-RTAB-Map run. Two margins are thin: fr3_long_office (5%) and fr1_room (5%
-below RTAB-Map's best run of three).
+RTAB-Map run. The closest margins are fr3_long_office (21%) and fr1_room
+(28% below RTAB-Map's best run of three).
 
-Per-frame drift (RPE RMSE, 1 frame, translation) is lower for visloc on
-fr1_desk (8.9 vs 9.5 mm), fr1_desk2 (9.5 vs 10.5 mm) and
-fr3_nostructure (9.4 vs 10.5 mm), higher on fr1_room (13.7 vs 9.6 mm) and
-fr3_long_office (7.4 vs 6.2 mm).
+Per-frame drift (RPE RMSE, 1 frame, translation) is lower for visloc on all
+seven: fr1_xyz 5.5 vs 6.2 mm, fr1_desk 8.9 vs 9.5 mm, fr1_desk2 9.5 vs 10.5
+mm, fr1_room 9.3 vs 9.6 mm, fr2_desk 4.30 vs 4.37 mm, fr3_long_office 5.4 vs
+6.2 mm and fr3_nostructure 9.4 vs 10.5 mm.
 
 **fr2 depth scale.** On the Freiburg 2 sequences visloc's trajectories are about
-4% too short (Sim(3) alignment: fr2_desk 0.0251 m, fr2_xyz 0.0139 m), the depth
+4% too short (Sim(3) alignment: fr2_desk 0.0193 m, fr2_xyz 0.0087 m), the depth
 scale error for which ORB-SLAM2's TUM2 settings use a depth factor of 5208
 instead of 5000. Both tools read 5000 here. RTAB-Map's fr2_desk trajectory
 has the same error and more (SE(3) 0.1243 m); with Sim(3) alignment, which
-removes the scale error, RTAB-Map is ahead on fr2_desk (0.0162 vs 0.0251 m).
+removes the scale error, RTAB-Map is ahead on fr2_desk (0.0162 vs 0.0193 m).
 
-**Runtime.** fr1_desk, each tool alone on the same four-core machine, one
-run after the other: visloc four times (58.4–67.2 s, 102–117 ms per frame),
-RTAB-Map three times (110.1–122.3 s, 192–213 ms per frame). visloc is about
-1.8× faster. On the other sequences visloc takes 88–117 ms per frame on fr1
-and fr3, 148 ms on fr2_desk and 168 ms on fr2_xyz, where the mapper grows
-with 5,000 loop pairs. RTAB-Map's time per frame grows with its map: fr2_desk
-took 10.2 h, the last frames over 20 s each, and fr2_xyz did not finish.
-Neither tool runs at the camera's 30 Hz in these settings. An earlier
-session, on a faster machine and before the changes in item 12, measured
-visloc at 267 ms and RTAB-Map at 109 ms per frame on fr1_desk.
+**Runtime.** fr1_desk, each tool alone on the same four-core machine (Xeon
+2.3 GHz), one run after the other, twice: visloc 34.6 and 35.1 s (60–61 ms
+per frame), RTAB-Map 80.7 and 71.7 s (125–141 ms per frame). visloc is about
+2.2× faster. On the other sequences visloc takes 51–69 ms per frame on fr1
+and fr3, 85 ms on fr2_desk and 82 ms on fr2_xyz. On a slower machine (Xeon
+2.1 GHz), before item 13, the same comparison gave 102–117 against 192–213
+ms per frame (four and three runs). RTAB-Map's time per frame grows with
+its map: fr2_desk took 10.2 h, the last frames over 20 s each, and fr2_xyz
+did not finish. Neither tool runs at the camera's 30 Hz in these settings.
+An earlier session, before the changes in item 12, measured visloc at 267
+ms and RTAB-Map at 109 ms per frame on fr1_desk.
 
 ## What it took
 
@@ -163,23 +163,45 @@ on TUM (nearly all on motion-blurred frames). Measured changes, in order:
     per pixel (tracking 26 → 10 s, a test holds it to the per-pixel sample
     bit for bit); and image decoding, undistortion and mapper ingestion run
     on their own threads, in frame order. fr1_desk 423 → 102–117 ms per
-    frame on this machine.
+    frame on the 2.1 GHz machine.
+13. **Tracks checked against the depth points' rigid motion**
+    (`--rigid-track-check`): a track with a valid depth in this and the
+    previous frame gives a 3D point pair; a deterministic RANSAC (3-point
+    Kabsch, 300 hypotheses, tolerance 2 cm + 0.005 d² for Kinect noise)
+    finds the frame's rigid motion, and when at least 6 pairs and half of
+    them agree, the tracks that do not are dropped before the solve and are
+    no longer tracked. LK tracks that slide on motion blur or along an edge
+    otherwise reach the estimator, whose reprojection outlier filter only
+    runs after the solve. About 3.7 tracks per frame rejected on fr1_room.
+    Odometry ATE fr1_room 0.258 → 0.119 m, fr3_long_office 0.285 → 0.097 m;
+    SLAM fr1_room 0.0615 → 0.0465 m, fr3_long_office 0.0206 → 0.0170 m,
+    fr2_desk 0.0741 → 0.0691 m (Sim(3) 0.0251 → 0.0193 m), fr2_xyz 0.0180 →
+    0.0161 m; fr1_desk 0.0174 → 0.0176 m and fr3_nostructure 0.0134 →
+    0.0139 m.
 
 ## Where it still loses, or nearly
 
-- **fr2_desk with Sim(3) alignment**: 0.0251 vs 0.0162 m (the shared fr2
+- **fr2_desk with Sim(3) alignment**: 0.0193 vs 0.0162 m (the shared fr2
   depth-scale error favours neither tool under SE(3), but RTAB-Map's shape is
-  better once scale is removed).
-- **fr1_room** (0.0615 vs 0.0645–0.0850 m): the odometry breaks at 28 s,
-  where the camera sweeps a bare, motion-blurred cabinet (image sharpness,
-  the variance of the Laplacian, falls from 209 to 22): 16–30 tracks stay
-  connected and the frame-to-frame estimate is off by up to 0.2 m and 8°
-  per frame. The keyframes there are as blurred, so the mapper cannot bridge
-  the break either. Per-frame drift is higher than RTAB-Map's (13.7 vs 9.6 mm).
-- **fr3_long_office** (0.0206 vs 0.0216 m): a 5% margin.
-- **fr2_xyz** regressed with 9–11 (0.0129 → 0.0180 m, 5,024 loop pairs on a
-  scene the camera never leaves); RTAB-Map did not finish it, so there is no
-  comparison.
+  better once scale is removed). Before item 13 the gap was 0.0251 m, and it
+  was not the odometry: frame to frame visloc's error was lower (2.7 vs 3.8
+  mm and 0.26° vs 0.43° RPE), and so was its unscaled drift over 1 s and 5 s
+  (0.018 vs 0.021 m, 0.051 vs 0.072 m). Nor the loop closures: at places
+  revisited after more than 10 s visloc's relative error was 0.012 m,
+  RTAB-Map's 0.020 m. RTAB-Map's trajectory is 7% too large (Sim(3) scale
+  0.934; the depth factor accounts for 4%, visloc's 0.962), and once that is
+  removed its mid-sequence shape is better. No mapper setting moved visloc's
+  0.025 m then (see the negative results); with the depth factor 5208 of
+  ORB-SLAM2's TUM2 settings, outside this protocol, visloc gave 0.0214 m
+  under both alignments. A larger mapper point budget with item 13 reaches
+  0.0164 m, but loses fr3_nostructure's loop (negative results).
+- **fr2_xyz** (0.0161 m) is still above its 0.0129 m from before items 9–11
+  (1,000+ keyframes, 5,000 loop pairs on a scene the camera never leaves);
+  RTAB-Map did not finish it, so there is no comparison.
+- **fr1_room**: the odometry still drifts most where the camera sweeps a
+  bare, motion-blurred cabinet at 28 s (image sharpness, the variance of the
+  Laplacian, falls from 209 to 22); item 13 halved the odometry ATE there
+  (0.258 → 0.119 m), and the SLAM result is 28% below RTAB-Map's best run.
 
 ## Negative results
 
@@ -201,6 +223,26 @@ on TUM (nearly all on motion-blurred frames). Measured changes, in order:
 - The mapper without odometry factors: fr3_long_office 0.160 m. One joint
   relative-pose factor per keyframe (`--mapper-joint-factors`): 0.028 m,
   weaker than 6.
+- fr2_desk under Sim(3), before item 13 (0.0251 m with the defaults):
+  mapper depth σ 0.003 / 0.0008 / no depth residual 0.0255 / 0.0252 /
+  0.0258 m; 10 loop candidates 0.0251; relative-pose weight 0.1 / 0.01
+  0.0258 / 0.0258; 40 final LM iterations 0.0251; outlier threshold 2 px
+  0.0251; 3 observations per landmark 0.0251; 10 BoW match candidates
+  0.0260. Virtual baseline 0.2 / 0.4 m (depth weighted 2.5× / 5× more in
+  the odometry): odometry 0.044 → 0.086 / 0.079 m, SLAM 0.0274 / 0.0250.
+  Without the lens distortion (as RTAB-Map's tool reads it) 0.0261.
+  Correcting the keyframe poses onto the per-frame odometry instead of the
+  in-window refined poses: 0.0248.
+- A larger mapper point budget (`config.mapper_detection_num_points`; the
+  8-level pyramid leaves the full-resolution level about 22% of it). 3600
+  points without item 13: fr2_xyz 0.0180 → 0.0149 m, fr1_desk 0.0166,
+  fr1_desk2 0.0233, fr3_long_office 0.0200, fr2_desk Sim(3) 0.0225 m, but
+  fr1_room 0.0671 m (behind RTAB-Map's best run) and fr3_nostructure 0.0155
+  m. With item 13: fr2_desk Sim(3) 0.0164 m (RTAB-Map 0.0162 m), fr2_xyz
+  0.0137 m, fr1_room 0.0465 m, but fr3_nostructure 0.0303 m (2400 points:
+  0.0489 m, its end-of-sequence loop not closed; 3600 points with 10 loop
+  candidates: 0.0301 m). 1600 points: fr3_nostructure 0.0165, fr2_desk
+  Sim(3) 0.0187 m. 800 is kept.
 - Fewer, coarser pyramid levels (4 levels, 1.4× apart): fr3_nostructure
   0.0156 m, fr1_room 0.0680 m with depth, worse than 9.
 - A constant-velocity prior on each new frame in the odometry (σ 1–2 cm,
