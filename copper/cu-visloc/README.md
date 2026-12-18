@@ -16,10 +16,9 @@ running them on recorded data.
 *Copper replay of ADVIO 02 (Cortés et al., ECCV 2018, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)).*
 
 With Rust (rustup) and FFmpeg on your PATH, run these commands from the
-repository root. The first build includes the Rerun web viewer.
+repository root or from `copper/cu-visloc`. Both use Rust 1.98. The first build includes the Rerun web viewer.
 
 ```sh
-cd copper/cu-visloc
 cargo run -r
 ```
 
