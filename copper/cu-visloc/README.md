@@ -67,8 +67,8 @@ driver task can produce them without depending on visloc.
 
 This crate is **not** a member of the root Cargo workspace (listed in the
 root `[workspace] exclude`; it declares its own `[workspace]`) and has its
-own `Cargo.lock`. Copper 1.4 needs Rust 1.98, newer than the repository-wide
-1.94 pin, so the crate pins its own toolchain (`rust-toolchain.toml`).
+own `Cargo.lock`. The repository pins Rust 1.98 for both workspaces to
+meet Copper 1.4’s compiler requirement.
 
 ## Build and test
 
