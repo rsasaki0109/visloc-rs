@@ -41,6 +41,7 @@ pub mod ground;
 pub mod ground_box;
 pub mod image;
 pub mod kalman;
+pub mod landmark_map;
 pub mod metric;
 pub mod mot_eval;
 pub mod obstacle_features;
@@ -71,6 +72,7 @@ pub use ground_box::{
 };
 pub use image::{ImageSizeError, RgbImage};
 pub use kalman::{BoxKalmanFilter, BoxKalmanState};
+pub use landmark_map::{landmark_map, LandmarkMapParams, MapLandmark, Sighting};
 pub use metric::{
     estimate_static_object, fit_upright_box, plausible_size, triangulate, BearingObservation,
     BoxFitParams, ObjectEstimate, ScaleSource, TriangulationParams, UprightBox,

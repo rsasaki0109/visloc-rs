@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `obstacles_offline --map FILE` (`visloc_objects::landmark_map`) and
+  `scripts/evaluate_kitti_landmark_map.py`: a map of the trees and poles
+  the verifiers accepted, one landmark per track seen often enough, near
+  tracks merged. On the five SemanticKITTI drives: trees precision 0.58,
+  recall 0.41; poles 0.56, 0.51; about 0.4 m from the true positions
+  (docs/object_pipeline_plan.md, Phase 6).
 - `obstacles_offline --verifier FILE` and `objects_verifier_eval --obstacles
   --save DIR`: the obstacle verifier at run time
   (`visloc_objects::ObstacleVerifier`), with the features moved to
