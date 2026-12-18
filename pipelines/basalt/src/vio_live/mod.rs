@@ -1,5 +1,5 @@
 //! Live-VIO helpers shared by the ROS 2 node (`ros2/visloc-ros2`'s
-//! `visloc_vio_node`) and the Copper tasks (`copper/visloc-copper`):
+//! `visloc_vio_node`) and the Copper tasks (`copper/cu-visloc`):
 //!
 //! - [`external`]: map fixes and a wheel odometry's velocity as
 //!   [`crate::vio::ExternalFactor`]s of the estimator's window;

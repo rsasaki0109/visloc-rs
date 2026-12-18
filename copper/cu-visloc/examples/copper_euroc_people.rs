@@ -8,7 +8,7 @@
 //! # A map of MH_01 as in `copper_euroc_map_localize`, a YOLOX model
 //! # (`yolox_nano.onnx`), and ONNX Runtime (loaded at run time):
 //! export ORT_DYLIB_PATH=/path/to/libonnxruntime.so
-//! cd copper/visloc-copper
+//! cd copper/cu-visloc
 //! cargo run --release --features people --example copper_euroc_people -- \
 //!     --dataset $D/MH_02_easy --map ../../runs/mh01_map \
 //!     --model yolox_nano.onnx --output mh02_map.txt --people-output people.csv

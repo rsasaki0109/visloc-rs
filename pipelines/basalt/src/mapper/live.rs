@@ -1,6 +1,6 @@
 //! Live online mapper session: the VIO-to-mapper plumbing shared by the
 //! ROS 2 node (`ros2/visloc-ros2`, `mapper:=true`) and the Copper
-//! `BasaltVioMapperTask` (`copper/visloc-copper`).
+//! `BasaltVioMapperTask` (`copper/cu-visloc`).
 //!
 //! Wires [`OnlineNfrMapper`] to a live VIO the way
 //! `examples/basalt_euroc_online_slam_demo.rs` wires it to the EuRoC

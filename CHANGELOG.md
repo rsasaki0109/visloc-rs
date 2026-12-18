@@ -426,7 +426,7 @@ All notable changes to `visloc-rs` will be documented here.
   to `visloc_basalt::mapper_live`, shared by both; `visloc_ros2::vio_mapper`
   re-exports it.
 
-- Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
+- Copper (copper-rs, `cu29` 1.4) tasks in `copper/cu-visloc`: the Basalt
   stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
   its own thread), map localization correcting it into a saved map
   (`MapLocalizeTask`, the ROS 2 node's core), a EuRoC playback source and TUM
