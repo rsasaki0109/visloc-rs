@@ -284,6 +284,6 @@ required-features = ["image-io"]
 [dev-dependencies]
 # 7-Scenes relocalization benchmark needs raw 16-bit depth PNGs (mm); the io
 # crate's grayscale loader normalizes to [0,1] and loses metric depth, so the
-# example reads depth directly. Pinned to the io crate's image version.
-image = { version = "=0.25.5", default-features = false, features = ["png"] }
+# example reads depth directly. Uses the same image version as the io crate.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 rayon = "1"
