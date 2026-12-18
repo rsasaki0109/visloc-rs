@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `obstacles_offline --map-static` and
+  `scripts/evaluate_kitti_landmark_localization.py`: a map layer of every
+  candidate the crop CNN does not call a vehicle or a person, and 2D ICP
+  against the map where a drive comes back to a place. Over 800 revisits
+  of the SemanticKITTI drives, from 2 m and 5 degrees off, 73 % end within
+  0.5 m and 2 degrees with the static layer, 44 % with trees and poles
+  alone (docs/object_pipeline_plan.md, Phase 6).
 - `obstacles_offline --map FILE` (`visloc_objects::landmark_map`) and
   `scripts/evaluate_kitti_landmark_map.py`: a map of the trees and poles
   the verifiers accepted, one landmark per track seen often enough, near
