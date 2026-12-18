@@ -23,6 +23,8 @@ controls.enableDamping = true;
 let spin = true;
 canvas.addEventListener("pointerdown", () => { spin = false; });
 canvas.addEventListener("wheel", () => { spin = false; }, { passive: true });
+// touch screens: one finger orbits, two pan and zoom
+if (matchMedia("(pointer: coarse)").matches) $("hint").textContent = "one finger to orbit · two to pan and zoom";
 let content = new THREE.Group();
 scene.add(content);
 
@@ -119,6 +121,7 @@ const busy = (on) => {
   $("sample").disabled = on;
   $("files").disabled = on;
   $("folder").disabled = on;
+  $("video").disabled = on;
   document.body.classList.toggle("busy", on);
 };
 
@@ -133,7 +136,7 @@ function reset() {
   $("log").textContent = "";
 }
 
-function run(list, focal) {
+function run(list, focal, extra = {}) {
   reset();
   busy(true);
   photos = list;
@@ -156,6 +159,7 @@ function run(list, focal) {
       start = m;
       log(m.from === "exif" ? `focal length from EXIF: ${m.mm35} mm (35 mm equivalent), ${m.px.toFixed(0)} px`
         : m.from === "given" ? `focal length given: ${m.px.toFixed(0)} px`
+        : m.from === "hint" ? `no EXIF in a video's frames: starting from ${m.mm35} mm (a phone's main camera), ${m.px.toFixed(0)} px`
         : `no focal length in EXIF: starting from ${m.px.toFixed(0)} px (1.2 x the long side)`);
     } else if (m.type === "match") {
       bar("b-match", m.done / m.total);
@@ -171,7 +175,8 @@ function run(list, focal) {
       model = JSON.parse(m.model);
       bar("b-map", 1);
       $("s-map").textContent = `${(m.ms / 1000).toFixed(1)} s`;
-      const from = start?.from === "exif" ? ` (from ${start.px.toFixed(0)} px, EXIF)` : start?.from === "prior" ? ` (from ${start.px.toFixed(0)} px, a guess)` : "";
+      const from = start?.from === "exif" ? ` (from ${start.px.toFixed(0)} px, EXIF)`
+        : start?.from === "prior" || start?.from === "hint" ? ` (from ${start.px.toFixed(0)} px, a guess)` : "";
       $("result").innerHTML = `<b>${model.cameras.length} of ${n}</b> photos placed, <b>${(model.points.length / 3).toLocaleString()}</b> points, ` +
         `focal ${model.intrinsics[0].toFixed(1)} px${from} — ${(m.total_ms / 1000).toFixed(0)} s in all, on this device.`;
       $("downloads").hidden = false;
@@ -183,7 +188,7 @@ function run(list, focal) {
     }
   };
   // copied, not transferred: the page keeps the photos for the export
-  worker.postMessage({ photos, focal, ...SETTINGS });
+  worker.postMessage({ photos, focal, ...SETTINGS, ...extra });
 }
 
 $("sample").addEventListener("click", async () => {
@@ -198,10 +203,125 @@ $("sample").addEventListener("click", async () => {
   run(list, s.focal);
 });
 
+// ---------------------------------------------------------------- video
+// A video becomes photos: up to `frames` frames spread over it (at most two
+// a second), each the sharpest of `tries` moments in its share of the video
+// (a phone blurs as it moves), as JPEGs at most `size` px on the long side.
+// Its frames carry no EXIF: the mapper starts from `mm35`, a phone's main
+// camera, and refines it.
+const VIDEO = { frames: 40, perSecond: 2, tries: 3, size: 1600, quality: 0.92, mm35: 27, sharpSize: 200 };
+
+function seek(video, t) {
+  return new Promise((ok, fail) => {
+    video.onseeked = () => ok();
+    video.onerror = () => fail(new Error("the video stopped decoding"));
+    video.currentTime = t;
+  });
+}
+
+// How sharp the frame on `ctx` is: the variance of its grey Laplacian.
+function sharpness(ctx, w, h) {
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const g = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) g[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2];
+  let sum = 0, sq = 0, n = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const l = g[i - 1] + g[i + 1] + g[i - w] + g[i + w] - 4 * g[i];
+      sum += l;
+      sq += l * l;
+      n++;
+    }
+  }
+  return n ? sq / n - (sum / n) ** 2 : 0;
+}
+
+async function videoFrames(file, progress) {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  const url = URL.createObjectURL(file);
+  video.src = url;
+  try {
+    await new Promise((ok, fail) => {
+      video.onloadeddata = () => ok();
+      video.onerror = () => fail(new Error("this browser cannot decode the video"));
+    });
+    const duration = video.duration;
+    if (!(duration > 0) || !isFinite(duration)) throw new Error("the video has no length");
+    const n = Math.max(2, Math.min(VIDEO.frames, Math.floor(duration * VIDEO.perSecond)));
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const scale = (side) => Math.min(1, side / Math.max(vw, vh));
+    const big = document.createElement("canvas");
+    big.width = Math.round(vw * scale(VIDEO.size));
+    big.height = Math.round(vh * scale(VIDEO.size));
+    const small = document.createElement("canvas");
+    small.width = Math.round(vw * scale(VIDEO.sharpSize));
+    small.height = Math.round(vh * scale(VIDEO.sharpSize));
+    const sctx = small.getContext("2d", { willReadFrequently: true });
+    const base = file.name.replace(/\.[^.]*$/, "").replace(/\s+/g, "_") || "video";
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const slot = duration / n;
+      let best = { score: -1, t: 0 };
+      for (let j = 0; j < VIDEO.tries; j++) {
+        const t = Math.min(duration - 1e-3, (i + (j + 0.5) / VIDEO.tries) * slot);
+        await seek(video, t);
+        sctx.drawImage(video, 0, 0, small.width, small.height);
+        const score = sharpness(sctx, small.width, small.height);
+        if (score > best.score) best = { score, t };
+      }
+      if (video.currentTime !== best.t) await seek(video, best.t);
+      big.getContext("2d").drawImage(video, 0, 0, big.width, big.height);
+      const blob = await new Promise((ok) => big.toBlob(ok, "image/jpeg", VIDEO.quality));
+      out.push({ name: `${base}_${String(i + 1).padStart(3, "0")}.jpg`, bytes: await blob.arrayBuffer() });
+      progress(i + 1, n);
+    }
+    return { frames: out, duration, size: [big.width, big.height] };
+  } finally {
+    URL.revokeObjectURL(url);
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+async function runVideo(file) {
+  reset();
+  busy(true);
+  $("credit").textContent = "";
+  try {
+    const t0 = performance.now();
+    const { frames, duration, size } = await videoFrames(file, (i, n) => {
+      $("s-features").textContent = `frames from the video: ${i} / ${n}`;
+    });
+    log(`${file.name}: ${frames.length} frames from ${duration.toFixed(1)} s, ${size[0]} x ${size[1]} ` +
+      `(${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    const head = $("log").textContent;
+    run(frames, 0, { mm35: VIDEO.mm35 });
+    $("log").textContent = head;
+  } catch (err) {
+    $("result").textContent = `Stopped: ${err instanceof Error ? err.message : err}`;
+    busy(false);
+  }
+}
+$("video").addEventListener("change", (e) => {
+  if (e.target.files[0]) runVideo(e.target.files[0]);
+  e.target.value = "";
+});
+
 // The visitor's photos: picked files, a picked folder or anything dropped
-// on the page (files and folders), in name order.
+// on the page (files and folders), in name order. A dropped video goes to
+// runVideo.
 const IMAGE = /\.(jpe?g|png|webp)$/i;
+const VIDEO_FILE = /\.(mp4|mov|m4v|webm|mkv)$/i;
 async function runFiles(files) {
+  const video = files.find((f) => f.type.startsWith("video/") || VIDEO_FILE.test(f.name));
+  if (video && !files.some((f) => IMAGE.test(f.name))) {
+    runVideo(video);
+    return;
+  }
   files = files.filter((f) => IMAGE.test(f.name))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   if (files.length < 2) {

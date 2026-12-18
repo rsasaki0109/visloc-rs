@@ -4,9 +4,10 @@
 // (applying its EXIF orientation); SIFT and matching run on WebGPU when the
 // browser has it (and `cpu` is not set), else on the CPU. Without a given
 // focal length, the photos' EXIF 35 mm equivalent gives the mapper's start.
-//   in:  { photos: [{ name, bytes: ArrayBuffer }], maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu }
+//   in:  { photos: [{ name, bytes: ArrayBuffer }], maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu,
+//          mm35 (a 35 mm equivalent to start from when no photo has one, e.g. a video's frames) }
 //   out: { type: "backend", gpu (adapter label, or null), reason } | { type: "photo", i, name, keypoints, ms }
-//        | { type: "focal", px, from ("given" | "exif" | "prior"), mm35 }
+//        | { type: "focal", px, from ("given" | "exif" | "hint" | "prior"), mm35 }
 //        | { type: "match", done, total, verified, ms } | { type: "mapping", verified }
 //        | { type: "model", model (JSON), colmap: [cameras, images, points3D], size: [w, h],
 //            orientations, ms, total_ms } | { type: "error", message }
@@ -44,7 +45,7 @@ const median = (v) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];
 
 onmessage = async (e) => {
   await ready;
-  const { photos, maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu } = e.data;
+  const { photos, maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu, mm35: mm35Hint } = e.data;
   const session = new Session(maxKeypoints, focal);
   const t0 = performance.now();
   try {
@@ -78,12 +79,16 @@ onmessage = async (e) => {
       const keypoints = await session.add_photo(photos[i].name, image.width, image.height, image.rgba);
       postMessage({ type: "photo", i, name: photos[i].name, keypoints, ms: performance.now() - t0 });
     }
-    // the mapper's starting focal length: given, the EXIF's (median), or 1.2 x the long side
+    // the mapper's starting focal length: given, the EXIF's (median), the
+    // caller's 35 mm equivalent, or 1.2 x the long side
     let start = { px: focal, from: "given", mm35: 0 };
     if (!(focal > 0)) {
       if (mm35.length) {
         const f = median(mm35);
         start = { px: focal_px_from_35mm(f, size[0], size[1]), from: "exif", mm35: f };
+        session.set_focal(start.px);
+      } else if (mm35Hint > 0) {
+        start = { px: focal_px_from_35mm(mm35Hint, size[0], size[1]), from: "hint", mm35: mm35Hint };
         session.set_focal(start.px);
       } else {
         start = { px: 1.2 * Math.max(...size), from: "prior", mm35: 0 };

@@ -6,6 +6,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a video in, from a
+  phone's camera too. Up to 40 frames, the sharpest of three moments in
+  each share of the video, go through the same SfM; with no EXIF, the
+  mapper starts from a phone's 27 mm. The page scrolls on phones, with the
+  3D view below the panel.
 - `obstacles_offline --map-static` and
   `scripts/evaluate_kitti_landmark_localization.py`: a map layer of every
   candidate the crop CNN does not call a vehicle or a person, and 2D ICP
