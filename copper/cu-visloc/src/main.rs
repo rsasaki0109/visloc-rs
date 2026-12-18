@@ -1,15 +1,26 @@
 //! Replay the bundled ADVIO walk at sensor time through Copper.
 mod advio;
+mod native;
 mod viewer;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use advio::{Advio, Recording};
 use cu29::bincode::{Decode, Encode};
 use cu29::prelude::*;
-use cu_visloc::msgs::{CameraFrame, ImuBatch};
+use cu_visloc::msgs::ImuBatch;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use viewer::Viewer;
 use visloc_wasm::vio::Session;
+
+/// FFmpeg, the phone tracker and Rerun all consume packed 8-bit luma.
+#[derive(Default, Debug, Clone, Encode, Decode, Serialize, Deserialize, Reflect)]
+#[bincode(crate = "cu29::bincode")]
+pub struct MonoFrame {
+    stamp_ns: i64,
+    size: [u32; 2],
+    pixels: Vec<u8>,
+}
 
 #[derive(Default, Debug, Clone, Encode, Decode, Serialize, Deserialize, Reflect)]
 #[bincode(crate = "cu29::bincode")]
@@ -37,7 +48,7 @@ impl Freezable for PhoneVio {}
 
 impl CuTask for PhoneVio {
     type Resources<'r> = ();
-    type Input<'m> = input_msg!('m, ImuBatch, CameraFrame);
+    type Input<'m> = input_msg!('m, ImuBatch, MonoFrame);
     type Output<'m> = output_msg!(Estimate);
 
     fn new(_: Option<&ComponentConfig>, _: ()) -> CuResult<Self> {
@@ -64,9 +75,8 @@ impl CuTask for PhoneVio {
         for sample in &batch.samples {
             session.push_imu(sample.to_basalt().ok_or("Invalid IMU sample")?);
         }
-        let gray: Vec<_> = frame.left.pixels.iter().map(|p| (p >> 8) as u8).collect();
         let update = session
-            .process(frame.stamp_ns, &gray)
+            .process(frame.stamp_ns, &frame.pixels)
             .map_err(CuError::from)?;
         let latency_ms = start.elapsed().as_secs_f64() * 1000.;
         let tracks = update
@@ -89,59 +99,52 @@ impl CuTask for PhoneVio {
 #[copper_runtime(config = "sim.ron")]
 struct Walk {}
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn replay(
+    rec: rerun::RecordingStream,
+    stop: &AtomicBool,
+    paced: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let data = Recording::load()?;
     println!("{}\nhttps://github.com/AaltoVision/ADVIO", data.source);
-    let headless = std::env::args().any(|arg| arg == "--headless");
-    let rec = re_sdk::RecordingStreamBuilder::new("Copper • ADVIO 02");
-    std::fs::create_dir_all("target")?;
-    let rec = if headless {
-        rec.save("target/advio.rrd")?
-    } else {
-        rec.serve_grpc_opts("127.0.0.1", 9876, re_sdk::ServerOptions::default())?
-    };
-    viewer::layout(&rec)?;
-    re_sdk::RecordingStream::set_global(re_sdk::StoreKind::Recording, Some(rec.clone()));
     let dir = tempfile::tempdir_in("target")?;
     let mut app = Walk::builder()
         .with_log_path(dir.path().join("walk.copper"), Some(32 * 1024 * 1024))?
+        .with_resources(|_| viewer::resources(rec.clone()))
         .build()?
         .start()?;
-    let _web = if headless {
-        None
-    } else {
-        let web = re_sdk::serve_web_viewer(re_sdk::web_viewer::WebViewerConfig {
-            bind_ip: "127.0.0.1".into(),
-            connect_to: vec!["rerun+http://127.0.0.1:9876/proxy".into()],
-            ..Default::default()
-        })?;
-        println!(
-            "{}?url=rerun%2Bhttp%3A%2F%2F127.0.0.1%3A9876%2Fproxy",
-            web.server_url()
-        );
-        Some(web)
-    };
     let start = Instant::now();
+    let mut frames = 0;
     for time in &data.frame_times {
-        if !headless {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if paced {
             std::thread::sleep(
                 Duration::from_secs_f64(time - data.frame_times[0]).saturating_sub(start.elapsed()),
             );
         }
         app.run_one_iteration()?;
+        frames += 1;
     }
     drop(app.stop()?);
-    drop(dir);
-    re_sdk::RecordingStream::set_global(re_sdk::StoreKind::Recording, None);
     rec.flush_blocking()?;
-    println!("Finished {} frames.", data.frame_times.len());
-    if headless {
-        println!("Saved target/advio.rrd");
-    } else {
-        println!("Scrub the recording in Rerun. Press Ctrl+C to stop serving.");
-        loop {
-            std::thread::park();
-        }
-    }
+    println!("Finished {frames} frames.");
     Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all("target")?;
+    let builder =
+        rerun::RecordingStreamBuilder::new("Copper • ADVIO 02").with_blueprint(viewer::layout());
+    if std::env::args().any(|arg| arg == "--headless") {
+        replay(
+            builder.save("target/advio.rrd")?,
+            &AtomicBool::new(false),
+            false,
+        )?;
+        println!("Saved target/advio.rrd");
+        Ok(())
+    } else {
+        native::run(builder)
+    }
 }

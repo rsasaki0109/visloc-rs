@@ -1,11 +1,37 @@
-use super::Estimate;
+use super::{Estimate, MonoFrame};
 use cu29::prelude::*;
-use cu_visloc::msgs::CameraFrame;
-use re_sdk::RecordingStream;
-use re_sdk_types::{
+use rerun::RecordingStream;
+use rerun::{
     archetypes::{Image, LineStrips3D, Points2D, Points3D, Scalars, ViewCoordinates},
     components::Radius,
 };
+
+// The graph owns its stream, whether it feeds a native viewer or an RRD file.
+pub struct ViewerBundle;
+bundle_resources!(ViewerBundle: Recording);
+
+impl ResourceBundle for ViewerBundle {
+    fn build(
+        _: BundleContext<Self>,
+        _: Option<&ComponentConfig>,
+        _: &mut ResourceManager,
+    ) -> CuResult<()> {
+        Err(CuError::from(
+            "The application must provide the Rerun stream",
+        ))
+    }
+}
+
+pub fn resources(rec: RecordingStream) -> CuResult<ResourceManager> {
+    let mut resources = ResourceManager::new(&[ViewerBundleId::COUNT]);
+    resources.add_owned(BundleIndex::new(0).key(ViewerBundleId::Recording), rec)?;
+    Ok(resources)
+}
+
+mod inputs {
+    use super::*;
+    cu29::resources!({ recording => Owned<RecordingStream> });
+}
 
 #[derive(Reflect)]
 #[reflect(from_reflect = false)]
@@ -19,13 +45,30 @@ pub struct Viewer {
 
 impl Freezable for Viewer {}
 impl CuSinkTask for Viewer {
-    type Resources<'r> = ();
-    type Input<'m> = input_msg!('m, CameraFrame, Estimate);
-    fn new(_: Option<&ComponentConfig>, _: ()) -> CuResult<Self> {
-        let rec =
-            RecordingStream::global(re_sdk::StoreKind::Recording).ok_or("Missing Rerun stream")?;
+    type Resources<'r> = inputs::Resources;
+    type Input<'m> = input_msg!('m, MonoFrame, Estimate);
+    fn new(_: Option<&ComponentConfig>, resources: Self::Resources<'_>) -> CuResult<Self> {
+        let rec = resources.recording.0;
         rec.log_static("world", &ViewCoordinates::RIGHT_HAND_Z_UP())
             .map_err(|e| CuError::from(e.to_string()))?;
+        // Give the viewer a metric reference before the first few
+        // millimetres of phone motion determine its initial zoom.
+        let grid = (-14..=3)
+            .map(|i| {
+                let x = 5.0 * i as f32;
+                vec![[x, -25., -1.5], [x, 35., -1.5]]
+            })
+            .chain((-5..=7).map(|i| {
+                let y = 5.0 * i as f32;
+                vec![[-70., y, -1.5], [15., y, -1.5]]
+            }));
+        rec.log_static(
+            "world/grid",
+            &LineStrips3D::new(grid)
+                .with_colors([[97, 112, 130]])
+                .with_radii([Radius::new_ui_points(0.6)]),
+        )
+        .map_err(|e| CuError::from(e.to_string()))?;
         Ok(Self {
             rec,
             path: vec![],
@@ -45,15 +88,13 @@ impl CuSinkTask for Viewer {
 impl Viewer {
     fn draw(
         &mut self,
-        frame: &CameraFrame,
+        frame: &MonoFrame,
         est: &Estimate,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let rec = &self.rec;
         let elapsed = frame.stamp_ns - *self.start.get_or_insert(frame.stamp_ns);
         rec.set_duration_secs("walk", elapsed as f64 * 1e-9);
-        let image = &frame.left;
-        let gray: Vec<_> = image.pixels.iter().map(|p| (p >> 8) as u8).collect();
-        rec.log("camera", &Image::from_l8(gray, [image.width, image.height]))?;
+        rec.log("camera", &Image::from_l8(frame.pixels.clone(), frame.size))?;
         rec.log(
             "camera/tracks",
             &Points2D::new(est.tracks.iter().copied())
@@ -68,7 +109,7 @@ impl Viewer {
         self.path.push(est.position);
         rec.log(
             "world/path",
-            &LineStrips3D::new([self.path.clone()])
+            &LineStrips3D::new([self.path.as_slice()])
                 .with_colors([[255, 145, 70]])
                 .with_radii([Radius::new_ui_points(2.)]),
         )?;
@@ -106,8 +147,8 @@ impl Viewer {
 }
 
 /// Keep the portrait video and trajectory large, with separate scales for the metrics.
-pub fn layout(rec: &RecordingStream) -> re_sdk::RecordingStreamResult<()> {
-    use re_sdk::blueprint::{
+pub fn layout() -> rerun::blueprint::Blueprint {
+    use rerun::blueprint::{
         components::PanelState, Blueprint, BlueprintPanel, Horizontal, SelectionPanel,
         Spatial2DView, Spatial3DView, TimePanel, TimeSeriesView, Vertical,
     };
@@ -136,7 +177,7 @@ pub fn layout(rec: &RecordingStream) -> re_sdk::RecordingStreamResult<()> {
         .with_time_panel(
             TimePanel::new()
                 .with_timeline("walk")
+                .with_play_state(rerun::blueprint::components::PlayState::Following)
                 .with_state(PanelState::Collapsed),
         )
-        .send(rec, Default::default())
 }

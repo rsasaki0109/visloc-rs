@@ -1,6 +1,7 @@
 //! Read the original browser demo assets without extracting 1801 images to disk.
+use super::MonoFrame;
 use cu29::prelude::*;
-use cu_visloc::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement};
+use cu_visloc::msgs::{ImuBatch, ImuMeasurement};
 use std::{
     io::Read,
     process::{Child, Command, Stdio},
@@ -70,8 +71,6 @@ pub struct Advio {
     data: Recording,
     #[reflect(ignore)]
     decoder: Child,
-    #[reflect(ignore)]
-    gray: Vec<u8>,
     width: u32,
     height: u32,
     frame: usize,
@@ -86,7 +85,7 @@ impl Drop for Advio {
 impl Freezable for Advio {}
 impl CuSrcTask for Advio {
     type Resources<'r> = ();
-    type Output<'m> = output_msg!(ImuBatch, CameraFrame);
+    type Output<'m> = output_msg!(ImuBatch, MonoFrame);
     fn new(_: Option<&ComponentConfig>, _: ()) -> CuResult<Self> {
         let data = Recording::load()?;
         let rig = data.rig()?;
@@ -116,7 +115,6 @@ impl CuSrcTask for Advio {
         Ok(Self {
             data,
             decoder,
-            gray: vec![0; (width * height) as usize],
             width,
             height,
             frame: 0,
@@ -129,18 +127,17 @@ impl CuSrcTask for Advio {
             .frame_times
             .get(self.frame)
             .ok_or("Recording finished")?);
+        let frame = out.1.payload_mut().get_or_insert_with(MonoFrame::default);
+        frame.stamp_ns = stamp_ns;
+        frame.size = [self.width, self.height];
+        frame.pixels.resize((self.width * self.height) as usize, 0);
         self.decoder
             .stdout
             .as_mut()
             .ok_or("Missing decoder pipe")?
-            .read_exact(&mut self.gray)
+            .read_exact(&mut frame.pixels)
             .map_err(|e| CuError::from(format!("FFmpeg frame {} failed: {e}", self.frame)))?;
         out.0.set_payload(self.data.batch(&mut self.imu, stamp_ns)?);
-        out.1.set_payload(CameraFrame {
-            stamp_ns,
-            left: GrayImage16::from_mono8(self.width, self.height, &self.gray),
-            right: None,
-        });
         self.frame += 1;
         Ok(())
     }

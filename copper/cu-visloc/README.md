@@ -16,26 +16,29 @@ running them on recorded data.
 *Copper replay of ADVIO 02 (Cortés et al., ECCV 2018, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)).*
 
 With Rust (rustup) and FFmpeg on your PATH, run these commands from the
-repository root or from `copper/cu-visloc`. Both use Rust 1.98. The first build includes the Rerun web viewer.
+repository root or from `copper/cu-visloc`. Both use Rust 1.98. Cargo
+builds the native Rerun viewer on the first run.
 
 ```sh
 cargo run -r
 ```
 
-A browser tab opens on a one-minute walk through a shopping mall. If it
-doesn't open, follow the local URL printed in the terminal. No Rerun
-installation, camera or separate dataset download is needed.
+The Rerun desktop window opens on a one-minute walk through a shopping
+mall. The decoder reads the bundled video and the Copper graph streams
+results directly into the viewer in memory. No Rerun installation, camera
+or separate dataset download is needed.
 
 - **Camera** shows the phone video with green dots on tracked features.
 - **World** shows the estimated camera path in orange, the phone in yellow
-  and the current 3D landmarks in teal. Drag to orbit and scroll to zoom.
+  and the current 3D landmarks in teal. Grid lines are five metres apart.
+  Drag to orbit and scroll to zoom.
 - **Plots** show the number of tracked features, speed in m/s and the time
   spent processing each frame in Basalt in milliseconds.
 
-Scrub the timeline to inspect a frame. Press Ctrl+C in the terminal to
-stop the local viewer. The [Copper graph](sim.ron) feeds recorded IMU
-samples and camera frames to the native version of the browser demo's
-monocular Basalt session. It computes the poses and tracks during playback.
+Press Space to pause the display, then scrub the timeline to inspect a
+frame. Close the window to stop the replay. The [Copper graph](sim.ron)
+feeds recorded IMU samples and camera frames into a native monocular
+Basalt session, which computes poses and tracks during playback.
 
 The [bundled recording](../../bindings/wasm/web/demo/README.md) is an
 excerpt from [ADVIO](https://github.com/AaltoVision/ADVIO), sequence 02,

@@ -1,14 +1,15 @@
-// Replay the phone camera and IMU through the browser demo's native Basalt session.
+// Replay the phone camera and IMU through the native Basalt session.
 (
+    resources: [(id: "display", provider: "viewer::ViewerBundle")],
     tasks: [
         (id: "recording", type: "Advio"),
         (id: "vio", type: "PhoneVio"),
-        (id: "viewer", type: "Viewer"),
+        (id: "viewer", type: "Viewer", resources: {"recording": "display.recording"}),
     ],
     cnx: [
         (src: "recording", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
-        (src: "recording", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
-        (src: "recording", dst: "viewer", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "recording", dst: "vio", msg: "MonoFrame"),
+        (src: "recording", dst: "viewer", msg: "MonoFrame"),
         (src: "vio", dst: "viewer", msg: "Estimate"),
     ],
     logging: (enable_task_logging: false),
