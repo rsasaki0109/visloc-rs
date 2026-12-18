@@ -6,6 +6,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `obstacles_offline --verifier FILE` and `objects_verifier_eval --obstacles
+  --save DIR`: the obstacle verifier at run time
+  (`visloc_objects::ObstacleVerifier`), with the features moved to
+  `visloc_objects::ObstacleFeatures`. Each row gets
+  `<type>_probability,<type>_accepted`; on the five SemanticKITTI drives
+  the verdicts match the evaluation's on all 87,675 candidates, at 0.2 ms a
+  frame for two verifiers (docs/object_pipeline_plan.md, Phase 6).
 - `scripts/train_crop_classifier.py --size N --channels C1,C2,...`: a
   smaller crop CNN. At 32 x 32 it is about 2.3 times faster in
   `obstacles_offline` (16 ms a frame on drive 06, one thread). Verifier

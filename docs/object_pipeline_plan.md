@@ -1214,6 +1214,28 @@ the network takes 16 ms a frame against 38 ms in the same run of the
 64 x 64 one: about 1.3 ms a crop. That is less than the disparity
 (28 ms).
 
+**The verifier in the pipeline.** The features of a row and of its track
+are now `visloc_objects::ObstacleFeatures` and `track_features`, which
+`objects_verifier_eval` uses too, with byte-identical predictions.
+`objects_verifier_eval --obstacles --save DIR` writes each held-out
+drive's verifier (`held_<drive>.txt`) and one trained on every drive
+(`all.txt`). Each file holds the network, its threshold, whether it is
+causal, and the columns it reads. `obstacles_offline --verifier FILE`
+(repeatable) adds `<type>_probability,<type>_accepted` to each row. It
+reads the row's columns as written, rounding included, as the training
+read them. It refuses a verifier whose columns the run does not write. A
+causal verifier sees each track only up to the row's frame, so its
+verdicts are those it would give online. It runs after the frames are
+done.
+
+As a check, `obstacles_offline` ran on each drive with the 32 x 32 CNN
+and the causal tree and pole verifiers held out on that drive (nested,
+seed 1). Its verdicts match `objects_verifier_eval`'s on all 87,675
+candidates; the probabilities differ by up to 0.0008, from the
+CNN's probabilities as Python wrote them against Rust's. F1 on 06/07/09
+from `obstacles_offline`'s own columns: trees 0.617, poles 0.555, the
+same as the evaluation's seed 1. The two verifiers cost 0.2 ms a frame.
+
 ## Decisions
 
 - **Road users first,** because they are the classes with 3D ground truth.
