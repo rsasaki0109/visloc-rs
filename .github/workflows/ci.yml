@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: copper/visloc-copper
+        working-directory: copper/cu-visloc
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -116,7 +116,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: copper-tasks
-          workspaces: copper/visloc-copper -> target
+          workspaces: copper/cu-visloc -> target
 
       - name: Format
         run: cargo fmt -- --check

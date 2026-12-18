@@ -1,43 +1,37 @@
-//! Runs the Basalt stereo-inertial VIO with the online mapper (loop closure
-//! and global BA) as a Copper graph on a EuRoC sequence, as
-//! `basalt_euroc_online_slam_demo` does without Copper, and writes three
-//! TUM trajectories: the VIO odometry (`--output`), the live map-frame
-//! poses (`--map-output`), and, after the mapper's final global
-//! optimization when the graph stops, the loop-closed trajectory
-//! (`--final-output`, the counterpart of the demo's `trajectory_online.tum`).
+//! Runs the Basalt stereo-inertial VIO as a Copper graph on a EuRoC
+//! sequence and writes the trajectory in TUM format.
 //!
 //! ```sh
-//! cd copper/visloc-copper
-//! cargo run --release --example copper_euroc_slam -- \
-//!     --dataset /data/euroc/MH_01_easy --final-output mh01_slam.txt
+//! cd copper/cu-visloc
+//! cargo run --release --example copper_euroc_vio -- \
+//!     --dataset /data/euroc/MH_01_easy --output mh01_copper.txt
 //! ```
 //!
 //! Options: `--calibration <json>`, `--config <json>` (default: the
 //! repository's `configs/basalt/variants/official_euroc_ds/` pair),
-//! `--max-frames <n>`, `--threaded`, `--rate <hz>`, `--mapper-queue <n>`,
-//! `--optimize-every-k <n>`, `--log <file.copper>` (the Copper log, default
-//! `copper_euroc_slam.copper`) and `--no-urgent-keyframes`.
+//! `--max-frames <n>`, `--threaded`, `--rate <hz>`, `--log <file.copper>`
+//! (the Copper log, default `copper_euroc_vio.copper`), and
+//! `--no-urgent-keyframes` (the plain Basalt config, as
+//! `basalt_euroc_vio_demo` runs it, instead of the online demo's
+//! urgent-keyframe defaults).
 //!
-//! The mapper always runs on its own thread and never stalls the VIO: when
-//! its queue is full, mapper packets are dropped (and counted). Without
-//! `--rate` the sequence plays as fast as the VIO runs, which can outpace
-//! the mapper; `--rate 20` plays EuRoC at its camera rate.
+//! Without `--rate` the sequence plays as fast as the estimator runs, one
+//! frame per Copper cycle. `--threaded` runs the estimator on its own thread
+//! as on a live robot: it drops the oldest frames when it falls behind, so
+//! play the sequence at its camera rate (`--rate 20` for EuRoC; the default
+//! with `--threaded`).
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use cu29::prelude::*;
 
-#[copper_runtime(config = "examples/slam.ron")]
-struct CopperEurocSlam {}
+#[copper_runtime(config = "examples/copperconfig.ron")]
+struct CopperEurocVio {}
 
 struct Args {
     dataset: PathBuf,
     output: PathBuf,
-    map_output: PathBuf,
-    final_output: PathBuf,
-    mapper_queue: Option<u64>,
-    optimize_every_k: Option<u64>,
     calibration: PathBuf,
     config: PathBuf,
     max_frames: Option<usize>,
@@ -52,39 +46,19 @@ fn parse_args() -> Result<Args, String> {
         .join("../../configs/basalt/variants/official_euroc_ds");
     let mut dataset = None;
     let mut output = PathBuf::from("copper_vio_trajectory.txt");
-    let mut map_output = PathBuf::from("copper_map_poses.txt");
-    let mut final_output = PathBuf::from("copper_slam_trajectory.txt");
-    let mut mapper_queue = None;
-    let mut optimize_every_k = None;
     let mut calibration = configs.join("euroc_ds_calib.json");
     let mut config = configs.join("euroc_config.json");
     let mut max_frames = None;
     let mut threaded = false;
     let mut rate_hz = None;
     let mut urgent_keyframes = true;
-    let mut log = PathBuf::from("copper_euroc_slam.copper");
+    let mut log = PathBuf::from("copper_euroc_vio.copper");
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--dataset" => dataset = Some(PathBuf::from(value()?)),
             "--output" => output = PathBuf::from(value()?),
-            "--map-output" => map_output = PathBuf::from(value()?),
-            "--final-output" => final_output = PathBuf::from(value()?),
-            "--mapper-queue" => {
-                mapper_queue = Some(
-                    value()?
-                        .parse()
-                        .map_err(|e| format!("--mapper-queue: {e}"))?,
-                )
-            }
-            "--optimize-every-k" => {
-                optimize_every_k = Some(
-                    value()?
-                        .parse()
-                        .map_err(|e| format!("--optimize-every-k: {e}"))?,
-                )
-            }
             "--calibration" => calibration = PathBuf::from(value()?),
             "--config" => config = PathBuf::from(value()?),
             "--max-frames" => {
@@ -95,10 +69,8 @@ fn parse_args() -> Result<Args, String> {
             "--rate" => rate_hz = Some(value()?.parse().map_err(|e| format!("--rate: {e}"))?),
             "--log" => log = PathBuf::from(value()?),
             "-h" | "--help" => {
-                return Err("usage: copper_euroc_slam --dataset <euroc seq dir> \
-                     [--output vio.txt] [--map-output map_poses.txt] \
-                     [--final-output slam.txt] [--mapper-queue n] [--optimize-every-k n] \
-                     [--calibration json] [--config json] \
+                return Err("usage: copper_euroc_vio --dataset <euroc seq dir> \
+                     [--output traj.txt] [--calibration json] [--config json] \
                      [--max-frames n] [--threaded] [--rate hz] [--no-urgent-keyframes] \
                      [--log file.copper]"
                     .into())
@@ -109,15 +81,11 @@ fn parse_args() -> Result<Args, String> {
     Ok(Args {
         dataset: dataset.ok_or("--dataset is required")?,
         output,
-        map_output,
-        final_output,
-        mapper_queue,
-        optimize_every_k,
         calibration,
         config,
         max_frames,
         threaded,
-        rate_hz,
+        rate_hz: rate_hz.or(threaded.then_some(20.0)),
         urgent_keyframes,
         log,
     })
@@ -132,7 +100,7 @@ fn node<'g>(graph: &'g mut CuGraph, name: &str) -> CuResult<&'g mut Node> {
 
 /// The compiled-in graph with the command line's paths and options.
 fn graph_config(args: &Args) -> CuResult<CuConfig> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/slam.ron");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/copperconfig.ron");
     let mut config = read_configuration(path)?;
     let graph = config.get_graph_mut(None)?;
     let path_string = |path: &PathBuf| path.display().to_string();
@@ -143,20 +111,12 @@ fn graph_config(args: &Args) -> CuResult<CuConfig> {
     if let Some(max_frames) = args.max_frames {
         euroc.set_param("max_frames", max_frames as u64);
     }
-    let slam = node(graph, "slam")?;
-    slam.set_param("calibration", path_string(&args.calibration));
-    slam.set_param("config", path_string(&args.config));
-    slam.set_param("threaded", u8::from(args.threaded));
-    slam.set_param("urgent_keyframes", u8::from(args.urgent_keyframes));
-    slam.set_param("mapper_trajectory_out", path_string(&args.final_output));
-    if let Some(queue) = args.mapper_queue {
-        slam.set_param("mapper_queue", queue);
-    }
-    if let Some(k) = args.optimize_every_k {
-        slam.set_param("mapper_optimize_every_k", k);
-    }
-    node(graph, "odometry")?.set_param("path", path_string(&args.output));
-    node(graph, "map_poses")?.set_param("path", path_string(&args.map_output));
+    let vio = node(graph, "vio")?;
+    vio.set_param("calibration", path_string(&args.calibration));
+    vio.set_param("config", path_string(&args.config));
+    vio.set_param("threaded", u8::from(args.threaded));
+    vio.set_param("urgent_keyframes", u8::from(args.urgent_keyframes));
+    node(graph, "trajectory")?.set_param("path", path_string(&args.output));
     Ok(config)
 }
 
@@ -181,7 +141,7 @@ fn main() {
         std::process::exit(1);
     });
     let run = || -> CuResult<()> {
-        let mut app = CopperEurocSlam::builder()
+        let mut app = CopperEurocVio::builder()
             .with_config(graph_config(&args)?)
             .with_log_path(&args.log, Some(256 * 1024 * 1024))?
             .build()?
@@ -207,22 +167,16 @@ fn main() {
                 app.run_one_iteration()?;
             }
         }
-        // Stopping runs the mapper's final global optimization.
-        let stopping = Instant::now();
         drop(app.stop().map_err(|failure| failure.error)?);
         println!(
-            "{frames} frames in {elapsed:.1} s ({:.1} fps), final optimization {:.1} s; \
-             odometry: {}, map poses: {}, loop-closed: {}",
+            "{frames} frames in {elapsed:.1} s ({:.1} fps); trajectory: {}",
             frames as f64 / elapsed,
-            stopping.elapsed().as_secs_f64(),
-            args.output.display(),
-            args.map_output.display(),
-            args.final_output.display()
+            args.output.display()
         );
         Ok(())
     };
     if let Err(error) = run() {
-        eprintln!("copper_euroc_slam: {error}");
+        eprintln!("copper_euroc_vio: {error}");
         std::process::exit(1);
     }
 }

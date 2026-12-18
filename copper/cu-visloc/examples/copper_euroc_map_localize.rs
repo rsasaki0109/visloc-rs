@@ -10,7 +10,7 @@
 //!     --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
 //!     --out-dir runs/mh01_slam --save-map runs/mh01_map
 //! # MH_02 localized in it:
-//! cd copper/visloc-copper
+//! cd copper/cu-visloc
 //! cargo run --release --example copper_euroc_map_localize -- \
 //!     --dataset $D/MH_02_easy --map ../../runs/mh01_map --output mh02_map.txt
 //! ```

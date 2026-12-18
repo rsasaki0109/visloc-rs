@@ -5,7 +5,7 @@
 # empty `[workspace]` below). It has its own `Cargo.lock` and its own
 # toolchain pin (Copper needs Rust 1.98); the root `cargo metadata`,
 # `cargo deny`, MSRV and packaging checks never see its dependency tree.
-# Build it with `cargo build --manifest-path copper/visloc-copper/Cargo.toml`.
+# Build it with `cargo build --manifest-path copper/cu-visloc/Cargo.toml`.
 [package]
 name = "cu-visloc"
 version = "0.6.0"
