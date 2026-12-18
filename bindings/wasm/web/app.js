@@ -719,6 +719,10 @@ function resetView() {
   trackAge.clear();
   landmarkGeometry.setDrawRange(0, 0);
   arLandmarkGeometry.setDrawRange(0, 0);
+  mapIndex.clear();
+  mapCount = 0;
+  mapPointsGeometry.setDrawRange(0, 0);
+  $("map-tag").textContent = "map · metres";
   trailGeometry.setDrawRange(0, 0);
   imuTrailCount = 0;
   imuTrailGeometry.setDrawRange(0, 0);
@@ -918,6 +922,7 @@ function onResult(m) {
     landmarkGeometry.setDrawRange(0, n);
     arLandmarkGeometry.setDrawRange(0, n);
   }
+  if (m.landmarkIds && !imuOnly && m.status === "track") addToMap(m);
   for (let i = 0; i < m.trackIds.length; i++) {
     const id = m.trackIds[i];
     if (!trackAge.has(id)) trackAge.set(id, m.frameId);
@@ -1012,6 +1017,42 @@ const cube = new THREE.Group();
   cube.visible = false;
 }
 const MAX_LANDMARKS = 4000;
+
+// The map: every landmark the window has held, kept where the window last
+// put it once it drops out. A landmark joins after it has been in two
+// snapshots (refined over at least one more keyframe) and within
+// MAP_RANGE metres of the camera, since far monocular points are the
+// least certain. A restarted estimator numbers its landmarks afresh, so the
+// key carries the reset count; its world stays the old one (the watchdog
+// re-anchors it), so the map carries on.
+const MAX_MAP = 200000, MAP_MIN_SEEN = 2, MAP_RANGE = 12;
+const mapPositions = new Float32Array(3 * MAX_MAP);
+const mapIndex = new Map();
+let mapCount = 0;
+
+function addToMap(m) {
+  const ids = m.landmarkIds, xyz = m.landmarks;
+  const cx = m.camera[4], cy = m.camera[5], cz = m.camera[6];
+  const generation = (m.resets || 0) * 4294967296;
+  for (let k = 0; k < ids.length; k++) {
+    const key = generation + ids[k];
+    let entry = mapIndex.get(key);
+    if (!entry) mapIndex.set(key, (entry = { index: -1, seen: 0 }));
+    if (++entry.seen < MAP_MIN_SEEN) continue;
+    const x = xyz[3 * k], y = xyz[3 * k + 1], z = xyz[3 * k + 2];
+    if (entry.index < 0) {
+      if (mapCount >= MAX_MAP || Math.hypot(x - cx, y - cy, z - cz) > MAP_RANGE) continue;
+      entry.index = mapCount++;
+    }
+    mapPositions[3 * entry.index] = x;
+    mapPositions[3 * entry.index + 1] = y;
+    mapPositions[3 * entry.index + 2] = z;
+  }
+  mapPointsGeometry.attributes.position.needsUpdate = true;
+  mapPointsGeometry.setDrawRange(0, mapCount);
+  $("map-tag").textContent = `map · metres · ${mapCount.toLocaleString()} points`;
+  mapDirty = true;
+}
 const landmarkPositions = new Float32Array(3 * MAX_LANDMARKS);
 const arLandmarkGeometry = new THREE.BufferGeometry();
 arLandmarkGeometry.setAttribute("position", new THREE.BufferAttribute(landmarkPositions, 3));
@@ -1290,6 +1331,11 @@ landmarkGeometry.setAttribute("position", new THREE.BufferAttribute(landmarkPosi
 landmarkGeometry.setDrawRange(0, 0);
 const mapLandmarks = new THREE.Points(landmarkGeometry, new THREE.PointsMaterial({ color: 0xd8dde2, size: 3, sizeAttenuation: false }));
 mapLandmarks.frustumCulled = false;
+const mapPointsGeometry = new THREE.BufferGeometry();
+mapPointsGeometry.setAttribute("position", new THREE.BufferAttribute(mapPositions, 3));
+mapPointsGeometry.setDrawRange(0, 0);
+const mapPoints = new THREE.Points(mapPointsGeometry, new THREE.PointsMaterial({ color: 0x7d8794, size: 2, sizeAttenuation: false }));
+mapPoints.frustumCulled = false;
 arLandmarks.frustumCulled = false;
 // The phone: a small camera frustum in the camera frame (z ahead, y down).
 const phone = new THREE.LineSegments(
@@ -1312,7 +1358,7 @@ imuTrailGeometry.setAttribute("position", new THREE.BufferAttribute(imuTrail, 3)
 imuTrailGeometry.setDrawRange(0, 0);
 const imuTrailLine = new THREE.Line(imuTrailGeometry, new THREE.LineBasicMaterial({ color: 0x6aa8e8 }));
 imuTrailLine.frustumCulled = false;
-mapScene.add(grid, trailLine, imuTrailLine, mapLandmarks, phone, mapCube, new THREE.AxesHelper(0.5));
+mapScene.add(grid, mapPoints, trailLine, imuTrailLine, mapLandmarks, phone, mapCube, new THREE.AxesHelper(0.5));
 
 function setFollow(on) {
   follow = on;

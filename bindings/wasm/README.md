@@ -59,6 +59,21 @@ builds it on every push to `main` and publishes it next to `docs/`
 with the sensor-free demo, so a visitor without a phone can press "Watch a
 demo".
 
+## The map
+
+The map view shows the path and the points mapped so far. The VIO keeps
+only a short window of landmarks, so the page keeps the rest: a landmark
+joins the map once it has been in two of the window's snapshots (one per
+keyframe, or every 15 frames) and lies within 12 m of the camera, and stays
+where the window last put it after it drops out. The window's own points
+are drawn bright, the rest grey. A restarted estimator numbers its
+landmarks afresh (`Vio.landmarkIds`), but the watchdog re-anchors it to
+the last good pose, so its points join the same map. Points are not merged
+or corrected when the phone comes back to a place: there is no loop
+closure, so a long walk's map drifts with the path. On the demo
+(advio-02's first 60 s), in headless Chromium emulating a Pixel 7, the map
+held about 3,600 points.
+
 ## The simulator
 
 The simulator that ran this VIO on a virtual camera now lives in Robot

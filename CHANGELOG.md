@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser VIO (`bindings/wasm`, the site's `slam/`): the map view keeps
+  the points the VIO has mapped, not only the window's: a landmark seen in
+  two snapshots and within 12 m stays once it leaves the window
+  (`Vio.landmarkIds`). About 3,600 points over the 60 s demo.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a video in, from a
   phone's camera too. Up to 40 frames, the sharpest of three moments in
   each share of the video, go through the same SfM; with no EXIF, the

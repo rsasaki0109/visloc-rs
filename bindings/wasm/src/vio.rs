@@ -1508,6 +1508,17 @@ impl Session {
             })
             .collect()
     }
+
+    /// The estimator's ids of [`Session::landmarks`], in the same order. A
+    /// restarted estimator numbers its landmarks afresh.
+    pub fn landmark_ids(&self) -> Vec<u64> {
+        self.adapter
+            .estimator
+            .landmark_positions_world()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
 }
 
 #[cfg(test)]
