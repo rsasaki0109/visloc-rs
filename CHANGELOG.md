@@ -6,6 +6,24 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser VIO (`bindings/wasm`, the site's `slam/`): the map view keeps
+  the points the VIO has mapped, not only the window's: a landmark seen in
+  two snapshots and within 12 m stays once it leaves the window
+  (`Vio.landmarkIds`). About 3,600 points over the 60 s demo.
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a video in, from a
+  phone's camera too. Up to 40 frames, the sharpest of three moments in
+  each share of the video, go through the same SfM; with no EXIF, the
+  mapper starts from a phone's 27 mm. The page scrolls on phones, with the
+  3D view below the panel. A video's frames are matched with their next 8
+  and every 4th with every other 4th, not every pair: 54 s instead of 80 s
+  for 38 frames (Pixel 7 emulation, CPU), all still placed.
+- `obstacles_offline --map-static` and
+  `scripts/evaluate_kitti_landmark_localization.py`: a map layer of every
+  candidate the crop CNN does not call a vehicle or a person, and 2D ICP
+  against the map where a drive comes back to a place. Over 800 revisits
+  of the SemanticKITTI drives, from 2 m and 5 degrees off, 73 % end within
+  0.5 m and 2 degrees with the static layer, 44 % with trees and poles
+  alone (docs/object_pipeline_plan.md, Phase 6).
 - `obstacles_offline --map FILE` (`visloc_objects::landmark_map`) and
   `scripts/evaluate_kitti_landmark_map.py`: a map of the trees and poles
   the verifiers accepted, one landmark per track seen often enough, near

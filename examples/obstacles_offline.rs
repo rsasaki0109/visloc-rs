@@ -6,7 +6,7 @@
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
 //!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates] \
 //!   [--width-profile] [--crop-classifier WEIGHTS] [--verifier FILE]...
-//!   [--map FILE [--map-min-sightings 3] [--map-merge 1.0]]
+//!   [--map FILE [--map-static] [--map-min-sightings 3] [--map-merge 1.0]]
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -74,7 +74,11 @@
 //! `--map-min-sightings` times is one landmark at the median of its
 //! accepted positions, and tracks within `--map-merge` m are merged. FILE
 //! gets `kind,x,y,z,sightings,tracks,trunk_width`, `tracks` the merged
-//! track ids joined by `;`.
+//! track ids joined by `;`. With `--map-static` (and `--crop-classifier`),
+//! the map also gets `static` landmarks from every row the CNN does not
+//! call a vehicle or a person (rows without a crop included): what should
+//! stay where it is, trees and poles but also walls, fences and bushes.
+//! Then `--verifier` is not needed.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -95,7 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
                  --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile] \
                  [--crop-classifier WEIGHTS] [--verifier FILE]... \
-                 [--map FILE [--map-min-sightings N] [--map-merge M]]";
+                 [--map FILE [--map-static] [--map-min-sightings N] [--map-merge M]]";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
@@ -106,6 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut verifiers: Vec<ObstacleVerifier> = Vec::new();
     let mut map: Option<PathBuf> = None;
     let mut map_params = LandmarkMapParams::default();
+    let mut map_static = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -128,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 verifiers.push(ObstacleVerifier::from_text(&fs::read_to_string(value()?)?)?)
             }
             "--map" => map = Some(PathBuf::from(value()?)),
+            "--map-static" => map_static = true,
             "--map-min-sightings" => {
                 map_params.min_sightings = value()?.parse().map_err(|_| usage.to_string())?
             }
@@ -496,6 +502,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             csv.push('\n');
         }
     }
+    if map_static && (map.is_none() || crop_classifier.is_none()) {
+        return Err(format!("--map-static needs --map and --crop-classifier\n{usage}").into());
+    }
+    if map.is_some() && verifiers.is_empty() && !map_static {
+        return Err(format!("--map needs --verifier or --map-static\n{usage}").into());
+    }
+    // The map's layers: what each verifier accepted, then what stays put.
+    let mut layers: Vec<(String, Vec<Sighting>)> = Vec::new();
+    if map_static {
+        layers.push(("static".to_string(), static_sightings(&csv, &spans, &names)));
+    }
     if !verifiers.is_empty() {
         let started = std::time::Instant::now();
         let accepted;
@@ -504,11 +521,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "verifiers: {:.2} ms per frame",
             1000.0 * started.elapsed().as_secs_f64() / per_frame.len().max(1) as f64
         );
-        if let Some(path) = &map {
-            write_map(path, &accepted, &verifiers, &map_params)?;
-        }
-    } else if map.is_some() {
-        return Err(format!("--map needs --verifier\n{usage}").into());
+        let kinds = verifiers.iter().map(|v| v.real_type.clone());
+        layers.splice(0..0, kinds.zip(accepted));
+    }
+    if let Some(path) = &map {
+        write_map(path, &layers, &map_params)?;
     }
     fs::write(&out, csv)?;
     // Time per stage, the mean over the frames (one thread each).
@@ -667,22 +684,61 @@ fn verify(
     (text, accepted)
 }
 
-/// Writes the map of what each verifier accepted.
+/// The rows whose crop the CNN does not call a vehicle or a person (the
+/// most likely of the `crop_*` columns as written, the first on a tie),
+/// and the rows without a crop.
+fn static_sightings(csv: &str, spans: &[(usize, usize)], header: &[&str]) -> Vec<Sighting> {
+    let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    let crops: Vec<(usize, &str)> = header
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| Some((i, h.strip_prefix("crop_")?)))
+        .collect();
+    spans
+        .iter()
+        .filter_map(|&(a, b)| {
+            let cells: Vec<&str> = csv[a..b].split(',').collect();
+            let mut best: Option<(f64, &str)> = None;
+            for &(i, class) in &crops {
+                let Ok(p) = cells[i].parse::<f64>() else {
+                    continue;
+                };
+                if best.is_none_or(|(q, _)| p > q) {
+                    best = Some((p, class));
+                }
+            }
+            if best.is_some_and(|(_, class)| class == "vehicle" || class == "person") {
+                return None;
+            }
+            let get = |k: &str| cells[col[k]].parse::<f64>().ok();
+            Some(Sighting {
+                track: cells[col["track_id"]].parse().unwrap_or(0),
+                position: [
+                    get("x").unwrap_or(0.0),
+                    get("y").unwrap_or(0.0),
+                    get("z").unwrap_or(0.0),
+                ],
+                trunk_width: get("trunk_width"),
+            })
+        })
+        .collect()
+}
+
+/// Writes the map of each layer's sightings.
 fn write_map(
     path: &PathBuf,
-    accepted: &[Vec<Sighting>],
-    verifiers: &[ObstacleVerifier],
+    layers: &[(String, Vec<Sighting>)],
     params: &LandmarkMapParams,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut text = String::from("kind,x,y,z,sightings,tracks,trunk_width\n");
-    for (sightings, v) in accepted.iter().zip(verifiers) {
+    for (kind, sightings) in layers {
         let map = landmark_map(sightings, params);
         for l in &map {
             let tracks: Vec<String> = l.tracks.iter().map(u64::to_string).collect();
             writeln!(
                 text,
                 "{},{:.3},{:.3},{:.3},{},{},{}",
-                v.real_type,
+                kind,
                 l.position[0],
                 l.position[1],
                 l.position[2],
@@ -693,9 +749,8 @@ fn write_map(
             )?;
         }
         println!(
-            "map: {} {}s from {} accepted rows",
+            "map: {} {kind} landmarks from {} rows",
             map.len(),
-            v.real_type,
             sightings.len()
         );
     }

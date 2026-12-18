@@ -1275,7 +1275,42 @@ Merging matters: without it, at 3 sightings, the trees' precision is
 every track, unverified, would reach 75 % of the seen trees and 91 % of
 the poles. The verifier keeps about half of what the candidates reach.
 The matched positions are off by about 0.4 m on average. Whether that is
-good enough to localise against is not yet tested.
+good enough to localise against is tested below.
+
+**Localising against the map.** Most of these drives come back to places
+they have seen. `scripts/evaluate_kitti_landmark_localization.py` takes
+each frame within 5 m of the trajectory more than 60 s earlier: 401
+frames in 00, 222 in 05, 136 in 06, 30 in 07, 11 in 09. The map is built
+from the rows older than 60 s, as `landmark_map` builds it. The last 10
+frames' rows are the observations, put in the vehicle's frame. From the
+true pose moved 2 m in a random direction and turned 5 degrees, 2D ICP
+pairs each observation with the nearest landmark of its layer and solves
+the rigid motion. A frame succeeds within 0.5 m and 2 degrees. Three
+layers are compared:
+
+- `tree,pole`: what the verifiers accepted, as above.
+- `static`: every row the CNN does not call a vehicle or a person
+  (`obstacles_offline --map-static`): walls, fences and bushes too.
+- `all`: every row.
+
+Same runs as above, seed 0, share of the revisits that succeed (median
+error):
+
+| Layers | 00 | 05 | 06 | 07 | 09 | All 800 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tree,pole` | 35 % (0.65 m) | 40 % (0.46 m) | 92 % (0.08 m) | 0 % | 0 % | 44 % |
+| `static` | 59 % (0.43 m) | 92 % (0.16 m) | 92 % (0.08 m) | 63 % (0.26 m) | 0 % | 73 % |
+| `all` | 60 % (0.43 m) | 87 % (0.17 m) | 90 % (0.08 m) | 60 % (0.32 m) | 0 % | 72 % |
+
+Trees and poles alone are too few: only in 06, with its rows of young
+trees, do they pin the pose. Everything that stands pins it far more
+often. Dropping vehicles and people costs nothing: 73 % against 72 %,
+better on 05. On 09 every layer fails, and 00 fails 40 % of the time;
+why is not yet known. Two cautions. The revisits come back within
+minutes, so parked cars have not moved: dropping them should matter more
+between days, which these drives cannot show. And the map and the short
+window of observations both use the true trajectory, so neither the
+map's drift nor the odometry's error is in these numbers.
 
 ## Decisions
 

@@ -314,6 +314,19 @@ impl Vio {
         Float32Array::from(points.as_slice())
     }
 
+    /// The ids of [`Vio::landmarks`], in the same order (low 32 bits). A
+    /// restarted estimator (`resets` goes up) numbers its landmarks afresh.
+    #[wasm_bindgen(js_name = landmarkIds)]
+    pub fn landmark_ids(&self) -> Uint32Array {
+        let ids: Vec<u32> = self
+            .session
+            .landmark_ids()
+            .into_iter()
+            .map(|id| id as u32)
+            .collect();
+        Uint32Array::from(ids.as_slice())
+    }
+
     /// Watchdog settings, any of `{ enabled, maxSpeed, maxGyroBias,
     /// maxAccelBias, maxUnconnectedSeconds, stillStart, stillHold }`
     /// (`stillStart`: wait for the phone to be held still before each

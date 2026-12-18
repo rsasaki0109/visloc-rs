@@ -12,7 +12,7 @@
 //               height }, reset, stop.
 // Messages out: ready { threaded, threads, webgpu }, started { gpu: adapter
 //               description or null }, result { ...update, ms, gpuWaitMs?,
-//               landmarks? }, dropped { count }, error { message },
+//               landmarks?, landmarkIds? }, dropped { count }, error { message },
 //               log { level, message }, stats { ... } (every second, also a
 //               heartbeat: none arrive while the worker is stuck).
 
@@ -238,10 +238,11 @@ function post(v, u, frame, timing) {
   if (u.frameId % 30 === 29) message.sync = v.timeSync();
   if (u.keyframe || framesSinceLandmarks >= 15) {
     message.landmarks = v.landmarks();
+    message.landmarkIds = v.landmarkIds();
     framesSinceLandmarks = 0;
   }
   const transfer = [message.trackIds.buffer, message.trackXY.buffer];
-  if (message.landmarks) transfer.push(message.landmarks.buffer);
+  if (message.landmarks) transfer.push(message.landmarks.buffer, message.landmarkIds.buffer);
   postMessage(message, transfer);
 }
 
