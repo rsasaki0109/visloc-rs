@@ -1,0 +1,91 @@
+# Copper (copper-rs, `cu29`) tasks for visloc-rs.
+#
+# Like `ros2/visloc-ros2`, this crate is deliberately OUTSIDE the root
+# workspace (listed in the root `[workspace] exclude`, and it declares its own
+# empty `[workspace]` below). It has its own `Cargo.lock` and shares the root
+# Rust 1.98 toolchain pin. The root `cargo metadata`,
+# `cargo deny`, MSRV and packaging checks never see its dependency tree.
+# Build it with `cargo build --manifest-path copper/cu-visloc/Cargo.toml`.
+[package]
+name = "cu-visloc"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+description = "Copper tasks for stereo visual-inertial odometry, SLAM and map localization with visloc-rs"
+authors = ["visloc-rs contributors"]
+keywords = ["robotics", "middleware", "copper", "real-time", "slam"]
+categories = ["science::robotics"]
+homepage = "https://github.com/copper-project"
+readme = "README.md"
+repository = "https://github.com/rsasaki0109/visloc-rs"
+publish = false
+
+[package.metadata.copper]
+kind = "task"
+domains = ["algorithm/localization", "algorithm/estimation", "vision/stereo"]
+environments = ["host"]
+
+[workspace]
+
+[lib]
+name = "cu_visloc"
+path = "src/lib.rs"
+
+[[example]]
+name = "copper_euroc_vio"
+path = "examples/copper_euroc_vio.rs"
+
+[[example]]
+name = "copper_euroc_map_localize"
+path = "examples/copper_euroc_map_localize.rs"
+
+[[example]]
+name = "copper_euroc_slam"
+path = "examples/copper_euroc_slam.rs"
+
+[[example]]
+name = "copper_people_photo"
+path = "examples/copper_people_photo.rs"
+required-features = ["people"]
+
+[[example]]
+name = "copper_euroc_people"
+path = "examples/copper_euroc_people.rs"
+required-features = ["people"]
+
+[dependencies]
+cu29 = "1.4"
+serde = { version = "1", features = ["derive"] }
+nalgebra = "0.33"
+serde_json = "1"
+visloc-basalt = { path = "../../pipelines/basalt", features = ["basalt-lm-workspace-reuse"] }
+visloc-core = { path = "../../crates/core" }
+visloc-localization = { path = "../../pipelines/localization" }
+visloc-map-localize = { path = "../../pipelines/map-localize" }
+visloc-objects = { path = "../../pipelines/objects" }
+visloc-vision = { path = "../../crates/vision" }
+
+[features]
+# `YoloxPeopleTask` with ONNX Runtime (loaded at run time from
+# ORT_DYLIB_PATH); without it, the task fails to load its model.
+people = ["visloc-objects/onnx-inference"]
+
+[build-dependencies]
+cu29-build = "1.4"
+
+[dev-dependencies]
+tempfile = "3"
+# Reads Copper logs back for the replay test.
+cu29-export = { version = "1.4", default-features = false }
+visloc-io = { path = "../../crates/io" }
+# Writes the synthetic EuRoC sequence's PNGs; pinned to the Basalt reader's
+# image version.
+image = { version = "=0.25.5", default-features = false, features = ["png"] }
+
+# The Basalt estimator is far too slow unoptimized for the end-to-end tests.
+[profile.dev]
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2

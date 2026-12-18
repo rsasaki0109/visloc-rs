@@ -1,0 +1,15 @@
+// Test graph: a synthetic static stereo rig feeding the Basalt VIO task.
+// The VIO task's `calibration`/`config` paths are filled in by the test.
+(
+    tasks: [
+        (id: "rig", type: "SyntheticRig"),
+        (id: "vio", type: "cu_visloc::tasks::BasaltVioTask"),
+        (id: "poses", type: "PoseCollector"),
+    ],
+    cnx: [
+        (src: "rig", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "rig", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "poses", msg: "cu_visloc::msgs::VioPose"),
+    ],
+    logging: (enable_task_logging: false),
+)
