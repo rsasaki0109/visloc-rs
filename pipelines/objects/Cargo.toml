@@ -27,5 +27,5 @@ ort = { version = "2.0.0-rc.10", optional = true, default-features = false, feat
 
 [dev-dependencies]
 # Decodes the test image of the YOLOX check; pinned like the other crates' image.
-image = { version = "=0.25.5", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 rand = { workspace = true }
