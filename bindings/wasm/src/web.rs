@@ -169,6 +169,32 @@ impl Vio {
             .count() as u32
     }
 
+    /// Estimate the camera-IMU time offset online from now on (or stop:
+    /// the offset found so far stays applied). Frames are then estimated at
+    /// their stamp plus the offset; see `OffsetTracker` in `src/offset.rs`.
+    #[wasm_bindgen(js_name = setEstimateTimeOffset)]
+    pub fn set_estimate_time_offset(&mut self, enabled: bool) {
+        self.session.offset.enabled = enabled;
+    }
+
+    /// The time offset estimate: `{ offsetMs, lastMeasuredMs, updates }`
+    /// (`offsetMs` is added to the frame stamps; `lastMeasuredMs`, the
+    /// offset the last measurement still saw, or null).
+    #[wasm_bindgen(js_name = timeOffset)]
+    pub fn time_offset(&self) -> Object {
+        let o = &self.session.offset;
+        let obj = Object::new();
+        set(&obj, "offsetMs", o.offset_s * 1e3);
+        set(
+            &obj,
+            "lastMeasuredMs",
+            o.last_measured_s
+                .map_or(JsValue::NULL, |v| JsValue::from(v * 1e3)),
+        );
+        set(&obj, "updates", o.updates);
+        obj
+    }
+
     /// Whether a frame at `t_ns` can be processed (the IMU has reached it).
     pub fn ready(&self, t_ns: f64) -> bool {
         self.session.ready(t_ns.round() as i64)
