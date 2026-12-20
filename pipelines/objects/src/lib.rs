@@ -35,13 +35,16 @@ pub mod appearance;
 pub mod assignment;
 pub mod bbox;
 pub mod byte_track;
+pub mod crop_classifier;
 pub mod detector;
 pub mod ground;
 pub mod ground_box;
 pub mod image;
 pub mod kalman;
+pub mod landmark_map;
 pub mod metric;
 pub mod mot_eval;
+pub mod obstacle_features;
 pub mod obstacles;
 pub mod riders;
 pub mod scan;
@@ -56,6 +59,7 @@ pub use appearance::{appearance, oriented_gradients, Appearance, GradientParams}
 pub use assignment::{assign_with_cost_limit, Assignment};
 pub use bbox::{BBox, Detection};
 pub use byte_track::{ByteTrackConfig, ByteTracker, TrackId, TrackedObject};
+pub use crop_classifier::{CropClassifier, CropClassifierError};
 pub use detector::{ObjectDetector, ReplayDetector, ReplayExhausted};
 pub use ground::{
     estimate_ground_height, place_on_ground, place_on_local_ground, plausible_height,
@@ -68,11 +72,15 @@ pub use ground_box::{
 };
 pub use image::{ImageSizeError, RgbImage};
 pub use kalman::{BoxKalmanFilter, BoxKalmanState};
+pub use landmark_map::{landmark_map, LandmarkMapParams, MapLandmark, Sighting};
 pub use metric::{
     estimate_static_object, fit_upright_box, plausible_size, triangulate, BearingObservation,
     BoxFitParams, ObjectEstimate, ScaleSource, TriangulationParams, UprightBox,
 };
 pub use mot_eval::{MotAccumulator, MotSummary};
+pub use obstacle_features::{
+    track_features, ObstacleFeatures, ObstacleVerifier, ObstacleVerifierError, TrackSample,
+};
 pub use obstacles::{
     canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Canopy,
     CanopyParams, Obstacle, ObstacleParams, ObstacleTrackParams,

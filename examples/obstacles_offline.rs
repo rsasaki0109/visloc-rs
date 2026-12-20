@@ -5,7 +5,8 @@
 //! cargo run --release --example obstacles_offline -- --mav0 SEQ/mav0 \
 //!   --calibration CALIB --trajectory gt_imu.tum --out obstacles.csv [--every 2] \
 //!   [--boxes boxes.csv] [--trunk-scan trunks.csv] [--scan-candidates] \
-//!   [--width-profile]
+//!   [--width-profile] [--crop-classifier WEIGHTS] [--verifier FILE]...
+//!   [--map FILE [--map-static] [--map-min-sightings 3] [--map-merge 1.0]]
 //! ```
 //!
 //! For every `--every`-th frame, the cam0/cam1 pair (`<timestamp_ns>.png`)
@@ -52,6 +53,32 @@
 //! `width_low,width_upper,width_top` (empty when not found, or when the box
 //! is under 0.8 m for the lowest, 1.6 m for the others): a pole stays as
 //! thin, a wall or a crown does not.
+//!
+//! With `--crop-classifier WEIGHTS` (`train_crop_classifier.py
+//! --save-weights`), each box's crop in camera 0 goes through the CNN
+//! (`visloc_objects::CropClassifier`), and its class probabilities follow
+//! in the last columns, `crop_<class>` (empty when the box is not in the
+//! image), which `objects_verifier_eval --obstacles` takes as features.
+//!
+//! With `--verifier FILE` (`objects_verifier_eval --obstacles --save`;
+//! repeat it for several), each row goes through the verifier
+//! (`visloc_objects::ObstacleVerifier`), and two columns follow for each:
+//! `<type>_probability` and `<type>_accepted` (1 at the verifier's
+//! threshold or above), e.g. `tree_probability,tree_accepted`. The
+//! verifier reads the row's own columns as written, so it must have been
+//! trained on columns this run writes (the same flags). A causal verifier
+//! sees the track up to the row's frame, an offline one the whole track.
+//!
+//! With `--map FILE`, what the verifiers accepted becomes a map of
+//! landmarks (`visloc_objects::landmark_map`): each track accepted at least
+//! `--map-min-sightings` times is one landmark at the median of its
+//! accepted positions, and tracks within `--map-merge` m are merged. FILE
+//! gets `kind,x,y,z,sightings,tracks,trunk_width`, `tracks` the merged
+//! track ids joined by `;`. With `--map-static` (and `--crop-classifier`),
+//! the map also gets `static` landmarks from every row the CNN does not
+//! call a vehicle or a person (rows without a crop included): what should
+//! stay where it is, trees and poles but also walls, fences and bushes.
+//! Then `--verifier` is not needed.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -62,20 +89,28 @@ use nalgebra::{Isometry3, Point2, Point3, Quaternion, Translation3, UnitQuaterni
 use rayon::prelude::*;
 use visloc_rs::objects::{
     appearance, band_scan, breast_height_scan, canopy, cluster_obstacles, disparity_points,
-    fit_ground_plane, oriented_gradients, scan_trunks, track_obstacles, trunk_width, Appearance,
-    BBox, Canopy, CanopyParams, GradientParams, GrayView, Obstacle, ObstacleParams,
-    ObstacleTrackParams, ScanParams, SegmentParams, StereoParams, TrunkParams,
+    fit_ground_plane, landmark_map, oriented_gradients, scan_trunks, track_features,
+    track_obstacles, trunk_width, Appearance, BBox, Canopy, CanopyParams, CropClassifier,
+    GradientParams, GrayView, LandmarkMapParams, Obstacle, ObstacleParams, ObstacleTrackParams,
+    ObstacleVerifier, ScanParams, SegmentParams, Sighting, StereoParams, TrackSample, TrunkParams,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let usage = "usage: obstacles_offline --mav0 DIR --calibration FILE --trajectory FILE \
-                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile]";
+                 --out FILE [--every N] [--boxes FILE] [--trunk-scan FILE] [--scan-candidates] [--width-profile] \
+                 [--crop-classifier WEIGHTS] [--verifier FILE]... \
+                 [--map FILE [--map-static] [--map-min-sightings N] [--map-merge M]]";
     let (mut mav0, mut calibration, mut trajectory, mut out, mut boxes) =
         (None, None, None, None, None);
     let mut every = 2usize;
     let mut trunk_scan: Option<PathBuf> = None;
     let mut scan_candidates = false;
     let mut width_profile = false;
+    let mut crop_classifier: Option<CropClassifier> = None;
+    let mut verifiers: Vec<ObstacleVerifier> = Vec::new();
+    let mut map: Option<PathBuf> = None;
+    let mut map_params = LandmarkMapParams::default();
+    let mut map_static = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -91,6 +126,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--trunk-scan" => trunk_scan = Some(PathBuf::from(value()?)),
             "--scan-candidates" => scan_candidates = true,
             "--width-profile" => width_profile = true,
+            "--crop-classifier" => {
+                crop_classifier = Some(CropClassifier::from_bytes(&fs::read(value()?)?)?)
+            }
+            "--verifier" => {
+                verifiers.push(ObstacleVerifier::from_text(&fs::read_to_string(value()?)?)?)
+            }
+            "--map" => map = Some(PathBuf::from(value()?)),
+            "--map-static" => map_static = true,
+            "--map-min-sightings" => {
+                map_params.min_sightings = value()?.parse().map_err(|_| usage.to_string())?
+            }
+            "--map-merge" => {
+                map_params.merge_radius = value()?.parse().map_err(|_| usage.to_string())?
+            }
             "--every" => every = value()?.parse().map_err(|_| usage.to_string())?,
             _ => return Err(format!("unknown argument {arg}\n{usage}").into()),
         }
@@ -290,6 +339,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .unzip();
             lap(6);
+            // The CNN's class probabilities for each box's crop.
+            let crops = obstacles
+                .iter()
+                .map(|o| {
+                    let net = crop_classifier.as_ref()?;
+                    let b = projected_box(o, &pose, &camera)?;
+                    // The box as the CSV writes it (two decimals), which is what
+                    // train_crop_classifier.py crops from: a hundredth of a pixel
+                    // moves the probabilities by up to 0.06.
+                    let csv = |x: f64| format!("{x:.2}").parse().unwrap_or(x);
+                    let crop =
+                        net.crop(&l, (csv(b.x_min), csv(b.y_min), csv(b.x_max), csv(b.y_max)))?;
+                    Some(net.probabilities(&crop))
+                })
+                .collect();
+            lap(7);
             Some(Frame {
                 stages,
                 time: t,
@@ -302,6 +367,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 widths,
                 looks,
                 gradients,
+                crops,
             })
         })
         .collect();
@@ -325,12 +391,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if width_profile {
         header += ",width_low,width_upper,width_top";
     }
+    let crop_classes = crop_classifier.as_ref().map_or(0, |n| n.classes().len());
+    for class in crop_classifier.iter().flat_map(|n| n.classes()) {
+        write!(header, ",crop_{class}")?;
+    }
+    // The verifiers read the columns as written: check they are all here.
+    let columns: Vec<String> = header.split(',').map(String::from).collect();
+    let names: Vec<&str> = columns.iter().map(String::as_str).collect();
+    for v in &verifiers {
+        let missing = v.missing_columns(&names);
+        if !missing.is_empty() {
+            return Err(format!(
+                "the {} verifier reads columns this run does not write: {}",
+                v.real_type,
+                missing.join(",")
+            )
+            .into());
+        }
+    }
+    for v in &verifiers {
+        write!(header, ",{0}_probability,{0}_accepted", v.real_type)?;
+    }
     let mut csv = header + "\n";
+    // Each row's span in `csv`, for the verifiers.
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut count = 0;
     for (frame, ids) in per_frame.iter().zip(&track_ids) {
         let (t, pose) = (&frame.time, &frame.pose);
         let c = Point3::from(pose.translation.vector);
-        for (((((((o, id), above), trunk), look), gradients), source), widths) in frame
+        for ((((((((o, id), above), trunk), look), gradients), source), widths), crop) in frame
             .obstacles
             .iter()
             .zip(ids)
@@ -340,8 +429,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .zip(&frame.gradients)
             .zip(&frame.sources)
             .zip(&frame.widths)
+            .zip(&frame.crops)
         {
             count += 1;
+            let start = csv.len();
             let image_box = projected_box(o, pose, &camera);
             let (iou, score, class) = image_box
                 .and_then(|b| {
@@ -403,8 +494,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+            match crop {
+                Some(p) => p.iter().try_for_each(|v| write!(csv, ",{v:.4}"))?,
+                None => csv.push_str(&",".repeat(crop_classes)),
+            }
+            spans.push((start, csv.len()));
             csv.push('\n');
         }
+    }
+    if map_static && (map.is_none() || crop_classifier.is_none()) {
+        return Err(format!("--map-static needs --map and --crop-classifier\n{usage}").into());
+    }
+    if map.is_some() && verifiers.is_empty() && !map_static {
+        return Err(format!("--map needs --verifier or --map-static\n{usage}").into());
+    }
+    // The map's layers: what each verifier accepted, then what stays put.
+    let mut layers: Vec<(String, Vec<Sighting>)> = Vec::new();
+    if map_static {
+        layers.push(("static".to_string(), static_sightings(&csv, &spans, &names)));
+    }
+    if !verifiers.is_empty() {
+        let started = std::time::Instant::now();
+        let accepted;
+        (csv, accepted) = verify(&csv, &spans, &names, &verifiers);
+        println!(
+            "verifiers: {:.2} ms per frame",
+            1000.0 * started.elapsed().as_secs_f64() / per_frame.len().max(1) as f64
+        );
+        let kinds = verifiers.iter().map(|v| v.real_type.clone());
+        layers.splice(0..0, kinds.zip(accepted));
+    }
+    if let Some(path) = &map {
+        write_map(path, &layers, &map_params)?;
     }
     fs::write(&out, csv)?;
     // Time per stage, the mean over the frames (one thread each).
@@ -489,7 +610,155 @@ fn projected_box(
 }
 
 /// The stages timed per frame, in order.
-const STAGES: [&str; 7] = [
+/// `csv` with each verifier's probability and verdict appended to each row
+/// (`spans`, in time order), from the row's columns as written. Rows of a
+/// track are its samples: a causal verifier sees those up to the row's
+/// frame, an offline one all of them.
+fn verify(
+    csv: &str,
+    spans: &[(usize, usize)],
+    header: &[&str],
+    verifiers: &[ObstacleVerifier],
+) -> (String, Vec<Vec<Sighting>>) {
+    let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    let rows: Vec<Vec<&str>> = spans
+        .iter()
+        .map(|&(a, b)| csv[a..b].split(',').collect())
+        .collect();
+    let mut appended = vec![String::new(); rows.len()];
+    // What each verifier accepted, for the map.
+    let mut accepted: Vec<Vec<Sighting>> = Vec::new();
+    for v in verifiers {
+        let mut kept = Vec::new();
+        let mut samples: Vec<(Vec<f64>, TrackSample, &str)> = rows
+            .iter()
+            .map(|cells| {
+                let (x, s) = v.features.row(|k| col.get(k).map(|&i| cells[i]));
+                (x, s, cells[col["track_id"]])
+            })
+            .collect();
+        let mut tracks: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, (_, _, id)) in samples.iter().enumerate() {
+            tracks.entry(id).or_default().push(i);
+        }
+        let mut extra: Vec<Vec<f64>> = vec![Vec::new(); rows.len()];
+        if v.features.tracked() {
+            for (i, (_, sample, id)) in samples.iter().enumerate() {
+                let track: Vec<&TrackSample> = tracks[id]
+                    .iter()
+                    .map(|&j| &samples[j].1)
+                    .filter(|s| !v.causal || s.time <= sample.time)
+                    .collect();
+                extra[i] = track_features(&track);
+            }
+        }
+        for ((x, _, _), e) in samples.iter_mut().zip(extra) {
+            x.extend(e);
+        }
+        for (((x, _, _), out), cells) in samples.iter().zip(&mut appended).zip(&rows) {
+            let p = v.verifier.predict(x);
+            let _ = write!(out, ",{p:.4},{}", u8::from(p >= v.threshold));
+            if p >= v.threshold {
+                let get = |k: &str| cells[col[k]].parse::<f64>().ok();
+                kept.push(Sighting {
+                    track: cells[col["track_id"]].parse().unwrap_or(0),
+                    position: [
+                        get("x").unwrap_or(0.0),
+                        get("y").unwrap_or(0.0),
+                        get("z").unwrap_or(0.0),
+                    ],
+                    trunk_width: get("trunk_width"),
+                });
+            }
+        }
+        accepted.push(kept);
+    }
+    let mut text = String::with_capacity(csv.len() + rows.len() * 16);
+    let mut last = 0;
+    for (&(_, end), extra) in spans.iter().zip(&appended) {
+        text.push_str(&csv[last..end]);
+        text.push_str(extra);
+        last = end;
+    }
+    text.push_str(&csv[last..]);
+    (text, accepted)
+}
+
+/// The rows whose crop the CNN does not call a vehicle or a person (the
+/// most likely of the `crop_*` columns as written, the first on a tie),
+/// and the rows without a crop.
+fn static_sightings(csv: &str, spans: &[(usize, usize)], header: &[&str]) -> Vec<Sighting> {
+    let col: HashMap<&str, usize> = header.iter().enumerate().map(|(i, h)| (*h, i)).collect();
+    let crops: Vec<(usize, &str)> = header
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| Some((i, h.strip_prefix("crop_")?)))
+        .collect();
+    spans
+        .iter()
+        .filter_map(|&(a, b)| {
+            let cells: Vec<&str> = csv[a..b].split(',').collect();
+            let mut best: Option<(f64, &str)> = None;
+            for &(i, class) in &crops {
+                let Ok(p) = cells[i].parse::<f64>() else {
+                    continue;
+                };
+                if best.is_none_or(|(q, _)| p > q) {
+                    best = Some((p, class));
+                }
+            }
+            if best.is_some_and(|(_, class)| class == "vehicle" || class == "person") {
+                return None;
+            }
+            let get = |k: &str| cells[col[k]].parse::<f64>().ok();
+            Some(Sighting {
+                track: cells[col["track_id"]].parse().unwrap_or(0),
+                position: [
+                    get("x").unwrap_or(0.0),
+                    get("y").unwrap_or(0.0),
+                    get("z").unwrap_or(0.0),
+                ],
+                trunk_width: get("trunk_width"),
+            })
+        })
+        .collect()
+}
+
+/// Writes the map of each layer's sightings.
+fn write_map(
+    path: &PathBuf,
+    layers: &[(String, Vec<Sighting>)],
+    params: &LandmarkMapParams,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut text = String::from("kind,x,y,z,sightings,tracks,trunk_width\n");
+    for (kind, sightings) in layers {
+        let map = landmark_map(sightings, params);
+        for l in &map {
+            let tracks: Vec<String> = l.tracks.iter().map(u64::to_string).collect();
+            writeln!(
+                text,
+                "{},{:.3},{:.3},{:.3},{},{},{}",
+                kind,
+                l.position[0],
+                l.position[1],
+                l.position[2],
+                l.sightings,
+                tracks.join(";"),
+                l.trunk_width
+                    .map_or_else(String::new, |w| format!("{w:.3}"))
+            )?;
+        }
+        println!(
+            "map: {} {kind} landmarks from {} rows",
+            map.len(),
+            sightings.len()
+        );
+    }
+    fs::write(path, text)?;
+    Ok(())
+}
+
+const STAGES: [&str; 8] = [
     "load",
     "disparity",
     "ground, clusters",
@@ -497,6 +766,7 @@ const STAGES: [&str; 7] = [
     "canopy",
     "trunk width",
     "look",
+    "crop cnn",
 ];
 
 /// One frame's boxes and what was measured for each.
@@ -522,6 +792,9 @@ struct Frame {
     looks: Vec<Option<Appearance>>,
     /// Each box's histogram of oriented gradients in camera 0's image.
     gradients: Vec<Option<Vec<f64>>>,
+    /// The CNN's class probabilities for each box's crop
+    /// (`--crop-classifier`).
+    crops: Vec<Option<Vec<f32>>>,
     /// The trunks of the breast-height scan (`--trunk-scan`).
     scanned: Vec<Scanned>,
     /// For each box from the scan (`--scan-candidates`), the share of it

@@ -1090,15 +1090,227 @@ The best so far for both (trees with HOG were 0.65, 0.49 on all five).
 Two cautions:
 
 - The verifier's training drives carry probabilities from networks that
-  saw the held-out drive's crops (with their LiDAR answers): nested
-  folds would remove that, at five times the training. The held-out
+  saw the held-out drive's crops (with their LiDAR answers). The held-out
   drive's own probabilities come from a network that did not see it.
+  Nested folds remove the leak; see "Without the leak" below.
 - The network costs 60 ms a frame of 18 crops on one thread (PyTorch,
-  CPU), more than the stereo stages; a smaller input or a batch across
-  threads would be needed to run it live.
+  CPU), more than the stereo stages; see "In Rust" below for it in the
+  pipeline.
 
 The network is trained on SemanticKITTI (CC BY-NC-SA 4.0); its weights and
 probabilities stay out of the repository.
+
+**Averaged over the track.** One frame's crop can be cut by an occluder or
+the image's edge, so `objects_verifier_eval` also averages the `crop_*`
+probabilities over the track (with `--causal`, over the frames up to the
+candidate's). Three seeds each:
+
+| Real type | Verifier | CNN of the frame: F1 06/07/09 (all five) | + track mean |
+| --- | --- | ---: | ---: |
+| tree | offline | 0.68 (0.55) | 0.68 (0.58) |
+| tree | online (`--causal`) | 0.67 (0.54) | 0.67 (0.54) |
+| pole | offline | 0.55 (0.49) | 0.56 (0.50) |
+| pole | online (`--causal`) | 0.55 (0.49) | 0.53 (0.49) |
+
+The mean helps only offline, where it sees the frames to come (trees on
+all five drives 0.55 to 0.58); online, the frames before add nothing to
+the frame's own crop. Online with the CNN loses little against offline
+(trees 0.67 against 0.68), and half the trees are accepted on first sight
+either way.
+
+**Without the leak.** `train_crop_classifier.py --nested` also trains one
+network per pair of drives on the other three (ten networks, 8 epochs,
+about 2.3 hours on 4 cores). It writes one table per held drive H. In
+that table, every other drive's probabilities come from the network that
+saw neither it nor H. The verifier runs once per table, and only drive H's
+predictions are kept. The pair networks score like the first ones on the
+drives they did not see: 53-76 % right against 58-76 %. With the track
+mean, three seeds each, F1 on 06/07/09 (all five):
+
+| Real type | Verifier | No CNN | CNN, leaky | CNN, nested |
+| --- | --- | ---: | ---: | ---: |
+| tree | offline | 0.62 (0.44) | 0.68 (0.58) | 0.65 (0.56) |
+| tree | online (`--causal`) | 0.61 (0.44) | 0.67 (0.54) | 0.59 (0.51) |
+| pole | offline | 0.50 (0.44) | 0.56 (0.50) | 0.58 (0.52) |
+| pole | online (`--causal`) | 0.47 (0.43) | 0.53 (0.49) | 0.53 (0.49) |
+
+The leak flattered the trees. Their gain over no CNN roughly halves
+offline (0.62 to 0.65 on 06/07/09, seeds 0.62-0.68). Online on 06/07/09
+it is gone (0.61 to 0.59, seeds 0.58-0.61), from recall: 59 % to 51 %.
+Only on all five drives does it hold (0.44 to 0.51). The poles keep
+their gain, slightly larger without the leak (0.50 to 0.58 offline). For
+the poles, then, the CNN's gain is real. For the trees, it is real only
+over all five drives.
+
+**Staked young trees.** Online, against no CNN, the nested CNN loses
+trees mostly in drive 06: 420 of the 701 it loses, against 82 it gains
+there (seed 1). Most of
+06's trees are young trees on tripod stakes. In 1,226 tree candidates
+of 06, the LiDAR class of the footprint is `other` 922 times (the
+stakes), against 19 trunk. In the other four drives it is mostly trunk
+or vegetation. The CNN, not trained on 06, also calls 643 of them
+`other`. The verifier, trained on drives where `other` is never a tree,
+learns to reject `other`, and with it 06's young trees. The leaky run hid
+this: its training drives' probabilities came from networks that had seen
+06's stakes.
+
+`objects_verifier_eval --crop-skip other` leaves that class's column out.
+Nested, three seeds each, F1 on 06/07/09 (all five; drive 06 alone):
+
+| Real type | Verifier | All `crop_*` | Without `other` |
+| --- | --- | ---: | ---: |
+| tree | offline | 0.646 (0.560; 0.723) | 0.681 (0.581; 0.785) |
+| tree | online (`--causal`) | 0.589 (0.514; 0.626) | 0.663 (0.555; 0.765) |
+| pole | offline | 0.578 (0.519; 0.625) | 0.544 (0.503; 0.594) |
+| pole | online (`--causal`) | 0.529 (0.489; 0.534) | 0.519 (0.486; 0.535) |
+
+Without `other`, trees online come back to where the leaky run had them
+(0.67, 0.54). Keeping only the pole, trunk and vegetation columns does a
+little less (online: 0.64, 0.55). For the poles, `other` helps offline (0.578 against 0.544); keep it.
+One caution: `other` was chosen after looking at these held-out drives,
+so the trees' numbers flatter it somewhat. A drive with a kind of tree
+unseen in training will still be missed; the stakes are one example.
+
+**In Rust.** `visloc_objects::CropClassifier` runs the network in the
+pipeline. `train_crop_classifier.py --save-weights DIR` writes each
+leave-one-out network (`held_<drive>.bin`) and one trained on every drive
+(`all.bin`), with the batch normalisation folded into the convolutions.
+`obstacles_offline --crop-classifier WEIGHTS` then writes the `crop_*`
+columns itself. The crop copies Pillow's bilinear resize with a box,
+down to its single-precision box and fixed-point weights, from the box as
+the CSV writes it (two decimals). Each detail mattered: without them, a
+pixel of the 64 x 64 crop is off by one here and there, and a probability
+by up to 0.06.
+
+Run with each held-out network on its own drive, the Rust columns match
+the training script's on all 87,675 candidates of the five drives: the
+same crops, every probability within 1e-4 (the CSV's four decimals), the
+same most likely class everywhere. The network costs about 2.8 ms a crop
+on one thread (PyTorch: 3.3 ms): 34 ms a frame on drive 06 (12 boxes),
+47-50 ms on drives 00, 05 and 07 (16-17 boxes). On one thread, drive 06
+goes from 52 to 84 ms a frame. The network is then the costliest stage,
+ahead of the disparity (25 ms). The weights are trained on SemanticKITTI
+(CC BY-NC-SA 4.0) and stay out of the repository; train them with the
+script.
+
+**Smaller.** `--size` and `--channels` change the crop and the network.
+A 32 x 32 crop with the same channels is right on 52-73 % of a held-out
+drive's candidates (64 x 64: 58-77 %). In the verifier it gives up little.
+The table below is nested, three seeds each; trees use `--crop-skip
+other`. It shows F1 on 06/07/09 (all five; drive 06 alone):
+
+| Real type | Verifier | No CNN | 64 x 64 | 32 x 32 |
+| --- | --- | ---: | ---: | ---: |
+| tree | offline | 0.615 (0.444) | 0.681 (0.581; 0.785) | 0.672 (0.597; 0.746) |
+| tree | online (`--causal`) | 0.606 (0.439) | 0.663 (0.555; 0.765) | 0.632 (0.555; 0.707) |
+| pole | offline | 0.503 (0.438) | 0.578 (0.519; 0.625) | 0.574 (0.509; 0.634) |
+| pole | online (`--causal`) | 0.474 (0.427) | 0.529 (0.489; 0.534) | 0.558 (0.502; 0.616) |
+
+Online, trees lose 0.03 on 06/07/09 (seeds 0.617-0.640, all below the
+64 x 64 mean), most of it on drive 06; on all five drives they tie
+(0.555). Poles online gain 0.03 (seeds 0.555-0.560). Offline both stay
+within 0.01. In `obstacles_offline` on one thread, drive 06,
+the network takes 16 ms a frame against 38 ms in the same run of the
+64 x 64 one: about 1.3 ms a crop. That is less than the disparity
+(28 ms).
+
+**The verifier in the pipeline.** The features of a row and of its track
+are now `visloc_objects::ObstacleFeatures` and `track_features`, which
+`objects_verifier_eval` uses too, with byte-identical predictions.
+`objects_verifier_eval --obstacles --save DIR` writes each held-out
+drive's verifier (`held_<drive>.txt`) and one trained on every drive
+(`all.txt`). Each file holds the network, its threshold, whether it is
+causal, and the columns it reads. `obstacles_offline --verifier FILE`
+(repeatable) adds `<type>_probability,<type>_accepted` to each row. It
+reads the row's columns as written, rounding included, as the training
+read them. It refuses a verifier whose columns the run does not write. A
+causal verifier sees each track only up to the row's frame, so its
+verdicts are those it would give online. It runs after the frames are
+done.
+
+As a check, `obstacles_offline` ran on each drive with the 32 x 32 CNN
+and the causal tree and pole verifiers held out on that drive (nested,
+seed 1). Its verdicts match `objects_verifier_eval`'s on all 87,675
+candidates; the probabilities differ by up to 0.0008, from the
+CNN's probabilities as Python wrote them against Rust's. F1 on 06/07/09
+from `obstacles_offline`'s own columns: trees 0.617, poles 0.555, the
+same as the evaluation's seed 1. The two verifiers cost 0.2 ms a frame.
+
+**A map of trees and poles.** `obstacles_offline --map FILE` turns what
+the verifiers accepted into landmarks (`visloc_objects::landmark_map`).
+Each track accepted at least `--map-min-sightings` times (3) becomes one
+landmark at the median of its accepted positions. Tracks within
+`--map-merge` m (1) are merged, weighted by sightings, the best-seen
+first: the tracker loses a tree and finds it again as a new track.
+`scripts/evaluate_kitti_landmark_map.py` scores the map against the
+SemanticKITTI landmarks seen from the trajectory (3-25 m ahead, within
+38 degrees of the heading). The two are paired one to one, nearest first,
+up to 1.5 m apart on the ground.
+
+With the same runs as above (32 x 32 CNN, causal verifiers held out on
+each drive, seed 1):
+
+| Kind | Drives | Map | Seen | Matched | Precision | Recall | Mean error |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tree | 06/07/09 | 186 | 271 | 128 | 0.69 | 0.47 | 0.46 m |
+| tree | all five | 431 | 607 | 249 | 0.58 | 0.41 | 0.43 m |
+| pole | 06/07/09 | 260 | 283 | 149 | 0.57 | 0.53 | 0.40 m |
+| pole | all five | 548 | 602 | 308 | 0.56 | 0.51 | 0.41 m |
+
+Per drive, trees range from precision 0.29 and recall 0.25 (05) to 0.75
+and 0.83 (06). Of the unmatched landmarks, 40 trees and 63 poles stand
+within 1.5 m of a true landmark of another kind. Many of the poles are
+signs, which stand on poles. The minimum of sightings trades precision
+for recall (all five drives; it was chosen looking at them):
+
+| Min sightings | Tree: P / R | Pole: P / R |
+| ---: | ---: | ---: |
+| 1 | 0.32 / 0.52 | 0.29 / 0.68 |
+| 2 | 0.48 / 0.47 | 0.45 / 0.57 |
+| 3 | 0.58 / 0.41 | 0.56 / 0.51 |
+| 5 | 0.72 / 0.30 | 0.67 / 0.36 |
+
+Merging matters: without it, at 3 sightings, the trees' precision is
+0.45 instead of 0.58. The candidates themselves cap the recall. A map of
+every track, unverified, would reach 75 % of the seen trees and 91 % of
+the poles. The verifier keeps about half of what the candidates reach.
+The matched positions are off by about 0.4 m on average. Whether that is
+good enough to localise against is tested below.
+
+**Localising against the map.** Most of these drives come back to places
+they have seen. `scripts/evaluate_kitti_landmark_localization.py` takes
+each frame within 5 m of the trajectory more than 60 s earlier: 401
+frames in 00, 222 in 05, 136 in 06, 30 in 07, 11 in 09. The map is built
+from the rows older than 60 s, as `landmark_map` builds it. The last 10
+frames' rows are the observations, put in the vehicle's frame. From the
+true pose moved 2 m in a random direction and turned 5 degrees, 2D ICP
+pairs each observation with the nearest landmark of its layer and solves
+the rigid motion. A frame succeeds within 0.5 m and 2 degrees. Three
+layers are compared:
+
+- `tree,pole`: what the verifiers accepted, as above.
+- `static`: every row the CNN does not call a vehicle or a person
+  (`obstacles_offline --map-static`): walls, fences and bushes too.
+- `all`: every row.
+
+Same runs as above, seed 0, share of the revisits that succeed (median
+error):
+
+| Layers | 00 | 05 | 06 | 07 | 09 | All 800 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tree,pole` | 35 % (0.65 m) | 40 % (0.46 m) | 92 % (0.08 m) | 0 % | 0 % | 44 % |
+| `static` | 59 % (0.43 m) | 92 % (0.16 m) | 92 % (0.08 m) | 63 % (0.26 m) | 0 % | 73 % |
+| `all` | 60 % (0.43 m) | 87 % (0.17 m) | 90 % (0.08 m) | 60 % (0.32 m) | 0 % | 72 % |
+
+Trees and poles alone are too few: only in 06, with its rows of young
+trees, do they pin the pose. Everything that stands pins it far more
+often. Dropping vehicles and people costs nothing: 73 % against 72 %,
+better on 05. On 09 every layer fails, and 00 fails 40 % of the time;
+why is not yet known. Two cautions. The revisits come back within
+minutes, so parked cars have not moved: dropping them should matter more
+between days, which these drives cannot show. And the map and the short
+window of observations both use the true trajectory, so neither the
+map's drift nor the odometry's error is in these numbers.
 
 ## Decisions
 

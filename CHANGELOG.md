@@ -12,6 +12,76 @@ All notable changes to `visloc-rs` will be documented here.
   a fixed mask over them gives back the whole walk (121.1 m). Passers-by
   are blurred. See docs/dynamic_obstacle_localization.md ("Winterthur HB").
 
+- Browser VIO (`bindings/wasm`, the site's `slam/`): loop closure
+  (`src/loops.rs`). Keyframes keep ORB descriptors at their landmarks and a
+  bag of words; a place seen again is placed by P3P RANSAC, confirmed by
+  the next keyframe, and the Basalt port's 4-DoF pose graph moves the path
+  and the map points onto the loop. On the ADVIO sequences that come back
+  to places, the path's gap at the revisits went from 4.21 to 1.62 m
+  (advio-03), 2.80 to 1.58 m (advio-06) and 1.57 to 0.57 m (advio-13), with
+  no false loops; the whole path's error did not always drop (README,
+  "Loop closure"). `examples/advio.rs --loops` scores it. The map view
+  gains "whole map", which frames the path and the map from above.
+- Browser VIO (`bindings/wasm`, the site's `slam/`): the map view keeps
+  the points the VIO has mapped, not only the window's: a landmark seen in
+  two snapshots and within 12 m stays once it leaves the window
+  (`Vio.landmarkIds`). About 3,600 points over the 60 s demo.
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a video in, from a
+  phone's camera too. Up to 40 frames, the sharpest of three moments in
+  each share of the video, go through the same SfM; with no EXIF, the
+  mapper starts from a phone's 27 mm. The page scrolls on phones, with the
+  3D view below the panel. A video's frames are matched with their next 8
+  and every 4th with every other 4th, not every pair: 54 s instead of 80 s
+  for 38 frames (Pixel 7 emulation, CPU), all still placed.
+- `obstacles_offline --map-static` and
+  `scripts/evaluate_kitti_landmark_localization.py`: a map layer of every
+  candidate the crop CNN does not call a vehicle or a person, and 2D ICP
+  against the map where a drive comes back to a place. Over 800 revisits
+  of the SemanticKITTI drives, from 2 m and 5 degrees off, 73 % end within
+  0.5 m and 2 degrees with the static layer, 44 % with trees and poles
+  alone (docs/object_pipeline_plan.md, Phase 6).
+- `obstacles_offline --map FILE` (`visloc_objects::landmark_map`) and
+  `scripts/evaluate_kitti_landmark_map.py`: a map of the trees and poles
+  the verifiers accepted, one landmark per track seen often enough, near
+  tracks merged. On the five SemanticKITTI drives: trees precision 0.58,
+  recall 0.41; poles 0.56, 0.51; about 0.4 m from the true positions
+  (docs/object_pipeline_plan.md, Phase 6).
+- `obstacles_offline --verifier FILE` and `objects_verifier_eval --obstacles
+  --save DIR`: the obstacle verifier at run time
+  (`visloc_objects::ObstacleVerifier`), with the features moved to
+  `visloc_objects::ObstacleFeatures`. Each row gets
+  `<type>_probability,<type>_accepted`; on the five SemanticKITTI drives
+  the verdicts match the evaluation's on all 87,675 candidates, at 0.2 ms a
+  frame for two verifiers (docs/object_pipeline_plan.md, Phase 6).
+- `scripts/train_crop_classifier.py --size N --channels C1,C2,...`: a
+  smaller crop CNN. At 32 x 32 it is about 2.3 times faster in
+  `obstacles_offline` (16 ms a frame on drive 06, one thread). Verifier
+  F1 (nested, 06/07/09): offline within 0.01 of 64 x 64, online trees
+  0.66 to 0.63, poles 0.53 to 0.56 (docs/object_pipeline_plan.md,
+  Phase 6).
+- `visloc_objects::CropClassifier` and `obstacles_offline --crop-classifier
+  WEIGHTS`: the crop CNN in Rust, from weights that
+  `scripts/train_crop_classifier.py --save-weights DIR` writes. On the five
+  SemanticKITTI drives its `crop_*` columns match the script's on all
+  87,675 candidates (within 1e-4); about 2.8 ms a crop on one thread. The
+  weights stay out of the repository (docs/object_pipeline_plan.md,
+  Phase 6).
+- `objects_verifier_eval --crop-skip C1,C2`: leave `crop_*` classes out of
+  the features. Without `other`, trees online (nested) go from F1 0.59 to
+  0.66 on 06/07/09: drive 06's young trees stand on stakes the LiDAR calls
+  `other`, a class the other drives' trees never have
+  (docs/object_pipeline_plan.md, Phase 6).
+- `scripts/train_crop_classifier.py --nested`: one more network per pair
+  of drives, and one table per held drive, so the verifier's training
+  drives carry no probabilities from networks that saw the held drive.
+  Without that leak, the CNN's gain holds for poles (offline F1 0.50 to
+  0.58 on 06/07/09) but roughly halves for trees offline (0.62 to 0.65)
+  and is gone for trees online on 06/07/09 (docs/object_pipeline_plan.md,
+  Phase 6).
+- `objects_verifier_eval`: with `crop_*` columns, their mean over the
+  track is a track feature too (over the frames so far with `--causal`).
+  Offline it lifts trees on all five SemanticKITTI drives from F1 0.55 to
+  0.58; online it adds nothing (docs/object_pipeline_plan.md, Phase 6).
 - `scripts/train_crop_classifier.py`: a small CNN from each obstacle
   candidate's camera crop to the SemanticKITTI class of the LiDAR points in
   its footprint, leave one drive out, written as `crop_*` columns that
@@ -180,6 +250,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- The browser SLAM simulator moves to Robot Native Engine
+  (<https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>, source in
+  RNE's `web/vio_sim/`), where the scenes and sensor models belong. It
+  gains a living room, an office corridor, a warehouse and a city street,
+  lens distortion, rolling shutter, vignetting, auto exposure, walking
+  people and changing light, and still runs this repository's wasm VIO,
+  pinned to a commit. `slam/sim/` redirects there.
 - The transport-agnostic cores of `visloc_localize_node` and
   `visloc_people_node` moved from the ROS 2 crate to
   `visloc_map_localize::colmap_localize` and `visloc_map_localize::people`,

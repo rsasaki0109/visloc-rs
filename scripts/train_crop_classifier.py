@@ -6,7 +6,8 @@ held-out class probabilities to the candidates as `crop_*` columns for
 
     python3 scripts/train_crop_classifier.py --candidates lm_candidates.csv \\
         --work WORK --raw data/kitti_raw --semantic data/semantickitti/sequences \\
-        --out lm_candidates_crop.csv [--epochs 8] [--seed 0]
+        --out lm_candidates_crop.csv [--epochs 8] [--seed 0] [--nested] \\
+        [--save-weights DIR] [--size 64] [--channels 16,32,64,96]
 
 - **Answers:** for each candidate, the SemanticKITTI classes of the LiDAR
   points inside its footprint grown by 0.3 m, from every labelled scan read
@@ -20,12 +21,23 @@ held-out class probabilities to the candidates as `crop_*` columns for
   global pooling and a linear layer; class weights by the inverse square root
   of the class's share. Leave one drive out: each drive's probabilities come
   from a network trained on the others.
+- **`--nested`:** the verifier, held out on drive H, trains on the other
+  drives' probabilities, and those came from networks that saw H. With
+  `--nested` one more network per pair of drives (ten for five) is trained
+  on the rest, and `OUT_held_H.csv` gives every drive but H the
+  probabilities of the network that saw neither: run the verifier on it
+  and keep only drive H's predictions.
 
 `--work` holds one directory per sequence (`00`, `05`, ...) with
 `kitti_raw_to_euroc.py`'s output in `euroc/`. `--raw` holds the KITTI raw
 days (`2011_09_30/...`), `--semantic` SemanticKITTI's `sequences/`. The
 sequence-to-drive table is `DRIVES` below. Needs PyTorch (CPU is enough:
 about 20 minutes a drive held out on 4 cores for 90,000 candidates).
+
+With `--save-weights DIR`, each leave-one-out network goes to
+`DIR/held_<drive>.bin`, and one more, trained on every drive, to
+`DIR/all.bin`, for `obstacles_offline --crop-classifier`
+(`visloc_objects::CropClassifier`, the same network in Rust).
 
 The network is trained on SemanticKITTI (CC BY-NC-SA 4.0): keep the weights
 and the probabilities for evaluation.
@@ -111,7 +123,7 @@ def answer(c: dict, key, points, classes) -> int:
     return int(counts.argmax()) if counts.sum() >= 5 else 0
 
 
-def crop(image: Image.Image, c: dict) -> np.ndarray | None:
+def crop(image: Image.Image, c: dict, size: int = SIZE) -> np.ndarray | None:
     if not c.get("u_min"):
         return None
     u0, v0, u1, v1 = (float(c[k]) for k in ("u_min", "v_min", "u_max", "v_max"))
@@ -120,10 +132,10 @@ def crop(image: Image.Image, c: dict) -> np.ndarray | None:
     if u1 - u0 < 4 or v1 - v0 < 4:
         return None
     box = (max(u0, 0), max(v0, 0), min(u1, image.width), min(v1, image.height))
-    return np.asarray(image.resize((SIZE, SIZE), Image.BILINEAR, box=box))
+    return np.asarray(image.resize((size, size), Image.BILINEAR, box=box))
 
 
-def network(classes: int):
+def network(classes: int, channels: tuple[int, ...] = (16, 32, 64, 96)):
     import torch.nn as nn
 
     def block(a: int, b: int):
@@ -134,9 +146,34 @@ def network(classes: int):
         )
 
     return nn.Sequential(
-        block(1, 16), block(16, 32), block(32, 64), block(64, 96),
-        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Dropout(0.3), nn.Linear(96, classes),
+        *(block(a, b) for a, b in zip((1, *channels), channels)),
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Dropout(0.3), nn.Linear(channels[-1], classes),
     )
+
+
+def save_weights(model, path: Path, size: int = SIZE) -> None:
+    """Writes `model` for `visloc_objects::CropClassifier`: a text header,
+    then little-endian f32s, the batch normalisation folded into each
+    convolution (as in evaluation)."""
+    import torch.nn as nn
+
+    convs = [m for m in model.modules() if isinstance(m, nn.Conv2d)]
+    norms = [m for m in model.modules() if isinstance(m, nn.BatchNorm2d)]
+    linear = [m for m in model.modules() if isinstance(m, nn.Linear)][0]
+    header = (f"visloc-crop-cnn 1\nsize {size}\nmean 0.45\nstd 0.25\nclasses {','.join(NAMES)}\n"
+              f"channels {','.join(str(c.out_channels) for c in convs[::2])}\nend\n")
+    parts = []
+    for conv, norm in zip(convs, norms):
+        w = conv.weight.detach().double().numpy()
+        scale = norm.weight.detach().double().numpy() / np.sqrt(norm.running_var.double().numpy() + norm.eps)
+        bias = norm.bias.detach().double().numpy() - norm.running_mean.double().numpy() * scale
+        parts += [w * scale[:, None, None, None], bias]
+    parts += [linear.weight.detach().double().numpy(), linear.bias.detach().double().numpy()]
+    with path.open("wb") as f:
+        f.write(header.encode())
+        for part in parts:
+            f.write(part.astype("<f4").ravel().tobytes())
+    print(f"{path}: weights", flush=True)
 
 
 def main() -> int:
@@ -149,7 +186,20 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--size", type=int, default=SIZE, help="crop side in pixels (default 64)")
+    parser.add_argument("--channels", default="16,32,64,96",
+                        help="channels of each block of two convolutions (default 16,32,64,96)")
+    parser.add_argument("--save-weights", type=Path, metavar="DIR",
+                        help="write each network for obstacles_offline --crop-classifier: "
+                             "held_<drive>.bin, and all.bin trained on every drive")
+    parser.add_argument("--nested", action="store_true",
+                        help="also write OUT_held_<drive> tables for nested evaluation")
     args = parser.parse_args()
+    args.channels = tuple(int(c) for c in args.channels.split(","))
+    if args.size % 2 ** len(args.channels):
+        parser.error(f"--size must be a multiple of {2 ** len(args.channels)} for {len(args.channels)} blocks")
+    if args.save_weights:
+        args.save_weights.mkdir(parents=True, exist_ok=True)
 
     import torch
     import torch.nn as nn
@@ -158,7 +208,7 @@ def main() -> int:
     rng = np.random.default_rng(args.seed)
     rows = list(csv.DictReader(args.candidates.open()))
     labels = np.zeros(len(rows), np.int64)
-    crops = np.zeros((len(rows), SIZE, SIZE), np.uint8)
+    crops = np.zeros((len(rows), args.size, args.size), np.uint8)
     has_crop = np.zeros(len(rows), bool)
     drives = np.array([r["drive"] for r in rows])
     for seq in sorted(set(drives)):
@@ -173,7 +223,7 @@ def main() -> int:
             if current[0] != c["timestamp_ns"]:
                 path = euroc / "mav0/cam0/data" / f"{c['timestamp_ns']}.png"
                 current = (c["timestamp_ns"], Image.open(path).convert("L"))
-            patch = crop(current[1], c)
+            patch = crop(current[1], c, args.size)
             if patch is not None:
                 crops[i], has_crop[i] = patch, True
         print(f"{seq}: answers and crops", flush=True)
@@ -187,13 +237,10 @@ def main() -> int:
             x = x * (0.8 + 0.4 * torch.rand(len(idx), 1, 1, 1)) + 0.1 * (torch.rand(len(idx), 1, 1, 1) - 0.5)
         return (x - 0.45) / 0.25
 
-    probs = np.zeros((len(rows), len(NAMES)), np.float32)
-    for held in sorted(set(drives)):
-        train = np.where((drives != held) & has_crop)[0]
-        test = np.where((drives == held) & has_crop)[0]
+    def fit(train: np.ndarray, test: np.ndarray, probs: np.ndarray, name: str):
         counts = np.bincount(labels[train], minlength=len(NAMES)).astype(float)
         weight = torch.tensor((counts.max() / np.maximum(counts, 1)) ** 0.5, dtype=torch.float32)
-        model = network(len(NAMES))
+        model = network(len(NAMES), args.channels)
         opt = torch.optim.AdamW(model.parameters(), 2e-3, weight_decay=1e-4)
         steps = args.epochs * ((len(train) + 255) // 256)
         schedule = torch.optim.lr_scheduler.OneCycleLR(opt, 4e-3, total_steps=steps)
@@ -214,17 +261,53 @@ def main() -> int:
             for b in range(0, len(test), 1024):
                 idx = test[b:b + 1024]
                 probs[idx] = torch.softmax(model(batch(idx, False)), 1).numpy()
-        accuracy = (probs[test].argmax(1) == labels[test]).mean()
-        print(f"{held} held out: accuracy {accuracy:.3f} ({time.time() - started:.0f} s)", flush=True)
+        if len(test):
+            accuracy = (probs[test].argmax(1) == labels[test]).mean()
+            print(f"{name} held out: accuracy {accuracy:.3f} ({time.time() - started:.0f} s)", flush=True)
+        return model
 
+    def write(path: Path, probs: np.ndarray) -> None:
+        with args.candidates.open() as f, path.open("w", newline="") as g:
+            reader, writer = csv.reader(f), csv.writer(g)
+            writer.writerow(next(reader) + [f"crop_{n}" for n in NAMES])
+            for i, row in enumerate(reader):
+                writer.writerow(row + [f"{p:.4f}" for p in probs[i]])
+        print(f"{path}: {len(rows)} candidates with crop_* columns", flush=True)
+
+    probs = np.zeros((len(rows), len(NAMES)), np.float32)
+    seqs = sorted(set(drives))
+    for held in seqs:
+        model = fit(np.where((drives != held) & has_crop)[0], np.where((drives == held) & has_crop)[0], probs, held)
+        if args.save_weights:
+            save_weights(model, args.save_weights / f"held_{held}.bin", args.size)
+    write(args.out, probs)
+    if args.save_weights:
+        model = fit(np.where(has_crop)[0], np.array([], np.int64), probs.copy(), "all")
+        save_weights(model, args.save_weights / "all.bin", args.size)
+    if not args.nested:
+        return 0
+
+    # One network per pair of drives, trained on the rest: in the table for
+    # held drive H, every other drive T's rows come from the network that saw
+    # neither H nor T, so the verifier's training drives say nothing of H.
+    pair = {}
+    for i, a in enumerate(seqs):
+        for b in seqs[i + 1:]:
+            p = np.zeros_like(probs)
+            fit(np.where((drives != a) & (drives != b) & has_crop)[0],
+                np.where(((drives == a) | (drives == b)) & has_crop)[0], p, f"{a}+{b}")
+            pair[a, b] = pair[b, a] = p
+    for held in seqs:
+        p = probs.copy()
+        for other in seqs:
+            if other != held:
+                p[drives == other] = pair[held, other][drives == other]
+        write(args.out.with_name(f"{args.out.stem}_held_{held}{args.out.suffix}"), p)
+    return 0
     with args.candidates.open() as f, args.out.open("w", newline="") as g:
         reader, writer = csv.reader(f), csv.writer(g)
         writer.writerow(next(reader) + [f"crop_{n}" for n in NAMES])
         for i, row in enumerate(reader):
             writer.writerow(row + [f"{p:.4f}" for p in probs[i]])
-    print(f"{args.out}: {len(rows)} candidates with crop_* columns")
-    return 0
-
-
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -84,7 +84,7 @@ basalt-lm-workspace-reuse = []
 basalt-rt-priority = ["dep:thread-priority"]
 [dependencies]
 base64 = "0.23"
-image = { version = "=0.25.5", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 nalgebra = { workspace = true }
 rayon = { workspace = true }
 serde = { version = "1", features = ["derive"] }

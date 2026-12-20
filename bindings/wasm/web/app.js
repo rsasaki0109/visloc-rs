@@ -34,6 +34,7 @@ const prefs = {
   gpu: localStorage.getItem("visloc-vio-gpu") !== "0",
   threads: localStorage.getItem("visloc-vio-threads") !== "0",
   landmarks: localStorage.getItem("visloc-vio-landmarks") !== "0",
+  loops: localStorage.getItem("visloc-vio-loops") !== "0",
 };
 
 let worker = null;
@@ -642,7 +643,7 @@ function beginSession(reason) {
     ? { "config.optical_flow_detection_grid_size": Math.round(Math.min(frameW, frameH) / LIGHT.cellsAcross), "config.vio_max_iterations": LIGHT.maxIterations }
     : undefined;
   worker.postMessage({
-    type: "start", rig, gpu: prefs.gpu, overrides, estimateEvery: light ? LIGHT.estimateEvery : 1,
+    type: "start", rig, gpu: prefs.gpu, overrides, estimateEvery: light ? LIGHT.estimateEvery : 1, loops: prefs.loops,
     watchdog: { enabled: prefs.watchdog, stillStart: prefs.stillStart, stillHold: prefs.stillHold },
   });
   if (!demo) {
@@ -719,6 +720,15 @@ function resetView() {
   trackAge.clear();
   landmarkGeometry.setDrawRange(0, 0);
   arLandmarkGeometry.setDrawRange(0, 0);
+  mapIndex.clear();
+  mapCount = 0;
+  mapPointsGeometry.setDrawRange(0, 0);
+  loopAnchor = -1;
+  corrections = new Map();
+  latestCorrection = new THREE.Matrix4();
+  mapLandmarks.matrix.identity();
+  loopsClosed = 0;
+  mapTag();
   trailGeometry.setDrawRange(0, 0);
   imuTrailCount = 0;
   imuTrailGeometry.setDrawRange(0, 0);
@@ -904,7 +914,10 @@ function onResult(m) {
     if (lastTrailPos) distance += Math.hypot(p[0] - lastTrailPos[0], p[1] - lastTrailPos[1], p[2] - lastTrailPos[2]);
     lastTrailPos = p;
     if (trailCount < trail.length / 3) {
-      trail.set(p, 3 * trailCount++);
+      trailRaw.set(p, 3 * trailCount);
+      trailAnchor[trailCount] = loopAnchor;
+      correctInto(trail, trailCount, correctionFor(loopAnchor), p[0], p[1], p[2]);
+      trailCount++;
       trailGeometry.attributes.position.needsUpdate = true;
       trailGeometry.setDrawRange(0, trailCount);
     }
@@ -918,6 +931,9 @@ function onResult(m) {
     landmarkGeometry.setDrawRange(0, n);
     arLandmarkGeometry.setDrawRange(0, n);
   }
+  if (m.loopKeyframe !== undefined) loopAnchor = m.loopKeyframe;
+  if (m.corrections) onLoop(m);
+  if (m.landmarkIds && !imuOnly && m.status === "track") addToMap(m);
   for (let i = 0; i < m.trackIds.length; i++) {
     const id = m.trackIds[i];
     if (!trackAge.has(id)) trackAge.set(id, m.frameId);
@@ -1012,6 +1028,104 @@ const cube = new THREE.Group();
   cube.visible = false;
 }
 const MAX_LANDMARKS = 4000;
+
+// The map: every landmark the window has held, kept where the window last
+// put it once it drops out. A landmark joins after it has been in two
+// snapshots (refined over at least one more keyframe) and within
+// MAP_RANGE metres of the camera, since far monocular points are the
+// least certain. A restarted estimator numbers its landmarks afresh, so the
+// key carries the reset count; its world stays the old one (the watchdog
+// re-anchors it), so the map carries on.
+const MAX_MAP = 200000, MAP_MIN_SEEN = 2, MAP_RANGE = 12;
+const mapPositions = new Float32Array(3 * MAX_MAP);
+const mapIndex = new Map();
+let mapCount = 0;
+
+// Loop closure (src/loops.rs): the trail and the map points are kept as
+// the VIO put them (raw), each with the loop keyframe that was newest when
+// it was seen (its anchor), and drawn moved by that keyframe's correction.
+// A closed loop brings new corrections, and everything is moved again.
+// What is newer than the last solved keyframe takes the newest correction,
+// and so do the window's points, the phone and the cube.
+const mapRaw = new Float32Array(3 * MAX_MAP);
+const mapAnchor = new Int32Array(MAX_MAP);
+const trailRaw = new Float32Array(trail.length);
+const trailAnchor = new Int32Array(trail.length / 3);
+let loopAnchor = -1;
+let corrections = new Map(); // keyframe id -> Matrix4 elements
+let latestCorrection = new THREE.Matrix4();
+let loopsClosed = 0;
+
+function correctionFor(anchor) {
+  return corrections.get(Math.max(anchor, 0)) ?? latestCorrection.elements;
+}
+
+/** Writes point `i` of `out`: `(x, y, z)` moved by the column-major 4x4 `e`. */
+function correctInto(out, i, e, x, y, z) {
+  out[3 * i] = e[0] * x + e[4] * y + e[8] * z + e[12];
+  out[3 * i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+  out[3 * i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+}
+
+function onLoop(m) {
+  const c = m.corrections;
+  corrections = new Map();
+  let newest = -1;
+  for (let k = 0; k + 8 <= c.length; k += 8) {
+    const q = new THREE.Quaternion(c[k + 2], c[k + 3], c[k + 4], c[k + 1]);
+    const t = new THREE.Vector3(c[k + 5], c[k + 6], c[k + 7]);
+    const matrix = new THREE.Matrix4().compose(t, q, new THREE.Vector3(1, 1, 1));
+    corrections.set(c[k], matrix.elements);
+    if (c[k] > newest) {
+      newest = c[k];
+      latestCorrection = matrix;
+    }
+  }
+  for (let i = 0; i < trailCount; i++) {
+    correctInto(trail, i, correctionFor(trailAnchor[i]), trailRaw[3 * i], trailRaw[3 * i + 1], trailRaw[3 * i + 2]);
+  }
+  for (let i = 0; i < mapCount; i++) {
+    correctInto(mapPositions, i, correctionFor(mapAnchor[i]), mapRaw[3 * i], mapRaw[3 * i + 1], mapRaw[3 * i + 2]);
+  }
+  trailGeometry.attributes.position.needsUpdate = true;
+  mapPointsGeometry.attributes.position.needsUpdate = true;
+  mapLandmarks.matrix.copy(latestCorrection);
+  loopsClosed = m.loopStats?.accepted ?? loopsClosed + 1;
+  toast(`Loop closed: the map is pulled back together (${loopsClosed} loop${loopsClosed === 1 ? "" : "s"}).`);
+  mapTag();
+  mapDirty = true;
+}
+
+function mapTag() {
+  const loops = loopsClosed ? ` · ${loopsClosed} loop${loopsClosed === 1 ? "" : "s"}` : "";
+  $("map-tag").textContent = mapCount || loopsClosed ? `map · metres · ${mapCount.toLocaleString()} points${loops}` : "map · metres";
+}
+
+function addToMap(m) {
+  const ids = m.landmarkIds, xyz = m.landmarks;
+  const cx = m.camera[4], cy = m.camera[5], cz = m.camera[6];
+  const generation = (m.resets || 0) * 4294967296;
+  for (let k = 0; k < ids.length; k++) {
+    const key = generation + ids[k];
+    let entry = mapIndex.get(key);
+    if (!entry) mapIndex.set(key, (entry = { index: -1, seen: 0 }));
+    if (++entry.seen < MAP_MIN_SEEN) continue;
+    const x = xyz[3 * k], y = xyz[3 * k + 1], z = xyz[3 * k + 2];
+    if (entry.index < 0) {
+      if (mapCount >= MAX_MAP || Math.hypot(x - cx, y - cy, z - cz) > MAP_RANGE) continue;
+      entry.index = mapCount++;
+    }
+    mapRaw[3 * entry.index] = x;
+    mapRaw[3 * entry.index + 1] = y;
+    mapRaw[3 * entry.index + 2] = z;
+    mapAnchor[entry.index] = loopAnchor;
+    correctInto(mapPositions, entry.index, correctionFor(loopAnchor), x, y, z);
+  }
+  mapPointsGeometry.attributes.position.needsUpdate = true;
+  mapPointsGeometry.setDrawRange(0, mapCount);
+  mapTag();
+  mapDirty = true;
+}
 const landmarkPositions = new Float32Array(3 * MAX_LANDMARKS);
 const arLandmarkGeometry = new THREE.BufferGeometry();
 arLandmarkGeometry.setAttribute("position", new THREE.BufferAttribute(landmarkPositions, 3));
@@ -1274,7 +1388,12 @@ controls.target.set(0, 0, 0);
 let follow = true;
 let mapDirty = true;
 let mapVisible = localStorage.getItem("visloc-vio-map") !== "0";
-controls.addEventListener("start", () => setFollow(false));
+let overview = false;
+let overviewAt = 0;
+controls.addEventListener("start", () => {
+  setFollow(false);
+  setOverview(false);
+});
 controls.addEventListener("change", () => (mapDirty = true));
 
 const grid = new THREE.GridHelper(40, 40, 0x3a4048, 0x23272c);
@@ -1285,11 +1404,20 @@ trailGeometry.setAttribute("position", new THREE.BufferAttribute(trail, 3));
 trailGeometry.setDrawRange(0, 0);
 const trailLine = new THREE.Line(trailGeometry, new THREE.LineBasicMaterial({ color: 0xe0835c }));
 trailLine.frustumCulled = false;
+// Over the map points, which would hide it from above.
+trailLine.material.depthTest = false;
+trailLine.renderOrder = 1;
 const landmarkGeometry = new THREE.BufferGeometry();
 landmarkGeometry.setAttribute("position", new THREE.BufferAttribute(landmarkPositions, 3));
 landmarkGeometry.setDrawRange(0, 0);
 const mapLandmarks = new THREE.Points(landmarkGeometry, new THREE.PointsMaterial({ color: 0xd8dde2, size: 3, sizeAttenuation: false }));
 mapLandmarks.frustumCulled = false;
+mapLandmarks.matrixAutoUpdate = false; // the newest loop correction
+const mapPointsGeometry = new THREE.BufferGeometry();
+mapPointsGeometry.setAttribute("position", new THREE.BufferAttribute(mapPositions, 3));
+mapPointsGeometry.setDrawRange(0, 0);
+const mapPoints = new THREE.Points(mapPointsGeometry, new THREE.PointsMaterial({ color: 0x7d8794, size: 2, sizeAttenuation: false }));
+mapPoints.frustumCulled = false;
 arLandmarks.frustumCulled = false;
 // The phone: a small camera frustum in the camera frame (z ahead, y down).
 const phone = new THREE.LineSegments(
@@ -1312,14 +1440,59 @@ imuTrailGeometry.setAttribute("position", new THREE.BufferAttribute(imuTrail, 3)
 imuTrailGeometry.setDrawRange(0, 0);
 const imuTrailLine = new THREE.Line(imuTrailGeometry, new THREE.LineBasicMaterial({ color: 0x6aa8e8 }));
 imuTrailLine.frustumCulled = false;
-mapScene.add(grid, trailLine, imuTrailLine, mapLandmarks, phone, mapCube, new THREE.AxesHelper(0.5));
+mapScene.add(grid, mapPoints, trailLine, imuTrailLine, mapLandmarks, phone, mapCube, new THREE.AxesHelper(0.5));
 
 function setFollow(on) {
   follow = on;
   $("follow").setAttribute("aria-pressed", String(on));
   $("follow").textContent = on ? "following" : "follow";
 }
-$("follow").onclick = () => setFollow(true);
+$("follow").onclick = () => {
+  setOverview(false);
+  setFollow(true);
+};
+
+// The whole map from above: the path and the map points framed, kept
+// framed (once a second) as they grow.
+function setOverview(on) {
+  overview = on;
+  $("overview").setAttribute("aria-pressed", String(on));
+  if (on) {
+    setFollow(false);
+    overviewAt = performance.now();
+    frameWholeMap();
+  }
+}
+$("overview").onclick = () => setOverview(!overview);
+
+function frameWholeMap() {
+  // The extent of the path, and of the map points' middle 96 % (a few far
+  // monocular points would shrink the rest), from every 4th point.
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < trailCount; i++) {
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], trail[3 * i + k]);
+      hi[k] = Math.max(hi[k], trail[3 * i + k]);
+    }
+  }
+  if (mapCount > 0) {
+    for (let k = 0; k < 3; k++) {
+      const v = [];
+      for (let i = 0; i < mapCount; i += 4) v.push(mapPositions[3 * i + k]);
+      v.sort((a, b) => a - b);
+      lo[k] = Math.min(lo[k], v[Math.floor(0.02 * (v.length - 1))]);
+      hi[k] = Math.max(hi[k], v[Math.ceil(0.98 * (v.length - 1))]);
+    }
+  }
+  if (!(hi[0] >= lo[0])) return;
+  const center = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+  const half = Math.max((hi[0] - lo[0]) / Math.max(mapCamera.aspect, 0.1), hi[1] - lo[1], 4) / 2;
+  const d = (1.15 * half) / Math.tan((mapCamera.fov * Math.PI) / 360);
+  controls.target.copy(center);
+  // Nearly straight down, tilted a little so heights still show.
+  mapCamera.position.set(center.x, center.y - 0.25 * d, center.z + d);
+  mapDirty = true;
+}
 
 function renderMap() {
   if (!mapVisible) return;
@@ -1327,8 +1500,13 @@ function renderMap() {
   if (pose) {
     phone.position.set(pose.p[0], pose.p[1], pose.p[2]);
     phone.quaternion.set(pose.q[1], pose.q[2], pose.q[3], pose.q[0]);
+    if (!imuOnly) phone.applyMatrix4(latestCorrection);
     grid.position.x = Math.round(pose.p[0]);
     grid.position.y = Math.round(pose.p[1]);
+    if (overview && performance.now() - overviewAt > 1000) {
+      overviewAt = performance.now();
+      frameWholeMap();
+    }
     if (follow) {
       const target = phone.position;
       const offset = mapCamera.position.clone().sub(controls.target);
@@ -1340,6 +1518,7 @@ function renderMap() {
   mapCube.visible = cube.visible;
   mapCube.position.copy(cube.position);
   mapCube.rotation.copy(cube.rotation);
+  mapCube.applyMatrix4(latestCorrection);
   controls.update();
   if (mapDirty) {
     mapRenderer.render(mapScene, mapCamera);
@@ -1642,6 +1821,7 @@ function fillSettings() {
   $("i-gpu").checked = prefs.gpu;
   $("i-threads").checked = prefs.threads;
   $("i-landmarks").checked = prefs.landmarks;
+  $("i-loops").checked = prefs.loops;
   $("i-tracks").checked = prefs.tracks;
   $("i-light").value = prefs.light;
   $("i-lead").value = prefs.overlayLeadMs;
@@ -1693,6 +1873,7 @@ $("b-apply").onclick = () => {
   prefs.gpu = $("i-gpu").checked;
   prefs.threads = $("i-threads").checked;
   prefs.landmarks = $("i-landmarks").checked;
+  prefs.loops = $("i-loops").checked;
   prefs.tracks = $("i-tracks").checked;
   prefs.light = $("i-light").value;
   localStorage.setItem("visloc-vio-width", String(prefs.width));
@@ -1704,6 +1885,7 @@ $("b-apply").onclick = () => {
   localStorage.setItem("visloc-vio-gpu", prefs.gpu ? "1" : "0");
   localStorage.setItem("visloc-vio-threads", prefs.threads ? "1" : "0");
   localStorage.setItem("visloc-vio-landmarks", prefs.landmarks ? "1" : "0");
+  localStorage.setItem("visloc-vio-loops", prefs.loops ? "1" : "0");
   localStorage.setItem("visloc-vio-tracks", prefs.tracks ? "1" : "0");
   localStorage.setItem("visloc-vio-light", prefs.light);
   $("settings-sheet").hidden = true;
