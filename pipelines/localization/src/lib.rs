@@ -19,6 +19,7 @@ mod map_merge;
 mod odom_correction;
 mod sequential;
 mod view_diagnostics;
+mod vio_degeneracy;
 mod vio_health;
 mod wheel_calibration;
 mod wheel_gyro;
@@ -61,6 +62,7 @@ pub use view_diagnostics::{
     apply_inlier_spread_gate, view_diagnostics, ExpectedVisibility, ImageGrid, ViewDiagnostics,
     VisibilityGates, MAX_GRID as VIEW_GRID_MAX,
 };
+pub use vio_degeneracy::{vio_degeneracy, CameraInBody, VioDegeneracy, VioDegeneracyConfig};
 pub use vio_health::{VioHealthCheck, VioHealthFault, VioHealthMonitor, VioHealthStatus};
 pub use wheel_calibration::{
     CalibrationSource, WheelCalibration, WheelCalibrationConfig, WheelCalibrationEstimate,

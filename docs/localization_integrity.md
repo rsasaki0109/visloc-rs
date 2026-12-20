@@ -169,6 +169,9 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   [Newer College](#outdoors-with-ground-truth-newer-college-2026-12-13)), and
   not the IMU's temperature consistently. The gyroscope bias does follow
   the temperature.
+- The VIO degeneracy flag on a second platform, and in `visloc_vio_node`
+  ([Newer College](#degeneracy-of-the-vio-itself-newer-college-2026-12-20));
+  its weakest axis did not point along the drift there.
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -750,6 +753,70 @@ on quad-easy / park) is taken out before comparing.
   moves from its value after start-up might work, but would miss a wrong
   extrinsic that is there from the start; it was not tried.
 
+## Degeneracy of the VIO itself: Newer College (2026-12-20)
+
+The map fixes already report their least determined direction (Zhang &
+Singh, above). A VIO meets the same problem on its own: facing a blank wall,
+the ground or a distant scene, the images stop constraining part of its
+motion and the IMU carries it alone. `visloc_localization::vio_degeneracy`
+asks that of the newest frame. From its observations of the window's
+landmarks (both cameras), it forms the information the images give the body
+pose. The measurement is the unit bearing to each landmark, `σ = 1 px / f`,
+which fits Basalt's double-sphere fisheyes. Landmarks are taken as exact and
+the IMU is left out. It reports:
+
+- Zhang & Singh's smallest eigenvalue (rotation scaled by the median range),
+  its 6-D direction in body axes, and the one-sigma motion along it;
+- the position covariance's largest one-sigma and its body axis, with the
+  rotation marginalized (`position_stddev_m`), and with the rotation held
+  fixed (`translation_stddev_m`; the gyroscope pins the attitude over a few
+  seconds).
+
+`basalt_euroc_vio_demo --degeneracy FILE` writes them per frame (serial
+replay only). `scripts/newer_college_to_euroc.py` converted three of Newer
+College's hard sequences, and the walk was run with a view blocked on
+purpose. The flag is the 1 s median of `position_stddev_m` (a frame with too
+few observations counts as degenerate) above a bound: twice the largest
+1 s median on healthy quad-easy, **2.5 cm**. The drift is the 2 s relative
+translation error against the ground truth, in body axes.
+
+| Run | ATE | Frames flagged | 2 s drift, median (flagged / rest) |
+| --- | --- | --- | --- |
+| quad-easy, healthy (bound set here) | 0.79 m | 0 | 0.060 m |
+| quad-easy, 20 s with only the top 30% of both images | 0.79 m | 24% of the 20 s | 0.056 m in the 20 s (healthy 0.056) |
+| quad-easy, 20 s with only the top 12% | **1.15 m** | **95% of the 20 s, from 0.53 s**; 0.3% outside | **0.27 m** in the 20 s (healthy 0.056), peak 0.63 |
+| stairs (dark stairwell, 57 m) | 0.13 m | 3.4% (4 episodes) | 0.056 / 0.038 m |
+| quad-hard (fast walk, 235 m) | 0.29 m | 0.3% (1 s at the start) | 0.086 / 0.079 m |
+| maths-hard (fast shaking, 321 m) | 0.94 m | 1.6% (6 episodes) | 0.061 / 0.119 m |
+
+- **A severe loss of view is flagged at once and well before the drift
+  shows.** With 12% of each image left (mostly far facades and sky), 19
+  observations a frame instead of 250, the flag rose 0.53 s into the
+  blockage and stayed up for 95% of it. The drift first left the healthy
+  run's 99th percentile (0.19 m per 2 s) 6.5 s in, and grew to 0.63 m.
+- **A moderate loss is mostly not flagged, and did not need to be.** With
+  30% of each image left (80 observations), the information fell 5× (median
+  `position_stddev_m` 3.5 → 20 mm), but the VIO did not drift at all (ATE
+  0.79 m as healthy). The IMU bridges that much; the bound let 24% of it
+  through.
+- **On the natural hard sequences, it marks the moments, not the drift.**
+  On stairs the flagged frames drifted 1.5× the rest. On maths-hard it
+  flagged the camera facing the ground at 31 s and the shaking at 147–153 s,
+  where the 2 s drift reached 0.34 m (the sequence's peak is 0.35 m). But the flagged
+  frames there drifted less than the rest overall (0.061 against 0.119 m),
+  and over every frame the rank correlation between `position_stddev_m` and
+  the drift is only +0.10 to +0.27. None of these sequences made the VIO
+  fail (ATE 0.13–0.94 m), so they test false alarms more than detection.
+- **The direction did not single out the drift's.** Among each run's 5% most
+  degenerate frames, the error along the reported weakest axis was about the
+  same as along each perpendicular one (e.g. 0.114 against 0.102 m with 12%
+  of the view, 0.033 against 0.054 m on quad-hard). Held-rotation and
+  marginal axes did no better. The magnitude is the usable signal; the axis
+  is not, on this data.
+
+Not measured yet: the analysis on a platform other than this handheld
+Alphasense, and in `visloc_vio_node`.
+
 ## The sensors themselves: a watchdog (2026-12-12)
 
 Before the VIO's state can show a fault, its inputs can: a camera or the IMU
@@ -927,6 +994,15 @@ And its inputs, keeping the frames through an IMU dropout:
 ```sh
 visloc_vio_node --calibration calib.json --config config.json --ros-args \
   -p sensor_watchdog:=true -p imu_wait_queue:=40 -p imu_gap_reset_s:=0.1
+```
+
+And the VIO's degeneracy per frame, from a replay:
+
+```sh
+cargo run --release --example basalt_euroc_vio_demo -- \
+  --euroc-dir newer_college/stairs \
+  --calibration configs/basalt/newer_college/collection1_ds_calib.json \
+  --config configs/basalt/tumvi/tumvi_512_config.json --degeneracy degeneracy.csv
 ```
 
 With `consistency:=true`, diagnostics carry `consistency_cusum` (the

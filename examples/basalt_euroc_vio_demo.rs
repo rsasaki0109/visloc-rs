@@ -150,6 +150,11 @@ struct Args {
     /// `basalt_euroc_localize_demo --vio-health` writes it), for setting the
     /// VIO health bounds (docs/localization_integrity.md). Off by default.
     vio_health: Option<PathBuf>,
+    /// `--degeneracy FILE`: per frame, how well the newest frame's view of
+    /// the window's landmarks determines its pose, and its least determined
+    /// direction in body axes (CSV; `visloc_localization::vio_degeneracy`,
+    /// docs/localization_integrity.md). Serial replay only. Off by default.
+    degeneracy: Option<PathBuf>,
 }
 
 const NATIVE_COMPANION_BINDING_SCHEMA: &str = "basalt.rust.native_companion_binding.v1";
@@ -424,6 +429,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     };
 
+    if args.pipeline && args.degeneracy.is_some() {
+        return Err("--degeneracy needs the serial replay (not --pipeline)".into());
+    }
+    let mut degeneracy = args.degeneracy.as_ref().map(|_| {
+        (
+            DEGENERACY_HEADER.to_owned(),
+            DegeneracyModel::new(dataset.calibration()),
+        )
+    });
     if args.pipeline && args.field_priors.any() {
         return Err("the field priors (--static-hold, --depth-csv, --velocity-prior-*, --speed-limit*) need the serial replay (not --pipeline)".into());
     }
@@ -468,6 +482,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             let newest_state = output.estimator.state.clone();
             let frame_observations = output.tracks.observations.len();
+            if let Some((rows, model)) = degeneracy.as_mut() {
+                model.row(rows, &output, &adapter.estimator);
+            }
             handle_output(output, &mut timing)?;
             field_priors.after_frame(
                 &mut adapter.estimator,
@@ -571,6 +588,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if let (Some(path), Some(rows)) = (&args.vio_health, &vio_health) {
             fs::write(path, rows)?;
         }
+        if let (Some(path), Some((rows, _))) = (&args.degeneracy, &degeneracy) {
+            fs::write(path, rows)?;
+        }
         Ok::<(), std::io::Error>(())
     })?;
 
@@ -652,6 +672,113 @@ const fn adapter_process_mode(no_trace: bool, no_marg_data: bool) -> AdapterProc
 const VIO_HEALTH_HEADER: &str = "timestamp_ns,connected,unconnected,landmarks,keyframe,\
      correction_m,correction_deg,correction_m_s,gyro_bias_rad_s,accel_bias_m_s2,\
      accel_bias_x,accel_bias_y,accel_bias_z,velocity_x,velocity_y,velocity_z\n";
+
+const DEGENERACY_HEADER: &str = "timestamp_ns,observations,median_range_m,\
+     min_eigenvalue,weakest_stddev_m,weak_px,weak_py,weak_pz,weak_rx,weak_ry,weak_rz,\
+     position_stddev_m,position_min_stddev_m,axis_x,axis_y,axis_z,rotation_stddev_deg,\
+     translation_stddev_m,translation_axis_x,translation_axis_y,translation_axis_z\n";
+
+/// The cameras in body axes and the bearing noise for `--degeneracy`.
+struct DegeneracyModel {
+    cameras: Vec<visloc_localization::CameraInBody>,
+    config: visloc_localization::VioDegeneracyConfig,
+}
+
+impl DegeneracyModel {
+    fn new(calibration: &visloc_basalt::BasaltCalibration) -> Self {
+        let cameras = calibration
+            .t_imu_cam
+            .iter()
+            .map(|t_imu_cam| visloc_localization::CameraInBody {
+                rotation: t_imu_cam.rotation.to_rotation_matrix().into_inner(),
+                translation: t_imu_cam.translation,
+            })
+            .collect();
+        // One pixel over the double sphere's focal length at the image
+        // centre, `fx / (alpha + (1 - alpha)(1 + xi))`.
+        let focal = calibration.cameras.first().map_or(350.0, |camera| {
+            camera.fx / (camera.alpha + (1.0 - camera.alpha) * (1.0 + camera.xi))
+        });
+        Self {
+            cameras,
+            config: visloc_localization::VioDegeneracyConfig {
+                bearing_sigma_rad: focal.recip(),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// One `--degeneracy` row; empty fields when the frame has no estimate
+    /// or too few observations of landmarks in the window.
+    fn row(
+        &self,
+        rows: &mut String,
+        output: &BasaltAdapterOutput,
+        estimator: &visloc_basalt::vio::BasaltVioEstimator,
+    ) {
+        use std::fmt::Write as _;
+        let timestamp_ns = output.tracks.frame.timestamp_ns;
+        let landmarks: std::collections::HashMap<u64, nalgebra::Vector3<f64>> =
+            if output.estimator.active_state_count == 0 {
+                Default::default()
+            } else {
+                estimator.landmark_positions_world().into_iter().collect()
+            };
+        let observations: Vec<_> = output
+            .tracks
+            .observations
+            .iter()
+            .filter_map(|observation| {
+                let point = landmarks.get(&observation.track_id)?;
+                Some((usize::from(observation.camera_id), *point))
+            })
+            .collect();
+        let pose = &output.estimator.state.imu_to_world;
+        let result = visloc_localization::vio_degeneracy(
+            &pose.rotation.to_rotation_matrix().into_inner(),
+            &pose.translation,
+            &self.cameras,
+            &observations,
+            &self.config,
+        );
+        let Some(result) = result else {
+            let _ = writeln!(
+                rows,
+                "{timestamp_ns},{},,,,,,,,,,,,,,,,,,,",
+                observations.len()
+            );
+            return;
+        };
+        let weak = &result.weakest_direction;
+        let axis = &result.weakest_position_axis;
+        let translation = &result.weakest_translation_axis;
+        let _ = writeln!(
+            rows,
+            "{timestamp_ns},{},{:.3},{:.6e},{:.5},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},\
+             {:.5},{:.5},{:.4},{:.4},{:.4},{:.4},{:.5},{:.4},{:.4},{:.4}",
+            result.observations,
+            result.median_range_m,
+            result.min_information_eigenvalue,
+            result.weakest_direction_stddev_m(),
+            weak[0],
+            weak[1],
+            weak[2],
+            weak[3],
+            weak[4],
+            weak[5],
+            result.position_stddev_m,
+            result.position_min_stddev_m,
+            axis.x,
+            axis.y,
+            axis.z,
+            result.rotation_stddev_rad.to_degrees(),
+            result.translation_stddev_m,
+            translation.x,
+            translation.y,
+            translation.z,
+        );
+    }
+}
 
 /// One `--vio-health` row: what the window optimization did to the newest
 /// frame's IMU-propagated state.
@@ -1072,6 +1199,7 @@ impl Args {
         let mut object_boxes = None;
         let mut moving_tracks = None;
         let mut vio_health = None;
+        let mut degeneracy = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             let option = argument.to_string_lossy();
@@ -1111,6 +1239,9 @@ impl Args {
                 "--no-trace" => no_trace = true,
                 "--vio-health" => {
                     vio_health = Some(next_path(&mut arguments, &option)?);
+                }
+                "--degeneracy" => {
+                    degeneracy = Some(next_path(&mut arguments, &option)?);
                 }
                 "--dump-tracks" => {
                     dump_tracks = Some(next_path(&mut arguments, &option)?);
@@ -1205,11 +1336,12 @@ impl Args {
             object_boxes,
             moving_tracks,
             vio_health,
+            degeneracy,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] [--dump-tracks FILE] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--vio-health FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] [--dump-tracks FILE] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--vio-health FILE] [--degeneracy FILE]".into()
     }
 }
 
@@ -1245,6 +1377,22 @@ mod tests {
         ]);
         assert_eq!(args.vio_health, Some(PathBuf::from("health.csv")));
         assert!(Args::usage().contains("--vio-health"));
+    }
+
+    #[test]
+    fn degeneracy_is_opt_in() {
+        let args = parse(&["--euroc-dir", "dataset", "--calibration", "calib.json"]);
+        assert!(args.degeneracy.is_none());
+        let args = parse(&[
+            "--euroc-dir",
+            "dataset",
+            "--calibration",
+            "calib.json",
+            "--degeneracy",
+            "degeneracy.csv",
+        ]);
+        assert_eq!(args.degeneracy, Some(PathBuf::from("degeneracy.csv")));
+        assert!(Args::usage().contains("--degeneracy"));
     }
 
     #[test]

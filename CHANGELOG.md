@@ -139,6 +139,18 @@ All notable changes to `visloc-rs` will be documented here.
   frame and caught a 30 ms clock offset after 4.0 s. The bias norm differed by 0.13 m/s²
   between two days of the same unit, more than a 1° extrinsic adds (0.08).
 
+- VIO degeneracy, opt-in and experimental (`visloc_localization::vio_degeneracy`;
+  `basalt_euroc_vio_demo --degeneracy FILE`): per frame, the information the newest
+  frame's bearings to the window's landmarks give its body pose, with Zhang & Singh's
+  smallest eigenvalue, the position's largest one-sigma (rotation marginalized or held)
+  and its body axis. On Newer College, with a bound of 2.5 cm from healthy quad-easy:
+  a 20 s view cut to the top 12% of each image is flagged 0.53 s in, 6 s before the
+  drift leaves its healthy range (2 s drift 0.06 -> 0.27 m, ATE 0.79 -> 1.15 m); a cut
+  to 30% that did not hurt the VIO is mostly not flagged; stairs / quad-hard / maths-hard
+  are flagged on 3.4 / 0.3 / 1.6% of frames, and the rank correlation with the drift is
+  only +0.10 to +0.27. The reported axis did not point along the drift. Also the
+  collection 3 (maths institute) calibration. See docs/localization_integrity.md.
+
 - The `--vio-health` log of `basalt_euroc_vio_demo` and `basalt_euroc_localize_demo` ends
   with six more columns: the accelerometer bias (IMU frame) and the velocity (world
   frame) as vectors, to compare with a ground truth. The earlier columns are unchanged.
