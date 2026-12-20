@@ -62,6 +62,12 @@
 //! `A unknown` for a time no frame was sent at), `W` with
 //! `W tx ty tz qx qy qz qw` (or `W unknown`).
 //!
+//! On `Q` the server writes to `DIR` the VIO (`trajectory_vio.tum`), the
+//! answers as given (`trajectory_causal.tum`), the mapper's final
+//! optimization (`trajectory_online.tum`, in its own gauge) and, with
+//! `--pose-graph`, every frame where the last pose graph puts it
+//! (`trajectory_final.tum`, as `W` would answer at the end).
+//!
 //! Several robots: each runs its own server, and the one driving them finds
 //! when one robot sees what another saw. `M` matches the query image's ORB
 //! corners (the mapper's keyframe frontend) to the peer image's corners
@@ -860,6 +866,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let vio: Vec<(i64, SE3)> = vio_trajectory.values().cloned().collect();
     fs::write(args.out_dir.join("trajectory_vio.tum"), tum_string(&vio))?;
+    if args.pose_graph {
+        // Every frame where the last pose graph puts it, loops and priors
+        // included: what a map is best rebuilt on after the flight.
+        let solution = solved.lock().expect("lock");
+        let last: Vec<(i64, SE3)> = vio_trajectory
+            .iter()
+            .map(|(frame, (t, vio))| (*t, corrected_frame(&solution, &vio_trajectory, *frame, vio)))
+            .collect();
+        fs::write(args.out_dir.join("trajectory_final.tum"), tum_string(&last))?;
+    }
     fs::write(
         args.out_dir.join("trajectory_causal.tum"),
         tum_string(&causal),

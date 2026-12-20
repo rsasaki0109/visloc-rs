@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server --pose-graph` writes
+  `trajectory_final.tum`: every frame where the last pose graph puts it,
+  loops and priors included, in the answers' gauge. It is for rebuilding
+  a map after the flight.
 - `basalt_vio_stream_server`'s `W t_ns`: where a frame sent earlier is
   now, moved with the newest pose graph solution's correction of the
   keyframe at or before it. A robot can re-place what it shared with
