@@ -94,7 +94,8 @@ jobs:
         run: cargo test --locked
 
   # Copper (copper-rs) tasks. Excluded from the root workspace with its own
-  # lockfile like the ROS 2 nodes. Both workspaces use the root Rust 1.98 pin.
+  # lockfile like the ROS 2 nodes, and pinned to Rust 1.98 (Copper's floor)
+  # by its own rust-toolchain.toml.
   copper-tasks:
     name: Copper tasks (cu-visloc)
     runs-on: ubuntu-latest
