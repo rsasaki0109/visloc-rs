@@ -730,7 +730,7 @@ when processing takes longer than a frame period.
 Compare [sim.ron](sim.ron) with [tests/phone.ron](tests/phone.ron).
 The test replaces the decoder with a synthetic padded camera, skips one
 exposure and checks pose times. Run it without FFmpeg or a device using
-`cargo test --locked -r --bin cu-visloc`.
+`cargo test --locked -r --features demo --bin cu-visloc`.
 
 1. Supply a Copper source with output `CuImage<Vec<u8>>` (the local
    `CameraImage` alias). Set the negotiated width, height, byte stride,
