@@ -26,6 +26,7 @@ use visloc_basalt::{
     BasaltVioFrontendStage, EurocSensorFrame, ImuSample, RawU16Image,
 };
 use visloc_core::geometry::SE3;
+use visloc_localization::{vio_degeneracy, CameraInBody, VioDegeneracy, VioDegeneracyConfig};
 
 use crate::msgs::{
     Covariance6, Header, Imu, Odometry, Path, Point, Pose, PoseStamped, PoseWithCovariance,
@@ -52,6 +53,10 @@ pub struct VioOptions {
     /// `Some(i)`; `None` is stereo). Frames carry no right image. As in
     /// `basalt_euroc_vio_demo --mono` (docs/mono_inertial_vio.md).
     pub mono_camera: Option<usize>,
+    /// Compute [`VioEstimate::degeneracy`] for every frame
+    /// (`visloc_localization::vio_degeneracy`). Read-only: the trajectory is
+    /// the same either way.
+    pub degeneracy: bool,
 }
 
 impl Default for VioOptions {
@@ -62,6 +67,7 @@ impl Default for VioOptions {
             max_iterations: None,
             retain_marg_data: false,
             mono_camera: None,
+            degeneracy: false,
         }
     }
 }
@@ -87,6 +93,10 @@ pub struct VioEstimate {
     /// attitude (degrees; 0 when not known): a health signal
     /// (`visloc_localization::VioHealthMonitor`).
     pub rotation_correction_deg: f64,
+    /// How well this frame's view of the window's landmarks determines its
+    /// pose, axes in the IMU frame (also after [`rebase`]); `None` without
+    /// [`VioOptions::degeneracy`] or with fewer than four such observations.
+    pub degeneracy: Option<VioDegeneracy>,
 }
 
 /// Error from the VIO core. `recoverable` errors leave the estimator
@@ -112,6 +122,68 @@ pub struct VioCore {
     adapter: BasaltVioEstimatorAdapter,
     retain_marg_data: bool,
     next_frame_id: u64,
+    degeneracy: Option<DegeneracyModel>,
+}
+
+/// The rig and bearing noise [`VioEstimate::degeneracy`] is computed with.
+#[derive(Clone, Debug)]
+struct DegeneracyModel {
+    cameras: Vec<CameraInBody>,
+    config: VioDegeneracyConfig,
+}
+
+impl DegeneracyModel {
+    fn new(calibration: &BasaltCalibration) -> Self {
+        let cameras = calibration
+            .t_imu_cam
+            .iter()
+            .map(|t_imu_cam| CameraInBody {
+                rotation: t_imu_cam.rotation.to_rotation_matrix().into_inner(),
+                translation: t_imu_cam.translation,
+            })
+            .collect();
+        // One pixel over the double sphere's focal length at the image
+        // centre, `fx / (alpha + (1 - alpha)(1 + xi))`.
+        let focal = calibration.cameras.first().map_or(350.0, |camera| {
+            camera.fx / (camera.alpha + (1.0 - camera.alpha) * (1.0 + camera.xi))
+        });
+        Self {
+            cameras,
+            config: VioDegeneracyConfig {
+                bearing_sigma_rad: focal.recip(),
+                ..VioDegeneracyConfig::default()
+            },
+        }
+    }
+
+    /// The newest frame's observations of the window's landmarks, against
+    /// its estimated pose.
+    fn compute(
+        &self,
+        output: &BasaltAdapterOutput,
+        estimator: &visloc_basalt::vio::BasaltVioEstimator,
+    ) -> Option<VioDegeneracy> {
+        if output.estimator.active_state_count == 0 {
+            return None;
+        }
+        let observations: Vec<(usize, Vector3<f64>)> = output
+            .tracks
+            .observations
+            .iter()
+            .filter_map(|observation| {
+                let point = estimator.landmark_position_world(observation.track_id)?;
+                Some((usize::from(observation.camera_id), point))
+            })
+            .collect();
+        let pose = &output.estimator.state.imu_to_world;
+        vio_degeneracy(
+            &pose.rotation.to_rotation_matrix().into_inner(),
+            &pose.translation,
+            &self.cameras,
+            &observations,
+            &self.config,
+        )
+    }
 }
 
 /// Builds the estimator; with `retain_marg_data` its MargData path uses the
@@ -190,12 +262,16 @@ impl VioCore {
         }
         let adapter = build_adapter(&calibration, &config, options.retain_marg_data)
             .map_err(|error| format!("estimator setup: {error}"))?;
+        let degeneracy = options
+            .degeneracy
+            .then(|| DegeneracyModel::new(&calibration));
         Ok(Self {
             calibration,
             config,
             adapter,
             retain_marg_data: options.retain_marg_data,
             next_frame_id: 0,
+            degeneracy,
         })
     }
 
@@ -244,7 +320,12 @@ impl VioCore {
         }
         .map_err(basalt_error)?;
         self.next_frame_id += 1;
-        Ok(header.estimate(&output))
+        let mut estimate = header.estimate(&output);
+        estimate.degeneracy = self
+            .degeneracy
+            .as_ref()
+            .and_then(|model| model.compute(&output, &self.adapter.estimator));
+        Ok(estimate)
     }
 
     /// Splits the core into its frontend and estimator halves, for running
@@ -268,6 +349,7 @@ impl VioCore {
                 config: self.config,
                 stage: backend,
                 retain_marg_data: self.retain_marg_data,
+                degeneracy: self.degeneracy,
             },
         )
     }
@@ -317,6 +399,7 @@ pub struct VioBackend {
     config: BasaltConfig,
     stage: BasaltVioEstimatorStage,
     retain_marg_data: bool,
+    degeneracy: Option<DegeneracyModel>,
 }
 
 impl VioBackend {
@@ -335,7 +418,11 @@ impl VioBackend {
         frame: TrackedFrame,
     ) -> Result<(VioEstimate, Option<MargData>), VioError> {
         let output = self.stage.process(frame.tracks).map_err(basalt_error)?;
-        let estimate = frame.header.estimate(&output);
+        let mut estimate = frame.header.estimate(&output);
+        estimate.degeneracy = self
+            .degeneracy
+            .as_ref()
+            .and_then(|model| model.compute(&output, self.stage.estimator()));
         let marg_data = output.estimator.marg_data;
         Ok((estimate, marg_data.is_mapper_packet().then_some(marg_data)))
     }
@@ -418,6 +505,7 @@ impl FrameHeader {
                         .rotation,
                 )
                 .to_degrees(),
+            degeneracy: None,
         }
     }
 }
@@ -706,6 +794,7 @@ mod tests {
             is_keyframe: true,
             observation_count: 10,
             rotation_correction_deg: 0.01,
+            degeneracy: None,
         }
     }
 

@@ -150,6 +150,9 @@ All notable changes to `visloc-rs` will be documented here.
   are flagged on 3.4 / 0.3 / 1.6% of frames, and the rank correlation with the drift is
   only +0.10 to +0.27. The reported axis did not point along the drift. Also the
   collection 3 (maths institute) calibration. See docs/localization_integrity.md.
+  `visloc_vio_node -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=B`
+  reports it on `/diagnostics` (WARN while the 1 s median is above `B`); replayed online,
+  the 12% blockage raised one WARN from 0.53 s in to 0.6 s after, the healthy walk none.
 
 - The `--vio-health` log of `basalt_euroc_vio_demo` and `basalt_euroc_localize_demo` ends
   with six more columns: the accelerometer bias (IMU frame) and the velocity (world

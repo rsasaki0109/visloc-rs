@@ -39,6 +39,10 @@
 //! VIO's own health ([`visloc_ros2::vio_health`]): rolling medians of the
 //! rotation correction to the IMU prediction (a camera-IMU clock offset) and
 //! of the accelerometer bias (a wrong camera-IMU rotation), on `/diagnostics`.
+//! With `vio_degeneracy:=true` and a bound it watches how well each frame's
+//! view of the landmarks determines its pose ([`visloc_ros2::vio_degeneracy`]):
+//! a blank wall, the ground or a distant scene leave the IMU to carry part of
+//! the motion.
 //! With `sensor_watchdog:=true` it watches its inputs
 //! ([`visloc_ros2::sensor_watchdog`]): camera and IMU dropouts, stamps that
 //! jump or run backwards, silent streams and camera-to-IMU stamp skew.
@@ -75,6 +79,7 @@ use visloc_ros2::vio::{
     imu_sample_from_msg, odometry_msg, pose_stamped_msg, rebase, tf_msg, PathAccumulator,
     TrackedFrame, VioCore, VioError, VioEstimate, VioFrames, VioFrontend, VioOptions,
 };
+use visloc_ros2::vio_degeneracy::{axis_name, degeneracy_msg, DegeneracyMonitor, DegeneracyParams};
 use visloc_ros2::vio_external::{
     map_prior_factor, wheel_velocity_factor, ExternalNoise, FrameStamps,
 };
@@ -176,6 +181,13 @@ PARAMETERS (--name value  or  -p name:=value):
   vio_health_fast_max_rotation_correction_deg, vio_health_fast_max_accel_bias
                          a second, fast check for gross faults (on when a bound is
                          set)                                                [5, 10, 0, 0]
+  vio_degeneracy         watch how well each frame's view of the window's landmarks
+                         determines its pose (Zhang & Singh): WARN on /diagnostics
+                         while the rolling median of the position's 1-sigma is above
+                         the bound below, set from healthy runs of the platform
+                         (docs/localization_integrity.md)                       [false]
+  vio_degeneracy_max_position_stddev_m  ... the bound (m; Newer College: 0.025)  [0]
+  vio_degeneracy_window_s  ... the rolling window (s)                           [1]
   sensor_watchdog        watch the camera and IMU inputs: dropouts (a stamp interval
                          above max_gap_periods nominal periods), stamps that jump
                          ahead of the arrivals or run backwards, silent streams and
@@ -195,7 +207,7 @@ TOPICS (remap with --remap from=to or -r from:=to):
   out: odom (nav_msgs/Odometry), pose (geometry_msgs/PoseStamped),
        path (nav_msgs/Path), /tf (tf2_msgs/TFMessage),
        odom_reset (std_msgs/Int32, estimator resets so far; transient-local)
-       with vio_health or sensor_watchdog: /diagnostics
+       with vio_health, vio_degeneracy or sensor_watchdog: /diagnostics
        (diagnostic_msgs/DiagnosticArray)
        with mapper: map_pose (geometry_msgs/PoseStamped), map_path (nav_msgs/Path),
        map_frame -> odom_frame on /tf
@@ -466,6 +478,7 @@ fn run() -> Result<(), String> {
             return Err("wheel_odom_topic is not supported with the online mapper".into());
         }
     }
+    let vio_degeneracy = DegeneracyParams::from_args(&args)?;
     let options = VioOptions {
         urgent_keyframes: args.flag("urgent_keyframes", true)?,
         imu_seed_klt: args.flag("imu_seed_klt", false)?,
@@ -480,6 +493,7 @@ fn run() -> Result<(), String> {
         .filter(|&n| n > 0),
         retain_marg_data: mapper_params.is_some(),
         mono_camera,
+        degeneracy: vio_degeneracy.is_some(),
     };
     let domain_id = args.domain_id()?;
     let node_name = args
@@ -590,9 +604,10 @@ fn run() -> Result<(), String> {
     let map_path_pub = (mapper_params.is_some() && publish_path)
         .then(|| ros.publisher::<Path>(&map_path_topic, output_qos(1)))
         .transpose()?;
-    let diagnostics_pub = (vio_health.is_some() || sensor_watchdog.is_some())
-        .then(|| ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10)))
-        .transpose()?;
+    let diagnostics_pub =
+        (vio_health.is_some() || vio_degeneracy.is_some() || sensor_watchdog.is_some())
+            .then(|| ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10)))
+            .transpose()?;
     let mut health = vio_health
         .as_ref()
         .and_then(|params| VioHealthMonitor::new(params.checks.clone()));
@@ -616,6 +631,15 @@ fn run() -> Result<(), String> {
                 ))
                 .collect::<Vec<_>>()
                 .join("; ")
+        );
+    }
+    let mut degeneracy = vio_degeneracy.map(DegeneracyMonitor::new);
+    let mut degeneracy_logged = false;
+    if let Some(params) = &vio_degeneracy {
+        eprintln!(
+            "visloc_vio_node: VIO degeneracy on {diagnostics_topic}: {} s median of the \
+             position 1-sigma <= {} m",
+            params.window_s, params.max_position_stddev_m
         );
     }
     // Only with the mapper: the first SIGINT/SIGTERM ends the loop below so
@@ -931,6 +955,7 @@ fn run() -> Result<(), String> {
             is_keyframe: false,
             observation_count: 0,
             rotation_correction_deg: 0.0,
+            degeneracy: None,
         };
         publish_logged(&odom_pub, odometry_msg(&estimate, &output_frames), "odom");
         let pose_msg = pose_stamped_msg(&estimate, &output_frames);
@@ -1120,6 +1145,46 @@ fn run() -> Result<(), String> {
                         );
                     }
                 }
+                if let Some(monitor) = degeneracy.as_mut() {
+                    let status = monitor.update(estimate.stamp_ns, estimate.degeneracy.as_ref());
+                    if status.flagged != degeneracy_logged {
+                        degeneracy_logged = status.flagged;
+                        eprintln!(
+                            "visloc_vio_node: VIO degeneracy at {:.2} s: {}",
+                            estimate.stamp_ns as f64 * 1e-9,
+                            if status.flagged {
+                                format!(
+                                    "the images constrain the pose weakly (position 1-sigma \
+                                     {:.3} m{})",
+                                    status.median_position_stddev_m.unwrap_or(f64::NAN),
+                                    estimate.degeneracy.as_ref().map_or_else(
+                                        String::new,
+                                        |d| format!(
+                                            ", least along IMU {}",
+                                            axis_name(&d.weakest_position_axis)
+                                        )
+                                    )
+                                )
+                            } else {
+                                "back within bounds".to_owned()
+                            }
+                        );
+                    }
+                    if let Some(diagnostics_pub) = &diagnostics_pub {
+                        publish_logged(
+                            diagnostics_pub,
+                            degeneracy_msg(
+                                Time::from_nanos(estimate.header_stamp_ns),
+                                monitor.params(),
+                                &status,
+                                estimate.degeneracy.as_ref(),
+                                monitor.flagged_frames(),
+                                &node_name,
+                            ),
+                            "diagnostics",
+                        );
+                    }
+                }
                 if still {
                     backend.add_external_factor(StaticHold::default().factor(estimate.frame_id));
                 }
@@ -1285,6 +1350,9 @@ fn run() -> Result<(), String> {
                     // Fixes of the old VIO frame no longer apply.
                     priors_missed += fix_rx.try_iter().count() as u64;
                     monitor.restart();
+                    if let Some(monitor) = degeneracy.as_mut() {
+                        monitor.reset();
+                    }
                     if let Some(health) = health.as_mut() {
                         health.reset();
                         health_log

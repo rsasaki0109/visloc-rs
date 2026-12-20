@@ -40,6 +40,7 @@ pub mod sync;
 pub mod tf_tree;
 pub mod tracking;
 pub mod vio;
+pub mod vio_degeneracy;
 pub mod vio_external;
 pub mod vio_health;
 pub mod vio_mapper;

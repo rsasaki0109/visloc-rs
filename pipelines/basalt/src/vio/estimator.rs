@@ -994,16 +994,23 @@ impl BasaltVioEstimator {
     pub fn landmark_positions_world(&self) -> Vec<(u64, Vector3<f64>)> {
         self.landmarks
             .landmarks
-            .iter()
-            .filter(|(_, record)| record.status != LandmarkStatus::Removed)
-            .filter_map(|(&id, record)| {
-                let landmark = &record.landmark;
-                let point = landmark.position_in_anchor()?;
-                let imu_pose = self.pose_for_frame(landmark.anchor_pose)?;
-                let camera = self.camera_pose(&imu_pose, landmark.anchor_camera_id)?;
-                Some((id, camera.transform_point(&Point3::from(point)).coords))
-            })
+            .keys()
+            .filter_map(|&id| Some((id, self.landmark_position_world(id)?)))
             .collect()
+    }
+
+    /// [`Self::landmark_positions_world`] for one landmark: `None` when it
+    /// is unknown, removed, or its host keyframe has left the window.
+    pub fn landmark_position_world(&self, id: u64) -> Option<Vector3<f64>> {
+        let record = self.landmarks.landmarks.get(&id)?;
+        if record.status == LandmarkStatus::Removed {
+            return None;
+        }
+        let landmark = &record.landmark;
+        let point = landmark.position_in_anchor()?;
+        let imu_pose = self.pose_for_frame(landmark.anchor_pose)?;
+        let camera = self.camera_pose(&imu_pose, landmark.anchor_camera_id)?;
+        Some(camera.transform_point(&Point3::from(point)).coords)
     }
 
     pub(crate) const fn no_output_mode_active(&self) -> bool {

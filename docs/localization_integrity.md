@@ -169,7 +169,7 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   [Newer College](#outdoors-with-ground-truth-newer-college-2026-12-13)), and
   not the IMU's temperature consistently. The gyroscope bias does follow
   the temperature.
-- The VIO degeneracy flag on a second platform, and in `visloc_vio_node`
+- The VIO degeneracy flag on a second platform
   ([Newer College](#degeneracy-of-the-vio-itself-newer-college-2026-12-20));
   its weakest axis did not point along the drift there.
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
@@ -814,8 +814,17 @@ translation error against the ground truth, in body axes.
   marginal axes did no better. The magnitude is the usable signal; the axis
   is not, on this data.
 
+**Online.** `visloc_vio_node -p vio_degeneracy:=true
+-p vio_degeneracy_max_position_stddev_m:=0.025` runs the same flag and
+reports it on `/diagnostics`. Replayed over DDS at half speed, the run with
+12% of the view logged one WARN episode, from 0.53 s after the blockage
+began to 0.6 s after it ended, and the healthy run none (ATE 0.85 / 1.18 m
+with the node's three iterations). It looks up only the landmarks the frame
+observes: the estimator step took 15.1 ms on average with it and 14.9 ms
+without, within the run-to-run spread.
+
 Not measured yet: the analysis on a platform other than this handheld
-Alphasense, and in `visloc_vio_node`.
+Alphasense.
 
 ## The sensors themselves: a watchdog (2026-12-12)
 
@@ -996,7 +1005,15 @@ visloc_vio_node --calibration calib.json --config config.json --ros-args \
   -p sensor_watchdog:=true -p imu_wait_queue:=40 -p imu_gap_reset_s:=0.1
 ```
 
-And the VIO's degeneracy per frame, from a replay:
+And how well the images determine its pose, with the platform's bound
+(here a handheld Alphasense's):
+
+```sh
+visloc_vio_node --calibration calib.json --config config.json --ros-args \
+  -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=0.025
+```
+
+The same per frame, from a replay:
 
 ```sh
 cargo run --release --example basalt_euroc_vio_demo -- \

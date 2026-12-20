@@ -561,6 +561,12 @@ impl BasaltVioEstimatorStage {
     pub fn add_external_factor(&mut self, factor: crate::vio::ExternalFactor) {
         self.estimator.add_external_factor(factor);
     }
+
+    /// The estimator, read-only (e.g. its
+    /// [`BasaltVioEstimator::landmark_positions_world`]).
+    pub const fn estimator(&self) -> &BasaltVioEstimator {
+        &self.estimator
+    }
 }
 
 /// Builds the Basalt VIO estimator from the pinned calibration/config

@@ -718,21 +718,19 @@ impl DegeneracyModel {
     ) {
         use std::fmt::Write as _;
         let timestamp_ns = output.tracks.frame.timestamp_ns;
-        let landmarks: std::collections::HashMap<u64, nalgebra::Vector3<f64>> =
-            if output.estimator.active_state_count == 0 {
-                Default::default()
-            } else {
-                estimator.landmark_positions_world().into_iter().collect()
-            };
-        let observations: Vec<_> = output
-            .tracks
-            .observations
-            .iter()
-            .filter_map(|observation| {
-                let point = landmarks.get(&observation.track_id)?;
-                Some((usize::from(observation.camera_id), *point))
-            })
-            .collect();
+        let observations: Vec<_> = if output.estimator.active_state_count == 0 {
+            Vec::new()
+        } else {
+            output
+                .tracks
+                .observations
+                .iter()
+                .filter_map(|observation| {
+                    let point = estimator.landmark_position_world(observation.track_id)?;
+                    Some((usize::from(observation.camera_id), point))
+                })
+                .collect()
+        };
         let pose = &output.estimator.state.imu_to_world;
         let result = visloc_localization::vio_degeneracy(
             &pose.rotation.to_rotation_matrix().into_inner(),
