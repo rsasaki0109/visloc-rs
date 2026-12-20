@@ -6,6 +6,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `scripts/make_companion_mask_gif.py` and
+  `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a
+  companion walking alongside stops the VIO (31.8 m for 120 m walked), and
+  a fixed mask over them gives back the whole walk (121.1 m). Passers-by
+  are blurred. See docs/dynamic_obstacle_localization.md ("Winterthur HB").
+
 - Browser VIO (`bindings/wasm`, the site's `slam/`): loop closure
   (`src/loops.rs`). Keyframes keep ORB descriptors at their landmarks and a
   bag of words; a place seen again is placed by P3P RANSAC, confirmed by
