@@ -54,11 +54,16 @@ name = "copper_euroc_people"
 path = "examples/copper_euroc_people.rs"
 required-features = ["people"]
 
+[[bin]]
+name = "cu-visloc"
+path = "src/main.rs"
+required-features = ["demo"]
+
 [dependencies]
-rerun = { version = "=0.43.2", default-features = false, features = ["sdk", "native_viewer"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
-visloc-wasm = { path = "../../bindings/wasm" }
-tempfile = "3"
+rerun = { optional = true, version = "=0.43.2", default-features = false, features = ["sdk", "native_viewer"] }
+tokio = { optional = true, version = "1", features = ["rt-multi-thread"] }
+visloc-wasm = { optional = true, path = "../../bindings/wasm" }
+tempfile = { version = "3", optional = true }
 cu29 = "1.4"
 serde = { version = "1", features = ["derive"] }
 nalgebra = "0.33"
@@ -71,6 +76,7 @@ visloc-objects = { path = "../../pipelines/objects" }
 visloc-vision = { path = "../../crates/vision" }
 
 [features]
+demo = ["dep:rerun", "dep:tokio", "dep:visloc-wasm", "dep:tempfile"]
 # `YoloxPeopleTask` with ONNX Runtime (loaded at run time from
 # ORT_DYLIB_PATH); without it, the task fails to load its model.
 people = ["visloc-objects/onnx-inference"]
@@ -79,6 +85,7 @@ people = ["visloc-objects/onnx-inference"]
 cu29-build = "1.4"
 
 [dev-dependencies]
+tempfile = "3"
 # Reads Copper logs back for the replay test.
 cu29-export = { version = "1.4", default-features = false }
 visloc-io = { path = "../../crates/io" }

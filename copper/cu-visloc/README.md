@@ -11,16 +11,19 @@ running them on recorded data.
 
 ## Replay a walk in Rerun
 
-[![Rerun showing the tracked phone video, estimated 3D path, landmarks and performance plots](advio-rerun.png)](advio-rerun.png)
+[![Rerun showing the tracked phone video, estimated 3D path, landmarks and performance plots](https://raw.githubusercontent.com/copper-project/visloc-rs/086456102c171863771ddf7aaf9ff0fc23a0393f/copper/cu-visloc/advio-rerun.png)](https://raw.githubusercontent.com/copper-project/visloc-rs/086456102c171863771ddf7aaf9ff0fc23a0393f/copper/cu-visloc/advio-rerun.png)
 
 *Copper replay of ADVIO 02 (Cortés et al., ECCV 2018, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)).*
 
-With Rust (rustup) and FFmpeg on your PATH, run these commands from the
-repository root or from `copper/cu-visloc`. Both use Rust 1.98. Cargo
-builds the native Rerun viewer on the first run.
+The optional `demo` feature builds the native Rerun viewer. Install
+Rust 1.98 with `rustup toolchain install 1.98.0` and put FFmpeg on your
+PATH. On Ubuntu, install `libudev-dev` and `pkg-config` for gamepad support.
+
+From the repository root, `cargo run -r` selects the Copper toolchain and
+enables the demo. From `copper/cu-visloc`, run the binary directly with
 
 ```sh
-cargo run -r
+cargo run -r --locked --features demo
 ```
 
 The Rerun desktop window opens on a one-minute walk through a shopping
