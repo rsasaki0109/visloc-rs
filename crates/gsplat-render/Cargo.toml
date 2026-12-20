@@ -34,7 +34,7 @@ visloc-gsplat-core = { path = "../gsplat-core", version = "0.6.0" }
 wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
-image = { version = "=0.25.5", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 # wgpu 30's own shader compiler: validates the kernels without a GPU.
 naga = { version = "30", features = ["wgsl-in"] }
 

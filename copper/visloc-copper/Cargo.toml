@@ -69,9 +69,8 @@ tempfile = "3"
 # Reads Copper logs back for the replay test.
 cu29-export = { version = "1.4", default-features = false }
 visloc-io = { path = "../../crates/io" }
-# Writes the synthetic EuRoC sequence's PNGs; pinned to the Basalt reader's
-# image version.
-image = { version = "=0.25.5", default-features = false, features = ["png"] }
+# Write the test PNGs with the same image version used by the Basalt reader.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 # The Basalt estimator is far too slow unoptimized for the end-to-end tests.
 [profile.dev]
