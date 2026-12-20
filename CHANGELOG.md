@@ -4,6 +4,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Breaking changes
+
+- The Copper integration moved from `copper/visloc-copper` to
+  `copper/cu-visloc`. Update Cargo dependencies from `visloc-copper` to
+  `cu-visloc` and Rust imports and RON task paths from `visloc_copper::`
+  to `cu_visloc::`.
+
 ### Added
 
 - Browser VIO (`bindings/wasm`, the site's `slam/`): loop closure

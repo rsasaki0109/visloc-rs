@@ -1,4 +1,4 @@
-# Rust 1.98 supports Copper 1.4 and keeps both workspaces on one compiler.
+# Pinned toolchain for reproducible builds.
 #
 # Reason: Phase-26 #4 and Phase-{20..27} closeout (2026-05-19) observed that
 # bit-identical re-runs of the EuRoC V2_01 strict configuration produce
@@ -17,6 +17,6 @@
 # decimal place of the ATE.
 
 [toolchain]
-channel = "1.98.0"
+channel = "1.94.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

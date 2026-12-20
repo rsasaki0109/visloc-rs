@@ -55,7 +55,7 @@ members = [
 # linking or the MSRV/deny/package gates), the WebAssembly browser VIO (its
 # wasm-bindgen/wgpu tree and a nightly threaded build), the ROS 2 nodes
 # (their DDS dependency tree stays out of the root lockfile), and the Copper
-# tasks (keep the Copper runtime and viewer out of the library dependencies).
+# tasks (Copper needs a newer toolchain than the root pin).
 exclude = ["bindings/python", "bindings/sfm-web", "bindings/splat-web", "bindings/wasm", "ros2/visloc-ros2", "copper/cu-visloc"]
 resolver = "2"
 
