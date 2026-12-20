@@ -6,28 +6,6 @@ use rerun::{
     components::Radius,
 };
 
-// The graph owns its stream, whether it feeds a native viewer or an RRD file.
-pub struct ViewerBundle;
-bundle_resources!(ViewerBundle: Recording);
-
-impl ResourceBundle for ViewerBundle {
-    fn build(
-        _: BundleContext<Self>,
-        _: Option<&ComponentConfig>,
-        _: &mut ResourceManager,
-    ) -> CuResult<()> {
-        Err(CuError::from(
-            "The application must provide the Rerun stream",
-        ))
-    }
-}
-
-pub fn resources(rec: RecordingStream) -> CuResult<ResourceManager> {
-    let mut resources = ResourceManager::new(&[ViewerBundleId::COUNT]);
-    resources.add_owned(BundleIndex::new(0).key(ViewerBundleId::Recording), rec)?;
-    Ok(resources)
-}
-
 mod inputs {
     use super::*;
     cu29::resources!({ recording => Owned<RecordingStream> });
@@ -80,7 +58,7 @@ impl CuSinkTask for Viewer {
         let (Some(frame), Some(est)) = (input.0.payload(), input.1.payload()) else {
             return Ok(());
         };
-        self.draw(frame, est)
+        self.draw(frame, est, super::exposure_ns(input.1.tov)?)
             .map_err(|e| CuError::from(e.to_string()))
     }
 }
@@ -90,9 +68,10 @@ impl Viewer {
         &mut self,
         frame: &MonoFrame,
         est: &Estimate,
+        stamp_ns: i64,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let rec = &self.rec;
-        let elapsed = frame.stamp_ns - *self.start.get_or_insert(frame.stamp_ns);
+        let elapsed = stamp_ns - *self.start.get_or_insert(stamp_ns);
         rec.set_duration_secs("walk", elapsed as f64 * 1e-9);
         rec.log("camera", &Image::from_l8(frame.pixels.clone(), frame.size))?;
         rec.log(

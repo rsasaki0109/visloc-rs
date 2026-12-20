@@ -704,3 +704,20 @@ replay takes the feedback from the log.
 Every task is `Send + Sync` (checked at compile time), as cu29's `reflect`
 feature (used by Copper's monitors and debugger, and by `cu29-export`)
 requires.
+
+### Sensor timing in the phone graph
+
+The application loads the dataset once. Two source tasks share the same
+immutable recording and advance one exposure per Copper iteration. The
+camera stamps the exposure on the message (`Tov::Time`). The IMU stamps
+the batch interval and keeps the individual sample times for integration.
+Both use nanoseconds from the same dataset clock. Wall-clock pacing affects
+only when the application runs an iteration.
+
+The estimator receives the calibrated rig as a resource. It consumes IMU
+samples even on iterations without an image. A camera message must arrive
+in increasing exposure order with IMU coverage through that exposure.
+Replay includes the first sample at or after exposure. Live sources need
+clock synchronization and a bounded aligner if images can arrive earlier.
+The pose carries the exposure time so the viewer can use sensor time even
+when processing takes longer than a frame period.

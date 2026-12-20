@@ -1,5 +1,11 @@
 //! Read the original browser demo assets without extracting 1801 images to disk.
 use super::MonoFrame;
+use std::sync::Arc;
+
+pub mod playback {
+    use super::*;
+    cu29::resources!({ dataset => Shared<Recording> });
+}
 use cu29::prelude::*;
 use cu_visloc::msgs::{ImuBatch, ImuMeasurement};
 use std::{
@@ -50,44 +56,74 @@ fn ns(t: f64) -> i64 {
     (t * 1e9).round() as i64
 }
 
-// Basalt tracks undistorted pixels. Apply the rig's radial-tangential model
-// to put those points back on the original video.
-pub fn sensor_pixel(r: &PhoneRig, u: f32, v: f32) -> [f32; 2] {
-    let x = (f64::from(u) - r.cx) / r.fx;
-    let y = (f64::from(v) - r.cy) / r.fy;
-    let [k1, k2, p1, p2] = r.distortion;
-    let d = x * x + y * y;
-    let radial = 1. + d * (k1 + k2 * d);
-    [
-        (r.cx + r.fx * (x * radial + 2. * p1 * x * y + p2 * (d + 2. * x * x))) as f32,
-        (r.cy + r.fy * (y * radial + p1 * (d + 2. * y * y) + 2. * p2 * x * y)) as f32,
-    ]
+fn exposure(data: &Recording, frame: usize) -> CuResult<CuTime> {
+    let seconds = *data.frame_times.get(frame).ok_or("Recording finished")?;
+    sensor_time(ns(seconds))
+}
+
+fn sensor_time(ns: i64) -> CuResult<CuTime> {
+    Ok(CuTime::from_nanos(
+        ns.try_into().map_err(|_| "Negative sensor time")?,
+    ))
+}
+
+// Both sources advance once per replay iteration on the same exposure schedule.
+// Only replay knows how to partition the recorded IMU stream.
+#[derive(Reflect)]
+#[reflect(from_reflect = false)]
+pub struct AdvioImu {
+    #[reflect(ignore)]
+    data: Arc<Recording>,
+    frame: usize,
+    imu: usize,
+}
+impl Freezable for AdvioImu {}
+impl CuSrcTask for AdvioImu {
+    type Resources<'r> = playback::Resources;
+    type Output<'m> = output_msg!(ImuBatch);
+    fn new(_: Option<&ComponentConfig>, resources: Self::Resources<'_>) -> CuResult<Self> {
+        Ok(Self {
+            data: resources.dataset,
+            frame: 0,
+            imu: 0,
+        })
+    }
+    fn process(&mut self, _: &CuContext, out: &mut Self::Output<'_>) -> CuResult<()> {
+        let stamp = exposure(&self.data, self.frame)?;
+        let batch = self.data.batch(&mut self.imu, stamp.as_nanos() as i64)?;
+        out.tov = Tov::Range(CuTimeRange {
+            start: sensor_time(batch.samples[0].stamp_ns)?,
+            end: sensor_time(batch.samples.last().ok_or("Empty IMU batch")?.stamp_ns)?,
+        });
+        out.set_payload(batch);
+        self.frame += 1;
+        Ok(())
+    }
 }
 
 #[derive(Reflect)]
 #[reflect(from_reflect = false)]
-pub struct Advio {
+pub struct AdvioCamera {
     #[reflect(ignore)]
-    data: Recording,
+    data: Arc<Recording>,
     #[reflect(ignore)]
     decoder: Child,
     width: u32,
     height: u32,
     frame: usize,
-    imu: usize,
 }
-impl Drop for Advio {
+impl Drop for AdvioCamera {
     fn drop(&mut self) {
         let _ = self.decoder.kill();
         let _ = self.decoder.wait();
     }
 }
-impl Freezable for Advio {}
-impl CuSrcTask for Advio {
-    type Resources<'r> = ();
-    type Output<'m> = output_msg!(ImuBatch, MonoFrame);
-    fn new(_: Option<&ComponentConfig>, _: ()) -> CuResult<Self> {
-        let data = Recording::load()?;
+impl Freezable for AdvioCamera {}
+impl CuSrcTask for AdvioCamera {
+    type Resources<'r> = playback::Resources;
+    type Output<'m> = output_msg!(MonoFrame);
+    fn new(_: Option<&ComponentConfig>, resources: Self::Resources<'_>) -> CuResult<Self> {
+        let data = resources.dataset;
         let rig = data.rig()?;
         let (width, height) = (rig.width, rig.height);
         let decoder = Command::new("ffmpeg")
@@ -118,17 +154,11 @@ impl CuSrcTask for Advio {
             width,
             height,
             frame: 0,
-            imu: 0,
         })
     }
     fn process(&mut self, _: &CuContext, out: &mut Self::Output<'_>) -> CuResult<()> {
-        let stamp_ns = ns(*self
-            .data
-            .frame_times
-            .get(self.frame)
-            .ok_or("Recording finished")?);
-        let frame = out.1.payload_mut().get_or_insert_with(MonoFrame::default);
-        frame.stamp_ns = stamp_ns;
+        out.tov = Tov::Time(exposure(&self.data, self.frame)?);
+        let frame = out.payload_mut().get_or_insert_with(MonoFrame::default);
         frame.size = [self.width, self.height];
         frame.pixels.resize((self.width * self.height) as usize, 0);
         self.decoder
@@ -137,7 +167,7 @@ impl CuSrcTask for Advio {
             .ok_or("Missing decoder pipe")?
             .read_exact(&mut frame.pixels)
             .map_err(|e| CuError::from(format!("FFmpeg frame {} failed: {e}", self.frame)))?;
-        out.0.set_payload(self.data.batch(&mut self.imu, stamp_ns)?);
+
         self.frame += 1;
         Ok(())
     }
