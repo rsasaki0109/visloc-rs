@@ -2049,9 +2049,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f1b42a1d79b168249f3caadd610bda4d0563d028c661b65ca7d272a133e6dd"
 
 [[package]]
+name = "cu-sensor-payloads"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36230d25a2a24f9c658264a83ed40f1d6d1200c24796cac43a3a8bb1cce9b28e"
+dependencies = [
+ "cu-bincode",
+ "cu29",
+ "cu29-clock",
+ "cu29-soa-derive",
+ "serde",
+]
+
+[[package]]
 name = "cu-visloc"
 version = "0.6.0"
 dependencies = [
+ "cu-sensor-payloads",
  "cu29",
  "cu29-build",
  "cu29-export",
@@ -2289,6 +2303,16 @@ dependencies = [
  "smallvec",
  "spin",
  "tempfile",
+]
+
+[[package]]
+name = "cu29-soa-derive"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6deab69c3e787a847c72ebd5d86338611b25f3bae417e27e4d38f401fea1a41"
+dependencies = [
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

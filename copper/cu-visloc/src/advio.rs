@@ -1,11 +1,8 @@
 //! Read the original browser demo assets without extracting 1801 images to disk.
-use super::MonoFrame;
+use super::image::{gray_format, pool, CameraImage, Pool};
+use cu29::pool::CuPool;
 use std::sync::Arc;
 
-pub mod playback {
-    use super::*;
-    cu29::resources!({ dataset => Shared<Recording> });
-}
 use cu29::prelude::*;
 use cu_visloc::msgs::{ImuBatch, ImuMeasurement};
 use std::{
@@ -13,6 +10,11 @@ use std::{
     process::{Child, Command, Stdio},
 };
 use visloc_wasm::vio::PhoneRig;
+
+pub mod playback {
+    use super::*;
+    cu29::resources!({ dataset => Shared<Recording> });
+}
 
 const DEMO: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -108,6 +110,8 @@ pub struct AdvioCamera {
     data: Arc<Recording>,
     #[reflect(ignore)]
     decoder: Child,
+    #[reflect(ignore)]
+    buffers: Pool,
     width: u32,
     height: u32,
     frame: usize,
@@ -121,11 +125,12 @@ impl Drop for AdvioCamera {
 impl Freezable for AdvioCamera {}
 impl CuSrcTask for AdvioCamera {
     type Resources<'r> = playback::Resources;
-    type Output<'m> = output_msg!(MonoFrame);
+    type Output<'m> = output_msg!(CameraImage);
     fn new(_: Option<&ComponentConfig>, resources: Self::Resources<'_>) -> CuResult<Self> {
         let data = resources.dataset;
         let rig = data.rig()?;
         let (width, height) = (rig.width, rig.height);
+        let buffers = pool("advio", gray_format(width, height))?;
         let decoder = Command::new("ffmpeg")
             .args([
                 "-nostdin",
@@ -151,6 +156,7 @@ impl CuSrcTask for AdvioCamera {
         Ok(Self {
             data,
             decoder,
+            buffers,
             width,
             height,
             frame: 0,
@@ -158,16 +164,15 @@ impl CuSrcTask for AdvioCamera {
     }
     fn process(&mut self, _: &CuContext, out: &mut Self::Output<'_>) -> CuResult<()> {
         out.tov = Tov::Time(exposure(&self.data, self.frame)?);
-        let frame = out.payload_mut().get_or_insert_with(MonoFrame::default);
-        frame.size = [self.width, self.height];
-        frame.pixels.resize((self.width * self.height) as usize, 0);
-        self.decoder
-            .stdout
-            .as_mut()
-            .ok_or("Missing decoder pipe")?
-            .read_exact(&mut frame.pixels)
+        out.clear_payload();
+        let handle = self.buffers.acquire().ok_or("Camera pool exhausted")?;
+        let pipe = self.decoder.stdout.as_mut().ok_or("Missing decoder pipe")?;
+        handle
+            .with_inner_mut(|bytes| pipe.read_exact(bytes))
             .map_err(|e| CuError::from(format!("FFmpeg frame {} failed: {e}", self.frame)))?;
-
+        let mut image = CameraImage::new(gray_format(self.width, self.height), handle);
+        image.seq = self.frame as u64;
+        out.set_payload(image);
         self.frame += 1;
         Ok(())
     }

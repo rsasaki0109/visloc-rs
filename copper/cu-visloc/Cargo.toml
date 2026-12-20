@@ -61,6 +61,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 visloc-wasm = { path = "../../bindings/wasm" }
 tempfile = "3"
 cu29 = "1.4"
+cu-sensor-payloads = "1.4"
 serde = { version = "1", features = ["derive"] }
 nalgebra = "0.33"
 serde_json = "1"

@@ -1,4 +1,4 @@
-use super::{Estimate, MonoFrame};
+use super::{CameraImage, Estimate};
 use cu29::prelude::*;
 use rerun::RecordingStream;
 use rerun::{
@@ -24,7 +24,7 @@ pub struct Viewer {
 impl Freezable for Viewer {}
 impl CuSinkTask for Viewer {
     type Resources<'r> = inputs::Resources;
-    type Input<'m> = input_msg!('m, MonoFrame, Estimate);
+    type Input<'m> = input_msg!('m, CameraImage, Estimate);
     fn new(_: Option<&ComponentConfig>, resources: Self::Resources<'_>) -> CuResult<Self> {
         let rec = resources.recording.0;
         rec.log_static("world", &ViewCoordinates::RIGHT_HAND_Z_UP())
@@ -66,14 +66,22 @@ impl CuSinkTask for Viewer {
 impl Viewer {
     fn draw(
         &mut self,
-        frame: &MonoFrame,
+        frame: &CameraImage,
         est: &Estimate,
         stamp_ns: i64,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let rec = &self.rec;
         let elapsed = stamp_ns - *self.start.get_or_insert(stamp_ns);
         rec.set_duration_secs("walk", elapsed as f64 * 1e-9);
-        rec.log("camera", &Image::from_l8(frame.pixels.clone(), frame.size))?;
+        rec.log(
+            "camera",
+            &Image::from_l8(
+                frame
+                    .buffer_handle
+                    .with_inner(|bytes| bytes[..frame.format.required_bytes()].to_vec()),
+                [frame.format.width, frame.format.height],
+            ),
+        )?;
         rec.log(
             "camera/tracks",
             &Points2D::new(est.tracks.iter().copied())

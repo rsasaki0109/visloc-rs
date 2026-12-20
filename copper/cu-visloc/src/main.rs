@@ -1,5 +1,7 @@
 //! Replay the bundled ADVIO walk at sensor time through Copper.
 mod advio;
+mod image;
+use image::{CameraImage, Luma};
 mod native;
 mod viewer;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,14 +62,6 @@ pub fn sensor_pixel(r: &PhoneRig, u: f32, v: f32) -> [f32; 2] {
     ]
 }
 
-/// FFmpeg, the phone tracker and Rerun all consume packed 8-bit luma.
-#[derive(Default, Debug, Clone, Encode, Decode, Serialize, Deserialize, Reflect)]
-#[bincode(crate = "cu29::bincode")]
-pub struct MonoFrame {
-    size: [u32; 2],
-    pixels: Vec<u8>,
-}
-
 #[derive(Default, Debug, Clone, Encode, Decode, Serialize, Deserialize, Reflect)]
 #[bincode(crate = "cu29::bincode")]
 pub struct Estimate {
@@ -103,7 +97,7 @@ impl Freezable for PhoneVio {}
 
 impl CuTask for PhoneVio {
     type Resources<'r> = calibration::Resources;
-    type Input<'m> = input_msg!('m, ImuBatch, MonoFrame);
+    type Input<'m> = input_msg!('m, ImuBatch, CameraImage);
     type Output<'m> = output_msg!(Estimate);
 
     fn new(_: Option<&ComponentConfig>, resources: Self::Resources<'_>) -> CuResult<Self> {
@@ -140,8 +134,9 @@ impl CuTask for PhoneVio {
             return Err("Camera time must increase and have IMU coverage".into());
         }
         output.tov = input.1.tov;
-        let update = session
-            .process(stamp_ns, &frame.pixels)
+        let update = frame
+            .buffer_handle
+            .with_inner(|bytes| session.process(stamp_ns, &bytes[..frame.format.required_bytes()]))
             .map_err(CuError::from)?;
         let latency_ms = start.elapsed().as_secs_f64() * 1000.;
         let tracks = update
@@ -213,3 +208,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         native::run(builder)
     }
 }
+
+#[cfg(test)]
+mod synthetic;

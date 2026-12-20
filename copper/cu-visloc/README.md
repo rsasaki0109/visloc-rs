@@ -721,3 +721,28 @@ Replay includes the first sample at or after exposure. Live sources need
 clock synchronization and a bounded aligner if images can arrive earlier.
 The pose carries the exposure time so the viewer can use sensor time even
 when processing takes longer than a frame period.
+
+### Replace the camera
+
+Compare [sim.ron](sim.ron) with [tests/phone.ron](tests/phone.ron).
+The test replaces the decoder with a synthetic padded camera, skips one
+exposure and checks pose times. Run it without FFmpeg or a device using
+`cargo test --locked -r --bin cu-visloc`.
+
+1. Supply a Copper source with output `CuImage<Vec<u8>>` (the local
+   `CameraImage` alias). Set the negotiated width, height, byte stride,
+   FourCC, sequence number and exposure time. Clear the output on idle cycles.
+2. Bind the rig calibration for that resolution to both Luma and PhoneVio.
+   Luma accepts packed or padded GRAY, GREY, Y800 and even-width YUYV.
+   A compressed stream needs a decoder before Luma.
+3. For a live application, replace the replay loop and recorded IMU with
+   live scheduling and synchronized samples. The demo still uses the ADVIO
+   schedule. Changing a camera node alone cannot synchronize two clocks.
+
+FFmpeg writes directly into a pool buffer. Packed mono travels by handle
+through Luma to both consumers. Padded and YUYV inputs require one pass
+into a second pool. Each pool has two slots for this inline graph with
+task logging disabled. Holding both slots reports exhaustion. Release a
+handle to make its slot available again. Revisit capacity before adding
+asynchronous consumers. Rerun takes an owned copy so it can outlive the
+camera buffer. The separate stereo examples still use `CameraFrame`.
