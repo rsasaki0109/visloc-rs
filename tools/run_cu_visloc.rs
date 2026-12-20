@@ -2,10 +2,22 @@
 use std::process::{Command, ExitCode};
 
 fn main() -> std::io::Result<ExitCode> {
-    let mut cargo = Command::new(env!("CARGO"));
+    // The root Cargo runs under the benchmark pin. Select Copper's compiler
+    // explicitly so the child does not inherit that toolchain.
+    let mut cargo = Command::new("rustup");
     cargo
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/copper/cu-visloc"))
-        .args(["run", "--release", "--locked", "--"])
+        .args([
+            "run",
+            "1.98.0",
+            "cargo",
+            "run",
+            "--release",
+            "--locked",
+            "--features",
+            "demo",
+            "--",
+        ])
         .args(std::env::args_os().skip(1));
 
     // Replace the launcher so terminal signals reach the demo directly.
