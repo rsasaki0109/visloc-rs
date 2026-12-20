@@ -92,6 +92,30 @@ class ExporterSafetyTests(unittest.TestCase):
             self.assertEqual([entry[0] for entry in legacy], [0, 1])
             self.assertEqual(legacy[0][1].name, "frame_000002.png")
 
+    def test_legacy_slice_pairs_left_and_right_from_the_same_source_frame(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for side in ("left", "right"):
+                side_directory = directory / side
+                side_directory.mkdir()
+                for index in range(8):
+                    (side_directory / f"frame_{index:06}.png").touch()
+
+            for overrides, sources in (
+                ({"start_frame": 2}, [2, 3, 4, 5, 6, 7]),
+                ({"frame_stride": 3}, [0, 3, 6]),
+                ({"start_frame": 1, "frame_stride": 2, "frames": 3}, [1, 3, 5]),
+            ):
+                with self.subTest(**overrides):
+                    pairs = EXPORTER.selected_frame_pairs(args_for(directory, **overrides))
+                    self.assertEqual([entry[0] for entry in pairs], list(range(len(sources))))
+                    self.assertEqual(
+                        [(entry[1].name, entry[2].name) for entry in pairs],
+                        [(f"frame_{s:06}.png",) * 2 for s in sources],
+                    )
+                    self.assertEqual(pairs[0][1].parent.name, "left")
+                    self.assertEqual(pairs[0][2].parent.name, "right")
+
     def test_parser_rejects_ambiguous_or_reversed_ranges(self) -> None:
         with patch.object(
             sys,
