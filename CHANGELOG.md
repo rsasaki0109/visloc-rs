@@ -16,6 +16,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_photos --video FILE`: a video in place of `--images`. ffmpeg
+  samples it at `--video-fps` (or `--density low|medium|dense`: 1, 3 or 6
+  frames a second) times `--sharpest-of` (default 3), and the sharpest
+  frame of every `--sharpest-of` (variance of the Laplacian) is kept, so
+  motion-blurred frames are passed over. Scores in
+  `<out>/video_frames.txt`; `visloc_gsplat_train::video_frames`. See
+  docs/photos_to_splat.md ("From a video").
+
 - `scripts/make_companion_mask_gif.py` and
   `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a
   companion walking alongside stops the VIO (31.8 m for 120 m walked), and

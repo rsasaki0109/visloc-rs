@@ -42,3 +42,4 @@ pub mod pose_opt;
 pub mod reference;
 #[cfg(feature = "gpu")]
 pub mod trainer;
+pub mod video_frames;
