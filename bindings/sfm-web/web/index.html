@@ -50,8 +50,8 @@
   .previews figure { margin:0; }
   .previews img { width:100%; background:repeating-conic-gradient(#1c222b 0% 25%, #161b22 0% 50%) 0 0/12px 12px; border-radius:6px; image-rendering:auto; }
   .previews figcaption { font-size:11px; color:var(--muted); text-align:center; margin-top:2px; }
-  #raster-downloads { display:flex; gap:6px; margin-top:8px; }
-  #raster-downloads button { flex:1; border:1px solid var(--line); background:var(--panel); color:var(--fg); padding:6px 4px; font-size:12px; }
+  #raster-downloads { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:8px; }
+  #raster-downloads button { border:1px solid var(--line); background:var(--panel); color:var(--fg); padding:6px 4px; font-size:12px; }
   #log { margin-top:14px; font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted); white-space:pre-wrap; max-height:200px; overflow:auto; }
   main { position:relative; min-height:300px; }
   canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
@@ -99,7 +99,10 @@
       <figure><img id="relief" alt="Shaded relief of the DEM"><figcaption>DEM (shaded relief)</figcaption></figure>
       <figure><img id="ortho" alt="The orthophoto"><figcaption>Orthophoto</figcaption></figure>
     </div>
+    <p id="raster-crs"></p>
     <div id="raster-downloads">
+      <button id="dl-dem-tif" title="GeoTIFF, 32-bit heights: opens in QGIS">DEM (.tif)</button>
+      <button id="dl-ortho-tif" title="GeoTIFF: opens in QGIS">Ortho (.tif)</button>
       <button id="dl-dem" title="ESRI ASCII grid: GDAL and QGIS read it">DEM (.asc)</button>
       <button id="dl-dem-meta" title="How the rasters sit in the model: ground frame, cell size, extent">Frame (.json)</button>
       <button id="dl-relief">Relief (.png)</button>

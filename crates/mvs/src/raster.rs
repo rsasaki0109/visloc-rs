@@ -3,25 +3,40 @@
 //! sampled at that surface, seen straight down, [`orthophoto`]), as
 //! photogrammetry tools make for aerial and drone sets.
 //!
-//! The frame is the model's, so heights and cell sizes are in the model's
-//! units (an SfM model's scale is arbitrary unless it was fixed, e.g. by
-//! GNSS). [`GroundFrame`] says how the raster sits in it, so it can be
-//! georeferenced later.
+//! [`GroundFrame`] says how the raster sits in the model. Guessed from the
+//! photos it keeps the model's units (an SfM model's scale is arbitrary);
+//! fitted to their GNSS fixes ([`crate::georeference`]) it is the UTM grid
+//! in metres, and the rasters are georeferenced.
 
 use nalgebra::Vector3;
 
 use crate::fusion::FusedPoint;
+use crate::geotiff::{geotiff, Samples};
 use crate::workspace::View;
 
 /// A ground plane: `east` and `north` span it, `up` is its normal
 /// (right-handed: `east x north = up`), all unit vectors in the model's
-/// frame; raster coordinates are offsets from `origin` along them.
+/// frame; raster coordinates are offsets from `origin` along them, times
+/// `scale` (ground units per model unit).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroundFrame {
     pub origin: Vector3<f64>,
     pub east: Vector3<f64>,
     pub north: Vector3<f64>,
     pub up: Vector3<f64>,
+    pub scale: f64,
+    /// Where the ground coordinates lie on the map, when that is known.
+    pub crs: Option<Crs>,
+}
+
+/// A projected coordinate system in metres, and the coordinates in it of a
+/// [`GroundFrame`]'s origin (`up` is the fixes' altitude).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Crs {
+    pub epsg: u32,
+    pub east: f64,
+    pub north: f64,
+    pub up: f64,
 }
 
 impl GroundFrame {
@@ -86,25 +101,27 @@ impl GroundFrame {
             east,
             north,
             up,
+            scale: 1.0,
+            crs: None,
         }
     }
 
     /// `(east, north, up)` coordinates of a model point.
     pub fn to_ground(&self, p: &Vector3<f64>) -> Vector3<f64> {
-        let d = p - self.origin;
+        let d = (p - self.origin) * self.scale;
         Vector3::new(d.dot(&self.east), d.dot(&self.north), d.dot(&self.up))
     }
 
     /// The model point at ground coordinates `(east, north, up)`.
     pub fn to_model(&self, g: &Vector3<f64>) -> Vector3<f64> {
-        self.origin + self.east * g.x + self.north * g.y + self.up * g.z
+        self.origin + (self.east * g.x + self.north * g.y + self.up * g.z) / self.scale
     }
 }
 
 /// How the rasters are made.
 #[derive(Debug, Clone)]
 pub struct RasterOptions {
-    /// The DEM's cell size in model units; `None` picks one from the point
+    /// The DEM's cell size in ground units; `None` picks one from the point
     /// density (about two points per cell), then grows it to keep within
     /// `max_size`.
     pub cell_size: Option<f64>,
@@ -343,17 +360,47 @@ impl Dem {
             })
     }
 
+    /// The map coordinates of ground coordinate 0: the coordinate system's
+    /// (east, north, up) where there is one, else 0.
+    fn offset(&self) -> (f64, f64, f64) {
+        self.frame
+            .crs
+            .as_ref()
+            .map_or((0.0, 0.0, 0.0), |c| (c.east, c.north, c.up))
+    }
+
+    /// The DEM as a GeoTIFF (32-bit floats, `NaN` for no data), in the
+    /// frame's coordinate system if it has one.
+    pub fn geotiff(&self) -> Vec<u8> {
+        let (east, north, up) = self.offset();
+        let heights: Vec<f32> = self
+            .heights
+            .iter()
+            .map(|&h| (f64::from(h) + up) as f32)
+            .collect();
+        geotiff(
+            self.width,
+            self.height,
+            &Samples::Float(&heights),
+            (east + self.west, north + self.north),
+            self.cell_size,
+            self.frame.crs.as_ref().map(|c| c.epsg),
+        )
+    }
+
     /// The DEM as an ESRI ASCII grid (`.asc`, which GDAL and QGIS read),
-    /// `-9999` for no data, in the ground frame (`xllcorner`, `yllcorner`:
-    /// the south-west corner's east and north).
+    /// `-9999` for no data, in the frame's coordinate system if it has one,
+    /// else in ground coordinates (`xllcorner`, `yllcorner`: the south-west
+    /// corner's east and north).
     pub fn esri_ascii(&self) -> String {
         use std::fmt::Write;
+        let (east, north, up) = self.offset();
         let mut out = format!(
             "ncols {}\nnrows {}\nxllcorner {}\nyllcorner {}\ncellsize {}\nNODATA_value -9999\n",
             self.width,
             self.height,
-            self.west,
-            self.north - self.height as f64 * self.cell_size,
+            east + self.west,
+            north + self.north - self.height as f64 * self.cell_size,
             self.cell_size
         );
         for row in self.heights.chunks(self.width) {
@@ -364,7 +411,7 @@ impl Dem {
                 if h.is_nan() {
                     out.push_str("-9999");
                 } else {
-                    let _ = write!(out, "{h:.4}");
+                    let _ = write!(out, "{:.4}", f64::from(*h) + up);
                 }
             }
             out.push('\n');
@@ -434,18 +481,29 @@ impl Dem {
     }
 
     /// How the raster sits in the model, as JSON: the frame's origin and
-    /// axes, the cell size, the extent and the height range.
+    /// axes in the model, its scale and coordinate system (`null` when it
+    /// is not georeferenced), and in ground coordinates the cell size, the
+    /// extent and the height range.
     pub fn metadata_json(&self) -> String {
         let v = |v: &Vector3<f64>| format!("[{}, {}, {}]", v.x, v.y, v.z);
         let (lo, hi) = self.range().unwrap_or((f32::NAN, f32::NAN));
         format!(
-            "{{\"origin\": {}, \"east\": {}, \"north\": {}, \"up\": {}, \"cell_size\": {}, \
+            "{{\"origin\": {}, \"east\": {}, \"north\": {}, \"up\": {}, \"scale\": {}, \
+             \"crs\": {}, \"cell_size\": {}, \
              \"width\": {}, \"height\": {}, \"west\": {}, \"north_edge\": {}, \
              \"min_height\": {}, \"max_height\": {}, \"coverage\": {:.4}}}",
             v(&self.frame.origin),
             v(&self.frame.east),
             v(&self.frame.north),
             v(&self.frame.up),
+            self.frame.scale,
+            self.frame.crs.as_ref().map_or_else(
+                || "null".to_owned(),
+                |c| format!(
+                    "{{\"epsg\": {}, \"east\": {}, \"north\": {}, \"up\": {}}}",
+                    c.epsg, c.east, c.north, c.up
+                )
+            ),
             self.cell_size,
             self.width,
             self.height,
@@ -476,6 +534,22 @@ pub struct Orthophoto {
     /// Ground units per pixel.
     pub pixel_size: f64,
     pub rgba: Vec<[u8; 4]>,
+}
+
+impl Orthophoto {
+    /// The orthophoto as a GeoTIFF (RGBA), over the extent of `dem`, which
+    /// it was made from, in its coordinate system.
+    pub fn geotiff(&self, dem: &Dem) -> Vec<u8> {
+        let (east, north, _) = dem.offset();
+        geotiff(
+            self.width,
+            self.height,
+            &Samples::Rgba(&self.rgba),
+            (east + dem.west, north + dem.north),
+            self.pixel_size,
+            dem.frame.crs.as_ref().map(|c| c.epsg),
+        )
+    }
 }
 
 /// The orthophoto over `dem`: each pixel's surface point (the DEM's
@@ -673,6 +747,8 @@ mod tests {
             east: Vector3::x(),
             north: Vector3::y(),
             up: Vector3::z(),
+            scale: 1.0,
+            crs: None,
         };
         let dem = dem(&terrain(), &frame, &RasterOptions::default()).unwrap();
         assert!(dem.coverage() > 0.99, "coverage {}", dem.coverage());
@@ -704,6 +780,8 @@ mod tests {
             east: Vector3::x(),
             north: Vector3::y(),
             up: Vector3::z(),
+            scale: 1.0,
+            crs: None,
         };
         // A flat square with a hole in the middle.
         let points: Vec<FusedPoint> = (0..100)
@@ -796,6 +874,8 @@ mod tests {
                 east: Vector3::x(),
                 north: Vector3::y(),
                 up: Vector3::z(),
+                scale: 1.0,
+                crs: None,
             },
             cell_size: 0.2,
             width: 1,

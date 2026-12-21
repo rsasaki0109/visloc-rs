@@ -29,8 +29,10 @@ All notable changes to `visloc-rs` will be documented here.
 - DEM and orthophoto from a dense cloud: `visloc_mvs::raster` (`dem`,
   `orthophoto`, `GroundFrame`), in the browser SfM after the dense step
   (`dem.asc`, `dem.json`, `relief.png`, `ortho.png`) and in its native
-  example (`photos --dense 640 --raster <dir>`). In the model's units, not
-  georeferenced.
+  example (`photos --dense 640 --raster <dir>`). Photos with GPS fixes in
+  their EXIF place them on the UTM grid in metres (`visloc_mvs::georef`),
+  as GeoTIFFs (`dem.tif`, `ortho.tif`); without, they are in the model's
+  units.
 
 - `scripts/make_companion_mask_gif.py` and
   `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a

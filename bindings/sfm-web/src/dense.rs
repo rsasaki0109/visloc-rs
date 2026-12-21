@@ -11,7 +11,9 @@ use visloc_mvs::{
     PlanarPrior, PlanarPriorOptions, Workspace, WorkspaceOptions,
 };
 
-use visloc_mvs::{dem, orthophoto, Dem, GroundFrame, Orthophoto, RasterOptions, View};
+use visloc_mvs::{
+    dem, georeference, orthophoto, Dem, Fix, GroundFrame, Orthophoto, RasterOptions, View,
+};
 
 use crate::{colmap_text, Model, Photo};
 
@@ -166,7 +168,7 @@ pub fn densify(
         &geometric,
         log,
     );
-    Ok(finish(ws, maps, &fusion, log))
+    Ok(finish(model, ws, maps, &fusion, log))
 }
 
 /// [`densify`] with PatchMatch on WebGPU (fusion stays on the CPU): the
@@ -187,7 +189,7 @@ pub async fn densify_gpu(
         fusion,
     } = prepare(model, photos, images, options, log)?;
     let maps = visloc_mvs::multi_scale_depth_maps_async(&ws, &multi_scale, gpu, log).await;
-    Ok(finish(ws, maps, &fusion, log))
+    Ok(finish(model, ws, maps, &fusion, log))
 }
 
 /// A dense reconstruction: the fused points, and what the rasters need
@@ -196,10 +198,13 @@ pub async fn densify_gpu(
 pub struct Dense {
     pub points: Vec<FusedPoint>,
     pub views: Vec<View>,
+    /// Each view's photo.
+    pub photos: Vec<usize>,
     pub depths: Vec<Vec<f32>>,
 }
 
 fn finish(
+    model: &Model,
     ws: Workspace,
     maps: Vec<DepthMap>,
     fusion: &FusionOptions,
@@ -213,32 +218,77 @@ fn finish(
     Dense {
         points,
         views: ws.views,
+        photos: model.cameras.iter().map(|c| c.index).collect(),
         depths,
     }
 }
 
 /// A DEM and an orthophoto of a dense reconstruction (see
-/// `visloc_mvs::raster`), over the ground plane the photos suggest.
+/// `visloc_mvs::raster`).
 pub struct Rasters {
     pub dem: Dem,
     pub ortho: Orthophoto,
 }
 
-/// The rasters of `dense`; `log` receives a line per raster.
+/// A photo's GPS fix from its EXIF, if it has one with an altitude.
+pub fn exif_fix(bytes: &[u8]) -> Option<Fix> {
+    let fix = visloc_io::gps_prior::exif_gps(bytes)?;
+    Some(Fix {
+        lat: fix.lat_deg,
+        lon: fix.lon_deg,
+        alt: fix.alt_m?,
+    })
+}
+
+/// The rasters of `dense`: on the UTM grid in metres when the photos' GPS
+/// fixes (`fixes[i]` is photo `i`'s) place the model, else over the ground
+/// plane the photos suggest, in the model's units. `log` receives a line
+/// per step.
 pub fn rasters(
     dense: &Dense,
+    fixes: &[Option<Fix>],
     options: &RasterOptions,
     log: &mut dyn FnMut(&str),
 ) -> Result<Rasters, String> {
-    let frame = GroundFrame::from_views(&dense.views).ok_or("no views")?;
+    let fixes: Vec<Option<Fix>> = dense
+        .photos
+        .iter()
+        .map(|&i| fixes.get(i).copied().flatten())
+        .collect();
+    let (frame, unit) = match georeference(&dense.views, &fixes) {
+        Ok(g) => {
+            log(&format!(
+                "georeferenced to EPSG:{} by {} GPS fixes ({} left out), {:.1} m horizontal and {:.1} m vertical RMS{}",
+                g.frame.crs.as_ref().map_or(0, |c| c.epsg),
+                g.used,
+                g.rejected,
+                g.rms.0,
+                g.rms.1,
+                if g.up_from_photos {
+                    "; the fixes are near one line, so the level across it is the photos'"
+                } else {
+                    ""
+                }
+            ));
+            (g.frame, "m")
+        }
+        Err(why) => {
+            log(&format!("not georeferenced: {why}"));
+            let frame = GroundFrame::from_views(&dense.views).ok_or("no views")?;
+            (frame, "model units")
+        }
+    };
     let dem = dem(&dense.points, &frame, options).ok_or("no dense points")?;
+    let base = dem.frame.crs.as_ref().map_or(0.0, |c| c.up);
     let (lo, hi) = dem.range().unwrap_or((0.0, 0.0));
     log(&format!(
-        "DEM: {}x{} cells of {:.4}, {:.0}% covered, heights {lo:.3} to {hi:.3} (model units)",
+        "DEM: {}x{} cells of {:.4}, {:.0}% covered, heights {:.3} to {:.3} {unit}",
         dem.width,
         dem.height,
         dem.cell_size,
-        100.0 * dem.coverage()
+        100.0 * dem.coverage(),
+        f64::from(lo) + base,
+        f64::from(hi) + base
     ));
     let ortho = orthophoto(&dem, &dense.views, &dense.depths, options);
     let seen = ortho.rgba.iter().filter(|p| p[3] > 0).count();

@@ -15,7 +15,7 @@ mod dense;
 
 #[cfg(target_arch = "wasm32")]
 pub use dense::densify_gpu;
-pub use dense::{densify, rasters, split_points, Dense, DenseOptions, Rasters};
+pub use dense::{densify, exif_fix, rasters, split_points, Dense, DenseOptions, Rasters};
 
 use image::RgbImage;
 use nalgebra::{Point2, Vector3};
@@ -598,14 +598,19 @@ mod web {
     }
 
     /// A photo's EXIF (see [`read_exif`]) as `[35 mm focal length,
-    /// orientation]`, 0 for what it does not say.
+    /// orientation]`, 0 for what it does not say, then its GPS fix (see
+    /// [`exif_fix`]) as latitude, longitude and altitude if it has one.
     #[wasm_bindgen]
     pub fn photo_exif(bytes: &[u8]) -> Vec<f64> {
         let exif = read_exif(bytes);
-        vec![
+        let mut out = vec![
             exif.focal_35mm.unwrap_or(0.0),
             exif.orientation.map_or(0.0, f64::from),
-        ]
+        ];
+        if let Some(fix) = exif_fix(bytes) {
+            out.extend([fix.lat, fix.lon, fix.alt]);
+        }
+        out
     }
 
     /// [`focal_from_35mm`] for the page.
@@ -639,6 +644,8 @@ mod web {
         images: Vec<RgbImage>,
         /// The last `densify`'s points.
         dense: Option<Dense>,
+        /// Each photo's GPS fix, as far as set.
+        fixes: Vec<Option<visloc_mvs::Fix>>,
     }
 
     impl State {
@@ -676,6 +683,7 @@ mod web {
                     model: None,
                     images: Vec::new(),
                     dense: None,
+                    fixes: Vec::new(),
                 })),
             }
         }
@@ -685,6 +693,16 @@ mod web {
         /// before `match_some`.
         pub fn set_focal(&self, focal_px: f64) {
             self.state.borrow_mut().focal_px = focal_px;
+        }
+
+        /// Photo `index`'s GPS fix (WGS84 degrees, metres), for `rasters`.
+        pub fn set_fix(&self, index: u32, lat: f64, lon: f64, alt: f64) {
+            let fixes = &mut self.state.borrow_mut().fixes;
+            let index = index as usize;
+            if fixes.len() <= index {
+                fixes.resize(index + 1, None);
+            }
+            fixes[index] = Some(visloc_mvs::Fix { lat, lon, alt });
         }
 
         /// Run SIFT and matching on WebGPU from now on. Resolves to the
@@ -969,9 +987,10 @@ mod web {
 
         /// A DEM and an orthophoto of the last `densify`'s points (see
         /// [`rasters`]), the DEM at most `max_size` cells on a side and the
-        /// orthophoto `ortho_scale` pixels per cell. Returns `[dem.asc
-        /// (text), dem.json (text), shaded relief PNG, orthophoto PNG]`;
-        /// `on_log` receives a line per raster.
+        /// orthophoto `ortho_scale` pixels per cell, georeferenced when the
+        /// photos' fixes (`set_fix`) allow it. Returns `[dem.asc (text),
+        /// dem.json (text), shaded relief PNG, orthophoto PNG, DEM GeoTIFF,
+        /// orthophoto GeoTIFF]`; `on_log` receives a line per step.
         pub fn rasters(
             &self,
             max_size: u32,
@@ -985,7 +1004,7 @@ mod web {
                 ortho_scale: ortho_scale as usize,
                 ..visloc_mvs::RasterOptions::default()
             };
-            let Rasters { dem, ortho } = rasters(dense, &options, &mut |line| {
+            let Rasters { dem, ortho } = rasters(dense, &s.fixes, &options, &mut |line| {
                 let _ = on_log.call1(&JsValue::NULL, &JsValue::from_str(line));
             })
             .map_err(err)?;
@@ -996,6 +1015,8 @@ mod web {
             out.push(&js_sys::Uint8Array::from(&relief[..]));
             let ortho_png = visloc_mvs::png_rgba(ortho.width, ortho.height, &ortho.rgba);
             out.push(&js_sys::Uint8Array::from(&ortho_png[..]));
+            out.push(&js_sys::Uint8Array::from(&dem.geotiff()[..]));
+            out.push(&js_sys::Uint8Array::from(&ortho.geotiff(&dem)[..]));
             Ok(out)
         }
 

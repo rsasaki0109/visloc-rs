@@ -45,8 +45,11 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   drone sets) rasters them over the ground plane the photos suggest
   (`Session::rasters`, `visloc_mvs::raster`): `dem.asc` (an ESRI ASCII
   grid, the top surface with trees and buildings), `dem.json` (its frame in
-  the model), `relief.png` and `ortho.png`. They are in the model's
-  arbitrary units, not georeferenced.
+  the model), `relief.png` and `ortho.png`, and the GeoTIFFs `dem.tif` and
+  `ortho.tif`. When at least 3 photos, spread over more than a few metres,
+  have a GPS fix with an altitude in their EXIF, they are on the UTM grid in
+  metres and open in place in QGIS (to the fixes' accuracy: metres); else
+  they are in the model's arbitrary units, and the page says why.
 - `colmap.zip` holds `images/` and `sparse/0/` (`cameras.txt`, `images.txt`,
   `points3D.txt`, from `colmap_text`).
   - The photos go in at their own size, and the intrinsics and keypoints

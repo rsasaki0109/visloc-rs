@@ -17,9 +17,10 @@
 // (PatchMatch MVS on WebGPU, else on the CPU, then fusion):
 //   out: { type: "dense-log", line } | { type: "dense", positions: Float32Array, colours: Uint8Array,
 //          ply: ArrayBuffer, ms } | { type: "error", message }
-// After that, { cmd: "rasters", maxSize, orthoScale } makes a DEM and an orthophoto of the dense points:
+// After that, { cmd: "rasters", maxSize, orthoScale } makes a DEM and an orthophoto of the dense points,
+// georeferenced (UTM) when enough photos have GPS fixes:
 //   out: { type: "rasters", asc (ESRI ASCII grid), meta (JSON text), relief (PNG ArrayBuffer),
-//          ortho (PNG ArrayBuffer), lines, ms } | { type: "error", message }
+//          ortho (PNG ArrayBuffer), demTif, orthoTif (GeoTIFF ArrayBuffers), lines, ms } | { type: "error", message }
 import init, { Session, photo_exif, focal_px_from_35mm } from "./pkg/visloc_sfm_web.js";
 
 const ready = init();
@@ -70,9 +71,9 @@ function rasters({ maxSize, orthoScale }) {
   if (!session) throw new Error("no model yet");
   const t0 = performance.now();
   const lines = [];
-  const [asc, meta, relief, ortho] = session.rasters(maxSize, orthoScale, (line) => lines.push(line));
-  postMessage({ type: "rasters", asc, meta, relief: relief.buffer, ortho: ortho.buffer, lines, ms: performance.now() - t0 },
-    [relief.buffer, ortho.buffer]);
+  const [asc, meta, relief, ortho, demTif, orthoTif] = session.rasters(maxSize, orthoScale, (line) => lines.push(line));
+  postMessage({ type: "rasters", asc, meta, relief: relief.buffer, ortho: ortho.buffer, demTif: demTif.buffer, orthoTif: orthoTif.buffer, lines, ms: performance.now() - t0 },
+    [relief.buffer, ortho.buffer, demTif.buffer, orthoTif.buffer]);
 }
 
 onmessage = async (e) => {
@@ -106,7 +107,8 @@ onmessage = async (e) => {
     const mm35 = [], orientations = [];
     let size = null, fullSize = null;
     for (let i = 0; i < photos.length; i++) {
-      const [f35, orientation] = photo_exif(new Uint8Array(photos[i].bytes));
+      const [f35, orientation, ...fix] = photo_exif(new Uint8Array(photos[i].bytes));
+      if (fix.length === 3) session.set_fix(i, ...fix);
       if (f35 > 0) mm35.push(f35);
       orientations.push(orientation);
       let image;

@@ -10,15 +10,16 @@
 //! `--dense` runs the page's dense step after the mapper (PatchMatch on
 //! images of that long side, then fusion); run it with
 //! `RAYON_NUM_THREADS=1` for the page's single thread. `--raster` (with
-//! `--dense`) writes the page's rasters to a folder: `dem.asc`, `dem.json`,
+//! `--dense`) writes the page's rasters to a folder: `dem.tif`, `ortho.tif` (GeoTIFF,
+//! georeferenced when the photos have GPS fixes), `dem.asc`, `dem.json`,
 //! `relief.png` (shaded relief) and `ortho.png`.
 
 use std::time::Instant;
 
 use visloc_core::types::Camera;
 use visloc_sfm_web::{
-    candidate_pairs, decode, densify, extract, model_json, rasters, reconstruct, sift_config,
-    verify_matches, DenseOptions, Rasters,
+    candidate_pairs, decode, densify, exif_fix, extract, model_json, rasters, reconstruct,
+    sift_config, verify_matches, DenseOptions, Rasters,
 };
 use visloc_vision::matching::BruteForceMatcher;
 
@@ -78,8 +79,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t = Instant::now();
     let mut photos = Vec::new();
     let mut images = Vec::new();
+    let mut fixes = Vec::new();
     for f in &files {
-        let img = decode(&std::fs::read(f)?, max_size)?;
+        let bytes = std::fs::read(f)?;
+        fixes.push(exif_fix(&bytes));
+        let img = decode(&bytes, max_size)?;
         photos.push(extract(
             &f.file_name().unwrap().to_string_lossy(),
             &img,
@@ -164,12 +168,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(dir) = raster_dir {
             let t = Instant::now();
-            let Rasters { dem, ortho } =
-                rasters(&dense, &visloc_mvs::RasterOptions::default(), &mut |line| {
-                    println!("  {line}")
-                })?;
+            let Rasters { dem, ortho } = rasters(
+                &dense,
+                &fixes,
+                &visloc_mvs::RasterOptions::default(),
+                &mut |line| println!("  {line}"),
+            )?;
             println!("rasters: {:.1} s", t.elapsed().as_secs_f64());
             std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join("dem.tif"), dem.geotiff())?;
+            std::fs::write(dir.join("ortho.tif"), ortho.geotiff(&dem))?;
             std::fs::write(dir.join("dem.asc"), dem.esri_ascii())?;
             std::fs::write(dir.join("dem.json"), dem.metadata_json())?;
             std::fs::write(

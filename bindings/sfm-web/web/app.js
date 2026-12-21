@@ -61,6 +61,22 @@ renderer.setAnimationLoop((now) => {
   renderer.render(scene, camera);
 });
 
+// Whether the photos look down from the air: mostly one way (`look`, their
+// mean viewing direction), from places spread up and down the picture too
+// (photos along a facade only spread across it).
+function isAerial(m, look) {
+  if (look.length() < 0.7) return false;
+  const std = (row) => {
+    const axis = new THREE.Vector3();
+    for (const c of m.cameras) axis.add(new THREE.Vector3(...c.rotation[row]));
+    axis.normalize();
+    const v = m.cameras.map((c) => axis.dot(new THREE.Vector3(...c.centre)));
+    const mid = v.reduce((x, y) => x + y, 0) / v.length;
+    return Math.sqrt(v.reduce((x, y) => x + (y - mid) ** 2, 0) / v.length);
+  };
+  return std(1) > 0.15 * std(0);
+}
+
 function showModel(m) {
   scene.remove(content);
   content = new THREE.Group();
@@ -108,11 +124,16 @@ function showModel(m) {
   lg.setAttribute("position", new THREE.Float32BufferAttribute(lines.flat(), 3));
   content.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x35d0ba })));
 
-  // the view: up as the photos', from behind the cameras towards the centre
-  const u = new THREE.Vector3(...up).normalize();
+  // the view: up as the photos', from behind the cameras towards the centre;
+  // aerial photos have up against their viewing direction, seen from above
+  // at an angle
+  const look = new THREE.Vector3(...forward).divideScalar(m.cameras.length);
+  const aerial = isAerial(m, look);
+  const u = aerial ? look.clone().normalize().negate() : new THREE.Vector3(...up).normalize();
   camera.up.copy(u);
   controls.target.set(...median);
   const back = new THREE.Vector3(...mean).sub(controls.target).add(u.clone().multiplyScalar(0.4 * extent));
+  if (aerial) back.copy(u).add(new THREE.Vector3(...up).normalize().negate());
   if (back.length() < 1e-6) back.set(...forward).multiplyScalar(-1);
   camera.position.copy(controls.target).add(back.normalize().multiplyScalar(2.2 * extent));
   camera.near = extent / 1000;
@@ -241,6 +262,9 @@ function run(list, focal, extra = {}) {
       const url = (buffer) => URL.createObjectURL(new Blob([buffer], { type: "image/png" }));
       $("relief").src = url(m.relief);
       $("ortho").src = url(m.ortho);
+      const crs = JSON.parse(m.meta).crs;
+      $("raster-crs").textContent = crs ? `Placed by the photos' GPS: EPSG:${crs.epsg}, metres.`
+        : `In the model's own units, not placed on the map (${(m.lines.find((l) => l.startsWith("not georeferenced: ")) ?? "").slice(19)}).`;
       $("raster-out").hidden = false;
       $("rasters").hidden = true;
       busy(false);
@@ -454,6 +478,8 @@ $("rasters").addEventListener("click", () => {
   busy(true);
   worker.postMessage({ cmd: "rasters", ...RASTERS });
 });
+$("dl-dem-tif").addEventListener("click", () => save("dem.tif", new Blob([rasterFiles.demTif], { type: "image/tiff" })));
+$("dl-ortho-tif").addEventListener("click", () => save("ortho.tif", new Blob([rasterFiles.orthoTif], { type: "image/tiff" })));
 $("dl-dem").addEventListener("click", () => save("dem.asc", new Blob([rasterFiles.asc], { type: "text/plain" })));
 $("dl-dem-meta").addEventListener("click", () => save("dem.json", new Blob([rasterFiles.meta], { type: "application/json" })));
 $("dl-relief").addEventListener("click", () => save("relief.png", new Blob([rasterFiles.relief], { type: "image/png" })));

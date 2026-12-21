@@ -40,7 +40,7 @@ And a dense step after the mapper (W5, §9): `Session::densify` runs
 consistency) on WebGPU in the page's worker and fuses the maps into a
 coloured point cloud the page draws and exports (`dense.ply`). From it,
 `Session::rasters` makes a DEM and an orthophoto. Still open there: a GPU
-fusion, georeferencing, and colour balancing.
+fusion and colour balancing.
 
 ## 0. Product UX (the target)
 
@@ -265,7 +265,7 @@ What to take from it, in order:
      scale, two iterations, no planar prior), which is slow (below).
 2. **DEM and orthophoto rasters (done).** `visloc_mvs::raster`, on the
    CPU, natively (`examples/photos.rs --raster <dir>`) and in the page:
-   - *Ground frame*: up is against the mean viewing direction when the
+   - *Ground frame* (without GPS): up is against the mean viewing direction when the
      photos mostly look one way (a nadir set), else against their mean
      image-down direction. It is a guess from the photos, not a levelled
      frame: a set tilted as a whole gives a tilted DEM.
@@ -278,9 +278,9 @@ What to take from it, in order:
      disagree (which would mean an occluder).
    - *Files*: `dem.asc` (ESRI ASCII grid), `dem.json` (the ground frame in
      the model), `relief.png`, `ortho.png`.
-   - *Limits*: units are the model's (arbitrary scale), and nothing is
-     georeferenced: the photos' GNSS is not used. Colours are not balanced,
-     so exposure changes show as seams.
+   - *Georeferencing*: from the photos' GPS fixes when they allow it (see
+     below), as GeoTIFFs; else units are the model's (arbitrary scale).
+   - *Limits*: colours are not balanced, so exposure changes show as seams.
 3. **Its benchmarks.** Run the page (headless, as §1 and the README do) on
    ETH3D and a small drone set and report against native COLMAP, so the
    page's numbers sit next to WebSfM's.
@@ -330,6 +330,36 @@ The 8-photo DEM slopes across the whole scene, which the 20-photo one does
 not: its refined focal length is 530.7 px against 459.0 px with 20 photos.
 A few nadir photos at one height hardly constrain the focal length, so
 small sets need a known one, or GNSS, before their heights can be trusted.
-Also open: the page's 3D view starts edge-on for a nadir set, since it
-takes up from the photos' image-down direction; `GroundFrame`'s rule would
-fix it.
+
+### Georeferencing
+
+`visloc_mvs::georef` fits the model to the photos' EXIF GPS fixes: each is
+taken to UTM (WGS84, the first fix's zone; within 1 mm of PROJ on four test
+points), and a similarity with outlier rejection maps the camera centres
+onto them. The rasters are then on the UTM grid in metres, and `dem.tif` and
+`ortho.tif` are GeoTIFFs with the EPSG code.
+
+- Fixes near one line (under 10 m standard deviation across it) do not say
+  how the model rolls about that line: that one angle comes from the photos'
+  mean viewing direction, the rest from the fixes.
+- With fewer than 3 fixes with an altitude, or under 5 m of spread, the
+  rasters stay in the model's units, and the page says why.
+- The fixes are only aligned to after the SfM; they do not constrain it, so
+  a bent model or a wrong focal length stays (`docs/gps_prior_sfm.md` has
+  priors inside the native bundle adjustment).
+- Heights are as good as the EXIF altitude, which can be off by a large
+  constant: Toledo's puts the ground at about 5 to 10 m. Differences in
+  height do not suffer from that.
+
+On the Toledo photos:
+
+| photos | dense images | fit RMS (horizontal, vertical) | check |
+|---|---|---|---|
+| 20 | 320 px | 0.8 m, 0.4 m | ground slope 0.1% or less along either axis |
+| 12, one strip | 160 px | 0.4 m, 0.3 m | vertical was 1.3 m (page run) with both level angles from the photos |
+
+These are residuals on the fixes used, not errors against survey points.
+Against the orthophoto OpenDroneMap publishes with the set (a picture
+without coordinates), matched by SIFT, ours is turned by 0.09 degrees and
+its two axes' scales differ by 0.4%; that checks north, handedness and
+shape, not position or scale. `rasterio` reads both files as EPSG:32617.

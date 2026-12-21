@@ -1345,6 +1345,7 @@ dependencies = [
  "nalgebra",
  "serde_json",
  "visloc-core",
+ "visloc-io",
  "visloc-mvs",
  "visloc-sift-gpu",
  "visloc-slam",

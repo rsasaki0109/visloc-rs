@@ -14,6 +14,8 @@
 pub mod cuda;
 pub mod deformable;
 pub mod fusion;
+pub mod georef;
+pub mod geotiff;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 pub mod mesh;
@@ -32,6 +34,7 @@ pub mod workspace;
 pub use cuda::CudaPatchMatch;
 pub use deformable::Deformable;
 pub use fusion::{fuse, fuse_with, FusedPoint, FusionOptions};
+pub use georef::{georeference, Fix, Georeference};
 #[cfg(feature = "gpu")]
 pub use gpu::GpuPatchMatch;
 pub use mesh::{Mesh, MeshOptions, TsdfMesher};
@@ -47,5 +50,5 @@ pub use pipeline::{
 };
 pub use planar_prior::{planar_prior, PlanarPrior, PlanarPriorOptions};
 pub use ply::{ply_bytes, write_ply};
-pub use raster::{dem, orthophoto, png_rgba, Dem, GroundFrame, Orthophoto, RasterOptions};
+pub use raster::{dem, orthophoto, png_rgba, Crs, Dem, GroundFrame, Orthophoto, RasterOptions};
 pub use workspace::{View, Workspace, WorkspaceOptions};

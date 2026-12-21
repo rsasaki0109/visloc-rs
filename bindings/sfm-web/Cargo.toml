@@ -23,6 +23,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 nalgebra = "0.33"
 serde_json = "1"
 visloc-core = { path = "../../crates/core" }
+visloc-io = { path = "../../crates/io" }
 visloc-mvs = { path = "../../crates/mvs" }
 visloc-slam = { path = "../../pipelines/slam" }
 visloc-vision = { path = "../../crates/vision" }
