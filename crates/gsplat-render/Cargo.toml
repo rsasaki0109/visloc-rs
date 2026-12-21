@@ -18,7 +18,7 @@ all-features = true
 [features]
 default = []
 # The GPU renderer. Opt-in so the default/`image-io` MSRV 1.83 build does not
-# pull wgpu 30, whose `naga` dependency needs `indexmap >= 2.11.4`
+# pull wgpu 31, whose `naga` dependency needs `indexmap >= 2.11.4`
 # (edition2024, Rust >= 1.85). Build the GPU path on a current toolchain:
 #   cargo build -p visloc-gsplat-render --features gpu
 # Same toolchain-boundary pattern as the root `onnx-inference` feature.
@@ -35,8 +35,8 @@ wgpu = { workspace = true, optional = true }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-# wgpu 30's own shader compiler: validates the kernels without a GPU.
-naga = { version = "30", features = ["wgsl-in"] }
+# wgpu 31's own shader compiler: validates the kernels without a GPU.
+naga = { version = "31", features = ["wgsl-in"] }
 
 [[example]]
 name = "gsplat_gpu_render"

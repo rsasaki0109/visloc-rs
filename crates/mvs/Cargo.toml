@@ -18,7 +18,7 @@ all-features = true
 [features]
 default = []
 # PatchMatch on the GPU (wgpu compute shaders). Opt-in for the same
-# toolchain reason as `visloc-gsplat-render/gpu` (wgpu 30 / naga need a
+# toolchain reason as `visloc-gsplat-render/gpu` (wgpu 31 / naga need a
 # current Rust).
 gpu = ["dep:wgpu", "dep:bytemuck", "dep:visloc-gsplat-render", "visloc-gsplat-render/gpu"]
 # PatchMatch on CUDA: a native library (native/mvs_cuda, built by

@@ -10,6 +10,9 @@ All notable changes to `visloc-rs` will be documented here.
   `copper/cu-visloc`. Update Cargo dependencies from `visloc-copper` to
   `cu-visloc` and Rust imports and RON task paths from `visloc_copper::`
   to `cu_visloc::`.
+- wgpu 31 (from 30) for the GPU renderer, SIFT, MVS and bundle adjustment
+  crates and the browser bindings: code passing `wgpu` types to them must
+  use wgpu 31.
 
 ### Added
 
