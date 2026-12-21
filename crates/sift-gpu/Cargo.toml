@@ -18,7 +18,7 @@ all-features = true
 [features]
 default = []
 # The GPU extractor. Opt-in for the same toolchain reason as
-# `visloc-gsplat-render/gpu` (wgpu 30 / naga need Rust >= 1.85).
+# `visloc-gsplat-render/gpu` (wgpu 31 / naga need Rust >= 1.85).
 gpu = ["visloc-gsplat-render/gpu", "dep:wgpu", "dep:bytemuck", "dep:pollster"]
 
 [dependencies]
