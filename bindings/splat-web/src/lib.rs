@@ -245,7 +245,7 @@ impl Present {
             layout,
             dims,
             bind_group: None,
-            srgb_target: format.is_srgb(),
+            srgb_target: format.has_srgb_suffix(),
         }
     }
 
@@ -445,7 +445,7 @@ mod web {
             // Splat colours are display values: an 8-bit target without the
             // sRGB encode shows them as they are.
             let caps = surface.get_capabilities(&adapter);
-            if let Some(f) = caps.formats.iter().find(|f| !f.is_srgb()) {
+            if let Some(f) = caps.formats.iter().find(|f| !f.has_srgb_suffix()) {
                 config.format = *f;
             }
             surface.configure(&ctx.device, &config);
@@ -729,6 +729,7 @@ mod tests {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let mut present = Present::new(&ctx.device, format);
         present.bind(&ctx.device, &ctx.queue, &image, w, h);

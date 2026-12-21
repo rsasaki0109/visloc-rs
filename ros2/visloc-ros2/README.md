@@ -606,7 +606,7 @@ frontend, the estimator and the DDS transport.
 
 By default the map only corrects the VIO's output (`map -> odom`); the VIO
 itself never hears of it. Two options of `visloc_vio_node` feed the
-estimator directly ([`visloc_ros2::vio_external`](src/vio_external.rs)):
+estimator directly ([`visloc_ros2::vio_external`](../../pipelines/basalt/src/vio_live/external.rs)):
 
 - `map_prior:=true` subscribes `odom_fix` and puts each used fix into the
   VIO's sliding window as a pose prior on the frame of its stamp, so the
@@ -1138,6 +1138,12 @@ People tracked from the camera and placed in the map, alongside
 - **Where the person stands:** the box's bottom is the front of the feet, so
   the person is put `body_radius_m` (0.15 m) further along the ray, where
   the middle of the body is.
+- **Heights:** with `min_height_m` or `max_height_m` set (both off by
+  default), people placed shorter (not for boxes cut at the top) or taller
+  are dropped. A person standing above the floor's height (on a platform)
+  is placed with a wrong height too: on EuRoC MH_02, an operator on a
+  platform came out 0.3-2.9 m tall, and bounds of 1.0-2.3 m dropped most of
+  their placements while keeping the false detections.
 - **IDs in the map:** published IDs are people's, not image tracks': a
   person placed within `reid_gate_m` (0.4 m) of one seen in the last
   `reid_forget_s` (60 s) keeps their ID, so they keep it when hidden for a

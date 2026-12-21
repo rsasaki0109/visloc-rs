@@ -4,13 +4,32 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--periodic-iterations N] [--loop-factors] [--propagate-merge]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
 //! (the online demo's 100 corrects a robot's pose too seldom).
 //! `--pose-graph`: correct the answers from a 4-DoF pose graph solved on every
 //! accepted loop (below) instead of from the background optimizations.
+//! `--loop-depth M` (8): the farthest stereo point a loop's rigid fit for
+//! the pose graph uses; a drone over a street needs about 30.
+//! `--loop-sigma M` (0.2): a loop's position noise in the pose graph (m);
+//! a loop is dropped past three of it. Fits to points 10-30 m away are
+//! looser than the room-scale default.
+//! `--prior-sigma-scale S` (1): a prior (`A`) is weighted in the pose graph
+//! as if its sigmas were S times its own, and still dropped past three of
+//! its own. The graph's VIO edges are tight (0.01 m) so it drops false
+//! loops, which lets it drift only about 0.2 m over 500 keyframes: a prior
+//! at its own noise corrects a metre of drift only partly, at 0.25 most of
+//! it.
+//! `--loop-pointwise DEG`: fit a loop's relative pose for the pose graph to
+//! the angles between stereo points and rays (inliers within DEG) instead of
+//! rigidly to the points; for points tens of metres away.
+//! `--moving-tracks`: leave out of each frame the tracks whose motion
+//! disagrees with the pose the IMU predicts (the estimator's box-free
+//! `MovingTrackFilter`): traffic in view. `--moving-px`, `--moving-ratio`
+//! and `--moving-strikes` set its `min_residual_px` (3), `reference_ratio`
+//! (4) and `strikes` (2).
 //! `--periodic-iterations N`, `--loop-factors` and `--propagate-merge` set the
 //! online mapper's `periodic_iterations`, `loop_closure_factors` and
 //! `propagate_merge_correction`.
@@ -20,6 +39,12 @@
 //! - `I t_ns gx gy gz ax ay az`: an IMU sample (rad/s, m/s^2, IMU frame).
 //! - `F t_ns cam0.png cam1.png`: a stereo frame. Every IMU sample up to and
 //!   including `t_ns` must have been sent before it.
+//! - `M query.png peer.png peer_depth.png [tx ty tz qx qy qz qw]`: where
+//!   the query camera is in the peer camera's frame, for two robots seeing
+//!   one place, optionally from a rough guess of it (below).
+//! - `A t_ns sigma_m sigma_deg tx ty tz qx qy qz qw`: an absolute measurement
+//!   of the IMU-to-world pose of the frame sent at `t_ns`, in this VIO world,
+//!   with its position and yaw noise; with `--pose-graph` (below).
 //! - `Q`: finish: run the mapper's final optimization, write the
 //!   trajectories (and the map) and exit.
 //!
@@ -28,7 +53,24 @@
 //! the IMU-to-world pose with the mapper's latest correction applied, then the
 //! raw VIO pose, the frame's tracked observations and how many corrections
 //! the mapper has made. The VIO world is gravity-aligned (z up) at the first
-//! frame's IMU position, with its yaw.
+//! frame's IMU position, with its yaw. `M` is answered with
+//! `M inliers tx ty tz qx qy qz qw` (or `M 0`), `A` with `A ok` (or
+//! `A unknown` for a time no frame was sent at).
+//!
+//! Several robots: each runs its own server, and the one driving them finds
+//! when one robot sees what another saw. `M` matches the query image's ORB
+//! corners (the mapper's keyframe frontend) to the peer image's corners
+//! that have depth in `peer_depth.png` (16-bit millimetres, cam0's z depth,
+//! up to `--match-depth`, 40 m); with a guess of `T_peer_query`, each peer
+//! corner only to the query corners within 40 px of where the guess puts
+//! it (a scale or viewpoint change leaves too few whole-image matches),
+//! and P3P RANSAC gives `T_peer_query`, the
+//! query camera in the peer camera's frame (`OpenCV` axes), from 30 inliers
+//! within 2 px. It needs pinhole cameras (`xi = alpha = 0`). With the peer's
+//! estimated pose, that places this robot; `A` adds it to the pose graph as
+//! a prior on the keyframe nearest that frame (moved there by the VIO's
+//! motion in between, and kept for when that keyframe reaches the mapper),
+//! and the graph is solved again as on a new loop.
 //!
 //! The correction: when a background optimization of the mapper is merged,
 //! the newest keyframe it optimized gives `C = T_mapper(k) * T_vio(k)^-1`,
@@ -60,23 +102,30 @@ use std::{
     collections::BTreeMap,
     env, fs,
     io::{self, BufRead, BufWriter, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
     thread,
 };
 
-use nalgebra::{UnitQuaternion, Vector3};
+use nalgebra::{Point3, Quaternion, UnitQuaternion, Vector3};
 use serde_json::json;
 use visloc_basalt::{
     config::BasaltConfig,
     euroc::read_camera_image,
+    mapper::features::{detect_keypoints_mapping_with, MAPPING_QUALITY_LEVEL},
+    mapper::{compute_angles, compute_descriptors, orb_descriptor_to_f32},
     mapper_correction::{propagate_interpolated, tum_string},
     mapper_online::{OnlineMapperConfig, OnlineNfrMapper, SentImageFilter},
-    mapper_pose_graph::PoseGraphConfig,
+    mapper_pose_graph::{PoseGraphConfig, PosePrior},
+    pyramid::RawU16Image,
     vio::MargData,
-    BasaltCalibration, BasaltVioEstimatorAdapter, EurocSensorFrame, ImuSample,
+    BasaltCalibration, BasaltVioEstimatorAdapter, DoubleSphereCamera, EurocSensorFrame, ImuSample,
 };
 use visloc_core::geometry::SE3;
+use visloc_core::types::{Camera, CameraModel};
+use visloc_rs::vision::matching::{HammingMatcher, Matcher};
+use visloc_rs::vision::pnp::{Correspondence2D3D, GaussNewtonPoseRefiner, P3PSolver, P3P};
+use visloc_rs::{PnPRansac, RobustPoseEstimator};
 
 /// The last merged optimization: its newest keyframe and that keyframe's
 /// pose, its first keyframe and that keyframe's pose, and the merge count.
@@ -86,6 +135,219 @@ struct MergedAnchor {
     newest: (u64, SE3),
     first: (u64, SE3),
     merges: usize,
+}
+
+/// An `A` measurement: the frame, the measured pose, the VIO's pose of the
+/// frame, and the position (m) and yaw (rad) noise.
+struct FramePrior {
+    frame: u64,
+    pose: SE3,
+    vio: SE3,
+    position_sigma: f64,
+    yaw_sigma: f64,
+}
+
+/// A prior waits for a keyframe at most this many frames from its frame.
+const PRIOR_KEYFRAME_GAP: u64 = 40;
+
+/// The priors on keyframes the mapper holds: each frame's on the nearest
+/// keyframe, moved there by the VIO's motion in between.
+fn keyframe_priors(priors: &[FramePrior], keyframes: &BTreeMap<u64, SE3>) -> Vec<PosePrior> {
+    priors
+        .iter()
+        .filter_map(|prior| {
+            let before = keyframes.range(..=prior.frame).next_back();
+            let after = keyframes.range(prior.frame..).next();
+            let (&key, pose) = [before, after]
+                .into_iter()
+                .flatten()
+                .min_by_key(|(&id, _)| id.abs_diff(prior.frame))?;
+            (key.abs_diff(prior.frame) <= PRIOR_KEYFRAME_GAP).then(|| PosePrior {
+                keyframe: key,
+                pose: prior.pose.compose(&prior.vio.inverse()).compose(pose),
+                position_sigma: prior.position_sigma,
+                yaw_sigma: prior.yaw_sigma,
+            })
+        })
+        .collect()
+}
+
+/// Corners `M` matches with.
+const MATCH_POINTS: usize = 1500;
+/// `M`'s RANSAC inlier threshold (px) and the inliers it needs.
+const MATCH_THRESHOLD_PX: f64 = 2.0;
+const MATCH_MIN_INLIERS: usize = 30;
+
+/// With a prior, a peer point is matched among the query corners within
+/// this radius (px) of where the prior projects it, up to this Hamming
+/// distance and below this ratio to the second best there.
+const GUIDED_RADIUS_PX: f64 = 40.0;
+const GUIDED_MAX_DISTANCE: u32 = 80;
+const GUIDED_RATIO: f64 = 0.9;
+
+/// An image's corners and their ORB descriptors.
+type Features = (Vec<nalgebra::Point2<f64>>, Vec<[u8; 32]>);
+
+/// The mapper frontend's ORB corners and descriptors of an image.
+fn orb(image: &RawU16Image) -> Result<Features, String> {
+    let corners = detect_keypoints_mapping_with(image, MATCH_POINTS, MAPPING_QUALITY_LEVEL);
+    let angles = compute_angles(image, &corners, true);
+    let descriptors =
+        compute_descriptors(image, &corners, &angles).map_err(|error| error.to_string())?;
+    Ok((corners, descriptors))
+}
+
+fn hamming(a: &[u8; 32], b: &[u8; 32]) -> u32 {
+    a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum()
+}
+
+/// Each peer point to the query corner most like it near where `prior`
+/// (`T_peer_query`) projects it; one peer point a corner, the closest.
+fn guided_matches(
+    camera: &DoubleSphereCamera,
+    prior: &SE3,
+    points: &[Point3<f64>],
+    train: &[[u8; 32]],
+    corners: &[nalgebra::Point2<f64>],
+    descriptors: &[[u8; 32]],
+) -> Vec<(usize, usize)> {
+    let to_query = prior.inverse();
+    let mut best_for_corner: BTreeMap<usize, (u32, usize)> = BTreeMap::new();
+    for (k, (point, descriptor)) in points.iter().zip(train).enumerate() {
+        let x = to_query.rotation * point.coords + to_query.translation;
+        if x.z < 0.1 {
+            continue;
+        }
+        let (u, v) = (
+            camera.fx * x.x / x.z + camera.cx,
+            camera.fy * x.y / x.z + camera.cy,
+        );
+        let (mut best, mut second) = ((u32::MAX, 0), u32::MAX);
+        for (q, corner) in corners.iter().enumerate() {
+            if (corner.x - u).hypot(corner.y - v) > GUIDED_RADIUS_PX {
+                continue;
+            }
+            let d = hamming(descriptor, &descriptors[q]);
+            if d < best.0 {
+                second = best.0;
+                best = (d, q);
+            } else if d < second {
+                second = d;
+            }
+        }
+        let (d, q) = best;
+        if d > GUIDED_MAX_DISTANCE
+            || (second != u32::MAX && f64::from(d) >= GUIDED_RATIO * f64::from(second))
+        {
+            continue;
+        }
+        let entry = best_for_corner.entry(q).or_insert((d, k));
+        if d < entry.0 {
+            *entry = (d, k);
+        }
+    }
+    best_for_corner
+        .into_iter()
+        .map(|(q, (_, k))| (q, k))
+        .collect()
+}
+
+/// `M`: `T_peer_query` and its inlier count, or `None` when fewer than
+/// [`MATCH_MIN_INLIERS`] agree.
+fn match_peer(
+    camera: &DoubleSphereCamera,
+    query: &Path,
+    peer: &Path,
+    peer_depth: &Path,
+    max_depth_m: f64,
+    prior: Option<&SE3>,
+) -> Result<Option<(SE3, usize)>, Box<dyn std::error::Error>> {
+    if camera.xi != 0.0 || camera.alpha != 0.0 {
+        return Err("M needs a pinhole camera (xi = alpha = 0)".into());
+    }
+    let (query_corners, query_descriptors) = orb(&read_camera_image(query)?)?;
+    let (peer_corners, peer_descriptors) = orb(&read_camera_image(peer)?)?;
+    let depth = read_camera_image(peer_depth)?;
+    let (width, height) = (depth.width(), depth.height());
+    // The peer's corners with depth, as points in its camera frame.
+    let mut points = Vec::new();
+    let mut train = Vec::new();
+    for (corner, descriptor) in peer_corners.iter().zip(peer_descriptors) {
+        let (u, v) = (corner.x.round(), corner.y.round());
+        if u < 0.0 || v < 0.0 || u as usize >= width || v as usize >= height {
+            continue;
+        }
+        let z = f64::from(depth.pixels()[v as usize * width + u as usize]) * 1e-3;
+        if z <= 0.0 || z > max_depth_m {
+            continue;
+        }
+        points.push(Point3::new(
+            (corner.x - camera.cx) / camera.fx * z,
+            (corner.y - camera.cy) / camera.fy * z,
+            z,
+        ));
+        train.push(descriptor);
+    }
+    let pairs: Vec<(usize, usize)> = match prior {
+        Some(prior) => guided_matches(
+            camera,
+            prior,
+            &points,
+            &train,
+            &query_corners,
+            &query_descriptors,
+        ),
+        None => {
+            let unpack = |d: &[[u8; 32]]| d.iter().map(orb_descriptor_to_f32).collect::<Vec<_>>();
+            HammingMatcher {
+                max_distance: 64,
+                ratio: Some(0.8),
+            }
+            .match_descriptors(&unpack(&query_descriptors), &unpack(&train))
+            .iter()
+            .map(|m| (m.query_index, m.train_index))
+            .collect()
+        }
+    };
+    let correspondences: Vec<Correspondence2D3D> = pairs
+        .iter()
+        .map(|&(q, k)| Correspondence2D3D {
+            point2d: query_corners[q],
+            point3d: points[k],
+            confidence: None,
+        })
+        .collect();
+    let pinhole = Camera {
+        id: 0,
+        model: CameraModel::Pinhole,
+        width: camera.width,
+        height: camera.height,
+        params: vec![camera.fx, camera.fy, camera.cx, camera.cy],
+    };
+    let ransac = PnPRansac {
+        pose_estimator: P3P::new(P3PSolver::Grunert),
+        pose_refiner: Some(GaussNewtonPoseRefiner::default()),
+        iterations: 500,
+        reprojection_threshold: MATCH_THRESHOLD_PX,
+        seed: 7,
+        early_stop_min_iterations: 0,
+        early_stop_inlier_ratio: None,
+        confidence: Some(0.999),
+        inlier_refits: 1,
+    };
+    let found = ransac
+        .estimate(&correspondences, &pinhole)
+        .filter(|report| report.inliers.len() >= MATCH_MIN_INLIERS);
+    eprintln!(
+        "peer match{}: {} corners, {} with depth, {} matches, {} inliers",
+        if prior.is_some() { " (guided)" } else { "" },
+        query_corners.len(),
+        points.len(),
+        correspondences.len(),
+        found.as_ref().map_or(0, |report| report.inliers.len())
+    );
+    // The PnP pose maps the peer camera's frame into the query camera's.
+    Ok(found.map(|report| (report.pose.world_to_camera.inverse(), report.inliers.len())))
 }
 
 /// The yaw (about the gravity-aligned z axis) and translation of `pose`.
@@ -107,6 +369,13 @@ struct Args {
     loop_factors: bool,
     propagate: bool,
     pose_graph: bool,
+    loop_depth: Option<f64>,
+    loop_sigma: Option<f64>,
+    prior_sigma_scale: Option<f64>,
+    loop_pointwise: Option<f64>,
+    moving_tracks: bool,
+    moving: visloc_basalt::dynamic_objects::MovingTrackParams,
+    match_depth: f64,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -119,6 +388,13 @@ fn parse_args() -> Result<Args, String> {
     let mut loop_factors = false;
     let mut propagate = false;
     let mut pose_graph = false;
+    let mut loop_depth = None;
+    let mut loop_sigma = None;
+    let mut prior_sigma_scale = None;
+    let mut loop_pointwise = None;
+    let mut moving_tracks = false;
+    let mut moving = visloc_basalt::dynamic_objects::MovingTrackParams::default();
+    let mut match_depth = 40.0;
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -146,6 +422,44 @@ fn parse_args() -> Result<Args, String> {
             "--loop-factors" => loop_factors = true,
             "--propagate-merge" => propagate = true,
             "--pose-graph" => pose_graph = true,
+            "--moving-tracks" => moving_tracks = true,
+            "--moving-px" => {
+                moving.min_residual_px =
+                    value()?.parse().map_err(|_| "--moving-px takes pixels")?;
+            }
+            "--moving-ratio" => {
+                moving.reference_ratio = value()?
+                    .parse()
+                    .map_err(|_| "--moving-ratio takes a ratio")?;
+            }
+            "--moving-strikes" => {
+                moving.strikes = value()?
+                    .parse()
+                    .map_err(|_| "--moving-strikes takes a count")?;
+            }
+            "--loop-pointwise" => {
+                loop_pointwise = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--loop-pointwise takes degrees")?,
+                );
+            }
+            "--loop-sigma" => {
+                loop_sigma = Some(value()?.parse().map_err(|_| "--loop-sigma takes metres")?);
+            }
+            "--prior-sigma-scale" => {
+                prior_sigma_scale = Some(
+                    value()?
+                        .parse()
+                        .map_err(|_| "--prior-sigma-scale takes a factor")?,
+                );
+            }
+            "--loop-depth" => {
+                loop_depth = Some(value()?.parse().map_err(|_| "--loop-depth takes metres")?);
+            }
+            "--match-depth" => {
+                match_depth = value()?.parse().map_err(|_| "--match-depth takes metres")?;
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -159,6 +473,13 @@ fn parse_args() -> Result<Args, String> {
         loop_factors,
         propagate,
         pose_graph,
+        loop_depth,
+        loop_sigma,
+        prior_sigma_scale,
+        loop_pointwise,
+        moving_tracks,
+        moving,
+        match_depth,
     })
 }
 
@@ -200,6 +521,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut adapter = BasaltVioEstimatorAdapter::from_config(&calibration, &config)?;
     adapter.estimator.set_lean_marg_data(true);
+    if args.moving_tracks {
+        adapter.estimator.set_moving_track_filter(args.moving);
+    }
 
     let online_mapper = OnlineNfrMapper::new(
         config.mapper_config()?,
@@ -215,6 +539,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loop_closure_factors: args.loop_factors,
             propagate_merge_correction: args.propagate,
             pose_graph_loops: args.pose_graph,
+            pose_graph_max_depth_m: args
+                .loop_depth
+                .unwrap_or(OnlineMapperConfig::default().pose_graph_max_depth_m),
+            pose_graph_pointwise_deg: args.loop_pointwise.unwrap_or(0.0),
             ..OnlineMapperConfig::default()
         },
     );
@@ -222,23 +550,43 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (sender, receiver) = mpsc::sync_channel::<MargData>(64);
     let anchor: Anchor = Arc::new(Mutex::new(None));
     let anchor_for_mapper = Arc::clone(&anchor);
+    let priors: Arc<Mutex<Vec<FramePrior>>> = Arc::new(Mutex::new(Vec::new()));
+    let priors_for_mapper = Arc::clone(&priors);
     let pose_graph = args.pose_graph;
+    let mut pose_graph_config = PoseGraphConfig::default();
+    if let Some(scale) = args.prior_sigma_scale {
+        pose_graph_config.prior_sigma_scale = scale;
+    }
+    if let Some(sigma) = args.loop_sigma {
+        pose_graph_config.loop_position_sigma = sigma;
+        pose_graph_config.max_loop_position_residual = 3.0 * sigma;
+    }
     let mapper_handle = thread::spawn(move || {
         let mut mapper = online_mapper;
         let mut pose_graph_loops = 0usize;
+        let mut pose_graph_priors = 0usize;
         let mut pending: Option<u64> = None;
         let mut merges = 0usize;
         let mut errors = Vec::new();
         while let Ok(mut packet) = receiver.recv() {
             match mapper.ingest_packet(&mut packet, None) {
                 Ok(report) => {
-                    if pose_graph && mapper.pose_graph_edges().len() > pose_graph_loops {
-                        // A new loop: solve the 4-DoF pose graph and answer
-                        // from its newest keyframe (the first keyframe is
-                        // held at its VIO pose, so the gauge is the VIO's).
+                    let keyframe_priors = keyframe_priors(
+                        &priors_for_mapper.lock().expect("lock"),
+                        mapper.pose_graph_keyframes(),
+                    );
+                    if pose_graph
+                        && (mapper.pose_graph_edges().len() > pose_graph_loops
+                            || keyframe_priors.len() > pose_graph_priors)
+                    {
+                        // A new loop or prior: solve the 4-DoF pose graph and
+                        // answer from its newest keyframe (the first keyframe
+                        // is held at its VIO pose, so the gauge is the VIO's).
                         pose_graph_loops = mapper.pose_graph_edges().len();
+                        pose_graph_priors = keyframe_priors.len();
                         let started = std::time::Instant::now();
-                        let solution = mapper.solve_pose_graph(&PoseGraphConfig::default());
+                        let solution = mapper
+                            .solve_pose_graph_with_priors(&pose_graph_config, &keyframe_priors);
                         if let (Some((&key, pose)), Some((&first, first_pose))) = (
                             solution.poses.iter().next_back(),
                             solution.poses.iter().next(),
@@ -251,10 +599,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             });
                         }
                         eprintln!(
-                            "pose graph: {} keyframes, {} loops used, {} dropped, {:.1} ms",
+                            "pose graph: {} keyframes, {} loops used, {} dropped, {} priors used, {} dropped, {:.1} ms",
                             solution.poses.len(),
                             solution.loops_used,
                             solution.loops_dropped,
+                            solution.priors_used,
+                            solution.priors_dropped,
                             started.elapsed().as_secs_f64() * 1e3
                         );
                     }
@@ -294,6 +644,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut last_frame_ns: Option<i64> = None;
     let mut sent_images = SentImageFilter::new();
     let mut vio_trajectory: BTreeMap<u64, (i64, SE3)> = BTreeMap::new();
+    let mut frame_at: BTreeMap<i64, u64> = BTreeMap::new();
+    let camera = *calibration.camera(0).ok_or("no cam0 in the calibration")?;
     let mut causal: Vec<(i64, SE3)> = Vec::new();
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
@@ -340,6 +692,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let output = adapter.process(frame)?;
                 let vio = output.estimator.state.imu_to_world.clone();
                 vio_trajectory.insert(frame_id, (t_ns, vio.clone()));
+                frame_at.insert(t_ns, frame_id);
                 if output.estimator.marg_data.is_mapper_packet() {
                     let mut marg = output.estimator.marg_data;
                     sent_images.strip_sent(&mut marg);
@@ -377,6 +730,58 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 causal.push((t_ns, corrected));
                 last_frame_ns = Some(t_ns);
                 frame_id += 1;
+            }
+            Some("M") if fields.len() == 4 || fields.len() == 11 => {
+                let prior = if fields.len() == 11 {
+                    let v = numbers(&fields[4..])?;
+                    Some(SE3 {
+                        rotation: UnitQuaternion::from_quaternion(Quaternion::new(
+                            v[6], v[3], v[4], v[5],
+                        )),
+                        translation: Vector3::new(v[0], v[1], v[2]),
+                    })
+                } else {
+                    None
+                };
+                match match_peer(
+                    &camera,
+                    Path::new(fields[1]),
+                    Path::new(fields[2]),
+                    Path::new(fields[3]),
+                    args.match_depth,
+                    prior.as_ref(),
+                )? {
+                    Some((pose, inliers)) => writeln!(out, "M {inliers} {}", pose_fields(&pose))?,
+                    None => writeln!(out, "M 0")?,
+                }
+                out.flush()?;
+            }
+            Some("A") if fields.len() == 11 => {
+                let t_ns: i64 = fields[1].parse()?;
+                let v = numbers(&fields[2..])?;
+                let pose = SE3 {
+                    rotation: UnitQuaternion::from_quaternion(Quaternion::new(
+                        v[8], v[5], v[6], v[7],
+                    )),
+                    translation: Vector3::new(v[2], v[3], v[4]),
+                };
+                match frame_at
+                    .get(&t_ns)
+                    .and_then(|id| Some((*id, vio_trajectory.get(id)?.1.clone())))
+                {
+                    Some((frame, vio)) => {
+                        priors.lock().expect("lock").push(FramePrior {
+                            frame,
+                            pose,
+                            vio,
+                            position_sigma: v[0],
+                            yaw_sigma: v[1].to_radians(),
+                        });
+                        writeln!(out, "A ok")?;
+                    }
+                    None => writeln!(out, "A unknown")?,
+                }
+                out.flush()?;
             }
             Some("Q") => break,
             Some(_) => return Err(format!("bad line {line:?}").into()),

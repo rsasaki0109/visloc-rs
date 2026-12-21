@@ -31,33 +31,67 @@
 //! }
 //! ```
 
+pub mod appearance;
 pub mod assignment;
 pub mod bbox;
 pub mod byte_track;
+pub mod crop_classifier;
 pub mod detector;
 pub mod ground;
+pub mod ground_box;
 pub mod image;
 pub mod kalman;
+pub mod landmark_map;
 pub mod metric;
 pub mod mot_eval;
+pub mod obstacle_features;
+pub mod obstacles;
+pub mod riders;
+pub mod scan;
+pub mod stereo;
+pub mod tiles;
+pub mod trunk;
+pub mod verifier;
 pub mod yolox;
 pub mod yolox_onnx;
 
+pub use appearance::{appearance, oriented_gradients, Appearance, GradientParams};
 pub use assignment::{assign_with_cost_limit, Assignment};
 pub use bbox::{BBox, Detection};
 pub use byte_track::{ByteTrackConfig, ByteTracker, TrackId, TrackedObject};
+pub use crop_classifier::{CropClassifier, CropClassifierError};
 pub use detector::{ObjectDetector, ReplayDetector, ReplayExhausted};
 pub use ground::{
     estimate_ground_height, place_on_ground, place_on_local_ground, plausible_height,
-    summarize_ground_track, BoxRays, GroundObservation, GroundParams, GroundTrack,
-    GroundTrackParams, GroundView, PathGround,
+    summarize_ground_track, summarize_ground_track_with_ranges, BoxRays, GroundObservation,
+    GroundParams, GroundTrack, GroundTrackParams, GroundView, PathGround, RangeSample,
+};
+pub use ground_box::{
+    fit_ground_box, fit_ground_box_with_ranges, size_prior, GroundBox, GroundBoxParams, RangeView,
+    SizePrior,
 };
 pub use image::{ImageSizeError, RgbImage};
 pub use kalman::{BoxKalmanFilter, BoxKalmanState};
+pub use landmark_map::{landmark_map, LandmarkMapParams, MapLandmark, Sighting};
 pub use metric::{
     estimate_static_object, fit_upright_box, plausible_size, triangulate, BearingObservation,
     BoxFitParams, ObjectEstimate, ScaleSource, TriangulationParams, UprightBox,
 };
 pub use mot_eval::{MotAccumulator, MotSummary};
+pub use obstacle_features::{
+    track_features, ObstacleFeatures, ObstacleVerifier, ObstacleVerifierError, TrackSample,
+};
+pub use obstacles::{
+    canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Canopy,
+    CanopyParams, Obstacle, ObstacleParams, ObstacleTrackParams,
+};
+pub use riders::{find_riders, merge_riders, TrackBox};
+pub use scan::{
+    band_scan, breast_height_scan, scan_trunks, ScanParams, ScanPoint, ScanTrunk, SegmentParams,
+};
+pub use stereo::{box_disparity, GrayView, StereoParams};
+pub use tiles::TiledDetector;
+pub use trunk::{trunk_width, TrunkParams, TrunkWidth};
+pub use verifier::{Verifier, VerifierParams};
 pub use yolox::{YoloxConfig, COCO_CLASSES, MOVABLE_COCO_CLASSES};
 pub use yolox_onnx::{YoloxOnnxDetector, YoloxOnnxError};

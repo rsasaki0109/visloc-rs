@@ -112,6 +112,8 @@
     position: absolute; right: 6px; top: 6px; border: 1px solid var(--line); border-radius: 6px;
     background: var(--chip); font-size: 12px; padding: 4px 8px; cursor: pointer;
   }
+  .map .overview { top: auto; bottom: 6px; }
+  .map .follow[aria-pressed="true"] { border-color: var(--accent); }
   .controls { display: grid; grid-template-columns: 1fr 1fr 1.25fr 1.1fr 0.9fr 0.65fr; gap: 6px; }
   .controls button {
     border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
@@ -214,6 +216,7 @@
     <canvas id="map"></canvas>
     <span class="tag" id="map-tag">map · metres</span>
     <button class="follow" id="follow" aria-pressed="true">following</button>
+    <button class="follow overview" id="overview" aria-pressed="false" title="The whole map from above">whole map</button>
   </div>
   <div class="controls" id="controls" hidden>
     <button id="b-stop">Stop</button>
@@ -232,11 +235,12 @@
   <ul>
     <li>Hold the phone <b>upright, in portrait</b>.</li>
     <li>To start, <b>move it side to side</b> (half a metre or so) while pointing at a textured scene. A static start can't recover scale.</li>
-    <li>Then walk around. The cube stays put in the world (tap the view to move it in front of you), and the map shows your path.</li>
+    <li>Then walk around. The cube stays put in the world (tap the view to move it in front of you), and the map shows your path and the points it has mapped: the window's points bright, the ones it has moved on from grey. <b>whole map</b> shows all of it from above.</li>
     <li><b>IMU only</b> ignores the camera: the map freezes and moves by the motion sensors alone. Points that stay on their features while you turn the phone mean the camera and IMU agree.</li>
   </ul>
   <button class="big" id="b-start">Start camera &amp; motion sensors</button>
   <button class="ghost" id="b-demo" hidden>Watch a demo (recorded iPhone walk, no sensors needed)</button>
+  <a class="ghost" href="https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/" style="text-align:center;text-decoration:none">Simulator (in Robot Native Engine): a virtual camera in a room, a corridor, a warehouse or a street, against ground truth</a>
   <div class="err" id="start-err"></div>
   <p class="note">Calibration is loaded for your phone model where known (focal length from the manufacturer's 35&nbsp;mm-equivalent figure). Tune it under ⚙ if tracking drifts. Uses wasm threads when the page is cross-origin isolated. Served by <code>serve.py</code>, the page sends it diagnostics (timings, counters, errors and phone model; no images); <code>?telemetry=0</code> turns that off.</p>
 </section>
@@ -269,6 +273,7 @@
   <label class="check"><input type="checkbox" id="i-gpu" checked> Track points on the GPU (WebGPU) when available</label>
   <label class="check"><input type="checkbox" id="i-threads" checked> Use wasm threads when available</label>
   <label class="check"><input type="checkbox" id="i-landmarks" checked> Show landmarks in the camera view</label>
+  <label class="check"><input type="checkbox" id="i-loops" checked> Close loops: when you come back to a place, pull the map's path and points back together</label>
   <label class="check"><input type="checkbox" id="i-tracks"> Show tracked points (turned onto the frame on screen)</label>
   <div class="row2">
     <button class="ghost" id="b-default">Phone defaults</button>

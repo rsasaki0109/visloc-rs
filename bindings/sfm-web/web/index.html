@@ -11,7 +11,12 @@
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
                font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
   body { display:grid; grid-template-columns: minmax(300px, 380px) 1fr; }
-  @media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: auto 60vh; } }
+  /* phones: the panel, then the 3D view below it, the page scrolling */
+  @media (max-width: 760px) {
+    html, body { height:auto; }
+    body { grid-template-columns: 1fr; grid-template-rows: auto 70vh; }
+    aside { overflow:visible; border-right:0; border-bottom:1px solid var(--line); }
+  }
   aside { padding:18px; overflow:auto; border-right:1px solid var(--line); }
   h1 { margin:0; font-size:17px; font-weight:650; }
   h1 a { color:var(--accent); text-decoration:none; }
@@ -23,7 +28,7 @@
   button.go:disabled { opacity:.5; cursor:default; }
   label.file { border:1px solid var(--line); background:var(--panel); color:var(--fg); }
   label.file input { display:none; }
-  .pick { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .pick { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
   body.busy label.file { opacity:.5; pointer-events:none; }
   p.small { font-size:12px; }
   body.drop main::after { content:"Drop the photos to run the SfM on them"; position:absolute; inset:12px;
@@ -43,6 +48,11 @@
   main { position:relative; min-height:300px; }
   canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
   #hint { position:absolute; left:12px; bottom:12px; font-size:12px; color:var(--muted); pointer-events:none; }
+  /* touch screens pick no folders: photos or a video */
+  @media (pointer: coarse) {
+    .pick { grid-template-columns: 1fr 1fr; }
+    .pick label:last-child { display:none; }
+  }
 </style>
 </head>
 <body>
@@ -54,11 +64,13 @@
     <div class="pick">
       <label class="file">Your photos…
         <input type="file" id="files" accept="image/jpeg,image/png,image/webp" multiple></label>
+      <label class="file">A video…
+        <input type="file" id="video" accept="video/*"></label>
       <label class="file">A folder…
         <input type="file" id="folder" webkitdirectory></label>
     </div>
   </div>
-  <p class="small">Or drop photos or a folder anywhere on the page: one camera, 10 to 60 shots, all the same size. The focal length comes from their EXIF when they have it.</p>
+  <p class="small">Or drop photos, a folder or a video anywhere on the page. Photos: one camera, 10 to 60 shots, all the same size; the focal length comes from their EXIF when they have it. A video (on a phone, take one here): walk slowly around the scene for 20 to 60 s; up to 40 sharp frames are taken from it.</p>
   <p id="credit"></p>
   <p id="backend"></p>
   <div class="stage"><div class="row"><span>Features (SIFT)</span><b id="s-features"></b></div><div class="bar"><div id="b-features"></div></div></div>

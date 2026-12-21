@@ -1,0 +1,16 @@
+// Test graph: a synthetic static stereo rig feeding the VIO + online mapper
+// task. The task's paths are filled in by the test.
+(
+    tasks: [
+        (id: "rig", type: "SyntheticRig"),
+        (id: "slam", type: "cu_visloc::tasks::BasaltVioMapperTask"),
+        (id: "out", type: "PoseCollector"),
+    ],
+    cnx: [
+        (src: "rig", dst: "slam", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "rig", dst: "slam", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "slam", dst: "out", msg: "cu_visloc::msgs::VioPose"),
+        (src: "slam", dst: "out", msg: "cu_visloc::msgs::MapPose"),
+    ],
+    logging: (enable_task_logging: false),
+)

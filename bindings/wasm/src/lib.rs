@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod gpu_flow;
+pub mod loops;
 pub mod recording;
 pub mod sync;
 pub mod vio;
