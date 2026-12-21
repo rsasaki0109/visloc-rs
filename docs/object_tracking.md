@@ -3,7 +3,9 @@
 `visloc-objects` (`pipelines/objects`, also `visloc_rs::objects`) finds and
 tracks objects in image space. It is Phase 1 of the
 [metric-object plan](object_metric_slam_plan.md). The later phases turn
-these tracks into metric 3D objects with the VIO.
+these tracks into metric 3D objects with the VIO. The next step, verifying
+the candidates and measuring full 3D boxes, is planned in
+[`object_pipeline_plan.md`](object_pipeline_plan.md).
 
 - **Detection:** `ObjectDetector` is the boundary.
   - `YoloxOnnxDetector` runs an official YOLOX model with ONNX Runtime

@@ -36,9 +36,9 @@
   <h1>visloc-rs</h1>
   <div class="sub">SfM, visual-inertial SLAM, 3D Gaussian Splatting and map-based localization in Rust. Both pillars run in your browser, compiled to WebAssembly.</div>
   <div class="pillars">
-  <a class="card" href="slam/">
-    <img src="assets/slam_demo_preview.jpg" width="760" height="454"
-         alt="The demo tracking points in a video of a walk through a shopping mall, with the path drawn in a 3D map below">
+  <div class="card">
+    <a href="slam/"><img src="assets/slam_demo_preview.jpg" width="760" height="454"
+         alt="The demo tracking points in a video of a walk through a shopping mall, with the path drawn in a 3D map below"></a>
     <p class="credit">The demo on an ADVIO iPhone walk (Cortés et al., ECCV 2018, CC BY-NC 4.0).</p>
     <span class="pillar">Visual-inertial SLAM</span>
     <h2>Visual-inertial odometry in your browser</h2>
@@ -46,9 +46,13 @@
     <ul>
       <li><strong>On a phone:</strong> press <strong>Start</strong> to run it live on the phone's camera and motion sensors.</li>
       <li><strong>On any device:</strong> press <strong>Watch a demo</strong> to run it on a recorded iPhone walk (ADVIO).</li>
+      <li><strong>Simulator</strong> (in Robot Native Engine): fly a virtual camera through a living room, a corridor, a warehouse or a city street, and change the lens, rolling shutter, lighting, people walking by, IMU bias and timing live, against exact ground truth.</li>
     </ul>
-    <span class="go">Open the demo</span>
-  </a>
+    <div class="links">
+      <a class="go" href="slam/">Open the demo</a>
+      <a class="go" href="https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/">Open the simulator</a>
+    </div>
+  </div>
   <div class="card">
     <a href="splat/"><img src="assets/splat_viewer_preview.jpg" width="760" height="454"
          alt="A 3D Gaussian splat of a courtyard with benches, a sofa and deck chairs in front of a brick facade"></a>

@@ -4,6 +4,16 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Breaking changes
+
+- The Copper integration moved from `copper/visloc-copper` to
+  `copper/cu-visloc`. Update Cargo dependencies from `visloc-copper` to
+  `cu-visloc` and Rust imports and RON task paths from `visloc_copper::`
+  to `cu_visloc::`.
+- wgpu 31 (from 30) for the GPU renderer, SIFT, MVS and bundle adjustment
+  crates and the browser bindings: code passing `wgpu` types to them must
+  use wgpu 31.
+
 ### Added
 
 - `StereoVoFrontendConfig::motion_prior_pnp` (example `--motion-prior-pnp`; off
@@ -29,6 +39,375 @@ All notable changes to `visloc-rs` will be documented here.
   `loop_pose_graph.txt`, and `examples/vo_loop_pose_graph_replay.rs`
   re-solves one (docs/kitti_multiseq_benchmark.md).
 
+- `scripts/make_companion_mask_gif.py` and
+  `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a
+  companion walking alongside stops the VIO (31.8 m for 120 m walked), and
+  a fixed mask over them gives back the whole walk (121.1 m). Passers-by
+  are blurred. See docs/dynamic_obstacle_localization.md ("Winterthur HB").
+
+- Browser VIO (`bindings/wasm`, the site's `slam/`): loop closure
+  (`src/loops.rs`). Keyframes keep ORB descriptors at their landmarks and a
+  bag of words; a place seen again is placed by P3P RANSAC, confirmed by
+  the next keyframe, and the Basalt port's 4-DoF pose graph moves the path
+  and the map points onto the loop. On the ADVIO sequences that come back
+  to places, the path's gap at the revisits went from 4.21 to 1.62 m
+  (advio-03), 2.80 to 1.58 m (advio-06) and 1.57 to 0.57 m (advio-13), with
+  no false loops; the whole path's error did not always drop (README,
+  "Loop closure"). `examples/advio.rs --loops` scores it. The map view
+  gains "whole map", which frames the path and the map from above.
+- Browser VIO (`bindings/wasm`, the site's `slam/`): the map view keeps
+  the points the VIO has mapped, not only the window's: a landmark seen in
+  two snapshots and within 12 m stays once it leaves the window
+  (`Vio.landmarkIds`). About 3,600 points over the 60 s demo.
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a video in, from a
+  phone's camera too. Up to 40 frames, the sharpest of three moments in
+  each share of the video, go through the same SfM; with no EXIF, the
+  mapper starts from a phone's 27 mm. The page scrolls on phones, with the
+  3D view below the panel. A video's frames are matched with their next 8
+  and every 4th with every other 4th, not every pair: 54 s instead of 80 s
+  for 38 frames (Pixel 7 emulation, CPU), all still placed.
+- `obstacles_offline --map-static` and
+  `scripts/evaluate_kitti_landmark_localization.py`: a map layer of every
+  candidate the crop CNN does not call a vehicle or a person, and 2D ICP
+  against the map where a drive comes back to a place. Over 800 revisits
+  of the SemanticKITTI drives, from 2 m and 5 degrees off, 73 % end within
+  0.5 m and 2 degrees with the static layer, 44 % with trees and poles
+  alone (docs/object_pipeline_plan.md, Phase 6).
+- `obstacles_offline --map FILE` (`visloc_objects::landmark_map`) and
+  `scripts/evaluate_kitti_landmark_map.py`: a map of the trees and poles
+  the verifiers accepted, one landmark per track seen often enough, near
+  tracks merged. On the five SemanticKITTI drives: trees precision 0.58,
+  recall 0.41; poles 0.56, 0.51; about 0.4 m from the true positions
+  (docs/object_pipeline_plan.md, Phase 6).
+- `obstacles_offline --verifier FILE` and `objects_verifier_eval --obstacles
+  --save DIR`: the obstacle verifier at run time
+  (`visloc_objects::ObstacleVerifier`), with the features moved to
+  `visloc_objects::ObstacleFeatures`. Each row gets
+  `<type>_probability,<type>_accepted`; on the five SemanticKITTI drives
+  the verdicts match the evaluation's on all 87,675 candidates, at 0.2 ms a
+  frame for two verifiers (docs/object_pipeline_plan.md, Phase 6).
+- `scripts/train_crop_classifier.py --size N --channels C1,C2,...`: a
+  smaller crop CNN. At 32 x 32 it is about 2.3 times faster in
+  `obstacles_offline` (16 ms a frame on drive 06, one thread). Verifier
+  F1 (nested, 06/07/09): offline within 0.01 of 64 x 64, online trees
+  0.66 to 0.63, poles 0.53 to 0.56 (docs/object_pipeline_plan.md,
+  Phase 6).
+- `visloc_objects::CropClassifier` and `obstacles_offline --crop-classifier
+  WEIGHTS`: the crop CNN in Rust, from weights that
+  `scripts/train_crop_classifier.py --save-weights DIR` writes. On the five
+  SemanticKITTI drives its `crop_*` columns match the script's on all
+  87,675 candidates (within 1e-4); about 2.8 ms a crop on one thread. The
+  weights stay out of the repository (docs/object_pipeline_plan.md,
+  Phase 6).
+- `objects_verifier_eval --crop-skip C1,C2`: leave `crop_*` classes out of
+  the features. Without `other`, trees online (nested) go from F1 0.59 to
+  0.66 on 06/07/09: drive 06's young trees stand on stakes the LiDAR calls
+  `other`, a class the other drives' trees never have
+  (docs/object_pipeline_plan.md, Phase 6).
+- `scripts/train_crop_classifier.py --nested`: one more network per pair
+  of drives, and one table per held drive, so the verifier's training
+  drives carry no probabilities from networks that saw the held drive.
+  Without that leak, the CNN's gain holds for poles (offline F1 0.50 to
+  0.58 on 06/07/09) but roughly halves for trees offline (0.62 to 0.65)
+  and is gone for trees online on 06/07/09 (docs/object_pipeline_plan.md,
+  Phase 6).
+- `objects_verifier_eval`: with `crop_*` columns, their mean over the
+  track is a track feature too (over the frames so far with `--causal`).
+  Offline it lifts trees on all five SemanticKITTI drives from F1 0.55 to
+  0.58; online it adds nothing (docs/object_pipeline_plan.md, Phase 6).
+- `scripts/train_crop_classifier.py`: a small CNN from each obstacle
+  candidate's camera crop to the SemanticKITTI class of the LiDAR points in
+  its footprint, leave one drive out, written as `crop_*` columns that
+  `objects_verifier_eval --obstacles` takes as features. Trees: F1 0.62 to
+  0.68 on 06/07/09, 0.44 to 0.55 on all five; poles 0.50 to 0.55
+  (docs/object_pipeline_plan.md, Phase 6).
+- A visual-inertial SLAM simulator in the browser
+  (`bindings/wasm/web/sim/`, on GitHub Pages at `slam/sim/`): the wasm VIO
+  on a virtual camera in a synthetic room with exact ground truth. Camera
+  path, texture, image size, frame rate, field of view, IMU noise and
+  camera-IMU time offset per run; speed, image noise, motion blur, gyro and
+  accel bias and the watchdog live; shake, cover the lens, or drive the
+  camera with the keys. Shows the tracked points, the landmarks, the drift,
+  the 4-DoF ATE and the estimated against the true biases.
+- `obstacles_offline --width-profile`: each box's width also 0.3-0.8,
+  1.8-2.4 and 2.6-3.2 m above the ground (`width_low,width_upper,
+  width_top`), used by `objects_verifier_eval --obstacles` when present. It
+  does not help: pole F1 0.52 without, 0.51 with, on SemanticKITTI; the
+  widths are as narrow on walls and hedges (docs/object_pipeline_plan.md,
+  Phase 6).
+- `scripts/render_landmarks_gif.py`: a GIF of one SemanticKITTI drive with
+  the obstacle candidates, the ones the online verifier accepts as trees or
+  poles, and where they fall against the labelled landmarks
+  (docs/object_pipeline_plan.md, Phase 5).
+- `PoseGraphConfig::prior_sigma_scale` and `basalt_vio_stream_server
+  --prior-sigma-scale S`: weight a pose graph prior as if its sigmas were S
+  times its own while still dropping it past three of its own, so a prior
+  corrects most of a metre of drift over hundreds of tight VIO edges.
+- `objects_verifier_eval --causal`: the track features see only the
+  track up to each candidate, as a verifier running while the track grows.
+  On SemanticKITTI trees the F1 goes from 0.62 to 0.61 and a tree is first
+  accepted 0.2 s after it is first seen at the median
+  (docs/object_pipeline_plan.md, Phase 4).
+- The breast-height scan builds its window costs once per image row
+  (`stereo::RowCosts`) and the texture test reads whole rows: on KITTI
+  06, one thread, a frame with `--scan-candidates` takes 91 ms instead of
+  166 ms (43 instead of 59 ms without), with the same output
+  (docs/object_pipeline_plan.md, Phase 4).
+- `obstacles_offline` prints the milliseconds per frame of each stage.
+  The stereo window costs are now summed for all disparities at once
+  (`stereo::sad_costs`): on KITTI 06, one thread, a frame takes 59 ms
+  instead of 227 ms, with the same output (docs/object_pipeline_plan.md,
+  Phase 4).
+- `obstacles_offline --scan-candidates`: the breast-height scan's trunks
+  join the candidates (`source`, `rises` columns), and
+  `objects_verifier_eval --obstacles` uses both. On SemanticKITTI the trees
+  found after the verifier move from 62 to 63 %: on streets the scan finds
+  the trees the clustering finds (docs/object_pipeline_plan.md, Phase 6).
+- `visloc_objects::scan` (`breast_height_scan`, `band_scan`,
+  `scan_trunks`): a horizontal scan at breast height from the stereo pair
+  and the trunks that stand out of it, as a forestry LiDAR finds stems.
+  `obstacles_offline --trunk-scan` writes them, with the share of each
+  trunk that goes on up 2–3 m. On SemanticKITTI 06, 07 and 09, half of
+  those that go on up stand on a tree, a pole or a sign, but only a
+  quarter of the trees are found (docs/object_pipeline_plan.md, Phase 6).
+- docs/fomo_forest.md, "Trees": the KITTI-trained tree stages on two
+  minutes of FoMo's forest trail. The verifier accepts 7 of 2,857
+  candidates: the trail's edges cluster into walls, the crowns are out of
+  view and the 0.12 m stereo baseline is short.
+- `visloc_objects::oriented_gradients` (`GradientParams`): a histogram of
+  oriented gradients of a box in the image (2 x 4 cells, 8 bins).
+  `obstacles_offline` writes it for each candidate (`hog_*`), and
+  `objects_verifier_eval --obstacles --gradients` uses it. The verifier's
+  F1 for trees on SemanticKITTI 06, 07 and 09 rises from 0.62 to 0.65;
+  poles and signs do not gain (docs/object_pipeline_plan.md, Phase 6).
+- `visloc_map_localize::people`: `min_height_m` and `max_height_m` drop
+  people placed shorter (not for boxes cut at the top) or taller, in
+  `visloc_people_node` and the Copper `PeopleTask` too. Both are off by
+  default: on EuRoC MH_02 in the MH_01 map, 191 of the 214 people placed
+  are an operator on a platform, placed 0.3-2.9 m tall, and bounds of
+  1.0-2.3 m keep 14 of theirs and 21 of the 23 false detections.
+- Copper `examples/map_localize_people.ron` and
+  `examples/copper_euroc_people.rs`: the whole graph (EuRoC playback, VIO,
+  map localization, people by YOLOX) as one app, the ROS 2 launch file's
+  counterpart, and `PeopleCsvSink`, which writes the people placed as
+  `visloc_people_node --record` does. MH_02 in the MH_01 map runs at
+  20 fps with a 2.8 ms median cycle and a map-frame ATE of 0.020 m.
+- `visloc_objects::appearance` (`Appearance`): grey-level statistics of a
+  box in the image (edges by direction, how much the columns explain, mean
+  and spread). `obstacles_offline` writes them for each candidate
+  (`look_*`), and `objects_verifier_eval --obstacles` uses them and the
+  trunk width (whether one was found, its width, and the track's share and
+  median). Trained on SemanticKITTI 00, 05, 06, 07 and 09, the verifier's
+  F1 on 06, 07 and 09 rises from 0.53 to 0.62 for trees and from 0.46 to
+  0.50 for poles (docs/object_pipeline_plan.md, Phase 6).
+- `basalt_vio_stream_server` for several robots, each with its own
+  server: `M query.png peer.png peer_depth.png [guess]` matches the query
+  image's ORB corners to the peer frame's corners with depth (near where a
+  guess of the relative pose puts them, when given) and answers the query
+  camera's pose in the peer camera's frame by P3P RANSAC; `A t_ns sigma_m
+  sigma_deg pose` adds an absolute pose measurement of a frame to the
+  `--pose-graph` graph, on the nearest keyframe. `--match-depth` caps the
+  peer depths used (40 m).
+- `mapper_pose_graph::solve_with_priors` / `PosePrior`: the 4-DoF pose
+  graph with absolute keyframe pose measurements, each with its own noise,
+  dropped past three sigmas like a loop.
+- `visloc_objects::trunk_width` (`TrunkParams`, `TrunkWidth`): a trunk's
+  width at breast height from the rectified stereo pair, with a left-right
+  check. `obstacles_offline` writes it for candidates 1.6 m tall or more
+  (`trunk_width`). `semantic_kitti_landmarks.py` measures the LiDAR trunk
+  diameter as the silhouette across the line of sight (median over scans)
+  instead of a one-sided circle fit, and `evaluate_kitti_landmarks.py`
+  writes each candidate's `landmark`. On SemanticKITTI 06, 07 and 09 the
+  stereo width is 6–9 cm off in the median, but it hardly ranks trunk
+  sizes (correlation 0.16–0.34) (docs/object_pipeline_plan.md, Phase 6).
+- docs/object_pipeline_plan.md, Phase 6: trunk widths combined over a
+  track (the median: relative error 50 % → 43 %), why the widest misses
+  are the reference's and the candidate's, and where the tree stages stand.
+- docs/object_pipeline_plan.md, Phase 6: SemanticKITTI sequences 00 and
+  05 added to the tree evaluation. Twice the training data raises the
+  verifier's F1 on 06, 07 and 09 from 0.50 to 0.53 for trees and from 0.42
+  to 0.45 for poles.
+- Copper `examples/copper_people_photo.rs`: `YoloxPeopleTask` with a real
+  YOLOX model on a photo, next to the model on the colour photo. On a
+  street photo, YOLOX nano finds the same four people in gray as in
+  colour, and the task places the two in full view. CI's Copper job now
+  also runs clippy with the `people` feature.
+- `visloc_objects::canopy` (`CanopyParams`, `Canopy`): the stereo points
+  over a detector-free candidate, 3–12 m above the ground.
+  `obstacles_offline` writes them (`canopy_points`, `canopy_top`,
+  `canopy_radius`), and `objects_verifier_eval --obstacles` uses them;
+  `--seed` sets the verifier's initialization. On SemanticKITTI sequences
+  06, 07 and 09, the verifier's F1 rises for trees from 0.45 to 0.50 and
+  for poles from 0.32 to 0.42 (docs/object_pipeline_plan.md, Phase 6).
+- Copper `ColmapLocalizeTask` and `PeopleTask`: `threaded` runs the
+  localization or the detector on its own thread, so that the graph's cycle
+  does not wait for SIFT or YOLOX. An image picked while the worker is busy
+  waits, replaced by any newer pick, as in `MapLocalizeTask`. In a release
+  build, a 320x240 image held the cycle for 0.7 s inline and for 27 µs
+  threaded. The worker is `visloc_copper::worker::LatestWorker`; the people
+  core gains `PeoplePerception::track` for detections made elsewhere.
+- `scripts/semantic_kitti_landmarks.py`: trees, poles and traffic signs of
+  a KITTI odometry sequence from the SemanticKITTI point labels, in the
+  frame of `kitti_raw_to_euroc.py`'s `gt_imu.tum`, with a trunk diameter at
+  breast height, a height and a crown width for each tree.
+  `scripts/evaluate_kitti_landmarks.py` scores `obstacles_offline`'s
+  candidates against them and labels the candidates, and
+  `objects_verifier_eval --real-type T` trains the verifier on one kind. On
+  sequences 06, 07 and 09 the candidates find 56–90 % of tree frames, and
+  the verifier picks out trees at F1 0.47 against 0.20 for a points
+  threshold (docs/object_pipeline_plan.md, Phase 6).
+- `scripts/run_kitti_objects_eval.sh` takes `TILES=N` (`yolox_track_demo
+  --tiles`). docs/object_pipeline_plan.md (Phase 2) puts the missed
+  pedestrians and cyclists down to detection rather than tracking or
+  class, and compares the detector's settings on 19 KITTI drives: three
+  strips reach 58 % recall for pedestrians and 50 % for cyclists, at a
+  lower precision; a lower tracker threshold does not help.
+- Copper `ColmapLocalizeTask` (`CameraFrame` → `CameraLocalization`): the
+  ROS 2 `visloc_localize_node` as a Copper task. Each picked image is
+  localized on its own in a COLMAP map (SIFT, matching against the map's
+  landmark descriptors, PnP RANSAC), with the node's parameters as keys.
+- Copper `PeopleTask` (`CameraFrame`, `MapPose` → `PeopleInMap`): the ROS 2
+  `visloc_people_node` as a Copper task. People are detected, tracked and
+  placed in the map with the body's map pose at the image's stamp, and keep
+  an ID in the map. `YoloxPeopleTask` runs YOLOX through ONNX Runtime (the
+  crate's new `people` feature); any detector can be plugged in through
+  `PeopleDetector`.
+- `scripts/evaluate_kitti_obstacle_fusion.py`: what verified obstacle
+  tracks add to the YOLOX object pipeline on KITTI. `obstacles_offline`
+  also writes each box's projection in the image (`u_min`..`v_max`), and
+  `evaluate_kitti_obstacles.py --candidates` the matched tracklet's
+  `gt_id`. On 19 drives, cars gain 2–3 points of recall for 8–14 points of
+  precision, and pedestrians and cyclists next to nothing; tiled
+  detection remains the better way to recall more
+  (docs/object_pipeline_plan.md, Phase 2).
+
+### Changed
+
+- The browser SLAM simulator moves to Robot Native Engine
+  (<https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>, source in
+  RNE's `web/vio_sim/`), where the scenes and sensor models belong. It
+  gains a living room, an office corridor, a warehouse and a city street,
+  lens distortion, rolling shutter, vignetting, auto exposure, walking
+  people and changing light, and still runs this repository's wasm VIO,
+  pinned to a commit. `slam/sim/` redirects there.
+- The transport-agnostic cores of `visloc_localize_node` and
+  `visloc_people_node` moved from the ROS 2 crate to
+  `visloc_map_localize::colmap_localize` and `visloc_map_localize::people`,
+  which `visloc_ros2::localize` and `visloc_ros2::people` re-export.
+  `visloc-map-localize` now depends on `visloc-objects` (without ONNX).
+  `LocalizeCore::localize` takes `(width, height, pixels in [0, 1], camera)`
+  as `localize_unit`; the ROS 2 `LocalizeRos` trait keeps `localize` on a
+  `LumaImage`, and `pose_msg`.
+
+## 0.6.0 - 2026-12-14
+
+### Added
+
+- `visloc_objects::track_obstacles` (`ObstacleTrackParams`): links
+  detector-free boxes from frame to frame on the ground at constant
+  velocity. `obstacles_offline` writes a `track_id`, and
+  `objects_verifier_eval --obstacles` adds track features (length, size
+  spread, speed, how often the detector overlapped it); `--predictions`
+  writes the held-out verdicts. On 18 KITTI drives, F1 rises from 0.58 to
+  0.61 on geometry and from 0.69 to 0.71 with the detector overlap, and
+  the verifier keeps 94 real objects that YOLOX did not see, most of
+  them cyclists and pedestrians (docs/object_pipeline_plan.md, Phase 2).
+
+- `visloc_objects::obstacles` (`disparity_points`, `fit_ground_plane`,
+  `cluster_obstacles`) and `obstacles_offline`: candidates without a
+  detector. Grid stereo points above a RANSAC ground plane are clustered
+  in a bird's-eye grid and boxed on the ground. With `--boxes`, each box
+  records the detector box that overlaps it in the image.
+  `evaluate_kitti_obstacles.py` scores them per frame, and
+  `objects_verifier_eval --obstacles` trains the verifier on them. On 18
+  KITTI drives (OXTS poses) they find 84 % of cars and 70 % of
+  pedestrians per frame; the verifier lifts F1 from 0.33 (points
+  threshold) to 0.58 on geometry, and to 0.69 with the detector overlap,
+  which alone does as well (docs/object_pipeline_plan.md, Phase 2).
+
+- `visloc_objects::summarize_ground_track_with_ranges` (`RangeSample`):
+  an object on the ground takes its velocity from stereo points on its
+  surface, rather than from feet that jitter with the 2D box's bottom edge.
+  `objects_metric_offline --stereo` uses it. On 19 KITTI drives (stereo +
+  IMU) the median speed error falls for pedestrians from 0.97 to 0.14 m/s,
+  and for cars from 0.31 to 0.15 m/s.
+- `visloc_objects::TiledDetector` (`yolox_track_demo --tiles N`): also
+  runs the detector on N overlapping vertical strips, and merges the boxes
+  with the whole image's. Boxes cut by a strip edge are dropped, and the
+  rest go through per-class NMS. With two strips on 19 KITTI drives
+  (stereo + IMU), recall rises for pedestrians from 39 % to 51 %, cyclists
+  from 29 % to 46 % and cars from 83 % to 87 %. Detection costs about 2.6
+  times as much. The precision as scored falls, mostly on objects KITTI
+  does not label (docs/object_pipeline_plan.md, Phase 2).
+- `visloc_objects::riders` (`find_riders`, `merge_riders`): a person's
+  track and a bicycle's or motorcycle's track become one cyclist track,
+  with the union of their boxes. `objects_metric_offline` merges riders
+  before placing objects on the ground, and writes `boxes_merged.csv`.
+  `--min-ground-seconds` defaults to 0.5 s, down from 1 s.
+  `evaluate_kitti_objects.py` now matches seated people
+  (`Person (sitting)`). On 19 KITTI drives (stereo + IMU), cyclists go
+  from 10 % precision and 4 % recall to 36 % and 29 %, pedestrians from
+  30 % to 39 % recall, and cars from 75 % to 83 % recall at 95 % precision.
+- `visloc_objects::verifier` (`Verifier`): a small two-layer perceptron
+  that scores a track as real or not. Alongside it:
+  - `objects_verifier_eval`: leave-one-drive-out against a threshold on
+    the detector score;
+  - `yolox_track_demo --track-score`;
+  - `objects_metric_offline --min-ground-score`, and the score and stereo
+    residual columns in `ground_objects.csv`;
+  - `evaluate_kitti_objects.py --candidates`.
+
+  On KITTI the verifier only ties the score threshold (F1 0.90). The
+  tracks KITTI leaves unlabelled are almost all real objects, so the labels
+  have no false objects to learn from (docs/object_pipeline_plan.md,
+  Phase 2).
+- `basalt_vio_stream_server --moving-tracks` turns on the estimator's
+  box-free moving-track filter (`--moving-px`, `--moving-ratio`,
+  `--moving-strikes` set its thresholds). RNE example 165 flying over
+  Shibuya with 24 cars and 60 people in view: without it the answered
+  pose ran away at 60 s (162 m), with it the flight closed its loops at
+  1.08 m mean error (0.38 m without traffic).
+
+- `visloc_objects::stereo` (`box_disparity`): the median disparity in the
+  middle of a 2D box on a rectified stereo pair.
+  `fit_ground_box_with_ranges` fits the ground box to such distances as
+  well as to the 2D boxes. `objects_metric_offline --stereo MAV0_DIR` uses
+  them. On KITTI cars beyond 20 m (stereo + IMU) the centre error falls from
+  4.05 m to 1.22 m and the median BEV IoU rises from 0 to 0.23; within
+  20 m, from 0.60 m to 0.49 m (docs/object_pipeline_plan.md, Phase 1).
+- `visloc_objects::fit_ground_box` (`ground_box`): a full upright box
+  (centre, length, width, height, heading, and velocity when moving) for an
+  object on the ground. The box is fitted so that it projects tightly into
+  every frame's 2D box, with a size prior per class.
+  `objects_metric_offline` writes it in `ground_objects.csv` (`box_*`), and
+  `evaluate_kitti_objects.py` scores it. On KITTI cars within 20 m (stereo +
+  IMU): median BEV IoU 0.47, centre 0.6 m off, width and height within a
+  few percent, heading 11 degrees. Beyond 20 m the ground-contact distance
+  is too coarse (docs/object_pipeline_plan.md, Phase 1).
+- Pose-graph loops over a city (`OnlineMapperConfig::pose_graph_max_depth_m`,
+  `pose_graph_pointwise_deg`; `basalt_vio_stream_server --loop-depth`,
+  `--loop-pointwise`, `--loop-sigma`). A drone flying 10-30 m over Shibuya
+  (RNE example 165 `--city`) got no loop into the pose graph: the rigid fit
+  took stereo points within 8 m only, and its loops matched buildings
+  20-60 m away. With a longer reach the rigid fit was off by metres (depth
+  error grows with the square of the depth); fitting the loop to the angles
+  between one keyframe's stereo points and the other's rays instead brought
+  the loop edges to 0.1-0.4 m of the truth. With the drone flying back to
+  an earlier view every 150 m, the answered pose's error over a 550 m
+  flight was 0.56 m mean / 1.26 m max (0.26 m at the end), against
+  1.02 / 2.92 m (2.79 m) on the same mission without revisits.
+  `BASALT_ONLINE_MAPPER_TRACE` also traces each loop's stereo points and
+  pose-graph edge.
+
+- `docs/object_pipeline_plan.md`: a four-stage object pipeline
+  (trajectory, candidates, verification, structure). Phase 0 scores the
+  current pipeline as a 3D detector on seven KITTI raw drives. With stereo
+  + IMU, cars are 99 % precise with 86 % recall, pedestrians 69 % and 33 %.
+  The near-edge position error is 1.6 m for cars and 0.8 m for pedestrians
+  (median); cyclists are not yet matched. `evaluate_kitti_objects.py` gains
+  precision, recall, the position against the tracklets (trajectory aligned
+  over each object's frames), and the static boxes' bird's-eye-view IoU and
+  heading. `scripts/summarize_kitti_objects.py` totals the drives.
 - `OnlineStereoVoBaConfig::step_consistency_max_px` (example
   `--ba-step-consistency-max-px`, benchmark script
   `--ba-step-consistency-max-px`; off by default): online BA builds tracks
@@ -39,6 +418,67 @@ All notable changes to `visloc-rs` will be documented here.
   (seq05 13.6 → 2.4 m, 06 4.4 → 2.9, 07 4.2 → 3.0, 09 4.3 → 3.5, 00 6.0 →
   5.5 m ATE); with loop closure 00/05/06 improve 15–31 %, 07 is flat and 09
   ends 0.2 m worse (docs/kitti_multiseq_benchmark.md).
+
+- Copper `WheelCalibrationTask`: `visloc_wheel_calibration_node` as a Copper
+  task. It fits where the wheel odometry is measured on the body (from the
+  VIO), and the body's lean and the map's scale (from map localization's
+  localizations), and outputs the wheel odometry as the body's pose for
+  `MapLocalizeFusionTask`'s `wheel_fusion`. The localizations reach it
+  through the feedback loop (`VioFeedback::map_fixes`, new), so the graph
+  stays acyclic. The transport-agnostic calibrator moved from the ROS 2
+  crate to `visloc_map_localize::wheel_odom`. `visloc_ros2::wheel_odom`
+  re-exports it, next to its `/tf` output.
+
+- Copper fusion tasks, covering what the ROS 2 nodes add around the VIO and
+  map localization. `BasaltVioFusionTask` adds:
+  - wheel odometry: its twist as a velocity factor (`wheel_velocity`), and
+    the outputs carried on the wheels through lost tracking
+    (`wheel_bridge`);
+  - map fixes as pose priors (`map_prior`);
+  - recovery on request (`map_recover`);
+  - the static hold and the lost-tracking monitor.
+
+  `MapLocalizeFusionTask` adds the wheel odometry fused with the VIO
+  (`wheel_fusion`), and sends the fixes and recovery requests
+  (`recover_after`) back to the VIO. A Copper graph must be acyclic, so this
+  feedback goes through a named channel from the end of one cycle to the
+  start of the next (`VioFeedbackLoopSink` / `VioFeedbackLoopSource`).
+  `NoWheelOdometry` stands in for the wheels on a robot without them.
+  `copper_euroc_map_localize --map-prior` runs the loop on EuRoC. MH_02 in
+  the MH_01 map (`--no-urgent-keyframes`, `evaluate_map_localization.py
+  --mode fixed`) scores 1.77 cm RMSE against 1.97 cm without priors; the
+  VIO's own rigid ATE is 3.29 cm against 3.50 cm. The transport-agnostic
+  VIO parts (external factors, lost-tracking monitor, wheel bridge) moved
+  from the ROS 2 crate to `visloc_basalt::vio_live`. `visloc_ros2`
+  re-exports them under their old names (`vio_external`, `tracking`,
+  `odom_bridge`).
+
+- Copper `BasaltVioMapperTask`: the VIO with Basalt's online mapper (loop
+  closure + global BA) as a Copper task, like `visloc_vio_node`'s
+  `mapper:=true`: the odometry pose plus the same pose in the map frame by
+  the mapper's live `map -> odom` correction, and the loop-closed trajectory
+  after the final global optimization when the task stops. Example graph
+  `copper_euroc_slam`; on EuRoC MH_01 its loop-closed trajectory scores the
+  same 1.53 cm rigid ATE as `basalt_euroc_online_slam_demo`'s (VIO alone:
+  4.78 cm). The live mapper session (mapper thread, bounded packet
+  queue, correction tracking, final optimization) moved from the ROS 2 crate
+  to `visloc_basalt::mapper_live`, shared by both; `visloc_ros2::vio_mapper`
+  re-exports it.
+
+- Copper (copper-rs, `cu29` 1.4) tasks in `copper/cu-visloc`: the Basalt
+  stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
+  its own thread), map localization correcting it into a saved map
+  (`MapLocalizeTask`, the ROS 2 node's core), a EuRoC playback source and TUM
+  trajectory sinks, with example graphs (`copper_euroc_vio`,
+  `copper_euroc_map_localize`). On EuRoC MH_01 the Copper VIO trajectory is
+  identical to `basalt_euroc_vio_demo`'s (3.00 cm rigid ATE). Standalone
+  crate (own lockfile, Rust 1.98 pin), checked by a new CI job.
+
+- `visloc-map-localize` (`pipelines/map-localize`): the transport-agnostic
+  core of `visloc_map_localize_node` (map loading, `MapLocalizer`,
+  `OdomCorrector`, `ImageCadence`) moved out of `ros2/visloc-ros2` so the ROS 2
+  node and the Copper task share it; `visloc_ros2::map_localize` re-exports
+  it, so its paths are unchanged.
 
 - Online mapper 4-DoF pose graph (`OnlineMapperConfig::pose_graph_loops`,
   `OnlineNfrMapper::solve_pose_graph`, `mapper_pose_graph`): each accepted
@@ -362,81 +802,6 @@ All notable changes to `visloc-rs` will be documented here.
   re-solving after a full solve. The estimator is 7-16% faster, with
   land/air accuracy unchanged. It is off by default because it is worse
   on the AQUALOC mean.
-
-### Fixed
-
-- `basalt_vio_stream_server` answers corrections in the VIO world of the
-  mapper's first keyframe (its yaw and position): the mapper leaves the
-  gauge free, and a merge that turned the map's start moved no answer.
-- The online mapper's background optimize passes the loop-closure factors
-  under `loop_closure_factors`; only `finalize` used them before.
-
-- `.ply` reading: a header whose vertex count overflows (`element vertex
-  99999999999999999999` or 2^64-1 times the row size) is an error, not an
-  overflow panic in debug or a wrapped size check in release; a count that
-  is not a number is an error instead of an empty scene; and a vertex
-  property that is not `float` is refused instead of shifting every column
-  after it.
-
-- SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
-  largest gaussians' scales: the 256-entry codebooks were started at the
-  quantiles, so a sparse tail shared one entry and came back up to about 3x
-  too big or small. Half the starting entries are now spread evenly over
-  the range. On a trained courtyard splat (210k gaussians) the worst view
-  against the original render goes from 25.1 to 41.5 dB, and the cost
-  against the photos from -1.85 to -0.23 dB, at the same size. The new
-  `splat_format_fidelity` example measures this on any trained splat.
-
-- `gsplat_render_server --depth`, `gsplat_train` and every other user of the
-  host rasterizer (`Renderer::set_cpu_raster`, the default on a software
-  adapter) could panic in `bytemuck::cast_slice`
-  (`TargetAlignmentGreaterAndInputNotAligned`): the read-back helpers
-  returned `Vec<u8>`, which is only byte-aligned, and their callers viewed it
-  as `u32` / `f32`. They now return 4-byte words. The same reads in
-  `sift-gpu`'s matcher and `ba-gpu`'s solver copy instead of casting. Seen on
-  a 608k-gaussian KITTI splat, every render.
-- `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
-  `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
-  other equidistant models): the depth files hold camera z, but a fisheye
-  view's depth channel is the distance from the camera centre, so the prior
-  pulled the depth short by `cos θ` off the axis. A fisheye view's map is now
-  turned into distances when it is read
-  (`PinholeCamera::depth_z_to_render`); pinhole views are unchanged.
-- `basalt_euroc_localize_demo --fusion` now feeds its fusion as
-  `visloc_map_localize_node` does (gated on its own prediction, restarted
-  from fixes that move as one odometry, weak fixes left out, the
-  correction's pose until it has one). It used to take only the fixes the
-  correction accepted, so a runaway VIO kept it from every fix: RNE outdoors
-  with people ahead, 15.5 m -> 2.2 cm after the start. Office1-7 unchanged.
-  `visloc_localization::fixes_move_as_one_source` is shared by both.
-- `visloc_map_localize_node` with `fusion:=true`: three faults that kept a
-  runaway VIO in the map pose (RNE outdoors with people ahead, through the
-  nodes: 1756 m to 2.2 cm after the start):
-  - the fusion never started when the correction had started from weak
-    fixes and then rejected every full fix against the VIO; it now starts
-    from three fixes that agree under one odometry;
-  - `MapFusion`'s source check cleared a runaway source's verdict at the
-    first fix after a gap longer than its window, and at a fix that every
-    source disagreed with; such checks now leave the verdicts as they were.
-- The mapper drops detector corners that the Double Sphere model cannot
-  unproject instead of failing the map (OpenLORIS market's right fisheye).
-- `scripts/openloris_to_euroc.py`: the Double Sphere fit keeps only the
-  Kannala-Brandt rays that invert cleanly and holds alpha below 1 (market's
-  right lens: 159 px to 0.149 px RMS).
-- `visloc_map_localize_node` with `fusion:=true`: a fusion carried more
-  than 15 cm off (fixes missing while the VIO ran off) never took a fix
-  again. It now restarts from three consecutive rejected fixes that move as
-  one odometry did. RNE a4 with a lighter VIO config on one core: 7.6 m ->
-  4.4 cm.
-- `visloc_vio_node` with `mono:=true` now matches the offline demo. It reads
-  `config.vio_init_accel_average_s` and starts the stream as the EuRoC
-  reader does, levelled by the mean IMU sample over that span instead of
-  one sample. `max_iterations` now defaults to the config's with `mono`
-  (stereo stays at 3). On OpenLORIS office1-6 with a monocular map,
-  replayed over DDS, the error goes from 57.8 to 7.87 cm, and from 1.88 to
-  1.30 cm with `map_prior` and `wheel_velocity`. See the ROS 2 README.
-
-### Added
 
 - `scripts/aria_vrs_to_euroc.py --online-calibration`: take the IMU and SLAM cameras'
   calibration from MPS's `online_calibration.jsonl` (middle record) instead of the factory one.
@@ -771,6 +1136,87 @@ All notable changes to `visloc-rs` will be documented here.
   7,000 steps: brush 1,413 to 1,184 s, Inria 1,156 to 1,043 s.
 
 ### Fixed
+
+- The Copper tasks now compile with cu29's `reflect` feature, which Copper's
+  monitors and debugger use. That feature requires tasks to be
+  `Send + Sync`, and the threaded VIO's and map localization's result
+  channels were not `Sync`. A compile-time check now keeps every task
+  `Send + Sync`. `ThreadedVio::drain` takes `&mut self`.
+- The Copper README claimed `--log` could be replayed. The graphs do not
+  log their copperlists, so `--log` holds only the text log. The README
+  now says how to record a graph for replay. A new test records the map
+  feedback loop and replays it from the log, and the replay matches the
+  recording byte for byte (`tests/replay.rs`).
+- `basalt_vio_stream_server` answers corrections in the VIO world of the
+  mapper's first keyframe (its yaw and position): the mapper leaves the
+  gauge free, and a merge that turned the map's start moved no answer.
+- The online mapper's background optimize passes the loop-closure factors
+  under `loop_closure_factors`; only `finalize` used them before.
+
+- `.ply` reading: a header whose vertex count overflows (`element vertex
+  99999999999999999999` or 2^64-1 times the row size) is an error, not an
+  overflow panic in debug or a wrapped size check in release; a count that
+  is not a number is an error instead of an empty scene; and a vertex
+  property that is not `float` is refused instead of shifting every column
+  after it.
+
+- SOG (`encode_sog`, `gsplat_studio`'s and `gsplat_edit`'s `.sog`) lost the
+  largest gaussians' scales: the 256-entry codebooks were started at the
+  quantiles, so a sparse tail shared one entry and came back up to about 3x
+  too big or small. Half the starting entries are now spread evenly over
+  the range. On a trained courtyard splat (210k gaussians) the worst view
+  against the original render goes from 25.1 to 41.5 dB, and the cost
+  against the photos from -1.85 to -0.23 dB, at the same size. The new
+  `splat_format_fidelity` example measures this on any trained splat.
+
+- `gsplat_render_server --depth`, `gsplat_train` and every other user of the
+  host rasterizer (`Renderer::set_cpu_raster`, the default on a software
+  adapter) could panic in `bytemuck::cast_slice`
+  (`TargetAlignmentGreaterAndInputNotAligned`): the read-back helpers
+  returned `Vec<u8>`, which is only byte-aligned, and their callers viewed it
+  as `u32` / `f32`. They now return 4-byte words. The same reads in
+  `sift-gpu`'s matcher and `ba-gpu`'s solver copy instead of casting. Seen on
+  a 608k-gaussian KITTI splat, every render.
+- `gsplat_train --depth-prior`, `gsplat_train_cuda --depth-prior` and
+  `gsplat_mesh_cuda --depth-maps` on a fisheye (`OPENCV_FISHEYE` and the
+  other equidistant models): the depth files hold camera z, but a fisheye
+  view's depth channel is the distance from the camera centre, so the prior
+  pulled the depth short by `cos θ` off the axis. A fisheye view's map is now
+  turned into distances when it is read
+  (`PinholeCamera::depth_z_to_render`); pinhole views are unchanged.
+- `basalt_euroc_localize_demo --fusion` now feeds its fusion as
+  `visloc_map_localize_node` does (gated on its own prediction, restarted
+  from fixes that move as one odometry, weak fixes left out, the
+  correction's pose until it has one). It used to take only the fixes the
+  correction accepted, so a runaway VIO kept it from every fix: RNE outdoors
+  with people ahead, 15.5 m -> 2.2 cm after the start. Office1-7 unchanged.
+  `visloc_localization::fixes_move_as_one_source` is shared by both.
+- `visloc_map_localize_node` with `fusion:=true`: three faults that kept a
+  runaway VIO in the map pose (RNE outdoors with people ahead, through the
+  nodes: 1756 m to 2.2 cm after the start):
+  - the fusion never started when the correction had started from weak
+    fixes and then rejected every full fix against the VIO; it now starts
+    from three fixes that agree under one odometry;
+  - `MapFusion`'s source check cleared a runaway source's verdict at the
+    first fix after a gap longer than its window, and at a fix that every
+    source disagreed with; such checks now leave the verdicts as they were.
+- The mapper drops detector corners that the Double Sphere model cannot
+  unproject instead of failing the map (OpenLORIS market's right fisheye).
+- `scripts/openloris_to_euroc.py`: the Double Sphere fit keeps only the
+  Kannala-Brandt rays that invert cleanly and holds alpha below 1 (market's
+  right lens: 159 px to 0.149 px RMS).
+- `visloc_map_localize_node` with `fusion:=true`: a fusion carried more
+  than 15 cm off (fixes missing while the VIO ran off) never took a fix
+  again. It now restarts from three consecutive rejected fixes that move as
+  one odometry did. RNE a4 with a lighter VIO config on one core: 7.6 m ->
+  4.4 cm.
+- `visloc_vio_node` with `mono:=true` now matches the offline demo. It reads
+  `config.vio_init_accel_average_s` and starts the stream as the EuRoC
+  reader does, levelled by the mean IMU sample over that span instead of
+  one sample. `max_iterations` now defaults to the config's with `mono`
+  (stereo stays at 3). On OpenLORIS office1-6 with a monocular map,
+  replayed over DDS, the error goes from 57.8 to 7.87 cm, and from 1.88 to
+  1.30 cm with `map_prior` and `wheel_velocity`. See the ROS 2 README.
 
 - `visloc-gsplat-cpu`: the dense Adam path (brush, `--dense-adam`) left
   each gaussian's last-updated step stale, so every refine and evaluation

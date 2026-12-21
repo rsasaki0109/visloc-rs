@@ -12,6 +12,7 @@ use visloc_core::geometry::SE3;
 use wasm_bindgen::prelude::*;
 
 use crate::gpu_flow::GpuContext;
+use crate::loops::LoopConfig;
 use crate::vio::{FrameUpdate, PhoneRig, Session, Status};
 
 // Exports `initThreadPool` to JavaScript (the lint cannot see wasm-bindgen
@@ -302,6 +303,10 @@ fn update_object(u: &FrameUpdate) -> Object {
         set(&obj, "status", status);
         set(&obj, "held", u.held);
         set(&obj, "resets", u.resets);
+        if let Some(id) = u.loop_keyframe {
+            set(&obj, "loopKeyframe", id as f64);
+        }
+        set(&obj, "loopClosed", u.loop_closed);
         obj
     }
 }
@@ -312,6 +317,54 @@ impl Vio {
     pub fn landmarks(&self) -> Float32Array {
         let points: Vec<f32> = self.session.landmarks().into_iter().flatten().collect();
         Float32Array::from(points.as_slice())
+    }
+
+    /// The ids of [`Vio::landmarks`], in the same order (low 32 bits). A
+    /// restarted estimator (`resets` goes up) numbers its landmarks afresh.
+    #[wasm_bindgen(js_name = landmarkIds)]
+    pub fn landmark_ids(&self) -> Uint32Array {
+        let ids: Vec<u32> = self
+            .session
+            .landmark_ids()
+            .into_iter()
+            .map(|id| id as u32)
+            .collect();
+        Uint32Array::from(ids.as_slice())
+    }
+
+    /// Turns on loop closure (`loops.rs`): each update then carries
+    /// `loopKeyframe` (the id of a keyframe kept for loops, which anchors
+    /// what the frame saw) and `loopClosed`.
+    #[wasm_bindgen(js_name = enableLoops)]
+    pub fn enable_loops(&mut self) {
+        self.session.enable_loops(LoopConfig::default());
+    }
+
+    /// Every loop keyframe's correction, `[id, qw, qx, qy, qz, tx, ty, tz]`
+    /// per keyframe: the VIO world into the corrected one, for what was
+    /// seen from that keyframe (and the last one's for anything newer).
+    #[wasm_bindgen(js_name = loopCorrections)]
+    pub fn loop_corrections(&self) -> Float64Array {
+        let mut out = Vec::new();
+        for (id, c) in self.session.loop_corrections() {
+            let q = c.rotation;
+            let t = c.translation;
+            out.extend_from_slice(&[id as f64, q.w, q.i, q.j, q.k, t.x, t.y, t.z]);
+        }
+        Float64Array::from(out.as_slice())
+    }
+
+    /// `{ keyframes, verified, accepted }`: the loop closer's keyframes,
+    /// the loops it verified, and those the pose graph kept.
+    #[wasm_bindgen(js_name = loopStats)]
+    pub fn loop_stats(&self) -> Object {
+        let obj = Object::new();
+        if let Some(l) = self.session.loops() {
+            set(&obj, "keyframes", l.keyframes() as u32);
+            set(&obj, "verified", l.verified as u32);
+            set(&obj, "accepted", l.accepted as u32);
+        }
+        obj
     }
 
     /// Watchdog settings, any of `{ enabled, maxSpeed, maxGyroBias,

@@ -26,7 +26,7 @@ done
 assemble() {
   mkdir -p "$1"
   cp -r web/index.html web/app.js web/worker.js web/profiles.js web/recording.js \
-    web/telemetry.js web/coi-sw.js web/vendor web/pkg web/pkg-mt "$1/"
+    web/telemetry.js web/coi-sw.js web/vendor web/pkg web/pkg-mt web/sim "$1/"
   if [[ -d web/demo ]]; then cp -r web/demo "$1/"; fi
   touch "$1/.nojekyll" # serve wasm-bindgen's snippets/ and anything else as is
 }

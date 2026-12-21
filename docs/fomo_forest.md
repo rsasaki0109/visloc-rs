@@ -234,7 +234,45 @@ so compare each row with its own VIO column.)
   2.89 / 2.58 m and blamed the short loops. Those runs used the *baseline*
   config with loose loops, so they are not comparable with this table.
 
-## Open
+## Trees: the KITTI-trained stages do not carry over
+
+The tree stages of `docs/object_pipeline_plan.md` (Phase 6), trained on
+SemanticKITTI's streets, run here on two minutes of blue August (60–180 s,
+1,030 frames). The poses are this page's VIO (ATE SE(3) 1.15 m over the
+221 m slice); `obstacles_offline --every 2` finds 5.5 candidates a frame.
+The verifier, trained on all five KITTI sequences, then judges them. There
+is no tree ground truth, so this is a look at the images, not a score.
+
+| Verifier | Candidates accepted |
+| --- | ---: |
+| tree | 7 of 2,857 |
+| tree, `--gradients` | 5 |
+| pole | 59 |
+
+The verifier turns down nearly everything, and the images say why: the
+search stage already fails.
+- **The trees are a wall.** The trail runs between two edges of spruce and
+  brush. Clustering on a bird's-eye grid joins them into long boxes
+  (footprint up to 4.5 m, against 2.9 m for KITTI's trees) that hold many
+  trees, not one.
+- **The crowns are out of view.** The camera is pitched 18 degrees down,
+  so the canopy band 3–12 m above the ground holds a median of 9 points
+  per candidate, against 215 for KITTI's trees.
+- **The stereo is short.** The ZED X's baseline is 0.12 m (KITTI: 0.54 m)
+  at a focal length of 369 px, so a tree at 10 m has 4.4 px of disparity
+  and a pixel of error is 2–3 m of depth. A few candidates stand on the
+  trail itself, where the ground fit missed.
+
+A forest needs its own search: separating trunks inside a wall of
+vegetation (at breast height, in the image or in a denser point cloud),
+not clustering what rises from an open street.
+
+A first such search, a scan at breast height (`obstacles_offline
+--trunk-scan`, `docs/object_pipeline_plan.md`, "A scan at breast
+height"), does cut the wall into pieces: 0.55 trunks a frame that go on
+up 2–3 m, 6–22 m away and 6–28 cm wide, on the trees of the trail's edge.
+Whether they are trunks needs ground truth this dataset does not have.
+
 ## Open
 
 - **Startup run-away:** on a 10 s slice from rest, the VIO's speed overshoots

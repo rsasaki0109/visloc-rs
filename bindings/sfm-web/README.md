@@ -41,6 +41,29 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
     tag.
   - Whitespace in names becomes `_`.
   - The trainers' loader here reads it, for example `colmap_resize`.
+- A video (picked, or dropped; on a phone the picker usually offers the
+  camera too) becomes
+  photos in the page before the worker sees them. It takes up to 40 frames,
+  at most two a second, spread over the video. Each is the sharpest of three
+  moments in its share of the video (the variance of the Laplacian on a
+  200 px grey copy), since a hand-held phone blurs as it moves. They are
+  saved as JPEGs at most 1600 px on the long side, and the COLMAP export
+  carries those. A video's frames have no EXIF, so the mapper starts from
+  27 mm (35 mm equivalent; a phone's main camera) and refines it. In
+  headless Chromium emulating a Pixel 7 (CPU), a 19 s VP9 slideshow of the
+  courtyard photos gave 38 frames in 11 s and placed all 38, the focal
+  length refined from 600 px to 440 px (the sample's given 440 px).
+- Frames come in order, so a video is not matched every pair against every
+  pair: each frame is matched with its next 8, and every 4th frame with
+  every other 4th (`Session::plan_sequential`), so a loop back to the start
+  still closes. On the run above that is 209 pairs instead of 703;
+  matching took 20.5 s instead of 48 s and the whole run 54 s instead of
+  80 s, all 38 still placed. The next 8 alone placed 22 of 38; frames at
+  640 px with 1500 keypoints placed 30 of 38 in 39 s, so neither is used.
+  It is not yet tried on a phone's own video, with its blur and rolling
+  shutter.
+- On a phone the page scrolls: the panel, then the 3D view below it. Touch
+  screens get no folder button.
 - `web/worker.js`: decodes each photo with the browser's decoder (which
   applies its EXIF orientation), drives a `Session` (`init_gpu`,
   `add_photo`, `set_focal`, `plan_pairs`, `match_some`, `reconstruct`,

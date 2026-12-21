@@ -1,6 +1,6 @@
 [package]
 name = "visloc-rs"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -22,6 +22,13 @@ include = [
 ]
 keywords = ["visual-localization", "sfm", "colmap", "pnp", "slam"]
 categories = ["computer-vision", "science::robotics"]
+
+# Checkout-only launcher. The published library excludes tools and copper.
+[[bin]]
+name = "cu-visloc-demo"
+path = "tools/run_cu_visloc.rs"
+test = false
+bench = false
 
 [package.metadata.docs.rs]
 all-features = true
@@ -48,13 +55,15 @@ members = [
     "pipelines/basalt",
     "pipelines/objects",
     "pipelines/navigation",
+    "pipelines/map-localize",
 ]
 # Standalone crates with their own Cargo.lock: the pyo3/maturin Python
 # bindings (an extension-module cdylib must not join `cargo test --workspace`
 # linking or the MSRV/deny/package gates), the WebAssembly browser VIO (its
-# wasm-bindgen/wgpu tree and a nightly threaded build), and the ROS 2 nodes
-# (their DDS dependency tree stays out of the root lockfile).
-exclude = ["bindings/python", "bindings/sfm-web", "bindings/splat-web", "bindings/wasm", "ros2/visloc-ros2"]
+# wasm-bindgen/wgpu tree and a nightly threaded build), the ROS 2 nodes
+# (their DDS dependency tree stays out of the root lockfile), and the Copper
+# tasks (Copper needs a newer toolchain than the root pin).
+exclude = ["bindings/python", "bindings/sfm-web", "bindings/splat-web", "bindings/wasm", "ros2/visloc-ros2", "copper/cu-visloc"]
 resolver = "2"
 
 # Build-level speed lever for the real-time VI-SLAM push: fat LTO,
@@ -81,7 +90,7 @@ panic = "abort"
 opt-level = 2
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -101,7 +110,7 @@ sha2 = "0.11"
 thiserror = "2"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
-wgpu = "30"
+wgpu = "31"
 wide = "0.7"
 
 [features]
@@ -152,20 +161,20 @@ nalgebra = { workspace = true }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = { workspace = true }
 memmap2 = "0.9"
-visloc-core = { path = "crates/core", version = "0.5.0" }
-visloc-vision = { path = "crates/vision", version = "0.5.0" }
-visloc-io = { path = "crates/io", version = "0.5.0" }
-visloc-localization = { path = "pipelines/localization", version = "0.5.0" }
-visloc-tracking = { path = "pipelines/tracking", version = "0.5.0" }
-visloc-mapping = { path = "pipelines/mapping", version = "0.5.0" }
-visloc-slam = { path = "pipelines/slam", version = "0.5.0" }
-visloc-fusion = { path = "pipelines/fusion", version = "0.5.0" }
-visloc-basalt = { path = "pipelines/basalt", version = "0.5.0" }
-visloc-objects = { path = "pipelines/objects", version = "0.5.0" }
-visloc-navigation = { path = "pipelines/navigation", version = "0.5.0" }
+visloc-core = { path = "crates/core", version = "0.6.0" }
+visloc-vision = { path = "crates/vision", version = "0.6.0" }
+visloc-io = { path = "crates/io", version = "0.6.0" }
+visloc-localization = { path = "pipelines/localization", version = "0.6.0" }
+visloc-tracking = { path = "pipelines/tracking", version = "0.6.0" }
+visloc-mapping = { path = "pipelines/mapping", version = "0.6.0" }
+visloc-slam = { path = "pipelines/slam", version = "0.6.0" }
+visloc-fusion = { path = "pipelines/fusion", version = "0.6.0" }
+visloc-basalt = { path = "pipelines/basalt", version = "0.6.0" }
+visloc-objects = { path = "pipelines/objects", version = "0.6.0" }
+visloc-navigation = { path = "pipelines/navigation", version = "0.6.0" }
 ndarray = { version = "0.17", optional = true }
-visloc-sift-gpu = { path = "crates/sift-gpu", version = "0.5.0", optional = true }
-visloc-ba-gpu = { path = "crates/ba-gpu", version = "0.5.0", optional = true }
+visloc-sift-gpu = { path = "crates/sift-gpu", version = "0.6.0", optional = true }
+visloc-ba-gpu = { path = "crates/ba-gpu", version = "0.6.0", optional = true }
 mimalloc = { version = "0.1", optional = true }
 
 [[example]]
@@ -282,6 +291,6 @@ required-features = ["image-io"]
 [dev-dependencies]
 # 7-Scenes relocalization benchmark needs raw 16-bit depth PNGs (mm); the io
 # crate's grayscale loader normalizes to [0,1] and loses metric depth, so the
-# example reads depth directly. Pinned to the io crate's image version.
-image = { version = "=0.25.5", default-features = false, features = ["png"] }
+# example reads depth directly. Uses the same image version as the io crate.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 rayon = "1"

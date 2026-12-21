@@ -1,0 +1,27 @@
+[package]
+name = "visloc-map-localize"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Robot-style map localization for visloc-rs: images localized in a saved Basalt map correct VIO odometry into the map frame (shared by the ROS 2 and Copper integrations)."
+readme.workspace = true
+documentation = "https://docs.rs/visloc-map-localize"
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+nalgebra = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+visloc-basalt = { path = "../basalt", version = "0.6.0" }
+visloc-core = { path = "../../crates/core", version = "0.6.0" }
+visloc-io = { path = "../../crates/io", version = "0.6.0" }
+visloc-localization = { path = "../localization", version = "0.6.0" }
+visloc-objects = { path = "../objects", version = "0.6.0" }
+visloc-vision = { path = "../../crates/vision", version = "0.6.0" }
