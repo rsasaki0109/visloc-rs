@@ -41,6 +41,12 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   awaited so nothing blocks (`Session::densify`, `densify_gpu`); fusion on
   the CPU. Without WebGPU it falls back to the CPU with a light schedule,
   which takes minutes (see `docs/web-wasm-sfm_plan.md` §9).
+- After the dense points, **Make a DEM and an orthophoto** (for aerial and
+  drone sets) rasters them over the ground plane the photos suggest
+  (`Session::rasters`, `visloc_mvs::raster`): `dem.asc` (an ESRI ASCII
+  grid, the top surface with trees and buildings), `dem.json` (its frame in
+  the model), `relief.png` and `ortho.png`. They are in the model's
+  arbitrary units, not georeferenced.
 - `colmap.zip` holds `images/` and `sparse/0/` (`cameras.txt`, `images.txt`,
   `points3D.txt`, from `colmap_text`).
   - The photos go in at their own size, and the intrinsics and keypoints

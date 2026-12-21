@@ -38,8 +38,9 @@ photos of several sizes (one camera each).
 And a dense step after the mapper (W5, §9): `Session::densify` runs
 `visloc-mvs`'s PatchMatch (ACMMP: multi-scale, planar prior, geometric
 consistency) on WebGPU in the page's worker and fuses the maps into a
-coloured point cloud the page draws and exports (`dense.ply`). Still open
-there: DEM and orthophoto rasters, and a GPU fusion.
+coloured point cloud the page draws and exports (`dense.ply`). From it,
+`Session::rasters` makes a DEM and an orthophoto. Still open there: a GPU
+fusion, georeferencing, and colour balancing.
 
 ## 0. Product UX (the target)
 
@@ -238,7 +239,7 @@ historical film datasets.
 | Mapper | E seed pair, P3P PnP, LM BA (Huber, Schur) | the COLMAP-port incremental mapper |
 | Lenses | Brown-Conrady, Kannala-Brandt | one PINHOLE camera, one photo size |
 | Dense | PatchMatch with planar priors, depth fusion | **PatchMatch (ACMMP) on WebGPU, CPU fusion (W5)** |
-| Rasters | DEM, orthophoto, mesh | not yet (natively: TSDF mesh) |
+| Rasters | DEM, orthophoto, mesh | **DEM, orthophoto** (mesh natively only: TSDF) |
 
 What to take from it, in order:
 
@@ -262,12 +263,24 @@ What to take from it, in order:
      second WebGPU device (SIFT's stays as it is), then fusion on the CPU.
      Without WebGPU it falls back to the CPU with a light schedule (one
      scale, two iterations, no planar prior), which is slow (below).
-2. **DEM and orthophoto rasters.** From the fused points (and normals):
-   pick a ground plane (the cameras' mean up, or a GNSS frame when the
-   photos carry one), splat points to a grid, take the top surface per cell,
-   fill small holes; the orthophoto samples the photos at the DEM's
-   surface. Both are cheap next to PatchMatch and fit the page. Worth it for
-   drone sets, where WebSfM is compared against OpenDroneMap.
+2. **DEM and orthophoto rasters (done).** `visloc_mvs::raster`, on the
+   CPU, natively (`examples/photos.rs --raster <dir>`) and in the page:
+   - *Ground frame*: up is against the mean viewing direction when the
+     photos mostly look one way (a nadir set), else against their mean
+     image-down direction. It is a guess from the photos, not a levelled
+     frame: a set tilted as a whole gives a tilted DEM.
+   - *DEM*: per cell, the 90% quantile of the points' heights; cells far
+     off their neighbours' median take it; holes within 4 cells are filled.
+     It is a surface model (DSM): trees and buildings are in it, the ground
+     below them is not.
+   - *Orthophoto*: each pixel's surface point takes its colour from the
+     view most directly above it whose fused depth there does not
+     disagree (which would mean an occluder).
+   - *Files*: `dem.asc` (ESRI ASCII grid), `dem.json` (the ground frame in
+     the model), `relief.png`, `ortho.png`.
+   - *Limits*: units are the model's (arbitrary scale), and nothing is
+     georeferenced: the photos' GNSS is not used. Colours are not balanced,
+     so exposure changes show as seams.
 3. **Its benchmarks.** Run the page (headless, as §1 and the README do) on
    ETH3D and a small drone set and report against native COLMAP, so the
    page's numbers sit next to WebSfM's.
@@ -300,3 +313,23 @@ picking photos to the drawn dense cloud and `dense.ply`:
 The GPU and CPU passes agree (planar priors cover 91.4% / 94.8% of pixels
 at the two scales on WebGPU, 91.3% / 94.8% on the CPU; fused point counts
 within 1%). Times on a real GPU are still to be measured (§5).
+
+### Rasters on a drone set
+
+The first 20 photos of OpenDroneMap's `odm_data_toledo` (DJI FC300X, nadir;
+not in this repository), SfM at 800 px, 20 of 20 placed. No reference DEM
+was compared; the results were checked by eye.
+
+| photos | dense images | where | points | dense time | DEM | covered | orthophoto coloured | raster time |
+|---|---|---|---|---|---|---|---|---|
+| 20 | 320 px | native CPU, 4 threads | 245,735 | 159 s | 363 x 339 | 94% | 95% | 0.2 s |
+| 20 | 640 px | native CPU, 4 threads | 1,019,074 | 822 s | 740 x 690 | 93% | 89% (before views without a depth were used as a second choice) | 0.9 s |
+| 8 | 160 px | headless Chromium, WebGPU on SwiftShader | 19,019 | 61 s | 103 x 94 | 95% | 97% | < 0.1 s |
+
+The 8-photo DEM slopes across the whole scene, which the 20-photo one does
+not: its refined focal length is 530.7 px against 459.0 px with 20 photos.
+A few nadir photos at one height hardly constrain the focal length, so
+small sets need a known one, or GNSS, before their heights can be trusted.
+Also open: the page's 3D view starts edge-on for a nadir set, since it
+takes up from the photos' image-down direction; `GroundFrame`'s rule would
+fix it.

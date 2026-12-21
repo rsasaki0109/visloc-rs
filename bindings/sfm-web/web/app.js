@@ -12,6 +12,9 @@ const SETTINGS = { maxSize: 800, maxKeypoints: 2000, window: 8, exhaustiveMax: 4
 // the dense step: PatchMatch on images of this long side (`?dense=480` to
 // change it), with this many source views each
 const DENSE = { maxSize: Number(new URLSearchParams(location.search).get("dense")) || 640, sources: 6 };
+// the DEM and orthophoto: at most this many DEM cells on a side, orthophoto
+// pixels per cell along each side
+const RASTERS = { maxSize: 1024, orthoScale: 2 };
 
 // ---------------------------------------------------------------- 3D view
 const canvas = $("view");
@@ -139,6 +142,8 @@ let result = null;
 let model = null;
 // the dense step's PLY, once it has run
 let densePly = null;
+// the rasters, once made: { asc, meta, relief, ortho }
+let rasterFiles = null;
 const bar = (id, f) => { $(id).style.width = `${Math.round(100 * f)}%`; };
 const log = (line) => { $("log").textContent += line + "\n"; $("log").scrollTop = 1e9; };
 const busy = (on) => {
@@ -147,6 +152,7 @@ const busy = (on) => {
   $("folder").disabled = on;
   $("video").disabled = on;
   $("dense").disabled = on;
+  $("rasters").disabled = on;
   document.body.classList.toggle("busy", on);
 };
 
@@ -161,6 +167,9 @@ function reset() {
   $("dense").hidden = true;
   $("dl-dense").hidden = true;
   densePly = null;
+  $("rasters").hidden = true;
+  $("raster-out").hidden = true;
+  rasterFiles = null;
   $("log").textContent = "";
 }
 
@@ -222,7 +231,18 @@ function run(list, focal, extra = {}) {
       densePly = m.ply;
       $("dl-dense").hidden = false;
       $("dense").hidden = true;
+      $("rasters").hidden = n === 0;
       showDense(m.positions, m.colours);
+      busy(false);
+    } else if (m.type === "rasters") {
+      for (const line of m.lines) log(`rasters: ${line}`);
+      log(`rasters: ${(m.ms / 1000).toFixed(1)} s`);
+      rasterFiles = m;
+      const url = (buffer) => URL.createObjectURL(new Blob([buffer], { type: "image/png" }));
+      $("relief").src = url(m.relief);
+      $("ortho").src = url(m.ortho);
+      $("raster-out").hidden = false;
+      $("rasters").hidden = true;
       busy(false);
     } else if (m.type === "error") {
       $("result").textContent = `Stopped: ${m.message}`;
@@ -428,6 +448,16 @@ function plyBlob() {
 }
 $("dl-ply").addEventListener("click", () => save("points.ply", plyBlob()));
 $("dl-dense").addEventListener("click", () => save("dense.ply", new Blob([densePly], { type: "application/octet-stream" })));
+
+$("rasters").addEventListener("click", () => {
+  if (!worker || !densePly) return;
+  busy(true);
+  worker.postMessage({ cmd: "rasters", ...RASTERS });
+});
+$("dl-dem").addEventListener("click", () => save("dem.asc", new Blob([rasterFiles.asc], { type: "text/plain" })));
+$("dl-dem-meta").addEventListener("click", () => save("dem.json", new Blob([rasterFiles.meta], { type: "application/json" })));
+$("dl-relief").addEventListener("click", () => save("relief.png", new Blob([rasterFiles.relief], { type: "image/png" })));
+$("dl-ortho").addEventListener("click", () => save("ortho.png", new Blob([rasterFiles.ortho], { type: "image/png" })));
 
 $("dense").addEventListener("click", () => {
   if (!worker || !model) return;

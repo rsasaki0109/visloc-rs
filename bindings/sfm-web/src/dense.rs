@@ -6,10 +6,12 @@
 
 use image::RgbImage;
 use visloc_mvs::{
-    estimate, estimate_from, estimate_with_prior, fuse, multi_scale_depth_maps, parse_text_model,
-    DepthMap, FusedPoint, FusionOptions, MultiScaleOptions, PatchMatchOptions, PlanarPrior,
-    PlanarPriorOptions, Workspace, WorkspaceOptions,
+    estimate, estimate_from, estimate_with_prior, fuse_with, multi_scale_depth_maps,
+    parse_text_model, DepthMap, FusedPoint, FusionOptions, MultiScaleOptions, PatchMatchOptions,
+    PlanarPrior, PlanarPriorOptions, Workspace, WorkspaceOptions,
 };
+
+use visloc_mvs::{dem, orthophoto, Dem, GroundFrame, Orthophoto, RasterOptions, View};
 
 use crate::{colmap_text, Model, Photo};
 
@@ -127,7 +129,7 @@ pub fn densify(
     images: &[RgbImage],
     options: &DenseOptions,
     log: &mut dyn FnMut(&str),
-) -> Result<Vec<FusedPoint>, String> {
+) -> Result<Dense, String> {
     let Prepared {
         ws,
         multi_scale,
@@ -164,9 +166,7 @@ pub fn densify(
         &geometric,
         log,
     );
-    let fused = fuse(&ws, maps, &fusion);
-    log(&format!("fusion: {} points", fused.len()));
-    Ok(fused)
+    Ok(finish(ws, maps, &fusion, log))
 }
 
 /// [`densify`] with PatchMatch on WebGPU (fusion stays on the CPU): the
@@ -180,16 +180,75 @@ pub async fn densify_gpu(
     options: &DenseOptions,
     gpu: &visloc_mvs::GpuPatchMatch,
     log: &mut dyn FnMut(&str),
-) -> Result<Vec<FusedPoint>, String> {
+) -> Result<Dense, String> {
     let Prepared {
         ws,
         multi_scale,
         fusion,
     } = prepare(model, photos, images, options, log)?;
     let maps = visloc_mvs::multi_scale_depth_maps_async(&ws, &multi_scale, gpu, log).await;
-    let fused = fuse(&ws, maps, &fusion);
-    log(&format!("fusion: {} points", fused.len()));
-    Ok(fused)
+    Ok(finish(ws, maps, &fusion, log))
+}
+
+/// A dense reconstruction: the fused points, and what the rasters need
+/// besides them: the views PatchMatch worked on and each one's fused depths
+/// (camera z per pixel, 0 where none).
+pub struct Dense {
+    pub points: Vec<FusedPoint>,
+    pub views: Vec<View>,
+    pub depths: Vec<Vec<f32>>,
+}
+
+fn finish(
+    ws: Workspace,
+    maps: Vec<DepthMap>,
+    fusion: &FusionOptions,
+    log: &mut dyn FnMut(&str),
+) -> Dense {
+    let mut depths = vec![Vec::new(); ws.views.len()];
+    let points = fuse_with(&ws, maps, fusion, &mut |v, depth| {
+        depths[v] = depth.to_vec();
+    });
+    log(&format!("fusion: {} points", points.len()));
+    Dense {
+        points,
+        views: ws.views,
+        depths,
+    }
+}
+
+/// A DEM and an orthophoto of a dense reconstruction (see
+/// `visloc_mvs::raster`), over the ground plane the photos suggest.
+pub struct Rasters {
+    pub dem: Dem,
+    pub ortho: Orthophoto,
+}
+
+/// The rasters of `dense`; `log` receives a line per raster.
+pub fn rasters(
+    dense: &Dense,
+    options: &RasterOptions,
+    log: &mut dyn FnMut(&str),
+) -> Result<Rasters, String> {
+    let frame = GroundFrame::from_views(&dense.views).ok_or("no views")?;
+    let dem = dem(&dense.points, &frame, options).ok_or("no dense points")?;
+    let (lo, hi) = dem.range().unwrap_or((0.0, 0.0));
+    log(&format!(
+        "DEM: {}x{} cells of {:.4}, {:.0}% covered, heights {lo:.3} to {hi:.3} (model units)",
+        dem.width,
+        dem.height,
+        dem.cell_size,
+        100.0 * dem.coverage()
+    ));
+    let ortho = orthophoto(&dem, &dense.views, &dense.depths, options);
+    let seen = ortho.rgba.iter().filter(|p| p[3] > 0).count();
+    log(&format!(
+        "orthophoto: {}x{} pixels, {:.0}% coloured",
+        ortho.width,
+        ortho.height,
+        100.0 * seen as f64 / ortho.rgba.len().max(1) as f64
+    ));
+    Ok(Rasters { dem, ortho })
 }
 
 /// Positions (`x y z` per point) and colours (`r g b`) of `points`, as the

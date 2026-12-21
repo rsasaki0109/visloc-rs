@@ -26,6 +26,11 @@ All notable changes to `visloc-rs` will be documented here.
   `parse_text_model` and `ply_bytes`; the blocking functions run the same
   code, and their results are unchanged. Prompted by WebSfM
   (arXiv:2612.31255); see docs/web-wasm-sfm_plan.md §9.
+- DEM and orthophoto from a dense cloud: `visloc_mvs::raster` (`dem`,
+  `orthophoto`, `GroundFrame`), in the browser SfM after the dense step
+  (`dem.asc`, `dem.json`, `relief.png`, `ortho.png`) and in its native
+  example (`photos --dense 640 --raster <dir>`). In the model's units, not
+  georeferenced.
 
 - `scripts/make_companion_mask_gif.py` and
   `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a

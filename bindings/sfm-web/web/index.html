@@ -44,7 +44,14 @@
   #downloads { display:flex; gap:8px; margin-top:8px; }
   #downloads button { flex:1; border:1px solid var(--line); background:var(--panel); color:var(--fg); padding:7px; font-size:13px; }
   #downloads[hidden], #downloads button[hidden], button.go[hidden] { display:none; }
-  #dense { width:100%; margin-top:10px; }
+  #dense, #rasters { width:100%; margin-top:10px; }
+  #raster-out[hidden] { display:none; }
+  .previews { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+  .previews figure { margin:0; }
+  .previews img { width:100%; background:repeating-conic-gradient(#1c222b 0% 25%, #161b22 0% 50%) 0 0/12px 12px; border-radius:6px; image-rendering:auto; }
+  .previews figcaption { font-size:11px; color:var(--muted); text-align:center; margin-top:2px; }
+  #raster-downloads { display:flex; gap:6px; margin-top:8px; }
+  #raster-downloads button { flex:1; border:1px solid var(--line); background:var(--panel); color:var(--fg); padding:6px 4px; font-size:12px; }
   #log { margin-top:14px; font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted); white-space:pre-wrap; max-height:200px; overflow:auto; }
   main { position:relative; min-height:300px; }
   canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
@@ -59,7 +66,7 @@
 <body>
 <aside>
   <h1><a href="../">visloc-rs</a> — photos to 3D, in your browser</h1>
-  <p>visloc-rs's SfM compiled to WebAssembly: SIFT, matching and two-view verification, then the COLMAP-port incremental mapper, and on request PatchMatch multi-view stereo for a dense point cloud. SIFT, matching and PatchMatch run on the GPU through WebGPU where the browser has it. It all runs on this device; the photos are not uploaded.</p>
+  <p>visloc-rs's SfM compiled to WebAssembly: SIFT, matching and two-view verification, then the COLMAP-port incremental mapper, and on request PatchMatch multi-view stereo for a dense point cloud, then a DEM and an orthophoto of it. SIFT, matching and PatchMatch run on the GPU through WebGPU where the browser has it. It all runs on this device; the photos are not uploaded.</p>
   <div class="buttons">
     <button class="go" id="sample">Run on the sample photos</button>
     <div class="pick">
@@ -85,6 +92,19 @@
     <button id="dl-ply">Points (.ply)</button>
     <button id="dl-json">Model (.json)</button>
     <button id="dl-dense" hidden>Dense (.ply)</button>
+  </div>
+  <button class="go" id="rasters" hidden title="A digital elevation model (the top surface over the ground plane) and an orthophoto (the photos seen straight down at it), for aerial and drone sets">Make a DEM and an orthophoto</button>
+  <div id="raster-out" hidden>
+    <div class="previews">
+      <figure><img id="relief" alt="Shaded relief of the DEM"><figcaption>DEM (shaded relief)</figcaption></figure>
+      <figure><img id="ortho" alt="The orthophoto"><figcaption>Orthophoto</figcaption></figure>
+    </div>
+    <div id="raster-downloads">
+      <button id="dl-dem" title="ESRI ASCII grid: GDAL and QGIS read it">DEM (.asc)</button>
+      <button id="dl-dem-meta" title="How the rasters sit in the model: ground frame, cell size, extent">Frame (.json)</button>
+      <button id="dl-relief">Relief (.png)</button>
+      <button id="dl-ortho">Ortho (.png)</button>
+    </div>
   </div>
   <div id="log"></div>
 </aside>

@@ -17,6 +17,9 @@
 // (PatchMatch MVS on WebGPU, else on the CPU, then fusion):
 //   out: { type: "dense-log", line } | { type: "dense", positions: Float32Array, colours: Uint8Array,
 //          ply: ArrayBuffer, ms } | { type: "error", message }
+// After that, { cmd: "rasters", maxSize, orthoScale } makes a DEM and an orthophoto of the dense points:
+//   out: { type: "rasters", asc (ESRI ASCII grid), meta (JSON text), relief (PNG ArrayBuffer),
+//          ortho (PNG ArrayBuffer), lines, ms } | { type: "error", message }
 import init, { Session, photo_exif, focal_px_from_35mm } from "./pkg/visloc_sfm_web.js";
 
 const ready = init();
@@ -63,11 +66,21 @@ async function dense({ maxSize, sources }) {
   postMessage({ type: "dense", positions, colours, ply, ms: performance.now() - t0 }, [positions.buffer, colours.buffer, ply]);
 }
 
+function rasters({ maxSize, orthoScale }) {
+  if (!session) throw new Error("no model yet");
+  const t0 = performance.now();
+  const lines = [];
+  const [asc, meta, relief, ortho] = session.rasters(maxSize, orthoScale, (line) => lines.push(line));
+  postMessage({ type: "rasters", asc, meta, relief: relief.buffer, ortho: ortho.buffer, lines, ms: performance.now() - t0 },
+    [relief.buffer, ortho.buffer]);
+}
+
 onmessage = async (e) => {
   await ready;
-  if (e.data.cmd === "dense") {
+  if (e.data.cmd === "dense" || e.data.cmd === "rasters") {
     try {
-      await dense(e.data);
+      if (e.data.cmd === "dense") await dense(e.data);
+      else rasters(e.data);
     } catch (err) {
       postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });
     }

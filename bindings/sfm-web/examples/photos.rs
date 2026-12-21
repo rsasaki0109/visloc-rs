@@ -4,19 +4,21 @@
 //! ```text
 //! cargo run --release --example photos -- <folder> [--max-size 800] [--max-keypoints 2000]
 //!     [--focal F] [--window 8] [--exhaustive-max 40] [--out model.json]
-//!     [--dense 640] [--dense-sources 6] [--dense-out dense.ply]
+//!     [--dense 640] [--dense-sources 6] [--dense-out dense.ply] [--raster <dir>]
 //! ```
 //!
 //! `--dense` runs the page's dense step after the mapper (PatchMatch on
 //! images of that long side, then fusion); run it with
-//! `RAYON_NUM_THREADS=1` for the page's single thread.
+//! `RAYON_NUM_THREADS=1` for the page's single thread. `--raster` (with
+//! `--dense`) writes the page's rasters to a folder: `dem.asc`, `dem.json`,
+//! `relief.png` (shaded relief) and `ortho.png`.
 
 use std::time::Instant;
 
 use visloc_core::types::Camera;
 use visloc_sfm_web::{
-    candidate_pairs, decode, densify, extract, model_json, reconstruct, sift_config,
-    verify_matches, DenseOptions,
+    candidate_pairs, decode, densify, extract, model_json, rasters, reconstruct, sift_config,
+    verify_matches, DenseOptions, Rasters,
 };
 use visloc_vision::matching::BruteForceMatcher;
 
@@ -28,6 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out: Option<String> = None;
     let mut dense: Option<DenseOptions> = None;
     let mut dense_out: Option<String> = None;
+    let mut raster_dir: Option<std::path::PathBuf> = None;
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -57,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--no-planar-prior" => {
                 dense.get_or_insert_with(DenseOptions::default).planar_prior = false
             }
+            "--raster" => raster_dir = Some(next()?.into()),
             "--dense-out" => dense_out = Some(next()?),
             other => return Err(format!("unknown argument {other}").into()),
         }
@@ -146,17 +150,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(options) = dense {
         let t = Instant::now();
-        let points = densify(&model, &photos, &images, &options, &mut |line| {
+        let dense = densify(&model, &photos, &images, &options, &mut |line| {
             println!("  {line}")
         })?;
         println!(
             "dense: {} points in {:.1} s",
-            points.len(),
+            dense.points.len(),
             t.elapsed().as_secs_f64()
         );
         if let Some(path) = dense_out {
-            std::fs::write(&path, visloc_mvs::ply_bytes(&points))?;
+            std::fs::write(&path, visloc_mvs::ply_bytes(&dense.points))?;
             println!("wrote {path}");
+        }
+        if let Some(dir) = raster_dir {
+            let t = Instant::now();
+            let Rasters { dem, ortho } =
+                rasters(&dense, &visloc_mvs::RasterOptions::default(), &mut |line| {
+                    println!("  {line}")
+                })?;
+            println!("rasters: {:.1} s", t.elapsed().as_secs_f64());
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(dir.join("dem.asc"), dem.esri_ascii())?;
+            std::fs::write(dir.join("dem.json"), dem.metadata_json())?;
+            std::fs::write(
+                dir.join("relief.png"),
+                visloc_mvs::png_rgba(dem.width, dem.height, &dem.hillshade_rgba()),
+            )?;
+            std::fs::write(
+                dir.join("ortho.png"),
+                visloc_mvs::png_rgba(ortho.width, ortho.height, &ortho.rgba),
+            )?;
+            println!("wrote {}", dir.display());
         }
     }
     Ok(())

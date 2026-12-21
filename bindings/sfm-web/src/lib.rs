@@ -15,7 +15,7 @@ mod dense;
 
 #[cfg(target_arch = "wasm32")]
 pub use dense::densify_gpu;
-pub use dense::{densify, split_points, DenseOptions};
+pub use dense::{densify, rasters, split_points, Dense, DenseOptions, Rasters};
 
 use image::RgbImage;
 use nalgebra::{Point2, Vector3};
@@ -638,7 +638,7 @@ mod web {
         /// Every photo at its working size, for the dense step.
         images: Vec<RgbImage>,
         /// The last `densify`'s points.
-        dense: Vec<visloc_mvs::FusedPoint>,
+        dense: Option<Dense>,
     }
 
     impl State {
@@ -675,7 +675,7 @@ mod web {
                     gpu: None,
                     model: None,
                     images: Vec::new(),
-                    dense: Vec::new(),
+                    dense: None,
                 })),
             }
         }
@@ -950,9 +950,9 @@ mod web {
                 s.model = Some(model);
                 s.photos = photos;
                 s.images = images;
-                let points = points.map_err(err)?;
-                let (positions, colours) = split_points(&points);
-                s.dense = points;
+                let dense = points.map_err(err)?;
+                let (positions, colours) = split_points(&dense.points);
+                s.dense = Some(dense);
                 let out = js_sys::Array::new();
                 out.push(&js_sys::Float32Array::from(&positions[..]));
                 out.push(&js_sys::Uint8Array::from(&colours[..]));
@@ -963,7 +963,40 @@ mod web {
         /// The last `densify`'s points as a binary PLY (positions, normals,
         /// colours), in the model's frame.
         pub fn dense_ply(&self) -> Vec<u8> {
-            visloc_mvs::ply_bytes(&self.state.borrow().dense)
+            let s = self.state.borrow();
+            visloc_mvs::ply_bytes(s.dense.as_ref().map_or(&[][..], |d| &d.points[..]))
+        }
+
+        /// A DEM and an orthophoto of the last `densify`'s points (see
+        /// [`rasters`]), the DEM at most `max_size` cells on a side and the
+        /// orthophoto `ortho_scale` pixels per cell. Returns `[dem.asc
+        /// (text), dem.json (text), shaded relief PNG, orthophoto PNG]`;
+        /// `on_log` receives a line per raster.
+        pub fn rasters(
+            &self,
+            max_size: u32,
+            ortho_scale: u32,
+            on_log: js_sys::Function,
+        ) -> Result<js_sys::Array, JsValue> {
+            let s = self.state.borrow();
+            let dense = s.dense.as_ref().ok_or_else(|| err("no dense points yet"))?;
+            let options = visloc_mvs::RasterOptions {
+                max_size: max_size as usize,
+                ortho_scale: ortho_scale as usize,
+                ..visloc_mvs::RasterOptions::default()
+            };
+            let Rasters { dem, ortho } = rasters(dense, &options, &mut |line| {
+                let _ = on_log.call1(&JsValue::NULL, &JsValue::from_str(line));
+            })
+            .map_err(err)?;
+            let out = js_sys::Array::new();
+            out.push(&JsValue::from_str(&dem.esri_ascii()));
+            out.push(&JsValue::from_str(&dem.metadata_json()));
+            let relief = visloc_mvs::png_rgba(dem.width, dem.height, &dem.hillshade_rgba());
+            out.push(&js_sys::Uint8Array::from(&relief[..]));
+            let ortho_png = visloc_mvs::png_rgba(ortho.width, ortho.height, &ortho.rgba);
+            out.push(&js_sys::Uint8Array::from(&ortho_png[..]));
+            Ok(out)
         }
 
         /// The model as COLMAP text (see [`colmap_text`]) for the photos
