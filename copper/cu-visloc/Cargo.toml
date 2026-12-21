@@ -8,6 +8,7 @@
 # Build it with `cd copper/cu-visloc && cargo build`.
 [package]
 name = "cu-visloc"
+default-run = "cu-visloc"
 version = "0.6.0"
 edition = "2021"
 rust-version = "1.98"
@@ -53,8 +54,18 @@ name = "copper_euroc_people"
 path = "examples/copper_euroc_people.rs"
 required-features = ["people"]
 
+[[bin]]
+name = "cu-visloc"
+path = "src/main.rs"
+required-features = ["demo"]
+
 [dependencies]
+rerun = { optional = true, version = "=0.43.2", default-features = false, features = ["sdk", "native_viewer"] }
+tokio = { optional = true, version = "1", features = ["rt-multi-thread"] }
+visloc-wasm = { optional = true, path = "../../bindings/wasm" }
+tempfile = { version = "3", optional = true }
 cu29 = "1.4"
+cu-sensor-payloads = { version = "1.4", optional = true }
 serde = { version = "1", features = ["derive"] }
 nalgebra = "0.33"
 serde_json = "1"
@@ -66,6 +77,7 @@ visloc-objects = { path = "../../pipelines/objects" }
 visloc-vision = { path = "../../crates/vision" }
 
 [features]
+demo = ["dep:cu-sensor-payloads", "dep:rerun", "dep:tokio", "dep:visloc-wasm", "dep:tempfile"]
 # `YoloxPeopleTask` with ONNX Runtime (loaded at run time from
 # ORT_DYLIB_PATH); without it, the task fails to load its model.
 people = ["visloc-objects/onnx-inference"]

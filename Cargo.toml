@@ -23,6 +23,13 @@ include = [
 keywords = ["visual-localization", "sfm", "colmap", "pnp", "slam"]
 categories = ["computer-vision", "science::robotics"]
 
+# Checkout-only launcher. The published library excludes tools and copper.
+[[bin]]
+name = "cu-visloc-demo"
+path = "tools/run_cu_visloc.rs"
+test = false
+bench = false
+
 [package.metadata.docs.rs]
 all-features = true
 

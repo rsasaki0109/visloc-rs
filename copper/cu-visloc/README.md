@@ -9,6 +9,46 @@ single images localized in a COLMAP map, and people placed in the map, as
 Copper tasks, plus a EuRoC playback source and TUM trajectory sinks for
 running them on recorded data.
 
+## Replay a walk in Rerun
+
+[![Rerun showing the tracked phone video, estimated 3D path, landmarks and performance plots](https://raw.githubusercontent.com/copper-project/visloc-rs/086456102c171863771ddf7aaf9ff0fc23a0393f/copper/cu-visloc/advio-rerun.png)](https://raw.githubusercontent.com/copper-project/visloc-rs/086456102c171863771ddf7aaf9ff0fc23a0393f/copper/cu-visloc/advio-rerun.png)
+
+*Copper replay of ADVIO 02 (Cortés et al., ECCV 2018, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)).*
+
+The optional `demo` feature builds the native Rerun viewer. Install
+Rust 1.98 with `rustup toolchain install 1.98.0` and put FFmpeg on your
+PATH. On Ubuntu, install `libudev-dev` and `pkg-config` for gamepad support.
+
+From the repository root, `cargo run -r` selects the Copper toolchain and
+enables the demo. From `copper/cu-visloc`, run the binary directly with
+
+```sh
+cargo run -r --locked --features demo
+```
+
+The Rerun desktop window opens on a one-minute walk through a shopping
+mall. The decoder reads the bundled video and the Copper graph streams
+results directly into the viewer in memory. No Rerun installation, camera
+or separate dataset download is needed.
+
+- **Camera** shows the phone video with green dots on tracked features.
+- **World** shows the estimated camera path in orange, the phone in yellow
+  and the current 3D landmarks in teal. Grid lines are five metres apart.
+  Drag to orbit and scroll to zoom.
+- **Plots** show the number of tracked features, speed in m/s and the time
+  spent processing each frame in Basalt in milliseconds.
+
+Press Space to pause the display, then scrub the timeline to inspect a
+frame. Close the window to stop the replay. The [Copper graph](sim.ron)
+feeds recorded IMU samples and camera frames into a native monocular
+Basalt session, which computes poses and tracks during playback.
+
+The [bundled recording](../../bindings/wasm/web/demo/README.md) is an
+excerpt from [ADVIO](https://github.com/AaltoVision/ADVIO), sequence 02,
+by S. Cortés, A. Solin, E. Rahtu and J. Kannala (ECCV 2018). The video and
+sensor data retain their [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)
+license.
+
 | task | Copper kind | inputs → outputs |
 |---|---|---|
 | `cu_visloc::tasks::BasaltVioTask` | `CuTask` | `ImuBatch`, `CameraFrame` → `VioPose` |
@@ -667,3 +707,45 @@ replay takes the feedback from the log.
 Every task is `Send + Sync` (checked at compile time), as cu29's `reflect`
 feature (used by Copper's monitors and debugger, and by `cu29-export`)
 requires.
+
+### Sensor timing in the phone graph
+
+The application loads the dataset once. Two source tasks share the same
+immutable recording and advance one exposure per Copper iteration. The
+camera stamps the exposure on the message (`Tov::Time`). The IMU stamps
+the batch interval and keeps the individual sample times for integration.
+Both use nanoseconds from the same dataset clock. Wall-clock pacing affects
+only when the application runs an iteration.
+
+The estimator receives the calibrated rig as a resource. It consumes IMU
+samples even on iterations without an image. A camera message must arrive
+in increasing exposure order with IMU coverage through that exposure.
+Replay includes the first sample at or after exposure. Live sources need
+clock synchronization and a bounded aligner if images can arrive earlier.
+The pose carries the exposure time so the viewer can use sensor time even
+when processing takes longer than a frame period.
+
+### Replace the camera
+
+Compare [sim.ron](sim.ron) with [tests/phone.ron](tests/phone.ron).
+The test replaces the decoder with a synthetic padded camera, skips one
+exposure and checks pose times. Run it without FFmpeg or a device using
+`cargo test --locked -r --features demo --bin cu-visloc`.
+
+1. Supply a Copper source with output `CuImage<Vec<u8>>` (the local
+   `CameraImage` alias). Set the negotiated width, height, byte stride,
+   FourCC, sequence number and exposure time. Clear the output on idle cycles.
+2. Bind the rig calibration for that resolution to both Luma and PhoneVio.
+   Luma accepts packed or padded GRAY, GREY, Y800 and even-width YUYV.
+   A compressed stream needs a decoder before Luma.
+3. For a live application, replace the replay loop and recorded IMU with
+   live scheduling and synchronized samples. The demo still uses the ADVIO
+   schedule. Changing a camera node alone cannot synchronize two clocks.
+
+FFmpeg writes directly into a pool buffer. Packed mono travels by handle
+through Luma to both consumers. Padded and YUYV inputs require one pass
+into a second pool. Each pool has two slots for this inline graph with
+task logging disabled. Holding both slots reports exhaustion. Release a
+handle to make its slot available again. Revisit capacity before adding
+asynchronous consumers. Rerun takes an owned copy so it can outlive the
+camera buffer. The separate stereo examples still use `CameraFrame`.
