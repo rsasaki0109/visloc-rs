@@ -1,0 +1,15 @@
+// Test graph: a camera at the origin of a saved map, with VIO odometry in
+// its own (offset) frame, feeding the map localization task.
+(
+    tasks: [
+        (id: "rig", type: "MapRig"),
+        (id: "localize", type: "cu_visloc::tasks::MapLocalizeTask"),
+        (id: "poses", type: "MapPoseCollector"),
+    ],
+    cnx: [
+        (src: "rig", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "rig", dst: "localize", msg: "cu_visloc::msgs::VioPose"),
+        (src: "localize", dst: "poses", msg: "cu_visloc::msgs::MapPose"),
+    ],
+    logging: (enable_task_logging: false),
+)

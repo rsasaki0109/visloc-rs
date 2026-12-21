@@ -1,0 +1,40 @@
+// visloc-rs on Copper: EuRoC playback -> Basalt stereo-inertial VIO -> TUM
+// trajectory file. The paths below are placeholders that
+// `examples/copper_euroc_vio.rs` replaces from its command line; to use this
+// graph in your own Copper app, put real paths here instead.
+(
+    tasks: [
+        (
+            id: "euroc",
+            type: "cu_visloc::tasks::EurocSource",
+            config: {
+                "dataset": "/path/to/MH_01_easy",
+                "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
+                "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
+            },
+        ),
+        (
+            id: "vio",
+            type: "cu_visloc::tasks::BasaltVioTask",
+            config: {
+                "calibration": "configs/basalt/variants/official_euroc_ds/euroc_ds_calib.json",
+                "config": "configs/basalt/variants/official_euroc_ds/euroc_config.json",
+                // Estimator on its own thread: keeps the Copper cycle short
+                // on a live robot. Inline (false) is deterministic per cycle.
+                "threaded": false,
+            },
+        ),
+        (
+            id: "trajectory",
+            type: "cu_visloc::tasks::TumTrajectorySink",
+            config: {"path": "copper_vio_trajectory.txt"},
+        ),
+    ],
+    cnx: [
+        // Output/input order matters: IMU first, then the camera frame.
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "euroc", dst: "vio", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "vio", dst: "trajectory", msg: "cu_visloc::msgs::VioPose"),
+    ],
+    logging: (enable_task_logging: false),
+)
