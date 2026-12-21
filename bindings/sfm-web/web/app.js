@@ -9,6 +9,9 @@ const $ = (id) => document.getElementById(id);
 // `?cpu` keeps SIFT and matching off the GPU (to compare)
 const SETTINGS = { maxSize: 800, maxKeypoints: 2000, window: 8, exhaustiveMax: 40,
   cpu: new URLSearchParams(location.search).has("cpu") };
+// the dense step: PatchMatch on images of this long side (`?dense=480` to
+// change it), with this many source views each
+const DENSE = { maxSize: Number(new URLSearchParams(location.search).get("dense")) || 640, sources: 6 };
 
 // ---------------------------------------------------------------- 3D view
 const canvas = $("view");
@@ -27,6 +30,10 @@ canvas.addEventListener("wheel", () => { spin = false; }, { passive: true });
 if (matchMedia("(pointer: coarse)").matches) $("hint").textContent = "one finger to orbit · two to pan and zoom";
 let content = new THREE.Group();
 scene.add(content);
+// the sparse points and the dense ones, once there are
+let sparsePoints = null;
+let densePoints = null;
+let extent = 1;
 
 function resize() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -69,8 +76,10 @@ function showModel(m) {
   const d = [];
   for (let i = 0; i < n; i++) d.push(Math.hypot(m.points[3 * i] - median[0], m.points[3 * i + 1] - median[1], m.points[3 * i + 2] - median[2]));
   d.sort((x, y) => x - y);
-  const extent = d[Math.floor(0.9 * (d.length - 1))] || 1;
-  content.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: extent / 250, vertexColors: true })));
+  extent = d[Math.floor(0.9 * (d.length - 1))] || 1;
+  sparsePoints = new THREE.Points(geo, new THREE.PointsMaterial({ size: extent / 250, vertexColors: true }));
+  densePoints = null;
+  content.add(sparsePoints);
 
   // cameras: a frustum per photo, world-to-camera rotation rows R, so a
   // pixel's ray is R^T [(u - cx) / fx, (v - cy) / fy, 1]
@@ -109,12 +118,27 @@ function showModel(m) {
   spin = true;
 }
 
+// The dense cloud in place of the sparse points (the cameras stay).
+function showDense(positions, colours) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  const c = new Float32Array(colours.length);
+  for (let i = 0; i < colours.length; i++) c[i] = colours[i] / 255;
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(c, 3));
+  if (densePoints) content.remove(densePoints);
+  densePoints = new THREE.Points(geo, new THREE.PointsMaterial({ size: extent / 500, vertexColors: true }));
+  content.add(densePoints);
+  if (sparsePoints) sparsePoints.visible = false;
+}
+
 // ---------------------------------------------------------------- run
 let worker = null;
 // the last run: its photos (kept for the COLMAP export) and what the worker sent back
 let photos = [];
 let result = null;
 let model = null;
+// the dense step's PLY, once it has run
+let densePly = null;
 const bar = (id, f) => { $(id).style.width = `${Math.round(100 * f)}%`; };
 const log = (line) => { $("log").textContent += line + "\n"; $("log").scrollTop = 1e9; };
 const busy = (on) => {
@@ -122,17 +146,21 @@ const busy = (on) => {
   $("files").disabled = on;
   $("folder").disabled = on;
   $("video").disabled = on;
+  $("dense").disabled = on;
   document.body.classList.toggle("busy", on);
 };
 
 function reset() {
-  for (const id of ["features", "match", "map"]) {
+  for (const id of ["features", "match", "map", "dense"]) {
     bar(`b-${id}`, 0);
     $(`s-${id}`).textContent = "";
   }
   $("result").textContent = "";
   $("backend").textContent = "";
   $("downloads").hidden = true;
+  $("dense").hidden = true;
+  $("dl-dense").hidden = true;
+  densePly = null;
   $("log").textContent = "";
 }
 
@@ -180,7 +208,21 @@ function run(list, focal, extra = {}) {
       $("result").innerHTML = `<b>${model.cameras.length} of ${n}</b> photos placed, <b>${(model.points.length / 3).toLocaleString()}</b> points, ` +
         `focal ${model.intrinsics[0].toFixed(1)} px${from} — ${(m.total_ms / 1000).toFixed(0)} s in all, on this device.`;
       $("downloads").hidden = false;
+      $("dense").hidden = model.cameras.length < 2;
       showModel(model);
+      busy(false);
+    } else if (m.type === "dense-log") {
+      log(`dense: ${m.line}`);
+      if (m.line.startsWith("PatchMatch on")) $("s-dense").textContent = m.line.startsWith("PatchMatch on WebGPU") ? "on the GPU…" : "on the CPU (slow)…";
+    } else if (m.type === "dense") {
+      bar("b-dense", 1);
+      const n = m.positions.length / 3;
+      $("s-dense").textContent = `${n.toLocaleString()} points, ${(m.ms / 1000).toFixed(1)} s`;
+      log(`dense: ${n} points in ${(m.ms / 1000).toFixed(1)} s`);
+      densePly = m.ply;
+      $("dl-dense").hidden = false;
+      $("dense").hidden = true;
+      showDense(m.positions, m.colours);
       busy(false);
     } else if (m.type === "error") {
       $("result").textContent = `Stopped: ${m.message}`;
@@ -385,6 +427,15 @@ function plyBlob() {
   return new Blob([header, body.buffer], { type: "application/octet-stream" });
 }
 $("dl-ply").addEventListener("click", () => save("points.ply", plyBlob()));
+$("dl-dense").addEventListener("click", () => save("dense.ply", new Blob([densePly], { type: "application/octet-stream" })));
+
+$("dense").addEventListener("click", () => {
+  if (!worker || !model) return;
+  busy(true);
+  bar("b-dense", 0.5);
+  $("s-dense").textContent = "running…";
+  worker.postMessage({ cmd: "dense", ...DENSE });
+});
 
 // A zip of stored (uncompressed) entries: photos do not compress, and the
 // text is small next to them.

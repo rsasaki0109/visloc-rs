@@ -35,6 +35,12 @@ visitor's photos dropped as files or folders, and starts the mapper from
 their EXIF's 35 mm equivalent focal length. Still open: threads, video, and
 photos of several sizes (one camera each).
 
+And a dense step after the mapper (W5, §9): `Session::densify` runs
+`visloc-mvs`'s PatchMatch (ACMMP: multi-scale, planar prior, geometric
+consistency) on WebGPU in the page's worker and fuses the maps into a
+coloured point cloud the page draws and exports (`dense.ply`). Still open
+there: DEM and orthophoto rasters, and a GPU fusion.
+
 ## 0. Product UX (the target)
 
 > No upload, no install, no setup. Drop images or a video, run the pipeline in
@@ -214,3 +220,83 @@ Minimum microbenchmarks before any performance claim:
 
 (Both since superseded by `bindings/sfm-web`, except the string export; see
 the status at the top.)
+
+## 9. Reference: WebSfM, and the dense step (W5)
+
+F. Dahle, "WebSfM: photogrammetry in a browser tab", arXiv:2612.31255
+(December 2026; MIT code at github.com/fdahle/websfm). It is the closest
+prior art to this page: Rust kernels compiled to WebAssembly, with WebGPU
+shaders, running SfM *and* multi-view stereo in a tab, and producing dense
+clouds, DEMs, orthophotos and meshes. It compares against COLMAP, Metashape
+and OpenDroneMap on ETH3D, drone (EuroSDR RPAS, UseGeo, Mill19) and
+historical film datasets.
+
+| | WebSfM | `bindings/sfm-web` |
+|---|---|---|
+| Features | SIFT; ALIKED, DISK, SuperPoint (ONNX) | SIFT (VLFeat-compatible, WebGPU or CPU) |
+| Matching | NN + ratio, or LightGlue; RANSAC F | ratio-tested mutual NN (WebGPU or CPU); two-view verification |
+| Mapper | E seed pair, P3P PnP, LM BA (Huber, Schur) | the COLMAP-port incremental mapper |
+| Lenses | Brown-Conrady, Kannala-Brandt | one PINHOLE camera, one photo size |
+| Dense | PatchMatch with planar priors, depth fusion | **PatchMatch (ACMMP) on WebGPU, CPU fusion (W5)** |
+| Rasters | DEM, orthophoto, mesh | not yet (natively: TSDF mesh) |
+
+What to take from it, in order:
+
+1. **Dense in the tab (done, W5).** `visloc-mvs` already had a wgpu
+   PatchMatch; what kept it out of the browser was the blocking readback
+   (`device.poll(wait)`), which a page cannot do. Now:
+   - `visloc-mvs` reads its model and images from memory
+     (`parse_text_model`, `Workspace::from_images`), writes PLY to memory
+     (`ply_bytes`), and has a clock that stands still on wasm
+     (`time_compat`, as `visloc-slam`'s).
+   - The multi-scale pipeline is async at its core
+     (`multi_scale_depth_maps_async` over an `AsyncEstimators` trait);
+     the existing blocking functions drive the same code with a waker that
+     never waits, so native results do not change (the dense PLY of the
+     courtyard sample is byte-identical before and after).
+   - `GpuPatchMatch` reads back without blocking (`estimate_async` and
+     friends) and implements `AsyncEstimators`. Natively the readback still
+     polls the device to completion, so its blocking API is unchanged.
+   - `sfm-web` keeps each photo at its working size and, after the model,
+     `Session::densify(max_size, sources, on_log)` runs the passes on a
+     second WebGPU device (SIFT's stays as it is), then fusion on the CPU.
+     Without WebGPU it falls back to the CPU with a light schedule (one
+     scale, two iterations, no planar prior), which is slow (below).
+2. **DEM and orthophoto rasters.** From the fused points (and normals):
+   pick a ground plane (the cameras' mean up, or a GNSS frame when the
+   photos carry one), splat points to a grid, take the top surface per cell,
+   fill small holes; the orthophoto samples the photos at the DEM's
+   surface. Both are cheap next to PatchMatch and fit the page. Worth it for
+   drone sets, where WebSfM is compared against OpenDroneMap.
+3. **Its benchmarks.** Run the page (headless, as §1 and the README do) on
+   ETH3D and a small drone set and report against native COLMAP, so the
+   page's numbers sit next to WebSfM's.
+4. Later: other lens models (needs undistortion before MVS, which assumes
+   PINHOLE), photos of several sizes, wasm threads for the CPU paths.
+
+### Measurements (ETH3D courtyard sample, 38 photos at 800 px)
+
+Native, one thread (`RAYON_NUM_THREADS=1`, the page's CPU fallback), with
+`examples/photos.rs --dense`:
+
+| schedule | images | time | points |
+|---|---|---|---|
+| default (2 scales, planar prior, 1 geometric pass, 6 sources) | 640 px | > 8 min (stopped after the first scale's photometric and prior passes: 230 s + 250 s) | – |
+| light (1 scale, 2 iterations, no prior, 1 geometric pass, 4 sources) | 400 px | 455 s | 164,624 |
+
+So the CPU path is a fallback only; the page is meant to densify on
+WebGPU.
+
+In headless Chromium with WebGPU on SwiftShader (a software Vulkan, so
+far slower than any real GPU; SfM with `?cpu`), the page's whole path, from
+picking photos to the drawn dense cloud and `dense.ply`:
+
+| photos | dense images | PatchMatch on | dense time | points |
+|---|---|---|---|---|
+| 10 | 240 px (default schedule) | WebGPU (SwiftShader) | 187 s | 40,453 |
+| 10 | 240 px (same) | native CPU, 4 threads | 43 s | 40,152 |
+| 8 | 160 px (same) | WebGPU (SwiftShader) | 71 s | 10,380 |
+
+The GPU and CPU passes agree (planar priors cover 91.4% / 94.8% of pixels
+at the two scales on WebGPU, 91.3% / 94.8% on the CPU; fused point counts
+within 1%). Times on a real GPU are still to be measured (§5).

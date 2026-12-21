@@ -16,6 +16,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a dense step after
+  the model. **Make the dense point cloud** runs `visloc-mvs`'s PatchMatch
+  (ACMMP) on WebGPU in the worker, fuses the maps into a coloured cloud,
+  draws it and saves `dense.ply`. For it, `visloc-mvs` gained
+  `multi_scale_depth_maps_async` (and `geometric_pass_async`,
+  `planar_prior_pass_async`) over an `AsyncEstimators` trait, non-blocking
+  `GpuPatchMatch::estimate*_async`, `Workspace::from_images`,
+  `parse_text_model` and `ply_bytes`; the blocking functions run the same
+  code, and their results are unchanged. Prompted by WebSfM
+  (arXiv:2612.31255); see docs/web-wasm-sfm_plan.md §9.
+
 - `scripts/make_companion_mask_gif.py` and
   `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a
   companion walking alongside stops the VIO (31.8 m for 120 m walked), and

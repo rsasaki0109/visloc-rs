@@ -11,6 +11,12 @@
 //! mapper stay on the CPU. The same functions build natively, where the tests
 //! run them on a synthetic scene.
 
+mod dense;
+
+#[cfg(target_arch = "wasm32")]
+pub use dense::densify_gpu;
+pub use dense::{densify, split_points, DenseOptions};
+
 use image::RgbImage;
 use nalgebra::{Point2, Vector3};
 use visloc_core::types::Camera;
@@ -629,6 +635,10 @@ mod web {
         gpu: Option<Gpu>,
         /// The last `reconstruct`'s model.
         model: Option<Model>,
+        /// Every photo at its working size, for the dense step.
+        images: Vec<RgbImage>,
+        /// The last `densify`'s points.
+        dense: Vec<visloc_mvs::FusedPoint>,
     }
 
     impl State {
@@ -664,6 +674,8 @@ mod web {
                     verified: Vec::new(),
                     gpu: None,
                     model: None,
+                    images: Vec::new(),
+                    dense: Vec::new(),
                 })),
             }
         }
@@ -766,6 +778,7 @@ mod web {
                 let p = found.map_err(err)?;
                 let n = p.features.keypoints.len() as u32;
                 s.photos.push(p);
+                s.images.push(img);
                 Ok(JsValue::from(n))
             })
         }
@@ -876,6 +889,83 @@ mod web {
             Ok(json)
         }
 
+        /// Dense reconstruction of the last model (see [`densify`]): PatchMatch
+        /// on images whose long side is `max_size` with `sources` source
+        /// views each, on WebGPU when the browser has it (else on the CPU,
+        /// far slower), then fusion. `on_log` receives a line per stage.
+        /// Resolves to `[positions, colours]`: `x y z` (`Float32Array`) and
+        /// `r g b` (`Uint8Array`) per point.
+        pub fn densify(
+            &self,
+            max_size: u32,
+            sources: u32,
+            on_log: js_sys::Function,
+        ) -> js_sys::Promise {
+            let state = Rc::clone(&self.state);
+            future_to_promise(async move {
+                let mut log = |line: &str| {
+                    let _ = on_log.call1(&JsValue::NULL, &JsValue::from_str(line));
+                };
+                let options = DenseOptions {
+                    max_image_size: max_size,
+                    num_sources: sources as usize,
+                    ..DenseOptions::default()
+                };
+                // Model, photos and images are taken out of the state while
+                // the GPU is awaited, and put back after.
+                let (model, photos, images) = {
+                    let mut s = state.borrow_mut();
+                    let model = s.model.take().ok_or_else(|| err("no model yet"))?;
+                    (
+                        model,
+                        std::mem::take(&mut s.photos),
+                        std::mem::take(&mut s.images),
+                    )
+                };
+                let gpu = match gpu_patch_match().await {
+                    Ok(gpu) => {
+                        log("PatchMatch on WebGPU");
+                        Some(gpu)
+                    }
+                    Err(e) => {
+                        log(&format!("PatchMatch on the CPU, one thread: {e}"));
+                        None
+                    }
+                };
+                let points = match &gpu {
+                    Some(gpu) => {
+                        densify_gpu(&model, &photos, &images, &options, gpu, &mut log).await
+                    }
+                    None => {
+                        let cpu = DenseOptions {
+                            scales: 1,
+                            iterations: 2,
+                            planar_prior: false,
+                            ..options
+                        };
+                        densify(&model, &photos, &images, &cpu, &mut log)
+                    }
+                };
+                let mut s = state.borrow_mut();
+                s.model = Some(model);
+                s.photos = photos;
+                s.images = images;
+                let points = points.map_err(err)?;
+                let (positions, colours) = split_points(&points);
+                s.dense = points;
+                let out = js_sys::Array::new();
+                out.push(&js_sys::Float32Array::from(&positions[..]));
+                out.push(&js_sys::Uint8Array::from(&colours[..]));
+                Ok(out.into())
+            })
+        }
+
+        /// The last `densify`'s points as a binary PLY (positions, normals,
+        /// colours), in the model's frame.
+        pub fn dense_ply(&self) -> Vec<u8> {
+            visloc_mvs::ply_bytes(&self.state.borrow().dense)
+        }
+
         /// The model as COLMAP text (see [`colmap_text`]) for the photos
         /// at `width` x `height`: `[cameras.txt, images.txt, points3D.txt]`.
         pub fn colmap(&self, width: u32, height: u32) -> Result<Vec<String>, JsValue> {
@@ -883,6 +973,27 @@ mod web {
             let model = s.model.as_ref().ok_or_else(|| err("no model yet"))?;
             Ok(colmap_text(model, &s.photos, width, height).into())
         }
+    }
+
+    /// A WebGPU device for PatchMatch, separate from SIFT's.
+    async fn gpu_patch_match() -> Result<visloc_mvs::GpuPatchMatch, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| format!("no WebGPU adapter: {e}"))?;
+        let ctx = GpuContext::from_adapter(instance, &adapter)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(visloc_mvs::GpuPatchMatch::with_context(ctx))
     }
 }
 

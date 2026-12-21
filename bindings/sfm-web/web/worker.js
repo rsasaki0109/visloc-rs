@@ -13,6 +13,10 @@
 //        | { type: "match", done, total, verified, ms } | { type: "mapping", verified }
 //        | { type: "model", model (JSON), colmap: [cameras, images, points3D], size: [w, h],
 //            orientations, ms, total_ms } | { type: "error", message }
+// After a model, { cmd: "dense", maxSize, sources } runs the dense step on the same session
+// (PatchMatch MVS on WebGPU, else on the CPU, then fusion):
+//   out: { type: "dense-log", line } | { type: "dense", positions: Float32Array, colours: Uint8Array,
+//          ply: ArrayBuffer, ms } | { type: "error", message }
 import init, { Session, photo_exif, focal_px_from_35mm } from "./pkg/visloc_sfm_web.js";
 
 const ready = init();
@@ -45,10 +49,33 @@ async function adapterLabel() {
 
 const median = (v) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];
 
+// The last run's session, kept for the dense step.
+let session = null;
+
+async function dense({ maxSize, sources }) {
+  if (!session) throw new Error("no model yet");
+  const t0 = performance.now();
+  // the stages' own timings read 0 in wasm (no clock there): the time
+  // since the start instead
+  const onLog = (line) => postMessage({ type: "dense-log", line: `${line.replace(/ 0\.0 s$/, "")} (${((performance.now() - t0) / 1000).toFixed(1)} s)` });
+  const [positions, colours] = await session.densify(maxSize, sources, onLog);
+  const ply = session.dense_ply().buffer;
+  postMessage({ type: "dense", positions, colours, ply, ms: performance.now() - t0 }, [positions.buffer, colours.buffer, ply]);
+}
+
 onmessage = async (e) => {
   await ready;
+  if (e.data.cmd === "dense") {
+    try {
+      await dense(e.data);
+    } catch (err) {
+      postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });
+    }
+    return;
+  }
   const { photos, maxSize, maxKeypoints, focal, window, exhaustiveMax, cpu, mm35: mm35Hint, keyframes } = e.data;
-  const session = new Session(maxKeypoints, focal);
+  session?.free();
+  session = new Session(maxKeypoints, focal);
   const t0 = performance.now();
   try {
     let gpu = null, reason = cpu ? "CPU chosen" : "";
@@ -115,7 +142,7 @@ onmessage = async (e) => {
     postMessage({ type: "model", model, colmap, size: out, orientations, ms, total_ms: performance.now() - t0 });
   } catch (err) {
     postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });
-  } finally {
     session.free();
+    session = null;
   }
 };

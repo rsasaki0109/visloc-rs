@@ -4,13 +4,19 @@
 //! ```text
 //! cargo run --release --example photos -- <folder> [--max-size 800] [--max-keypoints 2000]
 //!     [--focal F] [--window 8] [--exhaustive-max 40] [--out model.json]
+//!     [--dense 640] [--dense-sources 6] [--dense-out dense.ply]
 //! ```
+//!
+//! `--dense` runs the page's dense step after the mapper (PatchMatch on
+//! images of that long side, then fusion); run it with
+//! `RAYON_NUM_THREADS=1` for the page's single thread.
 
 use std::time::Instant;
 
 use visloc_core::types::Camera;
 use visloc_sfm_web::{
-    candidate_pairs, decode, extract, model_json, reconstruct, sift_config, verify_matches,
+    candidate_pairs, decode, densify, extract, model_json, reconstruct, sift_config,
+    verify_matches, DenseOptions,
 };
 use visloc_vision::matching::BruteForceMatcher;
 
@@ -20,6 +26,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut max_size, mut max_keypoints, mut focal, mut window, mut exhaustive_max) =
         (800u32, 2000usize, 0.0f64, 8usize, 40usize);
     let mut out: Option<String> = None;
+    let mut dense: Option<DenseOptions> = None;
+    let mut dense_out: Option<String> = None;
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -29,6 +37,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--window" => window = next()?.parse()?,
             "--exhaustive-max" => exhaustive_max = next()?.parse()?,
             "--out" => out = Some(next()?),
+            "--dense" => {
+                dense
+                    .get_or_insert_with(DenseOptions::default)
+                    .max_image_size = next()?.parse()?
+            }
+            "--dense-sources" => {
+                dense.get_or_insert_with(DenseOptions::default).num_sources = next()?.parse()?
+            }
+            "--dense-scales" => {
+                dense.get_or_insert_with(DenseOptions::default).scales = next()?.parse()?
+            }
+            "--dense-iterations" => {
+                dense.get_or_insert_with(DenseOptions::default).iterations = next()?.parse()?
+            }
+            "--dense-geom" => {
+                dense.get_or_insert_with(DenseOptions::default).geom_passes = next()?.parse()?
+            }
+            "--no-planar-prior" => {
+                dense.get_or_insert_with(DenseOptions::default).planar_prior = false
+            }
+            "--dense-out" => dense_out = Some(next()?),
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -44,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = sift_config(max_keypoints);
     let t = Instant::now();
     let mut photos = Vec::new();
+    let mut images = Vec::new();
     for f in &files {
         let img = decode(&std::fs::read(f)?, max_size)?;
         photos.push(extract(
@@ -51,6 +81,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &img,
             &cfg,
         )?);
+        if dense.is_some() {
+            images.push(img);
+        }
     }
     let mean = photos
         .iter()
@@ -110,6 +143,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(out) = out {
         std::fs::write(&out, model_json(&model, &photos))?;
         println!("wrote {out}");
+    }
+    if let Some(options) = dense {
+        let t = Instant::now();
+        let points = densify(&model, &photos, &images, &options, &mut |line| {
+            println!("  {line}")
+        })?;
+        println!(
+            "dense: {} points in {:.1} s",
+            points.len(),
+            t.elapsed().as_secs_f64()
+        );
+        if let Some(path) = dense_out {
+            std::fs::write(&path, visloc_mvs::ply_bytes(&points))?;
+            println!("wrote {path}");
+        }
     }
     Ok(())
 }

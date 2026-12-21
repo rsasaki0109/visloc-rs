@@ -11,6 +11,7 @@ use crate::pass_setup::{Params, PassSetup};
 use crate::patch_match::{
     finish_pass_depth_map, DepthMap, DetailRestorer, PatchMatchOptions, MAX_COST,
 };
+use crate::pipeline::{block_on_ready, AsyncEstimators};
 use crate::planar_prior::{PlanarPrior, PlanarPriorOptions};
 use crate::workspace::Workspace;
 
@@ -82,9 +83,21 @@ impl GpuPatchMatch {
         options: &PatchMatchOptions,
         prior: Option<&[DepthMap]>,
     ) -> DepthMap {
+        block_on_ready(self.estimate_async(ws, view, options, prior))
+    }
+
+    /// [`GpuPatchMatch::estimate`] for a browser, where it must not block.
+    pub async fn estimate_async(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        prior: Option<&[DepthMap]>,
+    ) -> DepthMap {
         let start = prior.map(|maps| &maps[view]);
-        let (planes, costs, classes, pass_classes) =
-            self.run(ws, view, options, prior, start, None, DetailRestorer::Off);
+        let (planes, costs, classes, pass_classes) = self
+            .run_async(ws, view, options, prior, start, None, DetailRestorer::Off)
+            .await;
         DepthMap {
             classes,
             ..finish_pass_depth_map(
@@ -106,8 +119,21 @@ impl GpuPatchMatch {
         start: &DepthMap,
         restorer: DetailRestorer,
     ) -> DepthMap {
-        let (planes, costs, classes, pass_classes) =
-            self.run(ws, view, options, None, Some(start), None, restorer);
+        block_on_ready(self.estimate_from_async(ws, view, options, start, restorer))
+    }
+
+    /// [`GpuPatchMatch::estimate_from`] for a browser.
+    pub async fn estimate_from_async(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        start: &DepthMap,
+        restorer: DetailRestorer,
+    ) -> DepthMap {
+        let (planes, costs, classes, pass_classes) = self
+            .run_async(ws, view, options, None, Some(start), None, restorer)
+            .await;
         DepthMap {
             classes,
             ..finish_pass_depth_map(
@@ -130,15 +156,37 @@ impl GpuPatchMatch {
         start: &DepthMap,
         prior: &PlanarPrior,
     ) -> DepthMap {
-        let (planes, costs, classes, pass_classes) = self.run(
+        block_on_ready(self.estimate_with_prior_async(
             ws,
             view,
             options,
-            None,
-            Some(start),
-            Some((prior_options, prior)),
-            DetailRestorer::Off,
-        );
+            prior_options,
+            start,
+            prior,
+        ))
+    }
+
+    /// [`GpuPatchMatch::estimate_with_prior`] for a browser.
+    pub async fn estimate_with_prior_async(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        prior_options: &PlanarPriorOptions,
+        start: &DepthMap,
+        prior: &PlanarPrior,
+    ) -> DepthMap {
+        let (planes, costs, classes, pass_classes) = self
+            .run_async(
+                ws,
+                view,
+                options,
+                None,
+                Some(start),
+                Some((prior_options, prior)),
+                DetailRestorer::Off,
+            )
+            .await;
         DepthMap {
             classes,
             ..finish_pass_depth_map(
@@ -191,6 +239,22 @@ impl GpuPatchMatch {
     /// `restorer` deciding which pixels may leave their start plane.
     #[allow(clippy::too_many_arguments)]
     fn run(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        prior: Option<&[DepthMap]>,
+        start: Option<&DepthMap>,
+        planar: Option<(&PlanarPriorOptions, &PlanarPrior)>,
+        restorer: DetailRestorer,
+    ) -> PassOutput {
+        block_on_ready(self.run_async(ws, view, options, prior, start, planar, restorer))
+    }
+
+    /// [`GpuPatchMatch::run`], with readbacks that wait without blocking
+    /// (in a browser, the page's event loop completes them).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_async(
         &self,
         ws: &Workspace,
         view: usize,
@@ -436,7 +500,7 @@ impl GpuPatchMatch {
         let mut anchored: Option<Vec<bool>> = None;
         run(&self.init, &init_group, (gw, gh));
         // `classify` on the current planes with the settings in `slot`.
-        let classify = |slot: usize| -> Vec<Class> {
+        let classify = async |slot: usize| -> Vec<Class> {
             let classify_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("mvs-classify"),
                 layout: &self.classify.get_bind_group_layout(0),
@@ -459,7 +523,7 @@ impl GpuPatchMatch {
             });
             run(&self.classify, &classify_group, (gw, gh));
             let mut codes = vec![0u32; w * h];
-            read_into(device, queue, &classes_buf, &mut codes);
+            read_into(device, queue, &classes_buf, &mut codes).await;
             codes
                 .iter()
                 .map(|&c| match c {
@@ -488,7 +552,7 @@ impl GpuPatchMatch {
                 queue.write_buffer(&classes_buf, 0, bytemuck::cast_slice(&codes));
                 start_classes.to_vec()
             } else {
-                classify(anchor_slot)
+                classify(anchor_slot).await
             };
             let nearest = deformable::nearest_strong(&classes, w, h, d.nearest_radius);
             pass_classes = Some(classes.clone());
@@ -507,7 +571,7 @@ impl GpuPatchMatch {
             run(&self.find_anchors, &anchors_group, (gw, gh));
             if debug {
                 let mut codes = vec![0u32; w * h];
-                read_into(device, queue, &classes_buf, &mut codes);
+                read_into(device, queue, &classes_buf, &mut codes).await;
                 let share = |c: u32| {
                     100.0 * codes.iter().filter(|&&x| x == c).count() as f64 / (w * h) as f64
                 };
@@ -530,14 +594,14 @@ impl GpuPatchMatch {
         }
 
         let classes = if sort.is_some() {
-            classify(sort_slot)
+            classify(sort_slot).await
         } else {
             Vec::new()
         };
         let mut planes = vec![[0.0f32; 4]; w * h];
-        read_into(device, queue, &planes_buf, &mut planes);
+        read_into(device, queue, &planes_buf, &mut planes).await;
         let mut costs = vec![0.0f32; w * h];
-        read_into(device, queue, &costs_buf, &mut costs);
+        read_into(device, queue, &costs_buf, &mut costs).await;
         if let (Some(anchored), Some(start)) = (&anchored, start) {
             // Pixels whose depth moved by more than 1% from the start, with
             // and without anchors.
@@ -568,6 +632,60 @@ impl GpuPatchMatch {
             );
         }
         (planes, costs, classes, pass_classes)
+    }
+}
+
+/// The GPU's passes for [`crate::multi_scale_depth_maps_async`]: the
+/// photometric passes keep their costs (the planar prior reads them), the
+/// planar prior and geometric passes drop theirs, as nothing reads them.
+impl AsyncEstimators for GpuPatchMatch {
+    async fn photometric(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+    ) -> DepthMap {
+        self.estimate_async(ws, view, options, None).await
+    }
+
+    async fn photometric_from(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        start: &DepthMap,
+        restorer: DetailRestorer,
+    ) -> DepthMap {
+        self.estimate_from_async(ws, view, options, start, restorer)
+            .await
+    }
+
+    async fn prior(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        prior_options: &PlanarPriorOptions,
+        start: &DepthMap,
+        prior: &PlanarPrior,
+    ) -> DepthMap {
+        let mut map = self
+            .estimate_with_prior_async(ws, view, options, prior_options, start, prior)
+            .await;
+        map.cost = Vec::new();
+        map
+    }
+
+    async fn geometric(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        earlier: &[DepthMap],
+    ) -> DepthMap {
+        let mut map = self.estimate_async(ws, view, options, Some(earlier)).await;
+        map.cost = Vec::new();
+        map
     }
 }
 
@@ -605,13 +723,19 @@ fn f16_bits(x: f32) -> u16 {
     sign | out as u16
 }
 
-/// Copies the start of `buffer` back to the host, into `out`.
-fn read_into<T: bytemuck::Pod>(
+/// Copies the start of `buffer` back to the host, into `out`. Natively
+/// the device is polled until the copy is done, so the future is ready at
+/// its first poll (a blocking readback); in a browser, where nothing may
+/// block, the page's event loop completes the mapping.
+async fn read_into<T: bytemuck::Pod>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     buffer: &wgpu::Buffer,
     out: &mut [T],
 ) {
+    use std::sync::{Arc, Mutex};
+    use std::task::{Poll, Waker};
+
     let len = std::mem::size_of_val(out);
     if len == 0 {
         return;
@@ -628,12 +752,30 @@ fn read_into<T: bytemuck::Pod>(
     encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, len as u64);
     queue.submit(Some(encoder.finish()));
     let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
+    type MapState = (Option<Result<(), wgpu::BufferAsyncError>>, Option<Waker>);
+    let state: Arc<Mutex<MapState>> = Arc::new(Mutex::new((None, None)));
+    let callback_state = Arc::clone(&state);
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let mut state = callback_state.lock().expect("map callback lock");
+        state.0 = Some(result);
+        if let Some(waker) = state.1.take() {
+            waker.wake();
+        }
     });
+    #[cfg(not(target_arch = "wasm32"))]
     device.poll(wgpu::PollType::wait_indefinitely()).ok();
-    let _ = rx.recv();
+    let mapped = std::future::poll_fn(|cx| {
+        let mut state = state.lock().expect("map future lock");
+        match state.0.take() {
+            Some(result) => Poll::Ready(result),
+            None => {
+                state.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    })
+    .await;
+    mapped.expect("mapping an MVS readback buffer");
     bytemuck::cast_slice_mut::<T, u8>(out)
         .copy_from_slice(&slice.get_mapped_range().expect("map range"));
     staging.unmap();

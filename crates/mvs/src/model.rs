@@ -101,10 +101,24 @@ pub fn read_text_model(dir: &Path) -> Result<SparseModel, ModelError> {
         let path = dir.join(name);
         std::fs::read_to_string(&path).map_err(|source| ModelError::Io { path, source })
     };
+    parse_text_model(
+        &read("cameras.txt")?,
+        &read("images.txt")?,
+        &read("points3D.txt")?,
+    )
+}
+
+/// Parses a model from the contents of `cameras.txt`, `images.txt` and
+/// `points3D.txt`, for callers that hold them in memory.
+pub fn parse_text_model(
+    cameras: &str,
+    images: &str,
+    points: &str,
+) -> Result<SparseModel, ModelError> {
     Ok(SparseModel {
-        cameras: parse_cameras(&read("cameras.txt")?)?,
-        images: parse_images(&read("images.txt")?)?,
-        points: parse_points(&read("points3D.txt")?)?,
+        cameras: parse_cameras(cameras)?,
+        images: parse_images(images)?,
+        points: parse_points(points)?,
     })
 }
 

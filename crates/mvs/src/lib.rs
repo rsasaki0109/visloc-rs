@@ -23,6 +23,7 @@ pub mod patch_match;
 pub mod pipeline;
 pub mod planar_prior;
 pub mod ply;
+mod time_compat;
 pub mod workspace;
 
 #[cfg(feature = "cuda")]
@@ -32,15 +33,16 @@ pub use fusion::{fuse, fuse_with, FusedPoint, FusionOptions};
 #[cfg(feature = "gpu")]
 pub use gpu::GpuPatchMatch;
 pub use mesh::{Mesh, MeshOptions, TsdfMesher};
-pub use model::{read_text_model, SparseModel};
+pub use model::{parse_text_model, read_text_model, SparseModel};
 pub use patch_match::{
     estimate, estimate_from, estimate_with_prior, photometric_score, DepthMap, DetailRestorer,
     PatchMatchOptions, ViewSelection,
 };
 pub use pipeline::{
-    geometric_pass, multi_scale_depth_maps, planar_prior_pass, Estimator, MultiScaleOptions,
+    geometric_pass, geometric_pass_async, multi_scale_depth_maps, multi_scale_depth_maps_async,
+    planar_prior_pass, planar_prior_pass_async, AsyncEstimators, Estimator, MultiScaleOptions,
     PriorEstimator, StartEstimator,
 };
 pub use planar_prior::{planar_prior, PlanarPrior, PlanarPriorOptions};
-pub use ply::write_ply;
+pub use ply::{ply_bytes, write_ply};
 pub use workspace::{View, Workspace, WorkspaceOptions};
