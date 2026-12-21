@@ -376,6 +376,17 @@ impl DirectKltStream {
         self.process_frame_with_timing(frame, &mut timing)
     }
 
+    /// As [`Self::process_frame`], returning the previous left image storage
+    /// for reuse. The current image stays in the frontend until the next
+    /// successful call. The first frame has no retired buffer.
+    pub fn process_frame_recycling(
+        &mut self,
+        frame: StereoFrame,
+    ) -> Result<(TrackFrameOutput, Vec<u16>), StreamError> {
+        let mut timing = TimingBreakdown::from_env();
+        self.process_frame_with_timing_impl(frame, &[], Vector3::zeros(), &mut timing)
+    }
+
     /// Processes one stereo frame while recording optional disjoint frontend
     /// sub-buckets in the adapter-owned timing collector.
     pub fn process_frame_with_timing(
@@ -384,6 +395,7 @@ impl DirectKltStream {
         timing: &mut TimingBreakdown,
     ) -> Result<TrackFrameOutput, StreamError> {
         self.process_frame_with_timing_impl(frame, &[], Vector3::zeros(), timing)
+            .map(|(output, _)| output)
     }
 
     /// Processes a stereo frame with raw IMU samples for optional rotation
@@ -400,6 +412,7 @@ impl DirectKltStream {
         timing: &mut TimingBreakdown,
     ) -> Result<TrackFrameOutput, StreamError> {
         self.process_frame_with_timing_impl(frame, imu, gyro_bias, timing)
+            .map(|(output, _)| output)
     }
 
     fn process_frame_with_timing_impl(
@@ -408,7 +421,7 @@ impl DirectKltStream {
         imu: &[ImuSample],
         gyro_bias: Vector3<f64>,
         timing: &mut TimingBreakdown,
-    ) -> Result<TrackFrameOutput, StreamError> {
+    ) -> Result<(TrackFrameOutput, Vec<u16>), StreamError> {
         if let Some(previous_frame) = self.previous_frame {
             if frame.frame_id <= previous_frame.frame_id
                 || frame.timestamp_ns <= previous_frame.timestamp_ns
@@ -798,7 +811,11 @@ impl DirectKltStream {
 
         self.cumulative_rejects.merge_from(&counters);
         self.tracks = current_tracks;
-        self.previous = Some(current);
+        let retired = self
+            .previous
+            .replace(current)
+            .map(|old| old.cam0.into_base_pixels())
+            .unwrap_or_default();
         self.previous_patches = current_patches;
         let output = TrackFrameOutput {
             frame: BasaltFrame::new(frame.frame_id, frame.timestamp_ns, 0),
@@ -811,7 +828,7 @@ impl DirectKltStream {
         };
         self.previous_frame = Some(output.frame);
         timing.finish(TimingBucket::FrontendOutput, output_started);
-        Ok(output)
+        Ok((output, retired))
     }
 }
 
