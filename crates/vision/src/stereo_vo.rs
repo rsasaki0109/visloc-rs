@@ -4016,6 +4016,119 @@ mod tests {
     }
 
     #[test]
+    fn motion_prior_pnp_challenger_recovers_background_motion_from_a_crossing_object() {
+        let camera = camera();
+        let truth = Pose {
+            world_to_camera: SE3::new(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, -0.4)),
+        };
+        let crossing = Pose {
+            world_to_camera: SE3::new(UnitQuaternion::identity(), Vector3::new(1.5, 0.0, -1.2)),
+        };
+        let mut corrs = Vec::new();
+        let mut push = |pose: &Pose, x: f64, y: f64, z: f64| {
+            let point3d = Point3::new(x, y, z);
+            let point2d = camera
+                .project(&pose.transform_world_point(&point3d))
+                .expect("synthetic point projects");
+            corrs.push(Correspondence2D3D {
+                point2d,
+                point3d,
+                confidence: None,
+            });
+        };
+        // Static background: 40 points spread over the view, 15-40 m away.
+        for i in 0..40 {
+            let (col, row) = ((i % 8) as f64, (i / 8) as f64);
+            push(
+                &truth,
+                -10.0 + 2.8 * col,
+                -3.0 + 1.2 * row,
+                15.0 + 3.0 * ((i * 7 % 9) as f64),
+            );
+        }
+        // A large object close to the camera, moving across it: 45 points.
+        for i in 0..45 {
+            let (col, row) = ((i % 9) as f64, (i / 9) as f64);
+            push(
+                &crossing,
+                -3.0 + 0.7 * col,
+                -2.0 + 0.5 * row,
+                8.0 + 0.3 * ((i * 5 % 4) as f64),
+            );
+        }
+        // Mismatches that agree with neither motion.
+        for i in 0..15 {
+            let f = i as f64;
+            corrs.push(Correspondence2D3D {
+                point2d: Point2::new(40.0 + 77.0 * f, 30.0 + 21.0 * f),
+                point3d: Point3::new(5.0 - 0.7 * f, 1.0, 12.0 + f),
+                confidence: None,
+            });
+        }
+        assert_eq!(corrs.len(), 100);
+        let selected = PnpSelectedReport {
+            pose: crossing.clone(),
+            inlier_count: 45,
+            correspondence_count: corrs.len(),
+            mean_reprojection_error: 0.1,
+        };
+        let history_t = vec![Vector3::new(0.0, 0.0, -0.45); 6];
+        let history_r = vec![Vector3::zeros(); 6];
+        let pnp = PnPRansac {
+            reprojection_threshold: 2.0,
+            ..PnPRansac::default()
+        };
+        let mut config = StereoVoFrontendConfig::default();
+        config.pnp_min_inliers = 10;
+
+        let (unchanged, fired) = motion_prior_pnp_challenger(
+            Some(selected.clone()),
+            &pnp,
+            &corrs,
+            &camera,
+            &history_t,
+            &history_r,
+            &config,
+        );
+        assert!(!fired, "off by default");
+        assert_eq!(unchanged, Some(selected.clone()));
+
+        config.motion_prior_pnp = true;
+        let (report, fired) = motion_prior_pnp_challenger(
+            Some(selected.clone()),
+            &pnp,
+            &corrs,
+            &camera,
+            &history_t,
+            &history_r,
+            &config,
+        );
+        assert!(fired);
+        let report = report.expect("challenger keeps a report");
+        let err =
+            (report.pose.world_to_camera.translation - truth.world_to_camera.translation).norm();
+        assert!(err < 0.05, "recovered translation error {err}");
+        assert!(report.inlier_count >= 40);
+
+        // Strong consensus is left alone.
+        let strong = PnpSelectedReport {
+            inlier_count: 60,
+            ..selected
+        };
+        let (kept, fired) = motion_prior_pnp_challenger(
+            Some(strong.clone()),
+            &pnp,
+            &corrs,
+            &camera,
+            &history_t,
+            &history_r,
+            &config,
+        );
+        assert!(!fired);
+        assert_eq!(kept, Some(strong));
+    }
+
+    #[test]
     fn translation_direction_rescue_requires_fast_history_and_weak_consensus() {
         let mut config = StereoVoFrontendConfig::default();
         config.translation_direction_rescue_min_history = 4;
