@@ -522,21 +522,18 @@ impl Undistort {
 
     /// The frame on the pinhole camera, in the estimator's 8-bit-in-u16
     /// layout; pixels with no source are black.
-    fn apply(&self, gray: &[u8]) -> Vec<u16> {
+    fn apply(&self, gray: &[u8], dst: &mut Vec<u16>) {
         let w = self.width;
-        self.source
-            .iter()
-            .map(|s| {
-                let Some((k, fx, fy)) = *s else { return 0 };
-                let k = k as usize;
-                let (fx, fy) = (u32::from(fx), u32::from(fy));
-                let top = u32::from(gray[k]) * (256 - fx) + u32::from(gray[k + 1]) * fx;
-                let bottom = u32::from(gray[k + w]) * (256 - fx) + u32::from(gray[k + w + 1]) * fx;
-                // 16 fractional bits; round to 8-bit, stored in the high byte.
-                let v = (top * (256 - fy) + bottom * fy + (1 << 15)) >> 16;
-                (v.min(255) as u16) << 8
-            })
-            .collect()
+        dst.extend(self.source.iter().map(|s| {
+            let Some((k, fx, fy)) = *s else { return 0 };
+            let k = k as usize;
+            let (fx, fy) = (u32::from(fx), u32::from(fy));
+            let top = u32::from(gray[k]) * (256 - fx) + u32::from(gray[k + 1]) * fx;
+            let bottom = u32::from(gray[k + w]) * (256 - fx) + u32::from(gray[k + w + 1]) * fx;
+            // 16 fractional bits; round to 8-bit, stored in the high byte.
+            let v = (top * (256 - fy) + bottom * fy + (1 << 15)) >> 16;
+            (v.min(255) as u16) << 8
+        }));
     }
 }
 
@@ -582,6 +579,7 @@ fn averaged_gravity<'a>(
 pub struct Session {
     rig: PhoneRig,
     undistort: Option<Undistort>,
+    pixel_scratch: Vec<u16>,
     overrides: Vec<(String, serde_json::Value)>,
     adapter: BasaltVioEstimatorAdapter,
     imu: VecDeque<ImuSample>,
@@ -655,6 +653,7 @@ impl Session {
         let adapter = Self::adapter(&rig, &overrides)?;
         Ok(Self {
             undistort: Undistort::new(&rig),
+            pixel_scratch: Vec::new(),
             sync: TimeSync::new(
                 rig.fx,
                 rig.fy,
@@ -1159,11 +1158,12 @@ impl Session {
         self.keep_for_loops(timestamp_ns, &pixels);
         let (w, h) = (self.rig.width as usize, self.rig.height as usize);
         let cam0 = RawU16Image::new(w, h, pixels).map_err(|e| e.to_string())?;
-        let tracks = self
+        let (tracks, retired) = self
             .adapter
             .frontend
-            .process_frame(StereoFrame::new(self.front_seq, timestamp_ns, cam0, None))
+            .process_frame_recycling(StereoFrame::new(self.front_seq, timestamp_ns, cam0, None))
             .map_err(|e| e.to_string())?;
+        self.pixel_scratch = retired;
         self.front_seq += 1;
         self.after_frontend(timestamp_ns, tracks)
     }
@@ -1348,6 +1348,7 @@ impl Session {
             &pixels,
             on_mapped,
         )?;
+        self.pixel_scratch = pixels;
         self.gpu_seq += 1;
         self.gpu_submitted = Some(timestamp_ns);
         Ok(())
@@ -1426,15 +1427,18 @@ impl Session {
 
     /// A frame's pixels as the frontend takes them (undistorted when the
     /// rig has lens distortion).
-    fn pixels(&self, gray: &[u8]) -> Result<Vec<u16>, String> {
+    fn pixels(&mut self, gray: &[u8]) -> Result<Vec<u16>, String> {
         let (w, h) = (self.rig.width as usize, self.rig.height as usize);
         if gray.len() != w * h {
             return Err(format!("frame is {} bytes, expected {w}x{h}", gray.len()));
         }
-        Ok(match &self.undistort {
-            Some(undistort) => undistort.apply(gray),
-            None => gray.iter().map(|&v| u16::from(v) << 8).collect(),
-        })
+        let mut pixels = std::mem::take(&mut self.pixel_scratch);
+        pixels.clear();
+        match &self.undistort {
+            Some(undistort) => undistort.apply(gray, &mut pixels),
+            None => pixels.extend(gray.iter().map(|&v| u16::from(v) << 8)),
+        }
+        Ok(pixels)
     }
 
     /// A frame's IMU bookkeeping, before the estimator runs on it.
@@ -1747,6 +1751,52 @@ mod tests {
                 self.next += 1;
             }
         }
+    }
+
+    #[test]
+    fn retired_pixels_are_reused_only_after_tracking() {
+        let mut session = session_with_imu(0.5, 0.0);
+        // The still-start gate can deliberately rebuild the frontend.
+        session.still_start.enabled = false;
+        let gray: Vec<u8> = (0..360 * 480)
+            .map(|i| ((i % 360 / 12 + i / 360 / 12) % 2 * 255) as u8)
+            .collect();
+        let mut pointers = Vec::new();
+        for frame in 1..=4 {
+            session.process(frame * 33_333_333, &gray).unwrap();
+            if frame == 1 {
+                assert!(session.pixel_scratch.is_empty());
+            } else {
+                assert_eq!(session.pixel_scratch.len(), gray.len());
+                assert!(session
+                    .pixel_scratch
+                    .iter()
+                    .copied()
+                    .eq(gray.iter().map(|&v| u16::from(v) << 8)));
+                pointers.push(session.pixel_scratch.as_ptr());
+            }
+        }
+        assert_ne!(pointers[0], pointers[1]);
+        assert_eq!(pointers[0], pointers[2]);
+
+        session.reset().unwrap();
+        session.process(200_000_000, &gray).unwrap();
+        assert!(session.pixel_scratch.is_empty());
+    }
+
+    #[test]
+    fn remap_overwrites_the_recycled_destination() {
+        let mut camera = rig();
+        camera.distortion[0] = 0.1;
+        let mut session = Session::new(camera, Vec::new()).unwrap();
+        let gray = vec![255; 360 * 480];
+        session.pixel_scratch = session.pixels(&gray).unwrap();
+        assert!(session.pixel_scratch.contains(&(255 << 8)));
+        let allocation = session.pixel_scratch.as_ptr();
+        let black = session.pixels(&vec![0; gray.len()]).unwrap();
+        assert_eq!(allocation, black.as_ptr());
+        assert_eq!(black.len(), gray.len());
+        assert!(black.iter().all(|&v| v == 0));
     }
 
     fn session_with_imu(seconds: f64, swing: f64) -> Session {
