@@ -13,12 +13,15 @@ page.on("pageerror", (e) => console.error(e.message));
 await page.goto(process.argv[2] ?? "http://127.0.0.1:8787/");
 await page.waitForFunction(() => crossOriginIsolated && window.demoResult);
 await page.click("#b-demo");
-await page.waitForFunction(() => window.demoResult(), null, { timeout: 300000, polling: 1000 });
+await page.waitForSelector("#b-contents", { timeout: 300000 });
 await page.waitForTimeout(1500);
+await page.click("#b-contents");
+await page.click("#b-read"); // downloads the reader's models
+await page.waitForFunction(() => window.demoResult(), null, { timeout: 600000, polling: 1000 });
 const kept = await page.evaluate(() => window.demoResult());
 await browser.close();
 const round = (key, v) => (typeof v === "number" ? Math.round(v * 1e4) / 1e4 : v);
 const out = (name) => new URL(`../web/demo/${name}`, import.meta.url);
 writeFileSync(out("result.json"), JSON.stringify(kept.result, round) + "\n");
 writeFileSync(out("result.jpg"), Buffer.from(kept.sheet.split(",")[1], "base64"));
-console.log(`${kept.result.pictured.length} products`);
+console.log(`${kept.result.pictured.length} products, ${kept.result.words.filter((w) => w.length).length} of ${kept.result.words.length} kinds named`);

@@ -35,6 +35,17 @@ export class StoreView {
       this.onManual?.();
     });
 
+    // A tap, not a turn of the view.
+    let down = null;
+    canvas.addEventListener("pointerdown", (e) => (down = [e.clientX, e.clientY, e.timeStamp]));
+    canvas.addEventListener("pointerup", (e) => {
+      if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 8 || e.timeStamp - down[2] > 500) return;
+      const r = canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2((2 * (e.clientX - r.left)) / r.width - 1, 1 - (2 * (e.clientY - r.top)) / r.height), this.camera);
+      const hit = ray.intersectObjects(this.shelves.children)[0];
+      if (hit) this.onTap?.(this.faces.indexOf(hit.object.parent.userData.face));
+    });
+
     const lambert = (color, extra) => new THREE.MeshLambertMaterial({ color, ...extra });
     this.materials = {
       shelf: lambert("#fbfbf9"),
@@ -158,6 +169,31 @@ export class StoreView {
       g.userData.face = f;
       this.shelves.add(g);
     }
+  }
+
+  /** Puts every shelf's number over it. */
+  number() {
+    this.shelves.children.forEach((g, k) => {
+      const c = document.createElement("canvas"), f = g.userData.face;
+      c.width = c.height = 96;
+      const p = c.getContext("2d");
+      p.fillStyle = BLUE;
+      p.beginPath();
+      p.arc(48, 48, 46, 0, 7);
+      p.fill();
+      p.fillStyle = "#fff";
+      p.font = "600 60px system-ui, sans-serif";
+      p.textAlign = "center";
+      p.textBaseline = "middle";
+      p.fillText(k + 1, 48, 52);
+      const map = new THREE.CanvasTexture(c);
+      map.colorSpace = THREE.SRGBColorSpace;
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map, depthTest: false }));
+      label.position.set((f.u[0] + f.u[1]) / 2, DEPTH / 2, f.top + 0.4);
+      label.scale.set(0.6, 0.6, 1);
+      label.renderOrder = 1;
+      g.add(label);
+    });
   }
 
   drawProducts() {
@@ -299,7 +335,7 @@ export class StoreView {
     for (const g of this.shelves.children) {
       const { origin, along } = g.userData.face;
       const front = (eye.x - origin[0]) * along[1] - (eye.y - origin[1]) * along[0] > 0;
-      for (const m of g.children) m.material = front ? this.materials.shelf : this.materials.ghost;
+      for (const m of g.children) if (m.isMesh) m.material = front ? this.materials.shelf : this.materials.ghost;
     }
     this.renderer.render(this.scene, this.camera);
   }
