@@ -265,9 +265,112 @@ odometry itself:
   the re-measured baseline differs most on 00 (1.23 → 3.99 m). Only rows
   within one table are comparable.
 
-The filter therefore stays opt-in. It is the first candidate for the uniform
-configuration once the EuRoC flights and seq02 are re-measured with it, and
-once the seq09 / seq06 pose-graph sensitivity is understood.
+The filter therefore stays opt-in. The 06 sensitivity came from the pose
+graph's odometry edges (next section); with those fixed, 3 px still helps
+05 (1.60 → 1.27 m) but costs 06 (0.89 → 1.01 m) and 09 (2.05 → 2.28 m), so
+it remains a candidate until the EuRoC flights and seq02 are re-measured
+with it.
+
+## The pose-graph stage: odometry edges that price rotation like translation
+
+The 06 row at 4 px above is a pose-graph problem, not a frontend one: the
+same odometry and the same 79 loops end at 1.6 m or 2.9 m. Every run now
+writes the graph its loop-closure pose graph solved to
+`full/loop_pose_graph.txt` (the pre-PGO VO poses, then each verified loop
+with its relative pose, inlier count and information matrix), and
+`examples/vo_loop_pose_graph_replay.rs` re-solves such a file in about a
+second, so the pose-graph stage can be studied on fixed inputs. Replaying the
+dumped graphs reproduces every run's final ATE to the millimetre.
+
+The cause is the odometry edge. Every sequential edge carried identity
+information, which prices 1 rad of rotation error like 1 m of translation
+error, while frame-to-frame VO rotation is good to about 1e-3 rad and its
+translation to centimetres. Loop misclosure is therefore cheapest to absorb
+by bending headings, and a heading bent early in the route moves every
+position after it — so small changes in which loops are verified move the
+result a lot. `--loop-sequential-sigmas <t_m>,<r_rad>`
+(`VoLoopClosureConfig::sequential_edge_sigmas`) gives each sequential edge
+`Ω = diag(1/σ_t² ×3, 1/σ_r² ×3)` instead.
+
+Replaying the dumped graphs (each column is one run's own VO poses and
+verified loops, re-solved; SE(3) ATE RMSE in metres; "s3"/"s4" are the
+`--ba-step-consistency-max-px 3`/`4` runs):
+
+| odometry edges | 06 | 06 s3 | 06 s4 | 05 | 05 s3 | 05 s4 | 09 | 09 s3 | 09 s4 | 07 | 07 s3 | 00 | 00 s3 |
+| --- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- | -- |
+| identity (before) | 1.63 | 1.12 | 2.88 | 1.79 | 1.27 | 1.24 | 2.12 | 2.33 | 2.22 | 1.40 | 1.42 | 3.99 | 3.41 |
+| σ 0.05 m, 0.002 rad | **0.89** | **1.01** | **1.03** | **1.60** | 1.27 | 1.23 | **2.05** | **2.28** | **2.16** | 1.39 | 1.40 | **3.79** | **3.25** |
+| σ 0.5 m, 0.002 rad | 0.90 | 1.01 | 1.04 | 1.48 | 1.27 | 1.25 | 1.61 | 1.78 | 1.66 | 1.57 | 1.36 | 4.05 | 3.32 |
+
+- **The 06 swing is gone**: 1.6 / 1.1 / 2.9 m becomes 0.89 / 1.01 / 1.03 m.
+  Any rotation-to-translation ratio of about 10 or more does this; the 06
+  numbers barely move between σ_r 0.0005 and 0.005 rad.
+- **0.05 m, 0.002 rad is the default in the benchmark script** because it
+  is the one setting tried that makes no run worse (worst case +0.003 m) and
+  it lowers the mean over these 13 runs from 2.06 to 1.80 m. Loosening the
+  translation further helps 05 and 09 more (σ_t 0.5 m: 09 2.12 → 1.61 m) but
+  costs 07 0.17 m and 00 0.05 m. σ was chosen on 05/06/09; 07 and 00 were
+  held out, and the 00 columns are also end-to-end runs of the benchmark
+  script with the new default (3.79 / 3.25 m, identical to the replay).
+- With the new edges GNC starts doing outlier work. On the 05 baseline it
+  down-weights one odometry edge, 2358 → 2359: the broken step that makes
+  that run's odometry-only ATE 13.6 m. With identity edges no edge was ever
+  down-weighted on these graphs.
+- The library default stays identity information (σ depends on frame rate
+  and motion scale); pass the option explicitly outside this benchmark.
+
+## The motion-prior challenger: a crossing vehicle that wins PnP
+
+On seq07 a truck crosses in front at frames 635–641. The PnP inlier ratio
+falls to 20–30 % and the consensus moves to the truck: the frontend reports
+1.2–1.6 m per frame while the car moves 0.3–0.4 m.
+
+`--motion-prior-pnp` (`StereoVoFrontendConfig::motion_prior_pnp`, off by
+default) adds a second hypothesis when the inlier ratio is at most 0.45. It
+predicts the pose from the previous relative motion, keeps the
+correspondences within 6 px of that prediction, solves PnP on them and scores
+the result on all correspondences. The challenger replaces the original pose
+only if it keeps at least half of the original inliers and lies closer to the
+prediction. Online BA then applies the per-pair consistency filter (3 px
+unless `--ba-step-consistency-max-px` is set) to those pairs, so the truck's
+matches do not come back through the BA tracks.
+
+### Accuracy profile for seq05 and seq07
+
+Added to the configuration below (for a repeated flag the last value wins):
+
+```
+--motion-prior-pnp --ba-step-consistency-max-px 3
+--online-ba-trigger-every 5 --online-ba-window 40 --online-ba-history 30
+--loop-max-verifications 0
+```
+
+`--loop-max-verifications 0` removes the cap. With 400, seq05 spends the
+budget before the final revisit (frames 2575–2635 ↔ 810–895), whose
+candidates are then never attempted; without it, verified loops go from 69
+to 144.
+
+These numbers are **not comparable with the tables above**: the reference is
+the KITTI raw GPS/INS (OXTS) trajectory, not the official poses, sampled at
+1,125 (seq05) and 377 (seq07) common timestamps. Each cell is SE(3) APE RMSE
+[m] / final-position error [m] / KITTI drift over 100–800 m [%].
+
+| run | 05 | 07 |
+| --- | --- | --- |
+| benchmark configuration | 1.55 / 6.52 / 0.54 | 1.12 / 1.02 / 0.93 |
+| accuracy profile | **0.85 / 1.11 / 0.415** | **0.41 / 0.63 / 0.421** |
+| profile, trigger 4 | 0.86 / 1.18 / 0.407 | 0.44 / 0.63 / 0.429 |
+| profile, trigger 6 | 0.78 / 1.08 / 0.405 | 0.42 / 0.64 / 0.441 |
+| profile, window 50 | 0.73 / 1.17 / 0.382 | 0.44 / 0.69 / 0.435 |
+| profile, window 35, history 25 | 0.91 / 1.09 / 0.428 | 0.37 / 0.67 / 0.395 |
+| ORB-SLAM3 stereo, `KITTI04-12.yaml`, median of 5 | 0.94 / 1.41 / 0.430 | 0.52 / 0.71 / 0.431 |
+
+- The profile was chosen on seq05 and the challenger was developed on seq07,
+  so neither sequence is held out. ORB-SLAM3 ran with its bundled settings.
+- One of the five ORB-SLAM3 runs on seq07 failed (5.27 m APE); the median is
+  unaffected.
+- 00, 02, 06 and 09 have not been run with the profile, so the benchmark
+  script keeps its defaults.
 
 ## Configuration
 
@@ -282,6 +385,7 @@ One configuration for all six sequences (the same stack as the
 --rescue-min-median-translation 0.5 --ba-exclude-rescued-pairs
 --motion-scale-rescue-max-inlier-ratio 0.45
 --loop-closure --loop-two-view-ba --loop-edge-information
+--loop-sequential-sigmas 0.05,0.002
 --loop-min-frame-gap 50 --loop-min-path-length 5 --loop-min-similarity 0.2
 --loop-vocab-k 64 --loop-max-candidates-per-frame 3 --loop-max-verifications 400
 ```

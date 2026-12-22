@@ -24,6 +24,29 @@ All notable changes to `visloc-rs` will be documented here.
   `<out>/video_frames.txt`; `visloc_gsplat_train::video_frames`. See
   docs/photos_to_splat.md ("From a video").
 
+- `StereoVoFrontendConfig::motion_prior_pnp` (example `--motion-prior-pnp`; off
+  by default): when PnP consensus is weak, a constant-velocity challenger is
+  solved on the correspondences near the predicted pose and replaces a
+  consensus captured by a crossing vehicle; online BA filters those pairs by
+  step consistency. `StereoVoPairDiagnostics` gains `motion_prior_rescued`,
+  also a new column in `frontend_pair_diagnostics.csv`. With the accuracy
+  profile in docs/kitti_multiseq_benchmark.md, APE against KITTI raw GPS/INS
+  is 0.85 m on seq05 and 0.41 m on seq07 (benchmark configuration 1.55 and
+  1.12 m); both sequences were used for tuning.
+
+- `VoLoopClosureConfig::sequential_edge_sigmas` (example
+  `--loop-sequential-sigmas <t_m>,<r_rad>`; benchmark script default
+  `0.05,0.002`, `none` restores the old edges; library default unchanged):
+  per-axis noise for the odometry edges of the loop-closure pose graph,
+  which carried identity information and so let the solver absorb loop
+  misclosure by bending headings. On fixed KITTI graphs (13 runs over
+  00/05/06/07/09) the mean SE(3) ATE drops 2.06 → 1.80 m with no run worse
+  by more than 3 mm, and seq06's 1.1–2.9 m swing between runs with the same
+  odometry and loops becomes 0.9–1.0 m. `optimize_vo_loop_pose_graph` exposes
+  the pose-graph stage on its own; every run writes the graph it solved to
+  `loop_pose_graph.txt`, and `examples/vo_loop_pose_graph_replay.rs`
+  re-solves one (docs/kitti_multiseq_benchmark.md).
+
 - `scripts/make_companion_mask_gif.py` and
   `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a
   companion walking alongside stops the VIO (31.8 m for 120 m walked), and
