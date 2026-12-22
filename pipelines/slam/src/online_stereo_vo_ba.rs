@@ -38,6 +38,10 @@ use crate::stereo_vo_ba::{
 use visloc_core::geometry::Pose;
 use visloc_core::types::Camera;
 
+/// Step-consistency gate (px) applied in BA to pairs whose frontend pose came
+/// from the motion-prior PnP challenger.
+const MOTION_PRIOR_STEP_CONSISTENCY_PX: f64 = 3.0;
+
 /// Configuration for [`OnlineStereoVoBa`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct OnlineStereoVoBaConfig {
@@ -265,7 +269,12 @@ where
         // be blanked index-aligned.
         let step_max_px = self.config.step_consistency_max_px;
         let temporal_owned: Option<Vec<Vec<DescriptorMatch>>> =
-            if self.config.exclude_rescued_pair_matches || step_max_px.is_some() {
+            if self.config.exclude_rescued_pair_matches
+                || step_max_px.is_some()
+                || self.frontend.pair_diagnostics[ext_start..end - 1]
+                    .iter()
+                    .any(|d| d.motion_prior_rescued)
+            {
                 Some(
                     (ext_start..end - 1)
                         .map(|i| {
@@ -278,6 +287,14 @@ where
                                 return Vec::new();
                             }
                             let matches = &self.frontend.temporal_matches_per_pair[i];
+                            // A motion-prior pair's matches include the moving
+                            // object the frontend rejected; keep only those
+                            // that agree with the pose it chose.
+                            let step_max_px = if d.motion_prior_rescued {
+                                Some(step_max_px.unwrap_or(MOTION_PRIOR_STEP_CONSISTENCY_PX))
+                            } else {
+                                step_max_px
+                            };
                             match step_max_px {
                                 Some(max_px) => retain_step_consistent_matches(
                                     matches,

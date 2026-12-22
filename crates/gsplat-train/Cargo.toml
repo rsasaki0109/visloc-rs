@@ -34,7 +34,7 @@ euroc = ["dep:rayon", "dep:visloc-slam", "dep:visloc-vision"]
 
 [dependencies]
 bytemuck = { workspace = true, optional = true }
-image = { version = "=0.25.5", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 nalgebra = { workspace = true }
 rayon = { workspace = true, optional = true }
 thiserror = { workspace = true }
@@ -83,6 +83,11 @@ required-features = ["gpu"]
 name = "gsplat_photos"
 path = "examples/gsplat_photos.rs"
 required-features = ["gpu", "euroc"]
+
+[[example]]
+name = "photos_sfm"
+path = "examples/photos_sfm.rs"
+required-features = ["euroc"]
 
 [[example]]
 name = "insv_stitch"

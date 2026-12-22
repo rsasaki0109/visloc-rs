@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#d9dadc">
+<title>Floor plan · visloc-rs</title>
+<script>
+  // Static hosts cannot send the headers wasm threads need: coi-sw.js adds
+  // them from the next load on (one reload a tab session at most).
+  if (!self.crossOriginIsolated && window.isSecureContext && navigator.serviceWorker) {
+    navigator.serviceWorker.register("coi-sw.js").then(() => navigator.serviceWorker.ready).then(() => {
+      if (!sessionStorage.getItem("plan-coi")) {
+        sessionStorage.setItem("plan-coi", "1");
+        location.reload();
+      }
+    }, (err) => console.warn("cross-origin isolation:", err));
+  }
+</script>
+<style>
+  :root { --ink: #202226; --muted: #62666e; --paper: #f5f5f3; --blue: #1f66e5; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+  body { font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: #d9dadc; }
+  [hidden] { display: none !important; }
+  button { font: inherit; min-height: 44px; padding: 8px 18px; border: 1px solid #b6b9be; border-radius: 10px; background: #fff; color: var(--ink); }
+  button.main { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  button:disabled { opacity: 0.45; }
+  button:focus-visible, a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  #sheet { max-width: 480px; margin: 0 auto; min-height: 100%; padding: max(28px, env(safe-area-inset-top)) 20px 28px; display: flex; flex-direction: column; gap: 16px; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0; }
+  p { margin: 0; }
+  small, .muted { color: var(--muted); font-size: 14px; }
+  .card { background: var(--paper); border-radius: 14px; padding: 16px; display: grid; gap: 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  #error { color: #b3261e; font-size: 14px; overflow-wrap: anywhere; }
+  #stage { position: fixed; inset: 0; display: grid; grid-template: 46% 54% / 100%; visibility: hidden; }
+  .running #stage { visibility: visible; }
+  .running #sheet { display: none; }
+  #camera { position: relative; overflow: hidden; background: #111; }
+  #video, #overlay, #plan { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #video { object-fit: contain; }
+  #scene { position: relative; }
+  .done #stage { grid-template: 0 100% / 100%; }
+  .done #stats, .done #b-finish, body:not(.done) :is(#b-back, #b-image, #b-data) { display: none; }
+  #note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 85%; padding: 8px 16px; border-radius: 10px; background: #fff; }
+  body:not(.done) #note { display: none; }
+  #rough { position: absolute; left: 16px; right: 16px; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 54px); font-size: 12px; color: var(--muted); }
+  body:not(.done) #rough { display: none; }
+  #counts { position: absolute; left: 16px; top: 10px; display: flex; gap: 22px; pointer-events: none; }
+  #counts b { display: block; font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  #counts span { font-size: 13px; color: var(--muted); }
+  #tools { position: absolute; right: 12px; bottom: max(14px, env(safe-area-inset-bottom)); display: flex; gap: 8px; }
+  #stats { position: absolute; left: 16px; bottom: max(16px, env(safe-area-inset-bottom)); max-width: 45%; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 6px 14px; border-radius: 10px; background: rgba(20, 22, 26, 0.82); color: #fff; font-size: 15px; text-align: center; }
+  @media (orientation: landscape) { #stage { grid-template: 100% / 36% 64%; } .done #stage { grid-template: 100% / 0 100%; } }
+</style>
+</head>
+<body>
+<main id="sheet">
+  <h1 data-t="title"></h1>
+  <p data-t="lead"></p>
+  <button class="main" id="b-demo" data-t="demo"></button>
+  <button id="b-result" data-t="result"></button>
+  <small data-t="demoNote"></small>
+  <section class="card">
+    <div class="head"><b data-t="model"></b><span class="muted" id="model-state" aria-live="polite"></span></div>
+    <div id="model-get" class="card" style="padding:0">
+      <small data-t="terms"></small>
+      <div class="row">
+        <button id="b-model" data-t="download"></button>
+        <button id="b-model-file" data-t="file"></button>
+        <input type="file" id="model-file" accept=".onnx" hidden>
+      </div>
+    </div>
+    <button class="main" id="b-start" data-t="start" disabled></button>
+    <small data-t="rough"></small>
+  </section>
+  <p id="error" role="alert"></p>
+  <small><a href="https://github.com/rsasaki0109/visloc-rs/blob/main/docs/floor_plan.md">visloc-rs</a></small>
+</main>
+<div id="stage">
+  <div id="camera">
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div id="status" role="status" hidden></div>
+  </div>
+  <div id="scene">
+    <canvas id="plan"></canvas>
+    <div id="counts"><div><span data-t="rooms"></span><b id="n-rooms">0</b></div><div><span data-t="total"></span><b id="n-total">–</b></div><div><span data-t="ceiling"></span><b id="n-ceiling">–</b></div></div>
+    <div id="note" hidden></div>
+    <div id="stats"></div>
+    <div id="rough" data-t="rough"></div>
+    <div id="tools">
+      <button class="main" id="b-finish" data-t="finish"></button>
+      <button id="b-back" data-t="back"></button>
+      <button id="b-data" data-t="data"></button>
+      <button class="main" id="b-image" data-t="image"></button>
+    </div>
+  </div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -89,7 +89,9 @@ LaMAria's test set. All tables, figures and the sensor-support matrix are in
 ## Try it
 
 **In the browser, nothing to install:** [photo SfM](https://rsasaki0109.github.io/visloc-rs/sfm/),
-[VIO](https://rsasaki0109.github.io/visloc-rs/slam/) and a
+[VIO](https://rsasaki0109.github.io/visloc-rs/slam/), a
+[store map](https://rsasaki0109.github.io/visloc-rs/store/), a
+[floor plan](https://rsasaki0109.github.io/visloc-rs/plan/) and a
 [Gaussian splat viewer](https://rsasaki0109.github.io/visloc-rs/splat/).
 
 **Locally** (Rust 1.88+ only; datasets are not bundled):
@@ -115,7 +117,7 @@ cargo run --example localize_dummy
 - **Rust library:** `cargo add visloc-rs` ([crates.io](https://crates.io/crates/visloc-rs), [API docs](https://docs.rs/visloc-rs))
 - **Python:** `pip install visloc` ([bindings](bindings/python/README.md))
 - **ROS 2:** VIO and map-localization nodes, no ROS install needed to build ([ros2/visloc-ros2](ros2/visloc-ros2/README.md)), with Nav2 integration ([navigation](docs/navigation.md))
-- **Copper (copper-rs):** the stereo-inertial VIO, the VIO with the online mapper (loop closure + global BA) and map localization as Copper tasks, including the ROS 2 nodes' wheel odometry fusion and calibration, map priors and recovery requests (fed back through a loop channel), with a EuRoC playback source ([copper/visloc-copper](copper/visloc-copper/README.md))
+- **Copper (copper-rs):** the stereo-inertial VIO, the VIO with the online mapper (loop closure + global BA) and map localization as Copper tasks, including the ROS 2 nodes' wheel odometry fusion and calibration, map priors and recovery requests (fed back through a loop channel), with a EuRoC playback source ([copper/cu-visloc](copper/cu-visloc/README.md))
 - **Prebuilt binaries:** `gsplat_photos`, `visloc_mvs`, `colmap_incremental_mapper` and `visloc_web` for Linux, Windows and macOS on each [release](https://github.com/rsasaki0109/visloc-rs/releases), or the container image `ghcr.io/rsasaki0109/visloc-rs` ([docker](docs/docker.md))
 
 ## Sensor support
@@ -217,6 +219,7 @@ ROS 2 nodes publish `map -> odom` for Nav2. Details:
 - [Results in detail](docs/results.md): every table, figure and run command
 - [Demo index](docs/demo_strategy.md) and [archived README details](docs/readme_details.md)
 - [Feature matrix](docs/feature_matrix.md), [API stability](docs/api_stability.md), [COLMAP compatibility](docs/colmap_compatibility.md), [migration notes](docs/migration.md)
+- [Store map](docs/store_map.md): shelves and products in 3D from a phone's walk
 - [Reproducibility contract](docs/reproducibility.md)
 - [Roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md)
 

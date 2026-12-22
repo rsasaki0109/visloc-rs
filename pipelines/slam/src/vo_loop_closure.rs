@@ -148,6 +148,40 @@ pub struct VoLoopClosureConfig {
     /// per-edge information that the isotropic edges omit. `false` keeps the
     /// scalar-weight loop edges.
     pub loop_edge_information: bool,
+    /// Per-axis noise of the sequential (odometry) edges. `None` keeps the
+    /// historical identity information on every sequential edge, which
+    /// prices one radian of rotation error the same as one metre of
+    /// translation error. Frame-to-frame VO rotation is far more precise
+    /// than that (≈1e-3 rad against ≈1e-2 m on KITTI), so an identity edge
+    /// lets the optimizer absorb loop misclosure by bending headings, and
+    /// small changes in the loop set swing the result. `Some` gives every
+    /// sequential edge `Ω = diag(1/σ_t², 1/σ_t², 1/σ_t², 1/σ_r², 1/σ_r², 1/σ_r²)`
+    /// (solver `[ρ; ω]` order).
+    pub sequential_edge_sigmas: Option<SequentialEdgeSigmas>,
+}
+
+/// Standard deviations of a sequential pose-graph edge, see
+/// [`VoLoopClosureConfig::sequential_edge_sigmas`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SequentialEdgeSigmas {
+    /// Translation noise per axis, metres.
+    pub translation_m: f64,
+    /// Rotation noise per axis, radians.
+    pub rotation_rad: f64,
+}
+
+impl SequentialEdgeSigmas {
+    /// The diagonal information matrix `diag(1/σ_t² ×3, 1/σ_r² ×3)`, or `None`
+    /// if either sigma is not a positive finite number.
+    pub fn information(&self) -> Option<Matrix6<f64>> {
+        let valid = |v: f64| v.is_finite() && v > 0.0;
+        if !valid(self.translation_m) || !valid(self.rotation_rad) {
+            return None;
+        }
+        let t = 1.0 / (self.translation_m * self.translation_m);
+        let r = 1.0 / (self.rotation_rad * self.rotation_rad);
+        Some(Matrix6::from_diagonal(&Vector6::new(t, t, t, r, r, r)))
+    }
 }
 
 impl Default for VoLoopClosureConfig {
@@ -179,6 +213,7 @@ impl Default for VoLoopClosureConfig {
             },
             refine_loops_two_view: false,
             loop_edge_information: false,
+            sequential_edge_sigmas: None,
         }
     }
 }
@@ -326,6 +361,10 @@ pub struct VoLoopClosureResult {
     /// GNC solver report. `None` when no loop was verified (PGO is skipped and
     /// the trajectory is returned unchanged).
     pub gnc: Option<PoseGraphGncResult>,
+    /// Per-loop-edge information matrix `Ω` the pose graph used, aligned with
+    /// `loop_constraints`. `None` entries fell back to the scalar inlier-count
+    /// weight (always `None` unless `loop_edge_information` is enabled).
+    pub loop_edge_informations: Vec<Option<Matrix6<f64>>>,
 }
 
 impl VoLoopClosureResult {
@@ -1340,6 +1379,8 @@ fn close_loops_on_vo_trajectory_with_globals_impl(
 
     let loop_constraints: Vec<LoopClosureConstraint> =
         refined.iter().map(|(c, _)| c.clone()).collect();
+    let loop_edge_informations: Vec<Option<Matrix6<f64>>> =
+        refined.iter().map(|(_, omega)| *omega).collect();
 
     if loop_constraints.is_empty() {
         return Ok(VoLoopClosureResult {
@@ -1349,29 +1390,67 @@ fn close_loops_on_vo_trajectory_with_globals_impl(
             verification_diagnostics,
             candidate_count: candidates.len(),
             gnc: None,
+            loop_edge_informations,
         });
     }
 
+    let (refined_poses, gnc) =
+        optimize_vo_loop_pose_graph(poses, &loop_constraints, &loop_edge_informations, config)?;
+
+    Ok(VoLoopClosureResult {
+        refined_poses,
+        loop_constraints,
+        candidate_pairs: candidates.clone(),
+        verification_diagnostics,
+        candidate_count: candidates.len(),
+        gnc: Some(gnc),
+        loop_edge_informations,
+    })
+}
+
+/// The pose-graph stage of [`close_loops_on_vo_trajectory`] on its own:
+/// anchor frame 0, chain every consecutive pair with its VO relative pose
+/// (weighted per [`VoLoopClosureConfig::sequential_edge_sigmas`]), add each
+/// loop constraint with its information matrix when given (else the scalar
+/// inlier-count weight), and solve with GNC. `informations` is aligned with
+/// `loop_constraints`; a shorter slice is treated as `None` for the rest.
+/// Returns the refined poses, index-aligned with `poses`.
+pub fn optimize_vo_loop_pose_graph(
+    poses: &[Pose],
+    loop_constraints: &[LoopClosureConstraint],
+    informations: &[Option<Matrix6<f64>>],
+    config: &VoLoopClosureConfig,
+) -> Result<(Vec<Pose>, PoseGraphGncResult), VoLoopClosureError> {
+    let n = poses.len();
     let mut graph = PoseGraph::new();
     for (index, pose) in poses.iter().enumerate() {
         graph.add_pose(index as u64, pose.clone());
     }
     graph.anchor(0);
-    for index in 0..n - 1 {
-        graph.add_sequential_edge(
-            index as u64,
-            (index + 1) as u64,
-            relative_world_to_camera(&poses[index], &poses[index + 1]),
-        );
+    let sequential_information = config
+        .sequential_edge_sigmas
+        .and_then(|sigmas| sigmas.information());
+    for index in 0..n.saturating_sub(1) {
+        let measurement = relative_world_to_camera(&poses[index], &poses[index + 1]);
+        match sequential_information {
+            Some(omega) => graph.add_edge_with_information(
+                index as u64,
+                (index + 1) as u64,
+                measurement,
+                PoseGraphEdgeKind::Sequential,
+                omega,
+            ),
+            None => graph.add_sequential_edge(index as u64, (index + 1) as u64, measurement),
+        }
     }
-    for (constraint, information) in &refined {
-        match information {
+    for (index, constraint) in loop_constraints.iter().enumerate() {
+        match informations.get(index).copied().flatten() {
             Some(omega) => graph.add_edge_with_information(
                 constraint.from_keyframe_id,
                 constraint.to_keyframe_id,
                 constraint.relative_pose.clone(),
                 PoseGraphEdgeKind::LoopClosure,
-                *omega,
+                omega,
             ),
             None => graph.add_loop_closure_constraint(constraint),
         }
@@ -1388,15 +1467,7 @@ fn close_loops_on_vo_trajectory_with_globals_impl(
                 .unwrap_or_else(|| poses[index].clone())
         })
         .collect();
-
-    Ok(VoLoopClosureResult {
-        refined_poses,
-        loop_constraints,
-        candidate_pairs: candidates.clone(),
-        verification_diagnostics,
-        candidate_count: candidates.len(),
-        gnc: Some(gnc),
-    })
+    Ok((refined_poses, gnc))
 }
 
 #[cfg(test)]
@@ -1939,6 +2010,103 @@ mod tests {
             max_eig / min_eig > 1.5,
             "expected anisotropy, eigenvalue ratio {}",
             max_eig / min_eig
+        );
+    }
+
+    #[test]
+    fn sequential_edge_sigmas_information_is_diagonal_and_rejects_bad_sigmas() {
+        let omega = SequentialEdgeSigmas {
+            translation_m: 0.1,
+            rotation_rad: 0.01,
+        }
+        .information()
+        .expect("valid sigmas");
+        for k in 0..3 {
+            assert!((omega[(k, k)] - 100.0).abs() < 1e-9);
+            assert!((omega[(k + 3, k + 3)] - 10_000.0).abs() < 1e-6);
+        }
+        assert!((omega - Matrix6::from_diagonal(&omega.diagonal())).norm() < 1e-12);
+        for (t, r) in [
+            (0.0, 0.01),
+            (0.1, -1.0),
+            (f64::NAN, 0.01),
+            (0.1, f64::INFINITY),
+        ] {
+            let sigmas = SequentialEdgeSigmas {
+                translation_m: t,
+                rotation_rad: r,
+            };
+            assert!(sigmas.information().is_none(), "{t} {r} should be rejected");
+        }
+    }
+
+    /// A circular drive whose VO over-measures distance on the second half
+    /// (rotation exact): with identity odometry information the PGO absorbs
+    /// the loop misclosure partly by bending headings, with rotation-tight
+    /// sigmas it puts the correction into translation, where the error is.
+    #[test]
+    fn sequential_edge_sigmas_route_translation_drift_into_translation() {
+        let n = 80;
+        let step_yaw = std::f64::consts::TAU / n as f64;
+        let gt_step = SE3::new(
+            UnitQuaternion::from_axis_angle(&Vector3::y_axis(), step_yaw),
+            Vector3::new(0.0, 0.0, -1.0),
+        );
+        let mut gt = vec![Pose::identity()];
+        let mut vo = vec![Pose::identity()];
+        for index in 1..n {
+            let scale = if index > n / 2 { 1.06 } else { 1.0 };
+            let vo_step = SE3::new(gt_step.rotation, gt_step.translation * scale);
+            gt.push(Pose {
+                world_to_camera: gt_step.compose(&gt[index - 1].world_to_camera),
+            });
+            vo.push(Pose {
+                world_to_camera: vo_step.compose(&vo[index - 1].world_to_camera),
+            });
+        }
+        let constraints: Vec<LoopClosureConstraint> = [(0, n - 1), (1, n - 2), (2, n - 1)]
+            .iter()
+            .map(|&(from, to)| LoopClosureConstraint {
+                from_keyframe_id: from as u64,
+                to_keyframe_id: to as u64,
+                relative_pose: relative_world_to_camera(&gt[from], &gt[to]),
+                inlier_count: 200,
+                inlier_ratio: 0.8,
+                mean_sampson_error: 0.5,
+                score: 1.0,
+            })
+            .collect();
+        // (max camera-centre error m, max heading error rad) against ground truth.
+        let errors = |config: &VoLoopClosureConfig| {
+            let (refined, _) = optimize_vo_loop_pose_graph(&vo, &constraints, &[], config)
+                .expect("pose graph solves");
+            refined
+                .iter()
+                .zip(&gt)
+                .fold((0.0_f64, 0.0_f64), |acc, (a, b)| {
+                    let centre = (a.camera_center_world() - b.camera_center_world()).norm();
+                    let heading = a
+                        .world_to_camera
+                        .rotation
+                        .angle_to(&b.world_to_camera.rotation);
+                    (acc.0.max(centre), acc.1.max(heading))
+                })
+        };
+        let identity = errors(&VoLoopClosureConfig::default());
+        let sigmas = errors(&VoLoopClosureConfig {
+            sequential_edge_sigmas: Some(SequentialEdgeSigmas {
+                translation_m: 0.05,
+                rotation_rad: 0.002,
+            }),
+            ..VoLoopClosureConfig::default()
+        });
+        assert!(
+            sigmas.0 < 0.8 * identity.0,
+            "rotation-tight odometry should cut the position error: {sigmas:?} vs {identity:?}"
+        );
+        assert!(
+            sigmas.1 < 0.2 * identity.1,
+            "rotation-tight odometry should keep headings: {sigmas:?} vs {identity:?}"
         );
     }
 }

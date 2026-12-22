@@ -1,0 +1,79 @@
+# Floor plan: a home's rooms from a phone's walk
+
+Look around in every room with a phone and walk through the doors: out come the
+rooms' outlines in metres, their areas, the ceiling's height and the doors.
+`visloc_objects::FloorPlanner` does it while you walk.
+
+White walls have too little texture for a point cloud, so a depth network
+([Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small),
+Apache-2.0) fills in. Its maps have no scale of their own; the visual-inertial
+odometry (VIO) gives it, with the poses:
+
+1. Every map is fitted (a scale and an offset) to the VIO's triangulated
+   points, to one floor and one ceiling that all maps share, and to the walls
+   found so far. Both heights are solved together with all fits.
+2. Up to 33 cm below the ceiling, above most furniture, windows and door
+   openings, what is upright is a wall. These points vote on a grid along the
+   walls' main direction.
+3. Lines with enough votes cut the grid into cells; a minimum cut tells inside
+   from outside; lines that a wall fills part the rooms. Where the phone walked
+   through such a wall there is a door.
+
+## On a phone
+
+<https://rsasaki0109.github.io/visloc-rs/plan/>, with a demo that needs no
+camera ([bindings/plan-web](../bindings/plan-web/README.md)).
+
+## Run
+
+On the virtual home (Node with Playwright, ffmpeg, three.js, onnxruntime,
+opencv, scipy):
+
+```bash
+python3 scripts/floor_plan/make_test_home.py --three three.module.js --out home
+(cd bindings/wasm && cargo run --release --example replay -- ../../home/phone.vrec \
+    --out ../../home/traj.csv --tracks-out ../../home/tracks.csv)
+python3 scripts/floor_plan/estimate_depth.py --model model_fp16.onnx --frames home/frames --out home/depth.bin
+cargo run --release --example objects_floor_plan -- --poses home/traj.csv --tracks home/tracks.csv \
+    --camera 465.5,465.5,179.5,319.5,360 --depth home/depth.bin --out plan.svg
+```
+
+## Measured
+
+On that home (26 s, two furnished rooms, one L-shaped; rendered, with a
+simulated IMU), with a map every 10th frame and after the final pass:
+
+| | Found | True |
+|---|---|---|
+| Living room | 19.3 m², 5.31 x 3.82 m, 6 corners | 19.0 m², 5.40 x 3.80 m, 6 corners |
+| Bedroom | 9.8 m², 3.03 x 3.22 m | 10.2 m², 3.08 x 3.30 m |
+| Ceiling | 2.40 m | 2.40 m |
+| Door | 0.75 m | 0.80 m |
+
+With a map every 25th or 30th frame, as on a slow phone, areas were off by up
+to 13 % and one run lost the L's corner.
+
+The method was made on that home. On a second one (`--home corridor`, 36 s)
+that it had not seen, it found all three rooms and both doors:
+
+| | Found | With the true poses | True |
+|---|---|---|---|
+| Living room | 22.3 m² | 19.8 m² | 19.7 m² |
+| Bedroom | 9.0 m² | 8.4 m² | 8.6 m² |
+| Corridor | 4.6 m² | 4.4 m² | 4.4 m² |
+| Ceiling | 2.60 m | 2.50 m | 2.50 m |
+
+So there the VIO's scale makes most of the error. Dropping the first 3 to 5
+seconds of a walk broke 3 of 6 plans of the two homes: the first look
+around matters.
+
+An update takes about 55 ms on a desktop core, the final pass 1.1 s.
+
+## Limits
+
+- **Not tried in a real home.** The sizes are estimates, not for contracts or
+  building work.
+- Walls stand at right angles, and the ceiling is level and one height.
+- Windows are not found, nor doors that nobody walked through; rooms not
+  entered are left out.
+- Cupboards up to the ceiling count as walls. What was not seen is guessed.

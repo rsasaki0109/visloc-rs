@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html,body{margin:0;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+<script type="module">
+// The virtual store of make_test_store.py, seen from its phone: `drawFrame(i)`.
+// World as in the scene file: metres, z up.
+import * as THREE from "three";
+
+const data = await (await fetch("scene.json")).json();
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(data.width, data.height);
+document.body.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#e9e8e2");
+scene.add(new THREE.HemisphereLight("#ffffff", "#b9b4a8", 3.0));
+const lamp = new THREE.DirectionalLight("#ffffff", 0.7);
+lamp.position.set(2, 1, 5);
+scene.add(lamp);
+
+// A repeatable pattern: value noise is enough for tiles and panels.
+let seed = 5;
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+function pattern(size, draw, rx, ry) {
+  const c = document.createElement("canvas"); c.width = c.height = size;
+  draw(c.getContext("2d"), size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 8;
+  return t;
+}
+const add = (w, d, h, x, y, z, material, parent = scene) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, d, h), material); m.position.set(x, y, z); parent.add(m); return m;
+};
+const tiles = pattern(1024, (g, s) => {
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+    const v = 196 + rand() * 14; g.fillStyle = `rgb(${v},${v - 6},${v - 18})`; g.fillRect(i * s / 4, j * s / 4, s / 4, s / 4);
+    for (let k = 0; k < 160; k++) { g.fillStyle = `rgba(90,80,60,${rand() * 0.16})`; g.fillRect((i + rand()) * s / 4, (j + rand()) * s / 4, 1 + rand() * 4, 1 + rand() * 3); }
+  }
+  g.strokeStyle = "#a39c8c"; g.lineWidth = 3; for (let i = 0; i <= 4; i++) { g.strokeRect(i * s / 4, -9, 0.1, s + 20); g.strokeRect(-9, i * s / 4, s + 20, 0.1); }
+}, 6, 4);
+add(12, 8, 0.02, 3.8, 1.5, -0.01, new THREE.MeshLambertMaterial({ map: tiles }));
+const panels = pattern(512, (g, s) => {
+  g.fillStyle = "#e8e7e1"; g.fillRect(0, 0, s, s); g.strokeStyle = "#bdbbb2"; g.lineWidth = 5; g.strokeRect(0, 0, s, s);
+  for (let k = 0; k < 500; k++) { g.fillStyle = `rgba(120,118,110,${rand() * 0.3})`; g.fillRect(rand() * s, rand() * s, 2, 2); }
+}, 20, 13);
+add(12, 8, 0.02, 3.8, 1.5, 2.8, new THREE.MeshBasicMaterial({ map: panels }));
+const glow = new THREE.MeshBasicMaterial({ color: "#ffffff" });
+for (const y of [0, 2.9]) for (let x = -1; x < 9; x += 1.9) add(1.3, 0.14, 0.03, x, y, 2.77, glow);
+const wall = new THREE.MeshLambertMaterial({ color: "#dedacf" });
+add(12, 0.05, 2.8, 3.8, -1.5, 1.4, wall); add(12, 0.05, 2.8, 3.8, 4.45, 1.4, wall);
+add(0.05, 8, 2.8, 8.55, 1.5, 1.4, wall); add(0.05, 8, 2.8, -1.8, 1.5, 1.4, wall);
+
+const metal = new THREE.MeshLambertMaterial({ color: "#e4e3df" }), back = new THREE.MeshLambertMaterial({ color: "#8f8d88" });
+const strips = ["#c9302c", "#e9b820", "#2f6fb3", "#d9d8d2", "#3a8f4d"];
+const inAisle = data.shelves.map((s, k) => {
+  const g = new THREE.Group(); g.position.set(s.start[0], s.start[1], 0); g.rotation.z = s.yaw; scene.add(g);
+  const L = s.length, D = s.depth;                      // x along the front, y into the shelf
+  add(L, 0.02, s.top, L / 2, D, s.top / 2, back, g);
+  for (const u of [0, L]) add(0.03, D, s.top, u, D / 2, s.top / 2, metal, g);
+  for (let u = 1.2; u < L - 0.3; u += 1.2) add(0.015, D, s.top, u, D / 2 + 0.05, s.top / 2, metal, g);
+  add(L, D, 0.03, L / 2, D / 2, s.top, metal, g);
+  for (const z of s.boards) {
+    add(L, D + 0.02, 0.02, L / 2, D / 2 - 0.01, z - 0.012, metal, g);
+    add(L, 0.008, 0.04, L / 2, -0.025, z - 0.02, new THREE.MeshLambertMaterial({ color: strips[k] }), g);
+    for (let u = 0.1; u < L - 0.1; u += 0.16 + rand() * 0.14) {
+      const tag = pattern(64, (c) => { c.fillStyle = "#fdfdf8"; c.fillRect(0, 0, 64, 64); c.fillStyle = "#222"; c.font = "bold 34px Inter,sans-serif"; c.fillText((rand() * 9).toFixed(2).slice(0, 3), 4, 46); for (let q = 0; q < 6; q++) c.fillRect(4 + rand() * 50, 8 + q, 9 * rand(), 1); }, 1, 1);
+      add(0.055, 0.004, 0.034, u, -0.031, z - 0.02, new THREE.MeshBasicMaterial({ map: tag }), g);
+    }
+  }
+  return g;
+});
+
+const loader = new THREE.TextureLoader();
+const fronts = await Promise.all(data.textures.map(async (f) => {
+  const t = await loader.loadAsync(f.file); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return new THREE.MeshBasicMaterial({ map: t });
+}));
+const bodies = data.textures.map((f) => new THREE.MeshLambertMaterial({ color: f.color }));
+for (const p of data.products) {
+  const g = new THREE.Group(); g.position.set(...p.at); g.rotation.z = p.yaw; scene.add(g);
+  add(p.w * 0.96, 0.09, p.h * 0.98, 0, 0.05, p.h * 0.49, bodies[p.texture], g);
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(p.w, p.h), fronts[p.texture]);
+  front.rotation.x = Math.PI / 2; front.position.z = p.h / 2; g.add(front);
+}
+
+const camera = new THREE.PerspectiveCamera(2 * Math.atan(data.height / 2 / data.focal) * 180 / Math.PI, data.width / data.height, 0.05, 40);
+camera.matrixAutoUpdate = false;
+window.drawFrame = (i) => {
+  const [r, d, f] = [data.poses[i][0], data.poses[i][1], data.poses[i][2]];
+  // Rows of [right down forward | position]; three.js looks along -z, y up.
+  camera.matrix.set(r[0], -r[1], -r[2], r[3], d[0], -d[1], -d[2], d[3], f[0], -f[1], -f[2], f[3], 0, 0, 0, 1);
+  camera.matrixWorldNeedsUpdate = true;
+  renderer.render(scene, camera);
+};
+window.ready = true;
+</script>

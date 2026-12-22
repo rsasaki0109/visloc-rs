@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#d9dadc">
+<title>Store map · visloc-rs</title>
+<script>
+  // Static hosts cannot send the headers wasm threads need: coi-sw.js adds
+  // them from the next load on (one reload a tab session at most).
+  if (!self.crossOriginIsolated && window.isSecureContext && navigator.serviceWorker) {
+    navigator.serviceWorker.register("coi-sw.js").then(() => navigator.serviceWorker.ready).then(() => {
+      if (!sessionStorage.getItem("store-coi")) {
+        sessionStorage.setItem("store-coi", "1");
+        location.reload();
+      }
+    }, (err) => console.warn("cross-origin isolation:", err));
+  }
+</script>
+<script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+<style>
+  :root { --ink: #202226; --muted: #62666e; --paper: #f5f5f3; --blue: #1f66e5; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+  body { font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: #d9dadc; }
+  [hidden] { display: none !important; }
+  button { font: inherit; min-height: 44px; padding: 8px 18px; border: 1px solid #b6b9be; border-radius: 10px; background: #fff; color: var(--ink); }
+  button.main { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  button:disabled { opacity: 0.45; }
+  button:focus-visible, a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+  #sheet { max-width: 480px; margin: 0 auto; min-height: 100%; padding: max(28px, env(safe-area-inset-top)) 20px 28px; display: flex; flex-direction: column; gap: 16px; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0; }
+  p { margin: 0; }
+  small, .muted { color: var(--muted); font-size: 14px; }
+  .card { background: var(--paper); border-radius: 14px; padding: 16px; display: grid; gap: 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  #error { color: #b3261e; font-size: 14px; overflow-wrap: anywhere; }
+  #stage { position: fixed; inset: 0; display: grid; grid-template: 46% 54% / 100%; visibility: hidden; }
+  .running #stage { visibility: visible; }
+  .running #sheet { display: none; }
+  #camera { position: relative; overflow: hidden; background: #111; }
+  #video, #overlay, #map { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #video { object-fit: cover; }
+  #scene { position: relative; }
+  #map { touch-action: none; }
+  .result #stage { grid-template: 0 100% / 100%; }
+  .result #stats { display: none; }
+  #contents { position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; background: #d9dadc; }
+  #contents nav, #contents footer { display: flex; gap: 8px; padding: 10px 12px; overflow-x: auto; background: var(--paper); }
+  #contents nav { padding-top: max(10px, env(safe-area-inset-top)); }
+  #contents nav button { flex: none; }
+  #contents footer { justify-content: flex-end; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  #contents .body { flex: 1; overflow-y: auto; padding: 14px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
+  #contents .body > * { flex: none; width: 100%; max-width: 720px; margin: 0 auto; }
+  #contents .front { max-width: none; overflow-x: auto; border-radius: 10px; }
+  #contents .front canvas { display: block; }
+  #walk-list { display: grid; gap: 18px; } .walk { display: grid; gap: 6px; }
+  .figures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .figures b { display: block; font-size: 26px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .item { display: grid; grid-template-columns: 40px 1fr auto; gap: 12px; align-items: center; }
+  .item small { display: block; }
+  .item input, .walk input { width: 100%; font: inherit; color: inherit; padding: 4px 0; border: 0; border-bottom: 1px solid #c9cbcf; border-radius: 0; background: none; }
+  .thumb { width: 40px; height: 54px; }
+  .share { display: grid; grid-template-columns: 34% 1fr 44px; gap: 10px; align-items: center; overflow-wrap: anywhere; }
+  .share .bar { height: 14px; } .share i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--blue); }
+  .share b { text-align: right; font-variant-numeric: tabular-nums; }
+  .share.two { row-gap: 2px; } .share.two > span:first-child { grid-row: span 2; }
+  i.other { background: #8b9098 !important; }
+  .legend { display: flex; gap: 6px; align-items: center; } .legend i { width: 14px; height: 14px; border-radius: 3px; background: var(--blue); }
+  .legend i.other { margin-left: 10px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; } .problem { color: #a8341f; }
+  button.link { text-align: left; font-size: 15px; }
+  #counts { position: absolute; left: 16px; top: 10px; display: flex; gap: 22px; pointer-events: none; }
+  #counts b { display: block; font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  #counts span { font-size: 13px; color: var(--muted); }
+  #tools { position: absolute; right: 12px; bottom: max(14px, env(safe-area-inset-bottom)); display: flex; gap: 8px; }
+  #stats { position: absolute; left: 16px; bottom: max(16px, env(safe-area-inset-bottom)); max-width: 45%; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 6px 14px; border-radius: 10px; background: rgba(20, 22, 26, 0.82); color: #fff; font-size: 15px; text-align: center; }
+  @media (orientation: landscape) { #stage { grid-template: 100% / 36% 64%; } .result #stage { grid-template: 100% / 0 100%; } }
+</style>
+</head>
+<body>
+<main id="sheet">
+  <h1 data-t="title"></h1>
+  <p data-t="lead"></p>
+  <button class="main" id="b-demo" data-t="demo"></button>
+  <button id="b-result" data-t="result"></button>
+  <small data-t="demoNote"></small>
+  <section class="card" id="walks" hidden>
+    <b data-t="walks"></b>
+    <div id="walk-list"></div>
+    <small data-t="walksNote"></small>
+  </section>
+  <section class="card">
+    <div class="head"><b data-t="detector"></b><span class="muted" id="model-state" aria-live="polite"></span></div>
+    <div id="model-get" class="card" style="padding:0">
+      <small data-t="terms"></small>
+      <div class="row">
+        <button id="b-model" data-t="download"></button>
+        <button id="b-model-file" data-t="file"></button>
+        <input type="file" id="model-file" accept=".onnx" hidden>
+      </div>
+    </div>
+    <button class="main" id="b-start" data-t="start" disabled></button>
+    <small data-t="permission"></small>
+  </section>
+  <p id="error" role="alert"></p>
+  <small><a href="https://github.com/rsasaki0109/visloc-rs/blob/main/docs/store_map.md">visloc-rs</a></small>
+</main>
+<div id="stage">
+  <div id="camera">
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div id="status" role="status" hidden></div>
+  </div>
+  <div id="scene">
+    <canvas id="map"></canvas>
+    <div id="counts"><div><span data-t="shelves"></span><b id="n-shelves">0</b></div><div><span data-t="products"></span><b id="n-products">0</b></div></div>
+    <div id="stats"></div>
+    <div id="tools">
+      <button id="b-follow" data-t="follow" hidden></button>
+      <button class="main" id="b-contents" data-t="contents" hidden></button>
+      <button id="b-save" data-t="save"></button>
+      <button id="b-stop" data-t="stop"></button>
+    </div>
+  </div>
+</div>
+<section id="contents" hidden></section>
+<script type="module" src="app.js"></script>
+</body>
+</html>

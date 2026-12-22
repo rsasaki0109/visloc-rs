@@ -23,7 +23,7 @@ bytemuck = "1"
 nalgebra = "0.33"
 visloc-gsplat-core = { path = "../../crates/gsplat-core", features = ["compressed-formats"] }
 visloc-gsplat-render = { path = "../../crates/gsplat-render", features = ["gpu"] }
-wgpu = "30"
+wgpu = "31"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"

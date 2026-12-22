@@ -16,7 +16,9 @@
 //! With metric camera poses from the VIO, the tracks become metric objects
 //! (Phase 3): [`metric`] triangulates static objects and fits upright boxes,
 //! and [`ground`] puts objects that stand on the ground, moving or not, on
-//! it for their height, position and speed.
+//! it for their height, position and speed. [`store_map`] turns a walk
+//! through a store into its shelves and the products on them, and
+//! [`floor_plan`] one through a home into its rooms.
 //!
 //! ```
 //! use visloc_objects::{BBox, ByteTracker, Detection};
@@ -37,6 +39,7 @@ pub mod bbox;
 pub mod byte_track;
 pub mod crop_classifier;
 pub mod detector;
+pub mod floor_plan;
 pub mod ground;
 pub mod ground_box;
 pub mod image;
@@ -49,6 +52,8 @@ pub mod obstacles;
 pub mod riders;
 pub mod scan;
 pub mod stereo;
+pub mod store_map;
+pub mod store_mapper;
 pub mod tiles;
 pub mod trunk;
 pub mod verifier;
@@ -61,6 +66,7 @@ pub use bbox::{BBox, Detection};
 pub use byte_track::{ByteTrackConfig, ByteTracker, TrackId, TrackedObject};
 pub use crop_classifier::{CropClassifier, CropClassifierError};
 pub use detector::{ObjectDetector, ReplayDetector, ReplayExhausted};
+pub use floor_plan::{Door, FloorPlan, FloorPlanner, Room};
 pub use ground::{
     estimate_ground_height, place_on_ground, place_on_local_ground, plausible_height,
     summarize_ground_track, summarize_ground_track_with_ranges, BoxRays, GroundObservation,
@@ -90,6 +96,11 @@ pub use scan::{
     band_scan, breast_height_scan, scan_trunks, ScanParams, ScanPoint, ScanTrunk, SegmentParams,
 };
 pub use stereo::{box_disparity, GrayView, StereoParams};
+pub use store_map::{
+    build_store_map, estimate_up, fit_shelf_faces, place_products, Product, ShelfFace, StoreMap,
+    StoreMapParams, StorePoint, StoreView,
+};
+pub use store_mapper::StoreMapper;
 pub use tiles::TiledDetector;
 pub use trunk::{trunk_width, TrunkParams, TrunkWidth};
 pub use verifier::{Verifier, VerifierParams};

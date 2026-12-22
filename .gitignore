@@ -2,7 +2,7 @@
 # The ROS 2 nodes are a separate Cargo workspace with their own build dir.
 /ros2/visloc-ros2/target/
 # Likewise the Copper tasks.
-/copper/visloc-copper/target/
+/copper/cu-visloc/target/
 **/*.rs.bk
 # Benchmark datasets fetched by scripts/fetch_pgo_g2o_datasets.sh
 /datasets/
