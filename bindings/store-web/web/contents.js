@@ -126,8 +126,8 @@ export function layOut(faces, products) {
 
 // ---------------------------------------------------------------- names
 
-const plain = (s) => s.normalize("NFKD").toUpperCase().replace(/Ł/g, "L").replace(/[^\p{L}\p{N}]/gu, "");
-function alike(a, b) {
+export const plain = (s) => s.normalize("NFKD").toUpperCase().replace(/Ł/g, "L").replace(/[^\p{L}\p{N}]/gu, "");
+export function alike(a, b) {
   if (a === b) return true;
   const long = Math.max(a.length, b.length);
   const most = Math.floor(long / (long > 5 && /^[\p{Script=Latin}\p{N}]+$/u.test(a) ? 3 : 4));

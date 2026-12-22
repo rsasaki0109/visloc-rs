@@ -115,8 +115,20 @@ row, and for the whole store:
 - **Eye and hand level**: products 0.85 to 1.5 m over the floor, if the phone
   was held at 1.45 m.
 
-It knows nothing of sales or profit. The CSV has one line per product, to be
-joined with the store's own sales by product.
+The shelves alone say nothing of sales or profit. For that the page takes a CSV
+of the store's sales by product (UTF-8, UTF-16 or Shift_JIS; columns for the
+name and for sales, profit or units), reads it on the device, and compares each
+product's share of sales with its share of the shelf width:
+
+- 1.5 times as much or more: a candidate for more room. 0.67 times or less, with
+  two facings or more: a candidate for less.
+- Lines are matched to products by exactly the same name, or by the number in a
+  sheet that the page saves for filling in. That sheet fits only the walk it was
+  saved from. Shares are among matched products; the page says how much that is.
+- By words on the packages (brands, say), names need only have the word.
+
+These are candidates to check. The two limits are round numbers, not fitted to
+any store, and the comparison has only been tried with made-up sales.
 
 Measured on the page's demo (the store above, 457 products listed, 438 of them
 matched to true ones):

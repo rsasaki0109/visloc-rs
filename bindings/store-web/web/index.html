@@ -64,6 +64,11 @@
   .share { display: grid; grid-template-columns: 34% 1fr 44px; gap: 10px; align-items: center; overflow-wrap: anywhere; }
   .share .bar { height: 14px; } .share i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--blue); }
   .share b { text-align: right; font-variant-numeric: tabular-nums; }
+  .share.two { row-gap: 2px; } .share.two > span:first-child { grid-row: span 2; }
+  i.other { background: #8b9098 !important; }
+  .legend { display: flex; gap: 6px; align-items: center; } .legend i { width: 14px; height: 14px; border-radius: 3px; background: var(--blue); }
+  .legend i.other { margin-left: 10px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; } .problem { color: #a8341f; }
   button.link { text-align: left; font-size: 15px; }
   #counts { position: absolute; left: 16px; top: 10px; display: flex; gap: 22px; pointer-events: none; }
   #counts b { display: block; font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; }
