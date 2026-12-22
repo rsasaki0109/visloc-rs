@@ -36,6 +36,13 @@ file: any one-class YOLOv8 or YOLO11 with output `[1, 5, N]`. That model was
 trained on SKU-110K, which is for non-commercial use only. The demo needs no
 detector; it plays boxes found beforehand.
 
+On WebGPU the model is first tried on `web/demo/check.jpg`; a GPU that finds
+too few products there is passed over for the CPU.
+
+Yellow dots are what the detector finds in the picture, blue outlines the
+products already on the map. Dots without outlines: walk sideways. No dots: the
+detector sees no product.
+
 ## Checked so far
 
 In headless Chromium emulating a Pixel 7, on a 4-core machine without a GPU:

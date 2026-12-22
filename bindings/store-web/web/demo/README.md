@@ -9,3 +9,5 @@ The product pictures are cut out of
 [SKUs_on_shelves_PL](https://huggingface.co/datasets/shelfwise-by-form/SKUs_on_shelves_PL)
 (CC BY 4.0, <https://creativecommons.org/licenses/by/4.0/>), resized and placed
 on drawn shelves. The brands on them belong to their owners.
+
+`check.jpg` is a frame of the same video, to try the detector on.
