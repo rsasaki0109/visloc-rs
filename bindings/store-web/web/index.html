@@ -55,11 +55,12 @@
   #contents .body > * { flex: none; width: 100%; max-width: 720px; margin: 0 auto; }
   #contents .front { max-width: none; overflow-x: auto; border-radius: 10px; }
   #contents .front canvas { display: block; }
+  #walk-list { display: grid; gap: 18px; } .walk { display: grid; gap: 6px; }
   .figures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
   .figures b { display: block; font-size: 26px; line-height: 1.2; font-variant-numeric: tabular-nums; }
   .item { display: grid; grid-template-columns: 40px 1fr auto; gap: 12px; align-items: center; }
   .item small { display: block; }
-  .item input { width: 100%; font: inherit; color: inherit; padding: 4px 0; border: 0; border-bottom: 1px solid #c9cbcf; border-radius: 0; background: none; }
+  .item input, .walk input { width: 100%; font: inherit; color: inherit; padding: 4px 0; border: 0; border-bottom: 1px solid #c9cbcf; border-radius: 0; background: none; }
   .thumb { width: 40px; height: 54px; }
   .share { display: grid; grid-template-columns: 34% 1fr 44px; gap: 10px; align-items: center; overflow-wrap: anywhere; }
   .share .bar { height: 14px; } .share i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--blue); }
@@ -86,6 +87,11 @@
   <button class="main" id="b-demo" data-t="demo"></button>
   <button id="b-result" data-t="result"></button>
   <small data-t="demoNote"></small>
+  <section class="card" id="walks" hidden>
+    <b data-t="walks"></b>
+    <div id="walk-list"></div>
+    <small data-t="walksNote"></small>
+  </section>
   <section class="card">
     <div class="head"><b data-t="detector"></b><span class="muted" id="model-state" aria-live="polite"></span></div>
     <div id="model-get" class="card" style="padding:0">

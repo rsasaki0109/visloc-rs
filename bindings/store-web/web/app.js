@@ -1,10 +1,12 @@
 // A store's shelves and products in 3D while you walk through it: the VIO
 // (phone.js) gives poses and tracks, the detector (detect-worker.js) product
 // boxes of a frame now and then, the mapper (map-worker.js) joins them, and
-// view.js draws the map; shelf.js shows what is on the shelves. Nothing leaves the phone.
+// view.js draws the map; shelf.js shows what is on the shelves; walks.js keeps
+// finished walks in the browser. Nothing leaves the phone.
 import { PhoneVio, posed, quatMatrix } from "./phone.js";
 import { StoreView, CELL } from "./view.js";
 import { Contents } from "./shelf.js";
+import * as walks from "./walks.js";
 
 const $ = (id) => document.getElementById(id);
 const CAMERA_HEIGHT = 1.45; // m, of the phone at the start: only places the drawn floor
@@ -28,7 +30,9 @@ const TEXT = {
     download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
     demoNote: "A virtual store with real product photos (SKUs_on_shelves_PL, CC BY 4.0).", permission: "Ask the store before you film.",
     still: "Hold still for a moment…", walk: "Products found. Walk slowly sideways to place them", none: "No product found yet: point at a shelf, 1 to 1.5 m away", first: "Looking for products…", lost: "Tracking restarted",
-    shelves: "shelves", products: "products", stop: "Stop", back: "Back", save: "Save", contents: "On the shelves", follow: "Follow",
+    shelves: "shelves", products: "products", stop: "Stop", back: "Back", save: "Export",
+    keeping: "Keeping…", walks: "Kept walks", walksNote: "Kept in this browser only, with names and sales. Clearing the browser's data removes them.", walkName: "name, e.g. the store", open: "Open", remove: "Delete", withSales: "with sales", demoWalk: "Demo",
+    sure: (name) => `Delete "${name}" from this device?`, notKept: "The walk could not be kept on this device", contents: "On the shelves", follow: "Follow",
   },
   ja: {
     title: "店舗3Dマップ", lead: "スマホを持って棚に沿って歩くと、棚と商品が3Dで現れます。処理はすべてスマホの中で行い、映像は送信しません。",
@@ -37,7 +41,9 @@ const TEXT = {
     download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
     demoNote: "実物の商品写真を並べた仮想店舗です（SKUs_on_shelves_PL, CC BY 4.0）。", permission: "店内で撮る前に、お店の許可を取ってください。",
     still: "そのまま少し静止…", walk: "商品を検出中。ゆっくり横に歩くと地図に載ります", none: "商品が見つかりません。1〜1.5 m離れて棚に向けてください", first: "商品を探しています…", lost: "追跡をやり直しました",
-    shelves: "棚", products: "商品", stop: "停止", back: "戻る", save: "保存", contents: "棚の中身", follow: "追従",
+    shelves: "棚", products: "商品", stop: "停止", back: "戻る", save: "書き出す",
+    keeping: "保存中…", walks: "保存した計測", walksNote: "このブラウザの中だけに、商品名や売上も含めて保存しています。ブラウザのデータを消すと、これも消えます。", walkName: "名前（店名など）", open: "開く", remove: "削除", withSales: "売上あり", demoWalk: "デモ",
+    sure: (name) => `「${name}」をこの端末から削除しますか？`, notKept: "計測をこの端末に保存できませんでした", contents: "棚の中身", follow: "追従",
   },
 };
 const T = TEXT[navigator.language?.startsWith("ja") ? "ja" : "en"];
@@ -62,6 +68,8 @@ let found = null; // { boxes, q }: the latest look, and the camera's attitude th
 let lookedFrom = null;
 let picture = null; // of the look under way
 let map = { faces: [], products: [] };
+let keptId = null; // of the walk on screen, in walks.js
+let preparing = null; // until the ended walk's products are sorted, and it is kept
 let walk = []; // [position, direction] of the phone, every few centimetres
 let resets = 0;
 const timing = { vio: 0, detect: 0, map: 0 };
@@ -78,7 +86,7 @@ const mapper = new Worker(new URL("./map-worker.js", import.meta.url), { type: "
 mapper.onerror = (e) => fail(`map: ${e.message}`);
 mapper.onmessage = ({ data: m }) => {
   if (m.type === "error") fail(`map: ${m.message}`);
-  else if (m.type === "map" && mode && mode !== "result") onMap(m);
+  else if (m.type === "map" && (mode === "camera" || mode === "demo")) onMap(m); // a late one would replace the map being kept
 };
 const detect = new Worker(new URL("./detect-worker.js", import.meta.url), { type: "module" });
 detect.onerror = (e) => fail(`detector: ${e.message}`);
@@ -296,9 +304,9 @@ async function cropsOf(m) {
     const t = taken[m.products[i + 6]];
     looks.set(t, [...(looks.get(t) ?? []), [i / PRODUCT, m.products[i + 7]]]);
   }
-  for (const [t, own] of looks) {
+  const cut = async ([t, own]) => {
     const shot = shots.get(t), blob = await shot?.blob;
-    if (!blob) continue;
+    if (!blob) return;
     const whole = await createImageBitmap(blob);
     for (const [i, box] of own) {
       const [x0, y0, x1, y1] = shot.boxes.subarray(4 * box, 4 * box + 4);
@@ -309,22 +317,29 @@ async function cropsOf(m) {
       crops[i] = c;
     }
     whole.close();
-  }
+  };
+  // Some at a time: each waits for a frame of the 3D view, and takes memory.
+  const all = [...looks];
+  while (all.length) await Promise.all(all.splice(0, 6).map(cut));
   return crops;
+}
+
+/** Sorts the products of the walk that has just ended. */
+async function prepare() {
+  const mine = map, crops = await cropsOf(map.raw);
+  if (map !== mine) return false;
+  map.crops = crops;
+  contents.clear();
+  contents.set(map, crops);
+  count();
+  return true;
 }
 
 /** What is on the shelves, from the one numbered `face` or the store's view. */
 async function openContents(face = -1) {
   if ((mode !== "done" && mode !== "result") || !map.products.length) return;
-  if (contents.key !== map) {
-    const mine = map, crops = await cropsOf(map.raw);
-    if (map !== mine) return;
-    contents.clear();
-    map.crops = crops;
-    contents.set(map, crops);
-    count();
-  }
-  contents.open(face);
+  await preparing;
+  if ((mode === "done" || mode === "result") && contents.key === map) contents.open(face);
 }
 
 /** The latest look's boxes, on the map or not, turned with the camera since. */
@@ -444,6 +459,29 @@ async function begin(kind) {
   }
 }
 
+/** A finished walk: `kept` as `keepable` gives it, and its products' pictures. */
+function showKept(kept, crops) {
+  mode = "result";
+  view.reset();
+  showMap({ faces: Float64Array.from(kept.faces), products: Float64Array.from(kept.products) }, (i) => (context, x, y, w, h, shown) => {
+    if (shown || !crops[i]) return 0;
+    context.drawImage(crops[i], x, y, w, h);
+    return 1;
+  });
+  view.number();
+  contents.clear();
+  map.crops = crops;
+  contents.set(map, crops, kept);
+  count();
+  walk = kept.walk;
+  for (const [p, forward] of walk) view.setPhone(p, forward, []);
+  status("");
+  $("b-stop").textContent = T.back;
+  document.body.classList.add("running", "result");
+  $("b-contents").hidden = false;
+  follow();
+}
+
 /** The demo's last screen, as tools/record_result.mjs kept it. */
 async function showResult() {
   $("error").textContent = "";
@@ -454,35 +492,81 @@ async function showResult() {
       get("result.jpg").then((r) => r.blob()).then((b) => createImageBitmap(b)),
     ]);
     if (mode) return;
-    mode = "result";
-    view.reset();
-    const columns = sheet.width / SHEET[0], cell = (i) => [SHEET[0] * (i % columns), SHEET[1] * Math.floor(i / columns), ...SHEET];
-    showMap({ faces: Float64Array.from(kept.faces), products: Float64Array.from(kept.products) }, (i) => (context, x, y, w, h, shown) => {
-      if (shown || !kept.pictured[i]) return 0;
-      context.drawImage(sheet, ...cell(i), x, y, w, h);
-      return 1;
-    });
-    view.number();
-    contents.clear();
-    contents.set(map, map.products.map((p, i) => {
-      if (!kept.pictured[i]) return null;
+    const columns = sheet.width / SHEET[0];
+    showKept(kept, kept.pictured.map((pictured, i) => {
+      if (!pictured) return null;
       const c = document.createElement("canvas");
       [c.width, c.height] = SHEET;
-      c.getContext("2d").drawImage(sheet, ...cell(i), 0, 0, ...SHEET);
+      c.getContext("2d").drawImage(sheet, SHEET[0] * (i % columns), SHEET[1] * Math.floor(i / columns), ...SHEET, 0, 0, ...SHEET);
       return c;
-    }), kept);
-    count();
-    for (const [p, forward] of kept.walk) view.setPhone(p, forward, []);
-    status("");
-    $("b-stop").textContent = T.back;
-    document.body.classList.add("running", "result");
-    $("b-contents").hidden = false;
-    follow();
+    }));
   } catch (err) {
     mode = null;
     fail(String(err.message ?? err));
   }
 }
+
+/** What is known of the walk on screen, for showKept. */
+function keepable() {
+  const { faces, products } = map.raw, groups = map.products.map(() => -1);
+  for (const p of contents.map.products) groups[p.id] = p.group;
+  return { faces: [...faces], products: [...products], groups, walk, words: contents.words };
+}
+
+// ---------------------------------------------------------------- kept walks
+
+/** Keeps the walk that has just ended; of demo walks, only the last. */
+async function keepWalk(demo) {
+  try {
+    const at = Date.now(), id = demo ? "demo" : `${at}`;
+    await walks.add({ id, at, name: demo ? T.demoWalk : "", ...keepable(), ...contents.edits(), shelves: map.faces.length, count: contents.map.products.length }, map.crops);
+    keptId = id;
+  } catch (err) {
+    fail(`${T.notKept} (${err?.message ?? err})`);
+  }
+  await listWalks();
+}
+
+async function listWalks() {
+  const all = await walks.list().catch(() => []);
+  $("walks").hidden = !all.length;
+  $("walk-list").replaceChildren(...all.map((w) => {
+    const when = new Date(w.at).toLocaleString(document.documentElement.lang, { dateStyle: "medium", timeStyle: "short" });
+    const make = (tag, props) => Object.assign(document.createElement(tag), props);
+    const name = make("input", { value: w.name, placeholder: T.walkName, onchange: () => walks.change(w.id, { name: name.value.trim() }).catch((err) => fail(String(err?.message ?? err))) });
+    name.setAttribute("aria-label", T.walkName);
+    const row = make("div", { className: "walk" }), buttons = make("div", { className: "row" });
+    buttons.append(
+      make("button", { textContent: T.open, onclick: () => openWalk(w.id) }),
+      make("button", { textContent: T.remove, onclick: async () => {
+        if (!confirm(T.sure(name.value || when))) return;
+        await walks.remove(w.id).catch((err) => fail(String(err?.message ?? err)));
+        listWalks();
+      } }),
+    );
+    row.append(name, make("small", { textContent: `${when} · ${w.shelves} ${T.shelves} · ${w.count} ${T.products}${w.sales ? ` · ${T.withSales}` : ""}` }), buttons);
+    return row;
+  }));
+}
+
+async function openWalk(id) {
+  if (mode) return;
+  $("error").textContent = "";
+  try {
+    const kept = (await walks.list()).find((w) => w.id === id), crops = await walks.pictures(id);
+    if (mode) return;
+    showKept(kept, crops);
+    keptId = id;
+  } catch (err) {
+    end();
+    fail(String(err?.message ?? err));
+  }
+}
+
+/** Names and sales are kept as they are given. */
+contents.onChange = () => {
+  if (keptId) walks.change(keptId, contents.edits()).catch((err) => fail(`${T.notKept} (${err?.message ?? err})`));
+};
 
 /** For tools/record_result.mjs: the map, its contents and a sheet of its
  * pictures, once the names are read. */
@@ -492,16 +576,21 @@ window.demoResult = () => {
   [sheet.width, sheet.height] = [SHEET[0] * columns, SHEET[1] * Math.ceil(map.products.length / columns)];
   const context = sheet.getContext("2d");
   map.crops.forEach((c, i) => c && context.drawImage(c, SHEET[0] * (i % columns), SHEET[1] * Math.floor(i / columns), ...SHEET));
-  const { faces, products } = map.raw, groups = map.products.map(() => -1);
-  for (const p of contents.map.products) groups[p.id] = p.group;
-  const result = { faces: [...faces], products: [...products], pictured: map.crops.map((c) => (c ? 1 : 0)), groups, words: contents.words, walk };
+  const result = { ...keepable(), pictured: map.crops.map((c) => (c ? 1 : 0)) };
   return { result, sheet: sheet.toDataURL("image/jpeg", 0.75) };
 };
+
+/** Says so while a walk is being kept: a page closed now would lose it. */
+function keeping(now) {
+  $("b-contents").disabled = now;
+  $("b-contents").textContent = now ? T.keeping : T.contents;
+}
 
 /** Stops looking, and keeps the map on screen. */
 function finish() {
   if (mode !== "camera" && mode !== "demo") return;
   if (!map.products.length) return end();
+  const demo = mode === "demo";
   mode = "done";
   looking = null;
   phone.stop();
@@ -511,18 +600,30 @@ function finish() {
   document.body.classList.add("result");
   view.number();
   follow();
+  keeping(true);
+  preparing = prepare().then((ready) => ready && keepWalk(demo)).catch((err) => fail(String(err?.message ?? err))).finally(() => {
+    preparing = null;
+    keeping(false);
+  });
 }
 
-function end() {
+async function end() {
   mode = null;
   looking = null;
   phone.stop();
-  contents.clear();
+  $("contents").hidden = true;
   $("b-contents").hidden = true;
   document.body.classList.remove("running", "result");
   status("");
+  const buttons = ["b-start", "b-demo", "b-result"];
+  for (const id of buttons) $(id).disabled = true;
+  await preparing; // a walk being kept needs its map
+  if (mode) return;
+  keptId = null;
+  contents.clear();
+  for (const id of buttons) $(id).disabled = false;
   $("b-start").disabled = !detector;
-  $("b-demo").disabled = false;
+  listWalks();
 }
 
 function follow() {
@@ -576,8 +677,9 @@ $("b-save").onclick = save;
 $("b-model").onclick = downloadModel;
 $("b-model-file").onclick = () => $("model-file").click();
 $("model-file").onchange = async (e) => e.target.files[0] && useModel(await e.target.files[0].arrayBuffer());
-document.addEventListener("visibilitychange", () => document.hidden && mode === "camera" && end());
+document.addEventListener("visibilitychange", () => document.hidden && mode === "camera" && finish());
 
 modelMissing();
 phone.load().catch((err) => fail(String(err.message ?? err)));
 cachedModel().then((buffer) => buffer && useModel(buffer), () => {});
+listWalks();
