@@ -22,7 +22,7 @@ const TEXT = {
     title: "Floor plan", lead: "Walk through your home with your phone, looking around in every room: the floor plan draws itself, with sizes and areas. No tapping. Everything runs on the phone; no picture is sent.",
     model: "Depth network", missing: "Needed for your own home, not for the demo.",
     terms: "50 MB from Hugging Face (Depth Anything V2 Small, Apache-2.0), kept in the browser.",
-    download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo",
+    download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
     demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, off by a few to over ten percent: not for contracts or building work.",
     still: "Hold still for a moment…", first: "Turn slowly on the spot…", levels: "Hold the phone upright so that it sees both the floor and the ceiling", walk: "Turn slowly to see every wall, then walk to the next room",
     lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
@@ -32,7 +32,7 @@ const TEXT = {
     title: "間取りメーカー", lead: "スマホを持って部屋を見回しながら歩くだけで、寸法と面積の入った間取り図ができます。タップは不要です。処理はすべてスマホの中で行い、映像は送信しません。",
     model: "奥行き推定モデル", missing: "自分の部屋で使うときに必要です（デモには不要）。",
     terms: "Hugging Faceから50 MB（Depth Anything V2 Small、Apache-2.0）。ブラウザに保存されます。",
-    download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る",
+    download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
     demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、数%〜十数%の誤差があります。契約や工事には使えません。",
     still: "そのまま少し静止…", first: "その場でゆっくり見回してください…", levels: "スマホを立てて、床と天井の両方を映してください", walk: "壁を一周ゆっくり映して、次の部屋へ",
     lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
@@ -71,7 +71,7 @@ const planner = new Worker(new URL("./plan-worker.js", import.meta.url), { type:
 planner.onerror = (e) => fail(`plan: ${e.message}`);
 planner.onmessage = ({ data: m }) => {
   if (m.type === "error") return fail(`plan: ${m.message}`);
-  if (!mode || (mode === "finishing") !== m.final) return;
+  if (m.final ? mode !== "finishing" : mode !== "camera" && mode !== "demo") return;
   plan = m;
   if (m.final) {
     mode = "done";
@@ -326,6 +326,24 @@ async function begin(kind) {
   }
 }
 
+/** The demo's last screen, as tools/record_result.mjs kept it. */
+async function showResult() {
+  $("error").textContent = "";
+  try {
+    const response = await fetch("demo/result.json");
+    if (!response.ok) throw new Error(`result.json: ${response.status}`);
+    const kept = await response.json();
+    if (mode) return;
+    plan = kept;
+    mode = "done";
+    status("");
+    count();
+    document.body.classList.add("running", "done");
+  } catch (err) {
+    fail(String(err.message ?? err));
+  }
+}
+
 function end() {
   mode = null;
   looking = null;
@@ -386,11 +404,20 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-// ?speed=0.5 limits the demo's speed.
-phone.speed = Number(new URLSearchParams(location.search).get("speed")) || 1;
+// ?speed=0.5 limits the demo's speed; ?result opens its result.
+const query = new URLSearchParams(location.search);
+phone.speed = Number(query.get("speed")) || 1;
+if (query.has("result")) showResult();
+// For tools/record_result.mjs.
+window.demoResult = () => {
+  if (mode !== "done") return null;
+  const { yaw, floor, ceiling, rooms, doors } = plan;
+  return { yaw, floor, ceiling, rooms, doors };
+};
 
 $("b-start").onclick = () => begin("camera");
 $("b-demo").onclick = () => begin("demo");
+$("b-result").onclick = showResult;
 $("b-finish").onclick = finish;
 $("b-back").onclick = end;
 $("b-image").onclick = saveImage;

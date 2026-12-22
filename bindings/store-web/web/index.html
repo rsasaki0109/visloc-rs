@@ -44,13 +44,15 @@
   #video { object-fit: cover; }
   #scene { position: relative; }
   #map { touch-action: none; }
+  .result #stage { grid-template: 0 100% / 100%; }
+  .result #stats { display: none; }
   #counts { position: absolute; left: 16px; top: 10px; display: flex; gap: 22px; pointer-events: none; }
   #counts b { display: block; font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; }
   #counts span { font-size: 13px; color: var(--muted); }
   #tools { position: absolute; right: 12px; bottom: max(14px, env(safe-area-inset-bottom)); display: flex; gap: 8px; }
   #stats { position: absolute; left: 16px; bottom: max(16px, env(safe-area-inset-bottom)); max-width: 45%; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   #status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 6px 14px; border-radius: 10px; background: rgba(20, 22, 26, 0.82); color: #fff; font-size: 15px; text-align: center; }
-  @media (orientation: landscape) { #stage { grid-template: 100% / 36% 64%; } }
+  @media (orientation: landscape) { #stage { grid-template: 100% / 36% 64%; } .result #stage { grid-template: 100% / 0 100%; } }
 </style>
 </head>
 <body>
@@ -58,6 +60,7 @@
   <h1 data-t="title"></h1>
   <p data-t="lead"></p>
   <button class="main" id="b-demo" data-t="demo"></button>
+  <button id="b-result" data-t="result"></button>
   <small data-t="demoNote"></small>
   <section class="card">
     <div class="head"><b data-t="detector"></b><span class="muted" id="model-state" aria-live="polite"></span></div>
