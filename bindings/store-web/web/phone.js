@@ -97,6 +97,7 @@ export class PhoneVio {
     this.running = false;
     this.rig = null;
     this.demo = null;
+    this.speed = 1; // of the demo, at most
     this.capture = document.createElement("canvas");
     this.context = this.capture.getContext("2d", { willReadFrequently: true });
     this.history = []; // { t (ms), g }
@@ -171,6 +172,8 @@ export class PhoneVio {
   /** `demo`: { fps, frameTimes (s), imu: [[t, gx, gy, gz, ax, ay, az]], rig }. */
   async startDemo(demo, url) {
     this.demo = { ...demo, next: 0 };
+    this.demoFrame = undefined;
+    this.lost = 0; // frames of the demo left out
     this.video.srcObject = null;
     this.video.src = url;
     await waitFor(() => this.ready, 20000, "the VIO did not load");
@@ -182,6 +185,7 @@ export class PhoneVio {
     await waitFor(() => this.video.readyState >= 2, 15000, "the demo video did not load");
     this.beginSession();
     await this.video.play();
+    this.video.playbackRate = Math.min(this.speed, 0.4);
   }
 
   stop() {
@@ -314,8 +318,10 @@ export class PhoneVio {
     let t; // ms
     if (this.demo) {
       const { frameTimes, fps, imu } = this.demo;
+      const before = this.demoFrame;
       this.demoFrame = Math.min(frameTimes.length - 1, Math.round((meta?.mediaTime ?? this.video.currentTime) * fps));
       t = frameTimes[this.demoFrame] * 1000;
+      this.pace(this.demoFrame - before > 1);
       while (this.demo.next < imu.length && imu[this.demo.next][0] * 1000 <= t + 50) {
         const [ts, gx, gy, gz, ax, ay, az] = imu[this.demo.next++];
         this.addImu(ts * 1000, [gx, gy, gz], [ax, ay, az]);
@@ -338,6 +344,15 @@ export class PhoneVio {
     const ns = Math.round(t * 1e6);
     this.worker.postMessage({ type: "frame", t: ns, gray: gray.buffer, width, height }, [gray.buffer]);
     this.callbacks.onFrame(ns);
+  }
+
+  /** Plays the demo as fast as this device keeps up with: with frames left
+   * out its result would be worse. */
+  pace(skipped) {
+    const lost = skipped || this.inflight >= 2;
+    this.lost += lost;
+    const rate = this.video.playbackRate * (lost ? 0.93 : this.inflight ? 0.98 : 1.006);
+    this.video.playbackRate = Math.max(0.2, Math.min(this.speed, rate));
   }
 
   /** The camera's pose `{ q, p }` at the frame on screen: the last result,

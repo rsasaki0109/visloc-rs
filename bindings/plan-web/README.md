@@ -25,7 +25,8 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   `web/demo/check.jpg`.
 - `web/plan-worker.js`: the planner. `web/draw.js`: the plan's drawing.
   `web/app.js`: the page.
-- `tools/make_demo.py`: writes `web/demo`. `?speed=0.5` plays the demo slower.
+- `tools/make_demo.py`: writes `web/demo`. The demo plays as
+  fast as the device keeps up with; `?speed=0.5` limits it.
 
 ## The network
 
@@ -42,9 +43,8 @@ with the demo's virtual home:
 - With the real network on the CPU (about 2 s a picture, the demo at a third of
   its speed) it draws both rooms and the door: 27.0 m² in all (true: 29.2) and
   a ceiling of 2.37 m (2.40).
-- At full speed, with maps made beforehand, that machine drops frames: still
-  two rooms and the door, but 25.5 m², a ceiling of 2.25 m, and the L-shaped
-  room comes out as a rectangle.
+- With the demo's maps made beforehand, at the speed that machine keeps up with
+  (about half): both rooms and the door, 27.2 and 29.8 m² in two runs.
 - The camera path with a fake camera and synthetic motion events: starts,
   estimates depth, finishes, goes back.
 
