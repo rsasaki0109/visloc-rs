@@ -2,8 +2,9 @@ name: pages
 
 # The GitHub Pages site: docs/ as is, plus the browser VIO demo
 # (bindings/wasm, both builds from its build.sh) under slam/, the splat
-# viewer (bindings/splat-web) under splat/ and the browser SfM
-# (bindings/sfm-web) under sfm/. Needs Settings > Pages > Source set to
+# viewer (bindings/splat-web) under splat/, the browser SfM
+# (bindings/sfm-web) under sfm/ and the store map (bindings/store-web) under
+# store/. Needs Settings > Pages > Source set to
 # "GitHub Actions".
 
 on:
@@ -42,6 +43,7 @@ jobs:
             bindings/wasm -> target/mt
             bindings/splat-web -> target
             bindings/sfm-web -> target
+            bindings/store-web -> target
 
       - name: Install wasm-bindgen-cli
         run: |
@@ -58,12 +60,17 @@ jobs:
       - name: Build the browser SfM
         run: bindings/sfm-web/build.sh
 
+      # Uses the VIO's two builds.
+      - name: Build the store map
+        run: bindings/store-web/build.sh
+
       - name: Assemble the site
         run: |
           cp -r docs _site
           bindings/wasm/deploy_pages.sh --dir _site/slam
           cp -r bindings/splat-web/web _site/splat
           cp -r bindings/sfm-web/web _site/sfm
+          cp -r bindings/store-web/web _site/store
           test -f _site/slam/index.html
           test -f _site/slam/pkg/visloc_wasm_bg.wasm
           test -f _site/slam/pkg-mt/visloc_wasm_bg.wasm
@@ -71,6 +78,9 @@ jobs:
           test -f _site/splat/pkg/visloc_splat_web_bg.wasm
           test -f _site/sfm/pkg/visloc_sfm_web_bg.wasm
           test -f _site/sfm/vendor/three.js
+          test -f _site/store/pkg/visloc_store_web_bg.wasm
+          test -f _site/store/vio/pkg-mt/visloc_wasm_bg.wasm
+          test -f _site/store/vendor/ort/ort-wasm-simd-threaded.asyncify.wasm
 
       - name: Upload
         uses: actions/upload-pages-artifact@v5

@@ -89,7 +89,8 @@ LaMAria's test set. All tables, figures and the sensor-support matrix are in
 ## Try it
 
 **In the browser, nothing to install:** [photo SfM](https://rsasaki0109.github.io/visloc-rs/sfm/),
-[VIO](https://rsasaki0109.github.io/visloc-rs/slam/) and a
+[VIO](https://rsasaki0109.github.io/visloc-rs/slam/), a
+[store map](https://rsasaki0109.github.io/visloc-rs/store/) and a
 [Gaussian splat viewer](https://rsasaki0109.github.io/visloc-rs/splat/).
 
 **Locally** (Rust 1.88+ only; datasets are not bundled):
@@ -217,6 +218,7 @@ ROS 2 nodes publish `map -> odom` for Nav2. Details:
 - [Results in detail](docs/results.md): every table, figure and run command
 - [Demo index](docs/demo_strategy.md) and [archived README details](docs/readme_details.md)
 - [Feature matrix](docs/feature_matrix.md), [API stability](docs/api_stability.md), [COLMAP compatibility](docs/colmap_compatibility.md), [migration notes](docs/migration.md)
+- [Store map](docs/store_map.md): shelves and products in 3D from a phone's walk
 - [Reproducibility contract](docs/reproducibility.md)
 - [Roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md)
 

@@ -85,6 +85,11 @@ path = "examples/gsplat_photos.rs"
 required-features = ["gpu", "euroc"]
 
 [[example]]
+name = "photos_sfm"
+path = "examples/photos_sfm.rs"
+required-features = ["euroc"]
+
+[[example]]
 name = "insv_stitch"
 path = "examples/insv_stitch.rs"
 required-features = ["euroc"]

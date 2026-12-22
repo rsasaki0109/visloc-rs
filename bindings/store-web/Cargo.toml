@@ -1,0 +1,33 @@
+[package]
+name = "visloc-store-web"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+description = "visloc-rs's store map in the browser: a store's shelves and products in 3D, from a phone's walk."
+homepage = "https://github.com/rsasaki0109/visloc-rs"
+repository = "https://github.com/rsasaki0109/visloc-rs"
+publish = false
+
+# Standalone workspace, like `bindings/wasm` and `bindings/sfm-web`: excluded
+# from the root workspace (see `exclude` in the root Cargo.toml) so the
+# wasm-bindgen dependencies stay out of the root lockfile and its MSRV / deny /
+# package gates.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nalgebra = "0.33"
+visloc-objects = { path = "../../pipelines/objects" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
