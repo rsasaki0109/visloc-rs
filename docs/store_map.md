@@ -22,6 +22,12 @@ phone video + IMU -> mono-inertial VIO -> poses, feature tracks --+
 The map is rebuilt from everything seen so far whenever boxes come in; nothing
 uses later frames.
 
+## On a phone
+
+<https://rsasaki0109.github.io/visloc-rs/store/> does all of this in the
+browser of a phone, with a demo that needs no camera
+([bindings/store-web](../bindings/store-web/README.md)).
+
 ## Run
 
 `scripts/store_map/make_test_store.py` makes an input with ground truth; for a
@@ -93,8 +99,8 @@ Time on a 4-core CPU without a GPU, the VIO and the detector (two threads)
 running at once: 23 ms per frame for the VIO (95 % within 47 ms), 222 ms per
 detection, 2 ms per map update (4 ms at most). At 30 fps there are 33 ms per
 frame and 333 ms per ten frames, so the work fits in real time on average. The
-steps are still separate programs on a recording; there is no live app of
-them, and a phone has not been timed.
+steps above are separate programs on a recording; the page runs them live, but
+has not been timed on a phone.
 
 ## Limits
 

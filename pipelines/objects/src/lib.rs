@@ -51,6 +51,7 @@ pub mod riders;
 pub mod scan;
 pub mod stereo;
 pub mod store_map;
+pub mod store_mapper;
 pub mod tiles;
 pub mod trunk;
 pub mod verifier;
@@ -96,6 +97,7 @@ pub use store_map::{
     build_store_map, estimate_up, fit_shelf_faces, place_products, Product, ShelfFace, StoreMap,
     StoreMapParams, StorePoint, StoreView,
 };
+pub use store_mapper::StoreMapper;
 pub use tiles::TiledDetector;
 pub use trunk::{trunk_width, TrunkParams, TrunkWidth};
 pub use verifier::{Verifier, VerifierParams};

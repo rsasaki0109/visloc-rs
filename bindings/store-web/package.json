@@ -1,0 +1,9 @@
+{
+  "name": "visloc-store-web",
+  "private": true,
+  "description": "The page's JavaScript libraries, copied into web/vendor by build.sh.",
+  "dependencies": {
+    "onnxruntime-web": "1.31.1",
+    "three": "0.180.0"
+  }
+}

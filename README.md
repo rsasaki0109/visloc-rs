@@ -89,7 +89,8 @@ LaMAria's test set. All tables, figures and the sensor-support matrix are in
 ## Try it
 
 **In the browser, nothing to install:** [photo SfM](https://rsasaki0109.github.io/visloc-rs/sfm/),
-[VIO](https://rsasaki0109.github.io/visloc-rs/slam/) and a
+[VIO](https://rsasaki0109.github.io/visloc-rs/slam/), a
+[store map](https://rsasaki0109.github.io/visloc-rs/store/) and a
 [Gaussian splat viewer](https://rsasaki0109.github.io/visloc-rs/splat/).
 
 **Locally** (Rust 1.88+ only; datasets are not bundled):
