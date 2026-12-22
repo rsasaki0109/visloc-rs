@@ -44,7 +44,7 @@ h2 { font-size: 14px; margin: 0 0 10px; text-transform: uppercase; letter-spacin
 label { display: block; font-weight: 600; margin: 10px 0 4px; }
 .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
 input:disabled { opacity: .5; }
-input[type=text], input[type=number] {
+input[type=text], input[type=number], select {
   width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px;
   background: var(--bg); color: var(--ink); font: inherit;
 }
@@ -120,16 +120,25 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
 <body>
 <header>
   <h1>visloc web</h1>
-  <span class="sub">photos → structure from motion → 3D Gaussian splats</span>
+  <span class="sub">photos or a video → structure from motion → 3D Gaussian splats</span>
 </header>
 <main>
   <div>
     <section class="card">
       <h2>New run</h2>
-      <label for="images">Photo folder</label>
+      <label for="images">Photo folder or video</label>
       <div class="row">
-        <input id="images" type="text" placeholder="/path/to/photos" autocomplete="off">
+        <input id="images" type="text" placeholder="/path/to/photos or /path/to/walk.mp4" autocomplete="off">
         <button type="button" data-browse="images">Browse…</button>
+      </div>
+      <div id="density-row" hidden>
+        <label for="density">Frames to take from the video</label>
+        <select id="density">
+          <option value="low">Few – 1 a second (long or slow video)</option>
+          <option value="medium" selected>Normal – 3 a second</option>
+          <option value="dense">Many – 6 a second (short or fast video)</option>
+        </select>
+        <div class="hint">Blurred frames are passed over for sharp ones.</div>
       </div>
       <label for="out">Output folder <span class="hint">(empty: next to the photos)</span></label>
       <input id="out" type="text" placeholder="/path/to/output" autocomplete="off">
@@ -211,7 +220,7 @@ code { font-family: ui-monospace, monospace; font-size: 12px; }
     </section>
     <section class="card" id="welcome">
       <h2>How it works</h2>
-      <p>Pick a folder of photos of one scene and press <b>Start run</b>. The photos are matched, the
+      <p>Pick a folder of photos of one scene, or a video walking around it, and press <b>Start run</b>. The photos are matched, the
       cameras and a sparse point cloud are reconstructed with the COLMAP-port mapper, and
       (optionally) 3D Gaussian splats are trained on the GPU. Progress, the log and the
       reconstruction appear on the right; the outputs (<code>scene.ply</code>, <code>mesh.ply</code>,
@@ -335,10 +344,15 @@ async function refreshFiles(id) {
   }
 }
 
+const isVideo = (p) => /\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(p.trim());
+const showDensity = () => { $("density-row").hidden = !isVideo($("images").value); };
+$("images").addEventListener("input", showDensity);
+showDensity();
+
 $("start").onclick = async () => {
   const num = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
   const body = {
-    images: $("images").value, out: $("out").value,
+    images: $("images").value, density: $("density").value, out: $("out").value,
     mode: document.querySelector("input[name=mode]:checked").value,
     steps: num("steps"), max_size: num("max_size"), focal: num("focal"),
     refine_intrinsics: $("refine").checked, appearance: $("appearance").checked,
@@ -371,15 +385,25 @@ async function browse(path) {
   const ul = $("b-dirs"); ul.innerHTML = "";
   for (const d of r.dirs) {
     const li = document.createElement("li"); li.textContent = "📁 " + d;
-    li.onclick = () => browse(r.path.replace(/[\\/]$/, "") + "/" + d);
+    li.onclick = () => browse(r.path.replace(/[\\/]$/, "") + r.sep + d);
     ul.append(li);
   }
-  if (!r.dirs.length) { const li = document.createElement("li"); li.textContent = "(no sub-folders)"; li.style.cursor = "default"; ul.append(li); }
+  const videos = browseTarget === "result" ? [] : r.videos;
+  for (const v of videos) {
+    const li = document.createElement("li"); li.textContent = "🎬 " + v;
+    li.onclick = () => {
+      $("browser").close();
+      $(browseTarget).value = r.path.replace(/[\\/]$/, "") + r.sep + v;
+      showDensity();
+    };
+    ul.append(li);
+  }
+  if (!r.dirs.length && !videos.length) { const li = document.createElement("li"); li.textContent = "(no sub-folders)"; li.style.cursor = "default"; ul.append(li); }
   $("b-up").disabled = !r.parent;
   $("b-up").onclick = () => browse(r.parent);
   $("b-info").textContent = browseTarget === "result"
     ? (r.is_result ? "This folder holds a reconstruction." : "No reconstruction (sparse/0) in this folder.")
-    : `${r.images} photo${r.images === 1 ? "" : "s"} in this folder.`;
+    : `${r.images} photo${r.images === 1 ? "" : "s"} in this folder.` + (r.videos.length ? " Click a video to use it." : "");
   $("b-use").disabled = browseTarget === "result" ? !r.is_result : false;
 }
 function openBrowser(target, title) {
@@ -387,7 +411,7 @@ function openBrowser(target, title) {
   const start = target === "result" ? $("out").value : $(target).value;
   $("browser").showModal(); browse(start || (state.cwd || ""));
 }
-for (const b of document.querySelectorAll("[data-browse]")) b.onclick = () => openBrowser(b.dataset.browse, "Choose the photo folder");
+for (const b of document.querySelectorAll("[data-browse]")) b.onclick = () => openBrowser(b.dataset.browse, "Choose the photo folder or video");
 $("open-result").onclick = () => openBrowser("result", "Open a result folder");
 $("b-cancel").onclick = () => $("browser").close();
 $("b-use").onclick = async () => {
@@ -397,6 +421,7 @@ $("b-use").onclick = async () => {
     catch (e) { setMsg(e.message, true); }
   } else {
     $(browseTarget).value = browsePath;
+    showDensity();
   }
 };
 

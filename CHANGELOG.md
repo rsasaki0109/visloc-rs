@@ -42,6 +42,8 @@ All notable changes to `visloc-rs` will be documented here.
   motion-blurred frames are passed over. Scores in
   `<out>/video_frames.txt`; `visloc_gsplat_train::video_frames`. See
   docs/photos_to_splat.md ("From a video").
+- `visloc_web` takes a video as well as a photo folder, and opens its page
+  in the default browser when started (`--no-open` to not).
 
 - `StereoVoFrontendConfig::motion_prior_pnp` (example `--motion-prior-pnp`; off
   by default): when PnP consensus is weak, a constant-velocity challenger is

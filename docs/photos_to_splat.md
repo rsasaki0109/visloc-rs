@@ -37,8 +37,8 @@ cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat
 - The frames are named by their sample number, so they sort in the video's
   order and the sliding-window matcher (`--window`) pairs neighbours in
   time.
-- A later run with the same `--out` reuses `<out>/frames`. Delete the
-  folder to cut the frames again, e.g. with another `--density`.
+- A later run with the same `--out` reuses `<out>/frames` if the video and
+  these settings are the same, and cuts the frames again otherwise.
 - With `--equirect` the frames are not scaled: `--max-size` is then the
   size of the cube faces cut from them.
 
@@ -55,15 +55,21 @@ taken, and visloc-rs keeps its own SfM for the poses; see
 ## From a web browser
 
 The same pipeline can also be run from a web browser. A small local server
-(`visloc_web`, standard library only) lets you pick the photo folder, start a
-run, and follow its progress and log. When the run ends you can turn the
-recovered cameras and points in 3D and download `scene.ply`, `mesh.ply` and
-the COLMAP model. It can also open an existing output folder just to view it.
+(`visloc_web`, standard library only) lets you pick a photo folder or a video
+(which needs ffmpeg on `PATH`), start a run, and follow its progress and
+log. When the run ends you can turn the recovered cameras and points in 3D
+and download `scene.ply`, `mesh.ply` and the COLMAP model. It can also open an existing output folder just to view it.
 
 ```bash
 cargo build --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos
-cargo run --release --example visloc_web -- --port 8080   # then open http://127.0.0.1:8080
+cargo run --release --example visloc_web   # opens http://127.0.0.1:8080
 ```
+
+With the prebuilt binaries of a
+[release](https://github.com/rsasaki0109/visloc-rs/releases), keep
+`visloc_web` and `gsplat_photos` in one folder and start `visloc_web`: no
+other command is needed. The page opens in the default browser (`--no-open`
+leaves it closed; so does `--host`, or a machine without a desktop).
 
 The server listens on 127.0.0.1 only. Pass `--host` to serve on another
 address, but anyone who can reach the server can start runs and download run
