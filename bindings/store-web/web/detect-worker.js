@@ -11,7 +11,8 @@ ort.env.wasm.wasmPaths = new URL("./vendor/ort/", import.meta.url).href;
 ort.env.wasm.numThreads = self.crossOriginIsolated ? 2 : 1;
 ort.env.logLevel = "error";
 
-const SCORE = 0.3, OVERLAP = 0.5, LARGEST = 0.45, TILES = 2;
+const SCORE = 0.3, OVERLAP = 0.5, LARGEST = 0.7, TILES = 2;
+const CHECK_BOXES = 20; // demo/check.jpg shows far more products than this
 let session = null, size = 640, canvas = null, context = null, input = null;
 
 async function load(model) {
@@ -28,8 +29,15 @@ async function load(model) {
       const out = await session.run({ [session.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, size, size]) });
       const { dims } = out[session.outputNames[0]];
       if (dims.length !== 3 || dims[1] !== 5) throw new Error(`a one-class YOLO model gives [1, 5, N], this one [${dims}]`);
+      // Some phones' GPUs run the model and give wrong numbers.
+      if (backend === "webgpu") {
+        const picture = await fetch(new URL("./demo/check.jpg", import.meta.url)).then((r) => r.blob()).then(createImageBitmap);
+        const found = (await detect(picture)).length / 4;
+        if (found < CHECK_BOXES) throw new Error(`the GPU finds ${found} products in the test picture`);
+      }
       return backend;
     } catch (err) {
+      console.warn(`${backend}: ${err?.message ?? err}`);
       failure = err;
       session = null;
     }

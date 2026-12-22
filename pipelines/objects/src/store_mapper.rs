@@ -19,6 +19,8 @@ use crate::store_map::{build_store_map, StoreMap, StoreMapParams, StorePoint, St
 const RECENT_FRAMES: usize = 150;
 /// Observations kept of a track; past it, every other one goes.
 const MAX_OBSERVATIONS: usize = 64;
+/// A face may have this few points while the map has few.
+const EARLY_FACE_POINTS: usize = 15;
 
 struct Track {
     observations: Vec<BearingObservation>,
@@ -149,7 +151,14 @@ impl StoreMapper {
             }
             self.place(track);
         }
-        self.map = build_store_map(&self.points, &self.views, &self.params);
+        // Something to see early, and a map of a small shelf; with more points
+        // that few would make faces out of noise.
+        let early = (self.points.len() / 10).max(EARLY_FACE_POINTS);
+        let params = StoreMapParams {
+            min_face_points: self.params.min_face_points.min(early),
+            ..self.params
+        };
+        self.map = build_store_map(&self.points, &self.views, &params);
         true
     }
 

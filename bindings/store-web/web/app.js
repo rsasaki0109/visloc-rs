@@ -25,7 +25,7 @@ const TEXT = {
     terms: "38 MB from Hugging Face (chistopat/sku110k-yolo11-object-detector). Trained on SKU-110K: for non-commercial use only.",
     download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo",
     demoNote: "A virtual store with real product photos (SKUs_on_shelves_PL, CC BY 4.0).", permission: "Ask the store before you film.",
-    still: "Hold still for a moment…", walk: "Walk slowly along a shelf, 1 to 1.5 m from it", lost: "Tracking restarted", done: "Done",
+    still: "Hold still for a moment…", walk: "Products found. Walk slowly sideways to place them", none: "No product found yet: point at a shelf, 1 to 1.5 m away", first: "Looking for products…", lost: "Tracking restarted", done: "Done",
     shelves: "shelves", products: "products", stop: "Stop", back: "Back", save: "Save", follow: "Follow",
   },
   ja: {
@@ -34,7 +34,7 @@ const TEXT = {
     terms: "Hugging Faceから38 MB（chistopat/sku110k-yolo11-object-detector）。SKU-110Kで学習されたモデルで、非商用利用に限られます。",
     download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る",
     demoNote: "実物の商品写真を並べた仮想店舗です（SKUs_on_shelves_PL, CC BY 4.0）。", permission: "店内で撮る前に、お店の許可を取ってください。",
-    still: "そのまま少し静止…", walk: "棚から1〜1.5 m離れて、ゆっくり横に歩いてください", lost: "追跡をやり直しました", done: "完了",
+    still: "そのまま少し静止…", walk: "商品を検出中。ゆっくり横に歩くと地図に載ります", none: "商品が見つかりません。1〜1.5 m離れて棚に向けてください", first: "商品を探しています…", lost: "追跡をやり直しました", done: "完了",
     shelves: "棚", products: "商品", stop: "停止", back: "戻る", save: "保存", follow: "追従",
   },
 };
@@ -53,6 +53,8 @@ let lastLook = -Infinity;
 let demoData = null;
 let pictures = new Map(); // t -> { sheet, sizes }: the products of a look, one CELL each
 let taken = []; // t of the detections in the map, which the mapper's views index
+let found = null; // { boxes, q }: the latest look, and the camera's attitude then
+let lookedFrom = null;
 let picture = null; // of the look under way
 let map = { faces: [], products: [] };
 let resets = 0;
@@ -145,7 +147,7 @@ const phone = new PhoneVio(video, {
     pictures = new Map();
     taken = [];
     map = { faces: [], products: [] };
-    looking = null;
+    looking = found = null;
     lastLook = -Infinity;
     resets = 0;
     view.reset();
@@ -153,7 +155,8 @@ const phone = new PhoneVio(video, {
     status(mode === "demo" ? "" : T.still);
   },
   onFrame(t) {
-    if (looking !== null || performance.now() - lastLook < DETECT_EVERY || !posed(phone.latest?.status ?? "wait")) return;
+    if (looking !== null || performance.now() - lastLook < DETECT_EVERY) return;
+    lookedFrom = phone.cameraNow()?.q ?? null;
     looking = t;
     lastLook = performance.now();
     look(t);
@@ -165,7 +168,7 @@ const phone = new PhoneVio(video, {
     mapper.postMessage({ type: "frame", t: m.t, camera: ok ? m.camera : null, trackIds: m.trackIds, trackXY: m.trackXY, resets: m.resets });
     if (m.resets !== resets) status(T.lost);
     else if (!ok) status(mode === "demo" ? "" : T.still);
-    else if (!map.products.length) status(mode === "demo" ? "" : T.walk);
+    else if (!map.products.length) status(mode === "demo" ? "" : !found ? T.first : found.boxes.length ? T.walk : T.none);
     else status("");
     resets = m.resets;
   },
@@ -199,6 +202,7 @@ async function look(t) {
 }
 
 function onBoxes(t, boxes) {
+  found = { boxes, q: lookedFrom };
   // Every product's own picture is kept, small, not the frame.
   const n = boxes.length / 4, k = picture.width / phone.rig.width;
   const sheet = document.createElement("canvas");
@@ -266,6 +270,31 @@ function onMap(m) {
   count();
 }
 
+/** The latest look's boxes, on the map or not, turned with the camera since. */
+function drawFound(c, now, cover, left, top) {
+  const { rig } = phone;
+  const from = now && found.q ? quatMatrix(found.q) : null, to = from && quatMatrix(now.q);
+  const place = (x, y) => {
+    if (from) {
+      const ray = [(x - rig.cx) / rig.fx, (y - rig.cy) / rig.fy, 1];
+      const world = from.map((row) => row[0] * ray[0] + row[1] * ray[1] + row[2] * ray[2]);
+      const [a, b, d] = [0, 1, 2].map((k) => to[0][k] * world[0] + to[1][k] * world[1] + to[2][k] * world[2]);
+      if (d < 0.1) return null;
+      [x, y] = [(rig.fx * a) / d + rig.cx, (rig.fy * b) / d + rig.cy];
+    }
+    return [left + (x + 0.5) * cover, top + (y + 0.5) * cover];
+  };
+  c.fillStyle = "#ffd23d";
+  for (let i = 0; i < found.boxes.length; i += 4) {
+    const [x0, y0, x1, y1] = found.boxes.subarray(i, i + 4);
+    const at = place((x0 + x1) / 2, (y0 + y1) / 2);
+    if (!at) continue;
+    c.beginPath();
+    c.arc(at[0], at[1], 3.5, 0, 7);
+    c.fill();
+  }
+}
+
 /** The map's products in the camera's picture: outlines on the video, and
  * which of them the phone sees. */
 function drawOverlay() {
@@ -277,12 +306,16 @@ function drawOverlay() {
   const c = overlay.getContext("2d");
   c.setTransform(ratio, 0, 0, ratio, 0, 0);
   c.clearRect(0, 0, w, h);
-  const now = phone.rig && phone.cameraNow();
-  if (!now || !video.videoWidth) return;
-  const { rig } = phone, r = quatMatrix(now.q), p = add(now.p);
+  if (!phone.rig || !video.videoWidth) return;
+  const { rig } = phone, now = phone.cameraNow();
   // The video covers its element, cropped.
   const cover = Math.max(w / rig.width, h / rig.height);
   const left = (w - rig.width * cover) / 2, top = (h - rig.height * cover) / 2;
+  if (!now) {
+    if (found && mode !== "done") drawFound(c, now, cover, left, top);
+    return;
+  }
+  const r = quatMatrix(now.q), p = add(now.p);
   const project = (q) => {
     const d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
     const [x, y, z] = [0, 1, 2].map((k) => r[0][k] * d[0] + r[1][k] * d[1] + r[2][k] * d[2]);
@@ -315,6 +348,8 @@ function drawOverlay() {
     c.closePath();
     c.stroke();
   }
+  // A sign that the detector works, until the map has the products in view.
+  if (!seen.length && found && mode !== "done") drawFound(c, now, cover, left, top);
   view.setPhone(p, r.map((row) => row[2]), mode === "done" ? [] : seen);
 }
 
@@ -391,7 +426,7 @@ function loop(now) {
   if (now > nextStats) {
     nextStats = now + 500;
     const ms = (v) => (v ? v.toFixed(0) : "–");
-    $("stats").textContent = `VIO ${ms(timing.vio)} ms · ${detector ? `detector ${ms(timing.detect)} ms · ` : ""}map ${ms(timing.map)} ms`;
+    $("stats").textContent = `VIO ${ms(timing.vio)} ms · ${detector ? `${detector.backend === "webgpu" ? "GPU" : "CPU"} ${ms(timing.detect)} ms · ` : ""}map ${ms(timing.map)} ms · ${found ? found.boxes.length / 4 : 0} boxes`;
   }
 }
 requestAnimationFrame(loop);
