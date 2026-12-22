@@ -16,14 +16,20 @@
 //! ```text
 //! cargo run --release --features image-io --example objects_store_map -- \
 //!     --poses traj.csv --tracks tracks.csv --camera 465.5,465.5,179.5,319.5 \
-//!     --frames frames --boxes boxes.csv --box-scale 0.5 --out store_map.json [--every 5]
+//!     --frames frames --boxes boxes.csv --box-scale 0.5 --out store_map.json \
+//!     [--every 10] [--delay 10] [--min-views 2]
 //! cargo run --release --features image-io --example objects_store_map -- \
 //!     --model runs/store/sparse/0 --boxes boxes.csv --out store_map.json \
 //!     [--box-scale 0.5] [--camera-height 1.45]
 //! ```
 //!
 //! With a VIO run `--camera-height` only says how far below the phone's start
-//! the floor is drawn. `--box-scale` takes the boxes' pixels to those of the poses' camera.
+//! the floor is drawn. `--box-scale` takes the boxes' pixels to those of the
+//! poses' camera.
+//! `--every` is how often the detector looks: tracks it saw on a product stay
+//! on it in between. `--delay` is how many frames later its boxes come in, so
+//! that a recording gives the map that a live run would. `--min-views` is how
+//! many detections make a product (3).
 //! `scripts/store_map/render_store_map.py` turns the JSON into a video.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -58,13 +64,19 @@ struct Args {
     out: PathBuf,
     box_scale: f64,
     camera_height: f64,
+    /// The detector looks at every so many frames,
     every: usize,
+    /// and its boxes come in this many frames later.
+    delay: usize,
+    /// Detections that make a product.
+    min_views: usize,
 }
 
 fn parse_args() -> Result<Args, Error> {
     let (mut model, mut boxes, mut out) = (None, None, None);
     let (mut poses, mut tracks, mut frames, mut camera) = (None, None, None, None);
     let (mut box_scale, mut camera_height, mut every) = (1.0, 1.45, 1usize);
+    let (mut delay, mut min_views) = (0, 3);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let v = args.next().ok_or(format!("{a} needs a value"))?;
@@ -82,6 +94,8 @@ fn parse_args() -> Result<Args, Error> {
             "--box-scale" => box_scale = v.parse()?,
             "--camera-height" => camera_height = v.parse()?,
             "--every" => every = v.parse::<usize>()?.max(1),
+            "--delay" => delay = v.parse()?,
+            "--min-views" => min_views = v.parse()?,
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -102,6 +116,8 @@ fn parse_args() -> Result<Args, Error> {
         box_scale,
         camera_height,
         every,
+        delay,
+        min_views,
     })
 }
 
@@ -136,7 +152,7 @@ fn read_boxes(path: &PathBuf, scale: f64) -> Result<HashMap<String, Vec<BBox>>, 
 struct Frame {
     name: String,
     view: StoreView,
-    /// Points that this frame shows to lie on a product.
+    /// Points known, by the time of this frame, to lie on a product.
     points: Vec<StorePoint>,
 }
 
@@ -146,7 +162,8 @@ fn on_product(products: &[BBox], x: f64, y: f64) -> bool {
         .any(|b| x > b.x_min && x < b.x_max && y > b.y_min && y < b.y_max)
 }
 
-/// Frames of a VIO run. A track is triangulated once its rays diverge enough,
+/// Frames of a VIO run. A track that lay on a product when the detector looked
+/// stays on it in the frames between, so they need no detection. A track is triangulated once its rays diverge enough,
 /// from its observations so far, and is not moved afterwards. The VIO's origin is
 /// where the phone started; the floor is taken `camera_height` below it.
 fn read_vio(
@@ -156,6 +173,7 @@ fn read_vio(
     camera: [f64; 4],
     camera_height: f64,
     boxes: &HashMap<String, Vec<BBox>>,
+    (every, delay): (usize, usize),
 ) -> Result<Vec<Frame>, Error> {
     let mut names: Vec<String> = std::fs::read_dir(frames_dir)?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
@@ -193,7 +211,9 @@ fn read_vio(
     };
     let mut history: HashMap<u64, Vec<BearingObservation>> = HashMap::new();
     let mut placed = HashSet::new();
-    let mut frames = Vec::new();
+    let mut labelled = HashSet::new();
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut rows_used = Vec::new();
     for (i, row) in rows.enumerate() {
         let f: Vec<&str> = row.split(',').collect();
         // Before the VIO has started there is no pose to use.
@@ -210,27 +230,46 @@ fn read_vio(
             UnitQuaternion::from_quaternion(Quaternion::new(v[3], v[4], v[5], v[6])),
         );
         let products = boxes.get(&name).cloned().unwrap_or_default();
-        let mut points = Vec::new();
+        rows_used.push(i);
+        let index = frames.len();
         for &(id, x, y) in seen.get(&i).map_or(&[][..], Vec::as_slice) {
-            if placed.contains(&id) {
-                continue;
-            }
-            let observations = history.entry(id).or_default();
-            observations.push(BearingObservation {
-                camera_to_world,
-                bearing: Vector3::new((x - cx) / fx, (y - cy) / fy, 1.0).normalize(),
-            });
-            if !on_product(&products, x, y) {
-                continue;
-            }
-            if let Some(position) = triangulate(observations, &params) {
-                placed.insert(id);
-                history.remove(&id);
-                points.push(StorePoint {
-                    position,
-                    seen_from: Point3::from(camera_to_world.translation.vector),
+            if !placed.contains(&id) {
+                history.entry(id).or_default().push(BearingObservation {
+                    camera_to_world,
+                    bearing: Vector3::new((x - cx) / fx, (y - cy) / fy, 1.0).normalize(),
                 });
             }
+        }
+        // The tracks that may be placed now: those seen, and those of the
+        // frame whose boxes have just come in.
+        let mut candidates: Vec<u64> = seen
+            .get(&i)
+            .map_or(Vec::new(), |s| s.iter().map(|o| o.0).collect());
+        if index >= delay && (index - delay).is_multiple_of(every) {
+            let looked = index - delay;
+            let found = frames.get(looked).map_or(&products, |f| &f.view.products);
+            for &(id, x, y) in seen.get(&rows_used[looked]).map_or(&[][..], Vec::as_slice) {
+                if on_product(found, x, y) {
+                    labelled.insert(id);
+                    candidates.push(id);
+                }
+            }
+        }
+        let mut points = Vec::new();
+        for id in candidates {
+            if placed.contains(&id) || !labelled.contains(&id) {
+                continue;
+            }
+            let Some(position) = history.get(&id).and_then(|o| triangulate(o, &params)) else {
+                continue;
+            };
+            let seen_from = history[&id][history[&id].len() - 1].camera_to_world;
+            placed.insert(id);
+            history.remove(&id);
+            points.push(StorePoint {
+                position,
+                seen_from: Point3::from(seen_from.translation.vector),
+            });
         }
         frames.push(Frame {
             name,
@@ -365,29 +404,42 @@ fn main() -> Result<(), Error> {
             tracks,
             frames,
             camera,
-        } => read_vio(poses, tracks, frames, *camera, args.camera_height, &boxes)?,
+        } => read_vio(
+            poses,
+            tracks,
+            frames,
+            *camera,
+            args.camera_height,
+            &boxes,
+            (args.every, args.delay),
+        )?,
     };
     if frames.is_empty() {
         return Err("no frame has a pose".into());
     }
 
-    // The map every so many frames, from what was seen so far. The views in
-    // between add their points, not their boxes.
-    let params = StoreMapParams::default();
+    // The map is rebuilt when a frame's boxes come in, `delay` frames after it.
+    let params = StoreMapParams {
+        min_product_views: args.min_views,
+        ..Default::default()
+    };
     let (mut points, mut views) = (Vec::new(), Vec::new());
     let (mut out, mut times) = (Vec::new(), Vec::new());
     let mut map = StoreMap::default();
-    let last = frames.len() - 1;
     for (i, f) in frames.iter().enumerate() {
         points.extend_from_slice(&f.points);
-        if i % args.every != 0 && i != last {
+        if i < args.delay || !(i - args.delay).is_multiple_of(args.every) {
             continue;
         }
-        views.push(f.view.clone());
+        let looked = &frames[i - args.delay];
+        views.push(looked.view.clone());
         let started = Instant::now();
         map = build_store_map(&points, &views, &params);
         times.push(started.elapsed().as_secs_f64() * 1e3);
-        out.push(frame_json(f, &map));
+        out.push(frame_json(looked, &f.name, &map));
+    }
+    if times.is_empty() {
+        return Err("no detection came in before the last frame".into());
     }
     println!(
         "{} frames, {} map updates, {} points on products; map: {} shelf faces, {} products",
@@ -418,6 +470,7 @@ fn main() -> Result<(), Error> {
         "focal": [v.focal.0, v.focal.1],
         "principalPoint": [v.principal_point.0, v.principal_point.1],
         "boxScale": args.box_scale,
+        "path": frames.iter().map(pose_json).collect::<Vec<_>>(),
         "frames": out,
     });
     std::fs::write(&args.out, serde_json::to_string(&doc)?)?;
@@ -432,13 +485,24 @@ fn xyz(v: &Vector3<f64>) -> [f64; 3] {
     [round(v.x), round(v.y), round(v.z)]
 }
 
-fn frame_json(f: &Frame, map: &StoreMap) -> serde_json::Value {
+fn pose_json(f: &Frame) -> serde_json::Value {
     let pose = &f.view.camera_to_world;
     let q = pose.rotation.quaternion();
     json!({
         "name": f.name,
         "position": xyz(&pose.translation.vector),
         "rotation": [q.w, q.i, q.j, q.k],
+    })
+}
+
+/// The map made with the boxes of `f`, which came in at the frame `ready`.
+fn frame_json(f: &Frame, ready: &str, map: &StoreMap) -> serde_json::Value {
+    let pose = pose_json(f);
+    json!({
+        "name": pose["name"],
+        "position": pose["position"],
+        "rotation": pose["rotation"],
+        "ready": ready,
         "boxes": f.view.products.iter()
             .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max].map(round)).collect::<Vec<_>>(),
         "faces": map.faces.iter().map(|s| json!({

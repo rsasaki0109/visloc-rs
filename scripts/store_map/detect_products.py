@@ -41,13 +41,17 @@ def main():
     ap.add_argument("--score", type=float, default=0.3)
     ap.add_argument("--nms", type=float, default=0.5)
     ap.add_argument("--max-side", type=float, default=0.45, help="largest box, as a share of the frame's side")
+    ap.add_argument("--every", type=int, default=1, help="look at every n-th frame only")
+    ap.add_argument("--threads", type=int, default=0, help="CPU threads (0: all)")
     args = ap.parse_args()
 
-    session = ort.InferenceSession(str(args.model), providers=["CPUExecutionProvider"])
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = args.threads
+    session = ort.InferenceSession(str(args.model), options, providers=["CPUExecutionProvider"])
     entry = session.get_inputs()[0]
     size = entry.shape[2]
     rows, spent = [], []
-    files = sorted(p for p in args.frames.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    files = sorted(p for p in args.frames.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))[::args.every]
     for path in files:
         image = cv2.imread(str(path))
         height, width = image.shape[:2]

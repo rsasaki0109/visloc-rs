@@ -3,12 +3,13 @@
 left, the map growing around the walker on the right.
 
     python3 scripts/store_map/render_store_map.py --map store_map.json --frames frames \
-        --boxes boxes.csv --three three.module.js --out store_map.mp4 [--note "..."]
+        --three three.module.js --out store_map.mp4 [--boxes boxes.csv] [--note "..."]
 
-`--map` is `objects_store_map`'s output. Its frames may be every n-th of
-`--frames` (the frames SfM ran on): the pose is interpolated between them, and
-the map stays as it was after the last one, so nothing is drawn before it was
-seen. Shelf depth and the walker are drawn for looks: the map holds neither.
+`--map` is `objects_store_map`'s output. A map is drawn from the frame on at
+which its boxes had come in, and stays until the next, so nothing is drawn
+before it was known. The boxes on the phone's picture are the map's products
+as the current pose sees them, or with `--boxes` that file's boxes of the
+frame. Shelf depth and the walker are drawn for looks: the map holds neither.
 """
 import argparse
 import csv
@@ -44,9 +45,10 @@ class Map:
         self.frames = d["frames"]
         self.f, self.c, self.scale = d["focal"], d["principalPoint"], d["boxScale"]
         index = {n: i for i, n in enumerate(names)}
-        self.at = np.array([index[f["name"]] for f in self.frames])
-        self.position = np.array([f["position"] for f in self.frames])
-        q = np.array([f["rotation"] for f in self.frames])
+        self.ready = [index[f["ready"]] for f in self.frames]
+        self.at = np.array([index[f["name"]] for f in d["path"]])
+        self.position = np.array([f["position"] for f in d["path"]])
+        q = np.array([f["rotation"] for f in d["path"]])
         for i in range(1, len(q)):
             if q[i] @ q[i - 1] < 0:
                 q[i] = -q[i]
@@ -68,6 +70,31 @@ class Map:
 def corners(face, u0, u1, v0, v1):
     o, a = np.array(face["origin"]), np.array(face["along"])
     return np.array([o + a * u + [0, 0, v] for u, v in ((u0, v1), (u1, v1), (u1, v0), (u0, v0))])
+
+
+def visible(store, r, p, face_list, items, size):
+    """Which map products the phone sees, and their corners in its picture."""
+    quads, seen = [], []
+    for t in items:
+        a = np.array([math.cos(t["yaw"]), math.sin(t["yaw"]), 0])
+        (w, h), at = t["size_to"], t["to"]
+        quad = np.array([at + a * u + [0, 0, v] for u, v in ((-w / 2, h), (w / 2, h), (w / 2, 0), (-w / 2, 0))])
+        uv, z = store.project(r, p, quad)
+        middle, ray = uv.mean(0), quad.mean(0) - p
+        # `along` is to the right of someone in front, so this is into the shelf.
+        into = ray @ np.array([-a[1], a[0], 0]) / np.linalg.norm(ray)
+        ok = z.min() > 0.1 and np.all((middle > 0) & (middle < size)) and into > 0.2 and np.linalg.norm(ray) < 5
+        for f in face_list if ok else []:
+            # Hidden by a face that the ray crosses on its way.
+            o, b = np.array(f["origin"]), np.array(f["along"])
+            n = np.array([-b[1], b[0], 0])
+            if abs(ray @ n) > 1e-6:
+                s = (o - p) @ n / (ray @ n)
+                hit = p + s * ray - o
+                ok = ok and not (0 < s < 0.93 and f["u"][0] < hit @ b < f["u"][1] and hit[2] < f["top"])
+        quads.append(uv)
+        seen.append(bool(ok))
+    return quads, seen
 
 
 class Tracks:
@@ -171,7 +198,7 @@ def fit_distance(points, target, azimuth, elevation, aspect, margin=0.92):
     return max(np.max(np.abs(d @ side) / (tan * aspect) + d @ back), np.max(np.abs(d @ up) / tan + d @ back))
 
 
-def build_scene(store, boxes, frames_dir, names, work, hold):
+def build_scene(store, boxes, frames_dir, names, work, hold, size):
     """`names` are the video's frames; the last one is held for `hold` more
     while the view goes around the map."""
     count = len(names) + hold
@@ -204,7 +231,7 @@ def build_scene(store, boxes, frames_dir, names, work, hold):
     azimuths = azimuths + math.radians(150) * t * t * (3 - 2 * t)
     targets, seen, k = [], [], -1
     for i in range(count):
-        while k + 1 < len(store.at) and store.at[k + 1] <= i:
+        while k + 1 < len(store.ready) and store.ready[k + 1] <= i:
             k += 1
             f = store.frames[k]
             seen = [c for j, face in enumerate(f["faces"]) for c in corners(face, *face_extent(f, j), 0, face["v"][1])]
@@ -215,32 +242,37 @@ def build_scene(store, boxes, frames_dir, names, work, hold):
     targets = smooth(np.array(targets), 25)
 
     tracks = Tracks(store, frames_dir, names, work)
-    frames, counts = [], []
+    frames, counts, overlays = [], [], []
     k = -1
     faces, boards = [], []
     for i in range(count):
-        while k + 1 < len(store.at) and store.at[k + 1] <= i:
+        while k + 1 < len(store.ready) and store.ready[k + 1] <= i:
             k += 1
             current = store.frames[k]
             boards = [shelf_boards(current, j) for j in range(len(current["faces"]))]
             tracks.update(current, i, boards)
             faces = [{"origin": f["origin"], "along": f["along"], "u": face_extent(current, j), "depth": 0.45,
                       "top": f["v"][1] + 0.05, "boards": boards[j]} for j, f in enumerate(current["faces"])]
-        seen_boxes = np.array(boxes.get(names[i], [])).reshape(-1, 4)
         r, p = poses[i]
-        items = []
-        if tracks.items:
-            uv, z = store.project(r, p, np.array([t["to"] + [0, 0, t["size_to"][1] / 2] for t in tracks.items]))
-        for t, (x, y), depth in zip(tracks.items, uv if tracks.items else [], z if tracks.items else []):
+        items, overlay = [], []
+        quads, in_view = visible(store, r, p, faces, tracks.items, size)
+        if boxes is not None:
+            seen_boxes = np.array(boxes.get(names[i], [])).reshape(-1, 4)
+            overlay = [[(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])] for b in seen_boxes]
+        for t, quad, seen in zip(tracks.items, quads, in_view):
             t["at"] = t["at"] + (t["to"] - t["at"]) * 0.25
             t["size"] = t["size"] + (t["size_to"] - t["size"]) * 0.25
             grow = np.clip((i - t["born"]) / 7, 0, 1)
             if grow <= 0:
                 continue
             grow = 1 - (1 - grow) ** 3
-            seen = depth > 0.1 and len(seen_boxes) and bool(np.any(
-                (np.abs(x - seen_boxes[:, [0, 2]].mean(1)) < 0.3 * (seen_boxes[:, 2] - seen_boxes[:, 0]))
-                & (np.abs(y - seen_boxes[:, [1, 3]].mean(1)) < 0.3 * (seen_boxes[:, 3] - seen_boxes[:, 1]))))
+            if boxes is None and seen:
+                overlay.append([tuple(c) for c in quad])
+            elif seen:
+                x, y = quad.mean(0)
+                seen = len(seen_boxes) and bool(np.any(
+                    (np.abs(x - seen_boxes[:, [0, 2]].mean(1)) < 0.3 * (seen_boxes[:, 2] - seen_boxes[:, 0]))
+                    & (np.abs(y - seen_boxes[:, [1, 3]].mean(1)) < 0.3 * (seen_boxes[:, 3] - seen_boxes[:, 1]))))
             items.append([t["texture"], *(round(float(v), 4) for v in (*t["at"], t["yaw"], *t["size"], 0.1, grow)), int(seen)])
         frames.append({
             "faces": faces, "products": items, "phone": p.tolist(),
@@ -250,9 +282,10 @@ def build_scene(store, boxes, frames_dir, names, work, hold):
             "trail": dashes(walker[:i + 1, :2]) if i > 1 else [],
             "camera": [azimuths[i], ELEVATION, targets[i][3], *targets[i][:3]]})
         counts.append((len(faces), len(items)))
+        overlays.append(overlay)
     scene = {"bounds": [*low, *high], "yaw": yaw, "textures": tracks.textures, "colors": tracks.colors, "frames": frames}
     (work / "scene.json").write_text(json.dumps(scene, default=float))
-    return counts
+    return counts, overlays
 
 
 def font(size, bold=False):
@@ -268,7 +301,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--map", type=Path, required=True)
     ap.add_argument("--frames", type=Path, required=True)
-    ap.add_argument("--boxes", type=Path, required=True)
+    ap.add_argument("--boxes", type=Path)
     ap.add_argument("--three", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--fps", type=float, default=30)
@@ -279,15 +312,18 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
     names = sorted(p.name for p in args.frames.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
-    boxes = {}
-    with open(args.boxes) as f:
-        for row in csv.DictReader(f):
-            boxes.setdefault(row["frame"], []).append([float(row[k]) for k in ("x_min", "y_min", "x_max", "y_max")])
+    boxes = None
+    if args.boxes:
+        boxes = {}
+        with open(args.boxes) as f:
+            for row in csv.DictReader(f):
+                boxes.setdefault(row["frame"], []).append([float(row[k]) for k in ("x_min", "y_min", "x_max", "y_max")])
+    size = np.array(cv2.imread(str(args.frames / names[0])).shape[1::-1])
     work = args.out.with_suffix("")
     (work / "textures").mkdir(parents=True, exist_ok=True)
     (work / "drawn").mkdir(exist_ok=True)
     hold = round(args.hold * args.fps)
-    counts = build_scene(Map(args.map, names), boxes, args.frames, names, work, hold)
+    counts, overlays = build_scene(Map(args.map, names), boxes, args.frames, names, work, hold, size)
     names += names[-1:] * hold
     small, big, unit = font(20), font(46, True), font(24)
     labels = args.labels.split(",")
@@ -299,8 +335,8 @@ def main():
         width = round(left.width * s / 2) * 2
         left = left.resize((width, HEIGHT), Image.LANCZOS)
         d = ImageDraw.Draw(left)
-        for b in boxes.get(names[i], []):
-            d.rectangle([v * s for v in b], outline=BLUE, width=2)
+        for q in overlays[i]:
+            d.line([(x * s, y * s) for x, y in [*q, q[0]]], fill=BLUE, width=2)
         if args.note:
             w = d.textlength(args.note, font=small)
             d.rectangle([12, HEIGHT - 46, 28 + w, HEIGHT - 12], fill=(20, 22, 26))
