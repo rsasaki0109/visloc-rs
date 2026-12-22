@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos -- \
-//!     (--images <folder> | --insv VIDEO.insv) --out <work dir> [--steps 30000] [--max-size 1600] [--focal PX] \
+//!     (--images <folder> | --video VIDEO | --insv VIDEO.insv) --out <work dir> [--steps 30000] [--max-size 1600] [--focal PX] \
 //!     [--principal-point CX,CY] [--camera "MODEL W H PARAMS..."] \
 //!     [--back-images <folder> --back-camera "MODEL W H PARAMS..." [--back-camera-mask MASK.png]] \
 //!     [--no-mesh] [--normal-weight 0.005] [--appearance] [--exhaustive-max 300] [--window 20]
@@ -10,6 +10,7 @@
 //!     [--max-angle 100] [--stream-images] [--sift-threads N] [--masks <folder>] [--camera-mask MASK.png] [--flip-mask]
 //!     [--cpu] [--cpu-sift] [--no-complete-model] [--gpu-ba] [--equirect [--equirect-independent-faces | --equirect-native]]
 //!     [--frame-step 10] [--insv-calibrate | --insv-lenses lenses.txt] [--imu FILE [--imu-frame-period S]]
+//!     [--video-fps 3 | --density low|medium|dense] [--sharpest-of 3]
 //!     [--viewer [HOST:]PORT [--viewer-hold]]
 //! ```
 //!
@@ -39,6 +40,12 @@
 //! panoramas themselves as equirectangular cameras instead, and poses the
 //! faces for training from them. Without `--equirect`, a folder of
 //! panoramas gets a warning: the pinhole model cannot fit them.
+//! `--video` takes an ordinary video instead of `--images`: it is sampled
+//! with ffmpeg at `--video-fps` (or `--density`) times `--sharpest-of`
+//! frames a second, and the sharpest of every `--sharpest-of` consecutive
+//! frames is kept in `<out>/frames`, scaled to `--max-size` unless
+//! `--equirect` (kept and
+//! reused by later runs; `visloc_gsplat_train::video_frames`).
 //! `--insv` takes an Insta360's dual-fisheye frames instead (both lenses
 //! side by side, e.g. ffmpeg's `hstack` of the video's two streams): each
 //! lens is cut into five 90° faces with the lens calibration in the video's
@@ -73,9 +80,11 @@ use visloc_gsplat_train::photos::{
     build_photo_dataset, calibrate_insv_lenses, parse_camera_row, BackLens, PhotoSfmConfig,
 };
 use visloc_gsplat_train::trainer::{TrainConfig, Trainer};
+use visloc_gsplat_train::video_frames::{extract_video_frames, VideoFrameOptions};
 
 const USAGE: &str = "\
 usage: gsplat_photos --images <folder> --out <work dir> [options]
+       gsplat_photos --video <VIDEO> --out <work dir> [options]
        gsplat_photos --insv <VIDEO.insv> --out <work dir> [options]
 
 A folder of photos -> camera poses (COLMAP model in <out>/sparse/0),
@@ -134,6 +143,15 @@ SfM:
   --sift-opt key=value     extra SIFT settings (repeatable)
   --match-f32              match f32 descriptors instead of COLMAP's u8 ones
   --no-complete-model      leave the largest model as the mapper built it
+video:
+  --video FILE             the photos are this video's frames (any format ffmpeg reads),
+                           cut into <out>/frames, scaled to --max-size unless --equirect
+                           (reused by later runs)
+  --video-fps 3            frames a second to keep
+  --density NAME           --video-fps by name: low (1), medium (3) or dense (6)
+  --sharpest-of 3          sample this many times --video-fps and keep the sharpest of every
+                           N consecutive frames (motion blur filter; 1: off). The scores are
+                           in <out>/video_frames.txt
 360-degree panoramas:
   --equirect               cut each panorama into six cube faces (one rig)
   --equirect-independent-faces  solve each face as its own camera
@@ -171,6 +189,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut frame_step = 10u32;
     let mut insv_calibrate = false;
     let mut viewer: Option<String> = None;
+    let mut video: Option<PathBuf> = None;
+    let mut video_opts = VideoFrameOptions::default();
     let mut viewer_hold = false;
     let (mut back_images, mut back_camera, mut back_mask) = (None, None, None);
     while let Some(a) = args.next() {
@@ -256,6 +276,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(|e| format!("{}: {e}", path.display()))?,
                 );
             }
+            "--video" => video = Some(PathBuf::from(next()?)),
+            "--video-fps" => video_opts.fps = next()?.parse()?,
+            "--density" => {
+                let name = next()?;
+                video_opts.fps = VideoFrameOptions::density_fps(&name)
+                    .ok_or(format!("--density {name}: expected low, medium or dense"))?;
+            }
+            "--sharpest-of" => video_opts.sharpest_of = next()?.parse()?,
             "--frame-step" => frame_step = next()?.parse()?,
             "--imu-frame-period" => sfm.imu_frame_period = Some(next()?.parse()?),
             "--no-mesh" => mesh = false,
@@ -290,8 +318,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+    if video.is_some() && (images.is_some() || sfm.insv.is_some()) {
+        return Err("--video takes the place of --images and --insv".into());
+    }
     let images = match (images, &sfm.insv) {
         (Some(images), _) => images,
+        // An ordinary video's sharpest frames, cut once into <out>/frames.
+        (None, None) if video.is_some() => {
+            let video = video.as_deref().unwrap_or_else(|| unreachable!());
+            let frames = out.join("frames");
+            let have = std::fs::read_dir(&frames).map_or(0, |d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "jpg"))
+                    .count()
+            });
+            if have > 0 {
+                println!("video: reusing the {have} frames in {}", frames.display());
+            } else {
+                // A panorama's --max-size is its faces' size, not its own.
+                video_opts.max_size = if sfm.equirect || sfm.equirect_native {
+                    0
+                } else {
+                    sfm.max_size
+                };
+                let t = Instant::now();
+                let report = extract_video_frames(video, &frames, &video_opts)?;
+                println!(
+                    "video: kept {} of {} frames sampled at {} fps (the sharpest of every {}) \
+                     in {} ({:.1} s)",
+                    report.kept(),
+                    report.candidates.len(),
+                    video_opts.fps * video_opts.sharpest_of.max(1) as f64,
+                    video_opts.sharpest_of.max(1),
+                    frames.display(),
+                    t.elapsed().as_secs_f64()
+                );
+            }
+            frames
+        }
         // The video's frames, cut once into <out>/frames.
         (None, Some(video)) => {
             let frames = out.join("frames");
@@ -315,7 +379,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             frames
         }
-        (None, None) => return Err("--images <folder> is required (--help for usage)".into()),
+        (None, None) => {
+            return Err("--images <folder> or --video is required (--help for usage)".into())
+        }
     };
     let t0 = Instant::now();
     if insv_calibrate {
