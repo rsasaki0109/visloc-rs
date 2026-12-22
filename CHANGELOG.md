@@ -25,6 +25,13 @@ All notable changes to `visloc-rs` will be documented here.
   that does it in a phone's browser.
 - `photos_sfm` example in `gsplat-train`: photos to a COLMAP text model on the
   CPU.
+- `gsplat_photos --video FILE`: a video in place of `--images`. ffmpeg
+  samples it at `--video-fps` (or `--density low|medium|dense`: 1, 3 or 6
+  frames a second) times `--sharpest-of` (default 3), and the sharpest
+  frame of every `--sharpest-of` (variance of the Laplacian) is kept, so
+  motion-blurred frames are passed over. Scores in
+  `<out>/video_frames.txt`; `visloc_gsplat_train::video_frames`. See
+  docs/photos_to_splat.md ("From a video").
 
 - `StereoVoFrontendConfig::motion_prior_pnp` (example `--motion-prior-pnp`; off
   by default): when PnP consensus is weak, a constant-velocity challenger is
