@@ -26,7 +26,7 @@ use std::collections::VecDeque;
 
 use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
 use visloc_basalt::config::BasaltConfig;
-use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement, WindowFramePose};
+use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement};
 use visloc_basalt::{
     BasaltAdapterOutput, BasaltCalibration, BasaltFrame, BasaltNavState, BasaltVioEstimatorAdapter,
     DoubleSphereCamera, ImuSample, RawU16Image, StereoFrame, TrackFrameOutput,
@@ -35,7 +35,6 @@ use visloc_core::geometry::SE3;
 
 use crate::gpu_flow::{GpuContext, GpuFlow};
 use crate::loops::{LoopCloser, LoopConfig, Pinhole};
-use crate::offset::{OffsetTracker, LAG_FRAMES};
 use crate::sync::{SyncEstimate, TimeSync};
 
 /// The pinned EuRoC configuration the phone settings start from.
@@ -641,8 +640,6 @@ pub struct Session {
     hold: HoldState,
     resets: u32,
     sync: TimeSync,
-    /// The camera-IMU time offset, estimated online when enabled.
-    pub offset: OffsetTracker,
     /// Loop closure, when enabled, and the last few frames' pixels for it.
     loops: Option<LoopCloser>,
     loop_frames: VecDeque<(i64, Vec<u16>)>,
@@ -664,7 +661,6 @@ impl Session {
                 rig.cy,
                 &rig.imu_from_camera.rotation,
             ),
-            offset: OffsetTracker::default(),
             rig,
             overrides,
             adapter,
@@ -891,7 +887,6 @@ impl Session {
     fn restart(&mut self) -> Result<(), String> {
         self.adapter = Self::adapter(&self.rig, &self.overrides)?;
         self.sync.break_chain();
-        self.offset.break_chain();
         self.last_frame_ns = None;
         self.next_frame_id = 0;
         self.unconnected_since_ns = None;
@@ -1145,14 +1140,8 @@ impl Session {
     }
 
     /// Whether a frame at `timestamp_ns` can be processed now: it is after
-    /// the previous frame and the IMU has reached it (with the estimated
-    /// time offset, when enabled).
+    /// the previous frame and the IMU has reached it.
     pub fn ready(&self, timestamp_ns: i64) -> bool {
-        self.ready_at(self.offset.shift(timestamp_ns))
-    }
-
-    /// [`Self::ready`] for a stamp already on the IMU clock.
-    fn ready_at(&self, timestamp_ns: i64) -> bool {
         self.last_frame_ns.is_none_or(|last| timestamp_ns > last)
             && self
                 .imu
@@ -1162,8 +1151,7 @@ impl Session {
 
     /// Tracks one frame (8-bit grey, `rig.width x rig.height`, row-major).
     pub fn process(&mut self, timestamp_ns: i64, gray: &[u8]) -> Result<FrameUpdate, String> {
-        let timestamp_ns = self.offset.shift(timestamp_ns);
-        if !self.ready_at(timestamp_ns) {
+        if !self.ready(timestamp_ns) {
             return Err("frame is not ready (IMU behind or timestamp not increasing)".into());
         }
         let pixels = self.pixels(gray)?;
@@ -1233,13 +1221,7 @@ impl Session {
             .adapter
             .process_tracks_no_trace(tracks, &p.imu, p.initialization_imu)
             .map_err(|e| e.to_string())?;
-        let window = if self.offset.enabled {
-            output.estimator.window_frames.clone()
-        } else {
-            Vec::new()
-        };
         let mut update = self.finish(p, output)?;
-        self.measure_offset(&update, &window);
         self.close_loops(&mut update);
         self.last_update = Some(update.clone());
         Ok(update)
@@ -1346,7 +1328,6 @@ impl Session {
     where
         F: FnOnce(Result<(), wgpu::BufferAsyncError>) + wgpu::WasmNotSend + 'static,
     {
-        let timestamp_ns = self.offset.shift(timestamp_ns);
         if self.gpu_submitted.is_some() {
             return Err("a frame is already on the GPU".into());
         }
@@ -1462,7 +1443,7 @@ impl Session {
 
     /// A frame's IMU bookkeeping, before the estimator runs on it.
     fn prepare(&mut self, timestamp_ns: i64) -> Result<Prepared, String> {
-        if !self.ready_at(timestamp_ns) {
+        if !self.ready(timestamp_ns) {
             return Err("frame is not ready (IMU behind or timestamp not increasing)".into());
         }
         let first = self.last_frame_ns.is_none();
@@ -1643,36 +1624,6 @@ impl Session {
             loop_keyframe: None,
             loop_closed: false,
         })
-    }
-
-    /// Feeds a tracked frame's points to the time offset estimate
-    /// ([`OffsetTracker`]), and measures the frame [`LAG_FRAMES`] back at
-    /// its pose in the estimator's `window`.
-    fn measure_offset(&mut self, update: &FrameUpdate, window: &[WindowFramePose]) {
-        if !self.offset.enabled {
-            return;
-        }
-        if update.status != Status::Tracking {
-            self.offset.break_chain();
-            return;
-        }
-        self.offset
-            .push_frame(update.frame_id, update.timestamp_ns, &update.tracks);
-        let Some(target) = update.frame_id.checked_sub(LAG_FRAMES) else {
-            return;
-        };
-        let Some(pose) = window.iter().find(|f| f.frame_id == target) else {
-            return;
-        };
-        let camera_to_world = pose.imu_to_world.compose(&self.rig.imu_from_camera);
-        let landmarks: std::collections::HashMap<u64, Vector3<f64>> = self
-            .adapter
-            .estimator
-            .landmark_positions_world()
-            .into_iter()
-            .collect();
-        let k = (self.rig.fx, self.rig.fy, self.rig.cx, self.rig.cy);
-        self.offset.measure(target, &camera_to_world, &landmarks, k);
     }
 
     /// World positions of the landmarks in the window.
