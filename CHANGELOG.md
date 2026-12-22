@@ -16,6 +16,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_objects::store_map` and `examples/objects_store_map.rs`: a metric 3D
+  map of a store's shelves and products from a phone's walk, from the browser
+  demo's VIO (or a COLMAP model) and product boxes, with scripts for a virtual
+  test store, scoring and a video (docs/store_map.md).
+- `photos_sfm` example in `gsplat-train`: photos to a COLMAP text model on the
+  CPU.
+
 - `StereoVoFrontendConfig::motion_prior_pnp` (example `--motion-prior-pnp`; off
   by default): when PnP consensus is weak, a constant-velocity challenger is
   solved on the correspondences near the predicted pose and replaces a
