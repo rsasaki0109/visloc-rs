@@ -319,6 +319,59 @@ verified loops, re-solved; SE(3) ATE RMSE in metres; "s3"/"s4" are the
 - The library default stays identity information (σ depends on frame rate
   and motion scale); pass the option explicitly outside this benchmark.
 
+## The motion-prior challenger: a crossing vehicle that wins PnP
+
+On seq07 a truck crosses in front at frames 635–641. The PnP inlier ratio
+falls to 20–30 % and the consensus moves to the truck: the frontend reports
+1.2–1.6 m per frame while the car moves 0.3–0.4 m.
+
+`--motion-prior-pnp` (`StereoVoFrontendConfig::motion_prior_pnp`, off by
+default) adds a second hypothesis when the inlier ratio is at most 0.45. It
+predicts the pose from the previous relative motion, keeps the
+correspondences within 6 px of that prediction, solves PnP on them and scores
+the result on all correspondences. The challenger replaces the original pose
+only if it keeps at least half of the original inliers and lies closer to the
+prediction. Online BA then applies the per-pair consistency filter (3 px
+unless `--ba-step-consistency-max-px` is set) to those pairs, so the truck's
+matches do not come back through the BA tracks.
+
+### Accuracy profile for seq05 and seq07
+
+Added to the configuration below (for a repeated flag the last value wins):
+
+```
+--motion-prior-pnp --ba-step-consistency-max-px 3
+--online-ba-trigger-every 5 --online-ba-window 40 --online-ba-history 30
+--loop-max-verifications 0
+```
+
+`--loop-max-verifications 0` removes the cap. With 400, seq05 spends the
+budget before the final revisit (frames 2575–2635 ↔ 810–895), whose
+candidates are then never attempted; without it, verified loops go from 69
+to 144.
+
+These numbers are **not comparable with the tables above**: the reference is
+the KITTI raw GPS/INS (OXTS) trajectory, not the official poses, sampled at
+1,125 (seq05) and 377 (seq07) common timestamps. Each cell is SE(3) APE RMSE
+[m] / final-position error [m] / KITTI drift over 100–800 m [%].
+
+| run | 05 | 07 |
+| --- | --- | --- |
+| benchmark configuration | 1.55 / 6.52 / 0.54 | 1.12 / 1.02 / 0.93 |
+| accuracy profile | **0.85 / 1.11 / 0.415** | **0.41 / 0.63 / 0.421** |
+| profile, trigger 4 | 0.86 / 1.18 / 0.407 | 0.44 / 0.63 / 0.429 |
+| profile, trigger 6 | 0.78 / 1.08 / 0.405 | 0.42 / 0.64 / 0.441 |
+| profile, window 50 | 0.73 / 1.17 / 0.382 | 0.44 / 0.69 / 0.435 |
+| profile, window 35, history 25 | 0.91 / 1.09 / 0.428 | 0.37 / 0.67 / 0.395 |
+| ORB-SLAM3 stereo, `KITTI04-12.yaml`, median of 5 | 0.94 / 1.41 / 0.430 | 0.52 / 0.71 / 0.431 |
+
+- The profile was chosen on seq05 and the challenger was developed on seq07,
+  so neither sequence is held out. ORB-SLAM3 ran with its bundled settings.
+- One of the five ORB-SLAM3 runs on seq07 failed (5.27 m APE); the median is
+  unaffected.
+- 00, 02, 06 and 09 have not been run with the profile, so the benchmark
+  script keeps its defaults.
+
 ## Configuration
 
 One configuration for all six sequences (the same stack as the

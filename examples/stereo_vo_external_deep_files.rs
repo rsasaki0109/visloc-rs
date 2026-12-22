@@ -223,6 +223,7 @@ struct CliArgs {
     stereo_vertical_alignment_min_pairs: usize,
     stereo_vertical_alignment_max_correction_m: f64,
     rescue_min_median_translation_m: Option<f64>,
+    motion_prior_pnp: bool,
     motion_scale_rescue_max_inlier_ratio: Option<f64>,
     min_depth_m: Option<f64>,
     ba_exclude_rescued_pairs: bool,
@@ -320,6 +321,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         relative_pose_mode: args.relative_pose_mode,
         ..StereoVoFrontendConfig::default()
     };
+    config.motion_prior_pnp = args.motion_prior_pnp;
     if let Some(min_median) = args.rescue_min_median_translation_m {
         config.translation_direction_rescue_min_median_translation_m = min_median;
         config.rotation_spike_rescue_min_median_translation_m = min_median;
@@ -1522,6 +1524,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
     let mut stereo_vertical_alignment_max_correction_m =
         StereoVoFrontendConfig::default().stereo_vertical_alignment_max_correction_m;
     let mut rescue_min_median_translation_m: Option<f64> = None;
+    let mut motion_prior_pnp = false;
     let mut motion_scale_rescue_max_inlier_ratio: Option<f64> = None;
     let mut min_depth_m: Option<f64> = None;
     let mut ba_exclude_rescued_pairs = false;
@@ -1705,6 +1708,10 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
             }
             "--rescue-min-median-translation" => {
                 rescue_min_median_translation_m = Some(args.remove(i + 1).parse()?);
+                args.remove(i);
+            }
+            "--motion-prior-pnp" => {
+                motion_prior_pnp = true;
                 args.remove(i);
             }
             "--ba-exclude-rescued-pairs" => {
@@ -2077,6 +2084,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
         stereo_vertical_alignment_min_pairs,
         stereo_vertical_alignment_max_correction_m,
         rescue_min_median_translation_m,
+        motion_prior_pnp,
         motion_scale_rescue_max_inlier_ratio,
         min_depth_m,
         ba_exclude_rescued_pairs,
@@ -2439,12 +2447,12 @@ fn write_pair_diagnostics_csv(
         "from_id,to_id,source,temporal_matches,temporal_row_gate_px,temporal_confidence_gate,\
 pnp_correspondences,stereo_pair_correspondences,inliers,raw_translation_m,raw_rotation_deg,\
 translation_m,rotation_deg,motion_scale_rescued,translation_direction_rescued,\
-stereo_vertical_aligned,rotation_spike_rescued,rotation_vector_rescued,\
+stereo_vertical_aligned,rotation_spike_rescued,rotation_vector_rescued,motion_prior_rescued,\
 pnp_mean_reprojection_error_px,kabsch_mean_residual_m\n",
     );
     for row in diagnostics {
         text.push_str(&format!(
-            "{},{},{:?},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{}\n",
+            "{},{},{:?},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{}\n",
             row.from_frame,
             row.to_frame,
             row.source,
@@ -2463,6 +2471,7 @@ pnp_mean_reprojection_error_px,kabsch_mean_residual_m\n",
             row.stereo_vertical_aligned,
             row.rotation_spike_rescued,
             row.rotation_vector_rescued,
+            row.motion_prior_rescued,
             optional_f64(row.pnp_mean_reprojection_error_px),
             optional_f64(row.kabsch_mean_residual_m),
         ));
