@@ -1,0 +1,8 @@
+/target/
+/node_modules/
+# build.sh outputs
+/web/pkg/
+/web/vendor/
+/web/vio/
+/web/coi-sw.js
+/web/phone.js
