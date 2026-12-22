@@ -1,0 +1,432 @@
+// A home's floor plan while you walk through it: the VIO (phone.js, of the
+// store map's page) gives poses and tracks, the depth network
+// (depth-worker.js) a disparity map now and then, the planner
+// (plan-worker.js) joins them, and draw.js draws the plan. Nothing leaves the
+// phone.
+import { PhoneVio, posed, quatMatrix } from "./phone.js";
+import { drawPlan } from "./draw.js";
+import { readDepthFile } from "./depth-file.js";
+
+const $ = (id) => document.getElementById(id);
+const LOOK_EVERY = 330; // ms, at least, between depth maps
+const LOOK_SIDE = 504; // px, short side of the picture the network gets
+const JO = 1.62; // m² of a tatami mat, as estate agents count
+const MODEL = {
+  url: "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model_fp16.onnx",
+  sha256: "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04",
+  bytes: 49642442,
+};
+
+const TEXT = {
+  en: {
+    title: "Floor plan", lead: "Walk through your home with your phone, looking around in every room: the floor plan draws itself, with sizes and areas. No tapping. Everything runs on the phone; no picture is sent.",
+    model: "Depth network", missing: "Needed for your own home, not for the demo.",
+    terms: "50 MB from Hugging Face (Depth Anything V2 Small, Apache-2.0), kept in the browser.",
+    download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
+    demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, off by a few to over ten percent: not for contracts or building work.",
+    still: "Hold still for a moment…", first: "Turn slowly on the spot…", levels: "Hold the phone upright so that it sees both the floor and the ceiling", walk: "Turn slowly to see every wall, then walk to the next room",
+    lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
+    rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Save image", data: "Save data",
+  },
+  ja: {
+    title: "間取りメーカー", lead: "スマホを持って部屋を見回しながら歩くだけで、寸法と面積の入った間取り図ができます。タップは不要です。処理はすべてスマホの中で行い、映像は送信しません。",
+    model: "奥行き推定モデル", missing: "自分の部屋で使うときに必要です（デモには不要）。",
+    terms: "Hugging Faceから50 MB（Depth Anything V2 Small、Apache-2.0）。ブラウザに保存されます。",
+    download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
+    demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、数%〜十数%の誤差があります。契約や工事には使えません。",
+    still: "そのまま少し静止…", first: "その場でゆっくり見回してください…", levels: "スマホを立てて、床と天井の両方を映してください", walk: "壁を一周ゆっくり映して、次の部屋へ",
+    lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
+    rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像を保存", data: "データを保存",
+  },
+};
+const japanese = !!navigator.language?.startsWith("ja");
+const T = TEXT[japanese ? "ja" : "en"];
+document.documentElement.lang = japanese ? "ja" : "en";
+for (const el of document.querySelectorAll("[data-t]")) el.textContent = T[el.dataset.t];
+document.title = `${T.title} · visloc-rs`;
+const areaText = (m2) => (japanese ? [`${m2.toFixed(1)} ㎡`, `約${(m2 / JO).toFixed(1)}畳`] : [`${m2.toFixed(1)} m²`]);
+
+const video = $("video"), overlay = $("overlay"), paper = $("plan");
+let mode = null; // "camera", "demo", "finishing", "done"
+let network = null; // { backend } once the model is loaded
+let looking = null; // t of the frame at the network
+let planning = false; // a map is at the planner
+let lastLook = -Infinity;
+let demoData = null;
+let plan = null;
+let path = []; // [x, y] in the VIO's world
+let resets = 0;
+const timing = { vio: 0, depth: 0, plan: 0 };
+const smooth = (old, now) => (old ? 0.9 * old + 0.1 * now : now);
+const heights = () => Number.isFinite(plan?.floor) && Number.isFinite(plan?.ceiling);
+const turn = (x, y, yaw) => [Math.cos(yaw) * x + Math.sin(yaw) * y, Math.cos(yaw) * y - Math.sin(yaw) * x];
+
+// ---------------------------------------------------------------- workers
+
+const fail = (message) => {
+  console.error(message);
+  $("error").textContent = message;
+};
+const planner = new Worker(new URL("./plan-worker.js", import.meta.url), { type: "module" });
+planner.onerror = (e) => fail(`plan: ${e.message}`);
+planner.onmessage = ({ data: m }) => {
+  if (m.type === "error") return fail(`plan: ${m.message}`);
+  if (m.final ? mode !== "finishing" : mode !== "camera" && mode !== "demo") return;
+  plan = m;
+  if (m.final) {
+    mode = "done";
+    document.body.classList.add("done");
+    status(plan.rooms.length ? "" : T.empty);
+  } else timing.plan = smooth(timing.plan, m.ms);
+  planning = false;
+  count();
+};
+const depth = new Worker(new URL("./depth-worker.js", import.meta.url), { type: "module" });
+depth.onerror = (e) => fail(`depth: ${e.message}`);
+depth.onmessage = ({ data: m }) => {
+  if (m.type === "loaded") {
+    network = m;
+    $("model-state").textContent = `${T.loaded} (${m.backend === "webgpu" ? "GPU" : "CPU"})`;
+    $("model-get").hidden = true;
+    $("b-start").disabled = false;
+  } else if (m.type === "depth") {
+    timing.depth = smooth(timing.depth, m.ms);
+    if (m.t !== looking) return;
+    looking = null;
+    if (mode === "camera" || mode === "demo") plotMap(m.t, m.width, m.map);
+  } else if (m.type === "error") {
+    looking = null;
+    fail(`depth: ${m.message}`);
+    if (m.during === "load") modelMissing();
+  }
+};
+
+// ---------------------------------------------------------------- the network's file
+
+function modelMissing() {
+  $("model-state").textContent = T.missing;
+  $("model-get").hidden = false;
+  for (const id of ["b-model", "b-model-file"]) $(id).disabled = false;
+}
+
+function useModel(buffer) {
+  $("model-state").textContent = T.loading;
+  depth.postMessage({ type: "load", model: buffer }, [buffer]);
+}
+
+async function cachedModel() {
+  const hit = await (await caches.open("visloc-plan")).match(MODEL.url).catch(() => null);
+  return hit ? hit.arrayBuffer() : null;
+}
+
+async function downloadModel() {
+  $("error").textContent = "";
+  for (const id of ["b-model", "b-model-file"]) $(id).disabled = true;
+  try {
+    const response = await fetch(MODEL.url, { referrerPolicy: "no-referrer", credentials: "omit" });
+    if (!response.ok) throw new Error(`Hugging Face: ${response.status}`);
+    const chunks = [];
+    let got = 0;
+    for (const reader = response.body.getReader(); ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      $("model-state").textContent = `${Math.min(99, Math.round((100 * got) / MODEL.bytes))} %`;
+    }
+    const buffer = await new Blob(chunks).arrayBuffer();
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", buffer))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    if (hash !== MODEL.sha256) throw new Error("the model file is not the expected one");
+    await (await caches.open("visloc-plan")).put(MODEL.url, new Response(buffer.slice(0))).catch(() => {});
+    useModel(buffer);
+  } catch (err) {
+    fail(String(err.message ?? err));
+    modelMissing();
+  }
+}
+
+// ---------------------------------------------------------------- tracking and planning
+
+const phone = new PhoneVio(video, {
+  onError: fail,
+  onSession(rig) {
+    planner.postMessage({ type: "start", rig });
+    plan = null;
+    path = [];
+    planning = false;
+    looking = null;
+    lastLook = -Infinity;
+    resets = 0;
+    count();
+    status(mode === "demo" ? "" : T.still);
+  },
+  onFrame(t) {
+    if (looking !== null || planning || performance.now() - lastLook < LOOK_EVERY || !posed(phone.latest?.status ?? "wait")) return;
+    // Without the network the demo has the maps of some frames only.
+    if (!network && !demoData?.depth.maps.has(phone.demoFrame)) return;
+    looking = t;
+    lastLook = performance.now();
+    look(t);
+  },
+  onResult(m) {
+    timing.vio = smooth(timing.vio, m.ms);
+    const ok = posed(m.status);
+    planner.postMessage({ type: "frame", t: m.t, camera: ok ? m.camera : null, trackIds: m.trackIds, trackXY: m.trackXY, resets: m.resets });
+    if (ok) {
+      const at = [m.camera[4], m.camera[5]], last = path.at(-1);
+      if (!last || Math.hypot(at[0] - last[0], at[1] - last[1]) > 0.05) path.push(at);
+    }
+    if (m.resets !== resets) status(T.lost);
+    else if (mode === "demo") status("");
+    else status(!ok ? T.still : !plan ? T.first : !heights() ? T.levels : T.walk);
+    resets = m.resets;
+  },
+  onEnd: finish,
+});
+
+function plotMap(t, width, map) {
+  planning = true;
+  planner.postMessage({ type: "depth", t, width, map });
+}
+
+async function look(t) {
+  if (!network) {
+    // As late as a phone's network would be.
+    const { width, maps } = demoData.depth, map = maps.get(phone.demoFrame);
+    setTimeout(() => {
+      if (looking !== t) return;
+      looking = null;
+      plotMap(t, width, map);
+    }, 250);
+    return;
+  }
+  const scale = Math.min(1, LOOK_SIDE / Math.min(video.videoWidth, video.videoHeight));
+  const size = { resizeWidth: Math.round(video.videoWidth * scale), resizeHeight: Math.round(video.videoHeight * scale) };
+  const image = await createImageBitmap(video, size);
+  if (looking === t) depth.postMessage({ type: "depth", t, image }, [image]);
+  else image.close();
+}
+
+/** Stops the camera, and lets the planner go over everything again. */
+function finish() {
+  if (mode !== "camera" && mode !== "demo") return;
+  mode = "finishing";
+  looking = null;
+  phone.stop();
+  status(T.finishing);
+  planner.postMessage({ type: "finish" });
+}
+
+// ---------------------------------------------------------------- drawing
+
+function fit(canvas) {
+  const w = canvas.clientWidth, h = canvas.clientHeight, ratio = Math.min(2, devicePixelRatio);
+  if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+    canvas.width = Math.round(w * ratio);
+    canvas.height = Math.round(h * ratio);
+  }
+  const c = canvas.getContext("2d");
+  c.setTransform(ratio, 0, 0, ratio, 0, 0);
+  return [c, w, h];
+}
+
+/** The edges of the walls the phone faces, over the video. */
+function drawOverlay(now) {
+  const [c, w, h] = fit(overlay);
+  c.clearRect(0, 0, w, h);
+  if (!now || !heights() || !plan.rooms.length) return;
+  const { rig } = phone, r = quatMatrix(now.q);
+  const shown = Math.min(w / rig.width, h / rig.height);
+  const left = (w - rig.width * shown) / 2, top = (h - rig.height * shown) / 2;
+  const camera = ([x, y, z]) => {
+    const d = [x - now.p[0], y - now.p[1], z - now.p[2]];
+    return [0, 1, 2].map((k) => r[0][k] * d[0] + r[1][k] * d[1] + r[2][k] * d[2]);
+  };
+  const NEAR = 0.1;
+  const line = (a, b) => {
+    let [p, q] = [camera(a), camera(b)];
+    if (p[2] < NEAR && q[2] < NEAR) return;
+    if (p[2] < NEAR) [p, q] = [q, p];
+    if (q[2] < NEAR) {
+      const s = (p[2] - NEAR) / (p[2] - q[2]);
+      q = p.map((v, i) => v + s * (q[i] - v));
+    }
+    const at = (v) => [left + ((rig.fx * v[0]) / v[2] + rig.cx + 0.5) * shown, top + ((rig.fy * v[1]) / v[2] + rig.cy + 0.5) * shown];
+    c.beginPath();
+    c.moveTo(...at(p));
+    c.lineTo(...at(q));
+    c.stroke();
+  };
+  const [x, y] = turn(now.p[0], now.p[1], plan.yaw);
+  const inside = (outline) => outline.reduce((odd, a, i) => {
+    const b = outline[(i + 1) % outline.length];
+    return a[1] > y !== b[1] > y && x < a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]) ? !odd : odd;
+  }, false);
+  const room = plan.rooms.find((r) => inside(r.outline));
+  if (!room) return;
+  c.strokeStyle = "#3d8bff";
+  c.lineWidth = 2.5;
+  room.outline.forEach((a, i) => {
+    const b = room.outline[(i + 1) % room.outline.length];
+    // The room is on the left of its outline: only walls facing the phone.
+    if ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) <= 0) return;
+    const [p, q] = [turn(...a, -plan.yaw), turn(...b, -plan.yaw)];
+    line([...p, plan.floor], [...q, plan.floor]);
+    line([...p, plan.ceiling], [...q, plan.ceiling]);
+    line([...p, plan.floor], [...p, plan.ceiling]);
+    line([...q, plan.floor], [...q, plan.ceiling]);
+  });
+}
+
+function draw() {
+  const live = mode === "camera" || mode === "demo", now = live && phone.rig && video.videoWidth ? phone.cameraNow() : null;
+  if (live) drawOverlay(now);
+  const yaw = plan?.yaw ?? 0, [c, w, h] = fit(paper);
+  let where = null;
+  if (now) {
+    const forward = quatMatrix(now.q).map((row) => row[2]);
+    where = { at: turn(now.p[0], now.p[1], yaw), facing: turn(forward[0], forward[1], yaw) };
+  }
+  drawPlan(c, w, h, plan, { path: live ? path.map((p) => turn(...p, yaw)) : null, phone: where, areaText, margins: mode === "done" ? [100, 36, 130, 36] : [70, 30, 74, 30] });
+}
+
+// ---------------------------------------------------------------- page
+
+function status(text) {
+  $("status").textContent = $("note").textContent = text;
+  $("status").hidden = $("note").hidden = !text;
+}
+
+function count() {
+  const rooms = plan?.rooms ?? [], total = rooms.reduce((sum, r) => sum + r.area, 0);
+  $("n-rooms").textContent = rooms.length;
+  $("n-total").textContent = rooms.length ? areaText(total)[0] : "–";
+  $("n-ceiling").textContent = heights() ? `${(plan.ceiling - plan.floor).toFixed(2)} m` : "–";
+}
+
+async function begin(kind) {
+  $("error").textContent = "";
+  for (const id of ["b-start", "b-demo"]) $(id).disabled = true;
+  mode = kind;
+  timing.vio = timing.depth = timing.plan = 0;
+  try {
+    if (kind === "camera") await phone.startCamera();
+    else {
+      if (!demoData) {
+        const get = (file) => fetch(`demo/${file}`).then((r) => (r.ok ? r : Promise.reject(new Error(`${file}: ${r.status}`))));
+        const [walk, maps] = await Promise.all([get("home.json").then((r) => r.json()), get("depth.bin").then((r) => r.arrayBuffer())]);
+        demoData = { ...walk, depth: readDepthFile(maps) };
+      }
+      await phone.startDemo(demoData, "demo/home.mp4");
+    }
+    document.body.classList.add("running");
+  } catch (err) {
+    end();
+    fail(String(err.message ?? err));
+  }
+}
+
+/** The demo's last screen, as tools/record_result.mjs kept it. */
+async function showResult() {
+  $("error").textContent = "";
+  try {
+    const response = await fetch("demo/result.json");
+    if (!response.ok) throw new Error(`result.json: ${response.status}`);
+    const kept = await response.json();
+    if (mode) return;
+    plan = kept;
+    mode = "done";
+    status("");
+    count();
+    document.body.classList.add("running", "done");
+  } catch (err) {
+    fail(String(err.message ?? err));
+  }
+}
+
+function end() {
+  mode = null;
+  looking = null;
+  phone.stop();
+  document.body.classList.remove("running", "done");
+  status("");
+  $("b-start").disabled = !network;
+  $("b-demo").disabled = false;
+}
+
+function save(blob, name) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+}
+
+function saveImage() {
+  const canvas = document.createElement("canvas"), [w, h] = [900, 1100];
+  [canvas.width, canvas.height] = [2 * w, 2 * h];
+  const c = canvas.getContext("2d");
+  c.scale(2, 2);
+  drawPlan(c, w, h, plan, { areaText, margins: [90, 70, 90, 70] });
+  c.textAlign = "left";
+  c.fillStyle = "#22262b";
+  c.font = "600 24px system-ui, sans-serif";
+  const total = plan.rooms.reduce((sum, r) => sum + r.area, 0);
+  c.fillText(`${T.total} ${areaText(total)[0]}   ${T.ceiling} ${$("n-ceiling").textContent}`, 70, 46);
+  c.font = "14px system-ui, sans-serif";
+  c.fillStyle = "#62666e";
+  c.fillText(T.rough, 70, h - 30);
+  canvas.toBlob((blob) => save(blob, "floor_plan.png"));
+}
+
+function saveData() {
+  const round = (v) => Math.round(v * 1000) / 1000;
+  const doc = {
+    units: "metres; estimates",
+    ceiling: round(plan.ceiling - plan.floor),
+    rooms: plan.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)) })),
+    doors: plan.doors.map(([a, b, x, y]) => ({ from: [round(a), round(b)], to: [round(x), round(y)] })),
+  };
+  save(new Blob([JSON.stringify(doc)], { type: "application/json" }), "floor_plan.json");
+}
+
+let last = 0, nextStats = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (!mode || now - last < 28) return;
+  last = now;
+  draw();
+  if (now > nextStats) {
+    nextStats = now + 500;
+    const ms = (v) => (v ? v.toFixed(0) : "–");
+    $("stats").textContent = `VIO ${ms(timing.vio)} ms · ${network ? `${network.backend === "webgpu" ? "GPU" : "CPU"} ${ms(timing.depth)} ms · ` : ""}plan ${ms(timing.plan)} ms`;
+  }
+}
+requestAnimationFrame(loop);
+
+// ?speed=0.5 limits the demo's speed; ?result opens its result.
+const query = new URLSearchParams(location.search);
+phone.speed = Number(query.get("speed")) || 1;
+if (query.has("result")) showResult();
+// For tools/record_result.mjs.
+window.demoResult = () => {
+  if (mode !== "done") return null;
+  const { yaw, floor, ceiling, rooms, doors } = plan;
+  return { yaw, floor, ceiling, rooms, doors };
+};
+
+$("b-start").onclick = () => begin("camera");
+$("b-demo").onclick = () => begin("demo");
+$("b-result").onclick = showResult;
+$("b-finish").onclick = finish;
+$("b-back").onclick = end;
+$("b-image").onclick = saveImage;
+$("b-data").onclick = saveData;
+$("b-model").onclick = downloadModel;
+$("b-model-file").onclick = () => $("model-file").click();
+$("model-file").onchange = async (e) => e.target.files[0] && useModel(await e.target.files[0].arrayBuffer());
+document.addEventListener("visibilitychange", () => document.hidden && mode === "camera" && finish());
+
+modelMissing();
+phone.load().catch((err) => fail(String(err.message ?? err)));
+cachedModel().then((buffer) => buffer && useModel(buffer), () => {});

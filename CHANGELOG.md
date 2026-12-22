@@ -33,6 +33,55 @@ All notable changes to `visloc-rs` will be documented here.
   their EXIF place them on the UTM grid in metres (`visloc_mvs::georef`),
   as GeoTIFFs (`dem.tif`, `ortho.tif`); without, they are in the model's
   units.
+- `visloc_objects::store_map` and `examples/objects_store_map.rs`: a metric 3D
+  map of a store's shelves and products from a phone's walk, from the browser
+  demo's VIO (or a COLMAP model) and product boxes, with scripts for a virtual
+  test store, scoring and a video (docs/store_map.md).
+- `bindings/store-web`: "On the shelves", what stands where after a walk: every
+  shelf from the front, facings, possible gaps, share of shelf, products at eye
+  level, names read off the packages, and a CSV (docs/store_map.md). Takes the
+  store's sales by product and lists candidates for more and for less room.
+  Finished walks are kept in the browser and can be opened again.
+- `visloc_objects::StoreMapper`, the same map built live from a tracker's
+  frames and late, occasional detections, and `bindings/store-web`, a page
+  that does it in a phone's browser.
+- `visloc_objects::FloorPlanner`: a home's rooms, areas, ceiling height and
+  doors from a phone's walk, from the VIO and a single-image depth network;
+  `examples/objects_floor_plan.rs`, scripts for a virtual test home, and
+  `bindings/plan-web`, a page that does it in a phone's browser
+  (docs/floor_plan.md).
+- `photos_sfm` example in `gsplat-train`: photos to a COLMAP text model on the
+  CPU.
+- `gsplat_photos --video FILE`: a video in place of `--images`. ffmpeg
+  samples it at `--video-fps` (or `--density low|medium|dense`: 1, 3 or 6
+  frames a second) times `--sharpest-of` (default 3), and the sharpest
+  frame of every `--sharpest-of` (variance of the Laplacian) is kept, so
+  motion-blurred frames are passed over. Scores in
+  `<out>/video_frames.txt`; `visloc_gsplat_train::video_frames`. See
+  docs/photos_to_splat.md ("From a video").
+
+- `StereoVoFrontendConfig::motion_prior_pnp` (example `--motion-prior-pnp`; off
+  by default): when PnP consensus is weak, a constant-velocity challenger is
+  solved on the correspondences near the predicted pose and replaces a
+  consensus captured by a crossing vehicle; online BA filters those pairs by
+  step consistency. `StereoVoPairDiagnostics` gains `motion_prior_rescued`,
+  also a new column in `frontend_pair_diagnostics.csv`. With the accuracy
+  profile in docs/kitti_multiseq_benchmark.md, APE against KITTI raw GPS/INS
+  is 0.85 m on seq05 and 0.41 m on seq07 (benchmark configuration 1.55 and
+  1.12 m); both sequences were used for tuning.
+
+- `VoLoopClosureConfig::sequential_edge_sigmas` (example
+  `--loop-sequential-sigmas <t_m>,<r_rad>`; benchmark script default
+  `0.05,0.002`, `none` restores the old edges; library default unchanged):
+  per-axis noise for the odometry edges of the loop-closure pose graph,
+  which carried identity information and so let the solver absorb loop
+  misclosure by bending headings. On fixed KITTI graphs (13 runs over
+  00/05/06/07/09) the mean SE(3) ATE drops 2.06 → 1.80 m with no run worse
+  by more than 3 mm, and seq06's 1.1–2.9 m swing between runs with the same
+  odometry and loops becomes 0.9–1.0 m. `optimize_vo_loop_pose_graph` exposes
+  the pose-graph stage on its own; every run writes the graph it solved to
+  `loop_pose_graph.txt`, and `examples/vo_loop_pose_graph_replay.rs`
+  re-solves one (docs/kitti_multiseq_benchmark.md).
 
 - `scripts/make_companion_mask_gif.py` and
   `docs/assets/companion_mask_incrowd.gif`: on InCrowd-VI "Cafe exit" a
