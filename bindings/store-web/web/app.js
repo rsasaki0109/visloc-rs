@@ -431,9 +431,8 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-// ?speed=0.5 plays the demo slower, for a device that cannot keep up.
-const speed = Number(new URLSearchParams(location.search).get("speed")) || 1;
-video.addEventListener("play", () => (video.playbackRate = mode === "demo" ? speed : 1));
+// ?speed=0.5 limits the demo's speed.
+phone.speed = Number(new URLSearchParams(location.search).get("speed")) || 1;
 
 $("b-start").onclick = () => begin("camera");
 $("b-demo").onclick = () => begin("demo");

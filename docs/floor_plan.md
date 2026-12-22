@@ -51,8 +51,23 @@ simulated IMU), with a map every 10th frame and after the final pass:
 | Door | 0.75 m | 0.80 m |
 
 With a map every 25th or 30th frame, as on a slow phone, areas were off by up
-to 13 % and one run lost the L's corner. The method was made on this one home:
-expect worse elsewhere. An update takes about 55 ms on a desktop core, the final pass 1.1 s.
+to 13 % and one run lost the L's corner.
+
+The method was made on that home. On a second one (`--home corridor`, 36 s)
+that it had not seen, it found all three rooms and both doors:
+
+| | Found | With the true poses | True |
+|---|---|---|---|
+| Living room | 22.3 m² | 19.8 m² | 19.7 m² |
+| Bedroom | 9.0 m² | 8.4 m² | 8.6 m² |
+| Corridor | 4.6 m² | 4.4 m² | 4.4 m² |
+| Ceiling | 2.60 m | 2.50 m | 2.50 m |
+
+So there the VIO's scale makes most of the error. Dropping the first 3 to 5
+seconds of a walk broke 3 of 6 plans of the two homes: the first look
+around matters.
+
+An update takes about 55 ms on a desktop core, the final pass 1.1 s.
 
 ## Limits
 

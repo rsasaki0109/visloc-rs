@@ -24,7 +24,8 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   three times a second.
 - `web/map-worker.js`: the mapper. `web/view.js`: the 3D view.
   `web/app.js`: the page.
-- `tools/make_demo.py`: writes `web/demo`. `?speed=0.5` plays the demo slower.
+- `tools/make_demo.py`: writes `web/demo`. The demo plays as
+  fast as the device keeps up with; `?speed=0.5` limits it.
 
 ## The detector
 
@@ -47,12 +48,10 @@ detector sees no product.
 
 In headless Chromium emulating a Pixel 7, on a 4-core machine without a GPU:
 
-- The demo at a third of its speed, which gives the VIO time for its frames:
-  6 shelf faces and 457 products (439 natively).
+- The demo, which slows itself to about a third of its speed there: 6 shelf
+  faces and 464 products (439 natively).
 - The demo at a fifth of its speed with the real detector in the browser: 6
   faces and 438 products, 1.2 s per look on the CPU.
-- At full speed that machine drops frames (the VIO takes about 60 ms) and
-  loses part of the map.
 - The camera path with a fake camera and synthetic motion events: starts,
   tracks, detects, stops.
 
