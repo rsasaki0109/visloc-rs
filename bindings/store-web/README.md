@@ -31,7 +31,7 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   the store's own sales (a CSV, read on the device) against the shelves.
 - `web/walks.js`: keeps every finished walk in the browser (IndexedDB) with its
   products' pictures, names and sales, 2 to 3 MB for the demo's 460 products;
-  of demo walks, only the last. `web/shot-worker.js` compresses the pictures.
+  of demo walks, only the last.
 - `tools/make_demo.py`: writes `web/demo`. The demo plays as
   fast as the device keeps up with; `?speed=0.5` limits it.
 - `tools/record_result.mjs`: plays the demo to its end and keeps its result in

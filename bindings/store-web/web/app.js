@@ -31,7 +31,7 @@ const TEXT = {
     demoNote: "A virtual store with real product photos (SKUs_on_shelves_PL, CC BY 4.0).", permission: "Ask the store before you film.",
     still: "Hold still for a moment…", walk: "Products found. Walk slowly sideways to place them", none: "No product found yet: point at a shelf, 1 to 1.5 m away", first: "Looking for products…", lost: "Tracking restarted",
     shelves: "shelves", products: "products", stop: "Stop", back: "Back", save: "Export",
-    walks: "Kept walks", walksNote: "Kept in this browser only, with names and sales. Clearing the browser's data removes them.", walkName: "name, e.g. the store", open: "Open", remove: "Delete", withSales: "with sales", demoWalk: "Demo",
+    keeping: "Keeping…", walks: "Kept walks", walksNote: "Kept in this browser only, with names and sales. Clearing the browser's data removes them.", walkName: "name, e.g. the store", open: "Open", remove: "Delete", withSales: "with sales", demoWalk: "Demo",
     sure: (name) => `Delete "${name}" from this device?`, notKept: "The walk could not be kept on this device", contents: "On the shelves", follow: "Follow",
   },
   ja: {
@@ -42,7 +42,7 @@ const TEXT = {
     demoNote: "実物の商品写真を並べた仮想店舗です（SKUs_on_shelves_PL, CC BY 4.0）。", permission: "店内で撮る前に、お店の許可を取ってください。",
     still: "そのまま少し静止…", walk: "商品を検出中。ゆっくり横に歩くと地図に載ります", none: "商品が見つかりません。1〜1.5 m離れて棚に向けてください", first: "商品を探しています…", lost: "追跡をやり直しました",
     shelves: "棚", products: "商品", stop: "停止", back: "戻る", save: "書き出す",
-    walks: "保存した計測", walksNote: "このブラウザの中だけに、商品名や売上も含めて保存しています。ブラウザのデータを消すと、これも消えます。", walkName: "名前（店名など）", open: "開く", remove: "削除", withSales: "売上あり", demoWalk: "デモ",
+    keeping: "保存中…", walks: "保存した計測", walksNote: "このブラウザの中だけに、商品名や売上も含めて保存しています。ブラウザのデータを消すと、これも消えます。", walkName: "名前（店名など）", open: "開く", remove: "削除", withSales: "売上あり", demoWalk: "デモ",
     sure: (name) => `「${name}」をこの端末から削除しますか？`, notKept: "計測をこの端末に保存できませんでした", contents: "棚の中身", follow: "追従",
   },
 };
@@ -109,28 +109,6 @@ detect.onmessage = ({ data: m }) => {
 };
 
 // ---------------------------------------------------------------- the detector's model
-
-const shotWorker = new Worker(new URL("./shot-worker.js", import.meta.url), { type: "module" }), compressing = new Map();
-let shotId = 0;
-shotWorker.onmessage = ({ data: { id, blob } }) => {
-  compressing.get(id)?.(blob);
-  compressing.delete(id);
-};
-shotWorker.onerror = (e) => {
-  for (const done of compressing.values()) done(null);
-  compressing.clear();
-  fail(`pictures: ${e.message ?? "the worker did not start"}`);
-};
-
-/** The picture as it is now, as a JPEG (a promise). */
-function compress(picture) {
-  const id = shotId++, done = new Promise((resolve) => compressing.set(id, resolve));
-  createImageBitmap(picture).then((image) => shotWorker.postMessage({ id, image }, [image]), () => {
-    compressing.get(id)?.(null);
-    compressing.delete(id);
-  });
-  return done;
-}
 
 function modelMissing() {
   $("model-state").textContent = T.missing;
@@ -250,7 +228,10 @@ function onBoxes(t, boxes) {
     sizes.push((x1 - x0) * (y1 - y0));
   }
   pictures.set(t, { sheet, sizes });
-  shots.set(t, { blob: compress(picture), boxes: boxes.map((v) => v * k) });
+  const whole = document.createElement("canvas");
+  [whole.width, whole.height] = [picture.width, picture.height];
+  whole.getContext("2d").drawImage(picture, 0, 0);
+  shots.set(t, { blob: new Promise((resolve) => whole.toBlob(resolve, "image/jpeg", 0.88)), boxes: boxes.map((v) => v * k) });
   mapper.postMessage({ type: "boxes", t, boxes });
 }
 
@@ -599,6 +580,12 @@ window.demoResult = () => {
   return { result, sheet: sheet.toDataURL("image/jpeg", 0.75) };
 };
 
+/** Says so while a walk is being kept: a page closed now would lose it. */
+function keeping(now) {
+  $("b-contents").disabled = now;
+  $("b-contents").textContent = now ? T.keeping : T.contents;
+}
+
 /** Stops looking, and keeps the map on screen. */
 function finish() {
   if (mode !== "camera" && mode !== "demo") return;
@@ -613,7 +600,11 @@ function finish() {
   document.body.classList.add("result");
   view.number();
   follow();
-  preparing = prepare().then((ready) => ready && keepWalk(demo)).catch((err) => fail(String(err?.message ?? err))).finally(() => (preparing = null));
+  keeping(true);
+  preparing = prepare().then((ready) => ready && keepWalk(demo)).catch((err) => fail(String(err?.message ?? err))).finally(() => {
+    preparing = null;
+    keeping(false);
+  });
 }
 
 async function end() {
