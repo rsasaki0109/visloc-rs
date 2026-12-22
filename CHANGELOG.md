@@ -326,6 +326,15 @@ All notable changes to `visloc-rs` will be documented here.
   as `localize_unit`; the ROS 2 `LocalizeRos` trait keeps `localize` on a
   `LumaImage`, and `pose_msg`.
 
+### Fixed
+
+- Browser VIO (`bindings/wasm`): the still hold no longer starts while the
+  estimate itself moves faster than 0.3 m/s (`StillHold::max_speed_m_s`).
+  Gliding smoothly past far points read as still, and one to three frames of
+  zero velocity at 1.2 m/s collapsed the scale. In two of three simulated
+  walks down warehouse aisles the trajectory error falls from 0.80 and
+  0.39 m to 0.03 and 0.04 m; the third never held.
+
 ## 0.6.0 - 2026-12-14
 
 ### Added
