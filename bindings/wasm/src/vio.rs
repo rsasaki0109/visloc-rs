@@ -290,6 +290,14 @@ impl Default for StillStart {
 /// a slow first move past a far wall can look still (on a synthetic scene,
 /// holding through such a move right after the first landmarks collapsed
 /// the scale).
+///
+/// Smooth motion past far points passes all three tests: a camera gliding
+/// at a constant 1.2 m/s, looking down an aisle at points about 7 m away,
+/// moves them under 0.8 px a frame and shows the accelerometer nothing. One
+/// to three frames of zero velocity there took the simulator's scale from
+/// 1.00 to 0.4-0.7. So a hold does not start while the estimate itself moves
+/// faster than `max_speed_m_s`; a phone that really stopped has its speed
+/// near zero by the end of `hold_after_s`.
 #[derive(Debug, Clone)]
 pub struct StillHold {
     pub enabled: bool,
@@ -304,6 +312,9 @@ pub struct StillHold {
     /// `accel_window_s` seconds.
     pub max_accel_rms_m_s2: f64,
     pub accel_window_s: f64,
+    /// Largest speed of the last estimate, m/s, at which a hold may start (a
+    /// running hold does not look at it).
+    pub max_speed_m_s: f64,
     /// Points in both frames needed to judge.
     pub min_points: usize,
     /// Seconds of stillness before the hold starts.
@@ -325,6 +336,7 @@ impl Default for StillHold {
             max_gyro_rad_s: 0.3,
             max_accel_rms_m_s2: 0.4,
             accel_window_s: 0.3,
+            max_speed_m_s: 0.3,
             min_points: 20,
             hold_after_s: 0.5,
             settle_s: 1.0,
@@ -998,7 +1010,13 @@ impl Session {
         self.hold.tracks_ns = Some(timestamp_ns);
         self.hold.turn = UnitQuaternion::identity();
         self.hold.max_gyro = 0.0;
-        let still = flow.len() >= hold.min_points
+        let moving = !self.hold.holding
+            && self
+                .last_update
+                .as_ref()
+                .is_some_and(|u| u.state.velocity_world_m_s.norm() > hold.max_speed_m_s);
+        let still = !moving
+            && flow.len() >= hold.min_points
             && max_gyro <= hold.max_gyro_rad_s
             && median(flow).is_some_and(|m| m <= hold.max_flow_px)
             && self
@@ -1872,6 +1890,45 @@ mod tests {
         };
         assert!(judge(&mut session, &mut imu, 0..40, &grid(0.0), 0.0)[39].1);
         assert!(!judge(&mut session, &mut imu, 40..41, &grid(0.0), 1.0)[0].1);
+    }
+
+    #[test]
+    fn a_moving_estimate_blocks_the_hold() {
+        let update = |speed: f64| FrameUpdate {
+            frame_id: 0,
+            timestamp_ns: 0,
+            state: BasaltNavState {
+                velocity_world_m_s: Vector3::new(speed, 0.0, 0.0),
+                ..BasaltNavState::default()
+            },
+            camera_to_world: SE3::identity(),
+            is_keyframe: false,
+            tracks: Vec::new(),
+            connected: 0,
+            track_rejects: Vec::new(),
+            imu_samples: 0,
+            status: Status::Tracking,
+            held: false,
+            resets: 0,
+            loop_keyframe: None,
+            loop_closed: false,
+        };
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        let mut imu = Imu {
+            next: 0,
+            swing: 0.0,
+        };
+        // Gliding at 1.2 m/s past far points: the camera and the
+        // accelerometer both read still.
+        session.last_update = Some(update(1.2));
+        let verdicts = judge(&mut session, &mut imu, 0..40, &grid(0.0), 0.0);
+        assert!(verdicts.iter().all(|v| !v.1));
+        // Stopped: held after `hold_after_s`, and a speed read during the
+        // hold does not end it.
+        session.last_update = Some(update(0.05));
+        assert!(judge(&mut session, &mut imu, 40..80, &grid(0.0), 0.0)[39].1);
+        session.last_update = Some(update(0.5));
+        assert!(judge(&mut session, &mut imu, 80..81, &grid(0.0), 0.0)[0].1);
     }
 
     #[test]

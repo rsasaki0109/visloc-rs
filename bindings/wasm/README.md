@@ -329,7 +329,10 @@ Still means, judged as for the still start (at least every 25 ms):
   most 0.4 m/s² RMS over the last 0.3 s. This catches what the camera
   misses, such as a walk past a far wall: walking on advio-02 it never went
   under 0.51 m/s² (1% of the windows under 0.67), where the sequence's
-  first, slow seconds read 0.18–0.3.
+  first, slow seconds read 0.18–0.3;
+- to start a hold, the last estimate's speed is under 0.3 m/s. Gliding at a
+  constant 1.2 m/s past points 7 m away passes the three tests above, and in
+  the browser simulator one to three frames held there collapsed the scale.
 
 The hold starts after 0.5 s of stillness and ends at the first judgement
 that is not still. It waits until the window has tracked for 1 s: on a
