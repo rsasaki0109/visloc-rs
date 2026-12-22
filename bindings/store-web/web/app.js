@@ -86,7 +86,7 @@ const mapper = new Worker(new URL("./map-worker.js", import.meta.url), { type: "
 mapper.onerror = (e) => fail(`map: ${e.message}`);
 mapper.onmessage = ({ data: m }) => {
   if (m.type === "error") fail(`map: ${m.message}`);
-  else if (m.type === "map" && mode && mode !== "result") onMap(m);
+  else if (m.type === "map" && (mode === "camera" || mode === "demo")) onMap(m); // a late one would replace the map being kept
 };
 const detect = new Worker(new URL("./detect-worker.js", import.meta.url), { type: "module" });
 detect.onerror = (e) => fail(`detector: ${e.message}`);
