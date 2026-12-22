@@ -46,6 +46,25 @@
   #map { touch-action: none; }
   .result #stage { grid-template: 0 100% / 100%; }
   .result #stats { display: none; }
+  #contents { position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; background: #d9dadc; }
+  #contents nav, #contents footer { display: flex; gap: 8px; padding: 10px 12px; overflow-x: auto; background: var(--paper); }
+  #contents nav { padding-top: max(10px, env(safe-area-inset-top)); }
+  #contents nav button { flex: none; }
+  #contents footer { justify-content: flex-end; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  #contents .body { flex: 1; overflow-y: auto; padding: 14px 12px 24px; display: flex; flex-direction: column; gap: 14px; }
+  #contents .body > * { flex: none; width: 100%; max-width: 720px; margin: 0 auto; }
+  #contents .front { max-width: none; overflow-x: auto; border-radius: 10px; }
+  #contents .front canvas { display: block; }
+  .figures { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .figures b { display: block; font-size: 26px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .item { display: grid; grid-template-columns: 40px 1fr auto; gap: 12px; align-items: center; }
+  .item small { display: block; }
+  .item input { width: 100%; font: inherit; color: inherit; padding: 4px 0; border: 0; border-bottom: 1px solid #c9cbcf; border-radius: 0; background: none; }
+  .thumb { width: 40px; height: 54px; }
+  .share { display: grid; grid-template-columns: 34% 1fr 44px; gap: 10px; align-items: center; overflow-wrap: anywhere; }
+  .share .bar { height: 14px; } .share i { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--blue); }
+  .share b { text-align: right; font-variant-numeric: tabular-nums; }
+  button.link { text-align: left; font-size: 15px; }
   #counts { position: absolute; left: 16px; top: 10px; display: flex; gap: 22px; pointer-events: none; }
   #counts b { display: block; font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; }
   #counts span { font-size: 13px; color: var(--muted); }
@@ -90,11 +109,13 @@
     <div id="stats"></div>
     <div id="tools">
       <button id="b-follow" data-t="follow" hidden></button>
+      <button class="main" id="b-contents" data-t="contents" hidden></button>
       <button id="b-save" data-t="save"></button>
       <button id="b-stop" data-t="stop"></button>
     </div>
   </div>
 </div>
+<section id="contents" hidden></section>
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -102,11 +102,44 @@ frame and 333 ms per ten frames, so the work fits in real time on average. The
 steps above are separate programs on a recording; the page runs them live, but
 has not been timed on a phone.
 
+## What is on the shelves
+
+After a walk, the page shows each shelf from the front, with its products by
+row, and for the whole store:
+
+- **Facings**: how often each product stands on the shelves, and where.
+- **Possible gaps**: empty spots inside a row, wider than 6 cm and than 3/4 of
+  the row's usual product. Sold out, or missed by the detector.
+- **Share of shelf**: the width of the products with a given word on the
+  package, of the width of all.
+- **Eye and hand level**: products 0.85 to 1.5 m over the floor, if the phone
+  was held at 1.45 m.
+
+It knows nothing of sales or profit. The CSV has one line per product, to be
+joined with the store's own sales by product.
+
+Measured on the page's demo (the store above, 457 products listed, 438 of them
+matched to true ones):
+
+| | |
+|---|---|
+| Pairs of the same product put together | 92 % (318 of 345) |
+| Products with a name | 57 % (242 of 427) |
+| Products with a right word in their name | 52 % (220 of 427) |
+| Words that are right | 85 % (310 of 363) |
+| Possible gaps with no product there in truth | 11 of 12 |
+
+The 427 are those with text that can be read on the sharp original photo. That
+reading, by the same models, is what "right" is judged by, as the photos come
+without names. The likeness thresholds were chosen on this same store.
+
 ## Limits
 
 - Products are flat rectangles on vertical faces: no freezers, tables, baskets
   or curved displays.
-- Products are found, not identified.
+- Products are found and grouped by looks. Their names are only words read off
+  the packages, right for about half of the products, and are not matched to a
+  product list or barcodes.
 - A place seen again is not recognised (no loop closure), so drift adds up on
   long walks.
 - The video draws shelf depth, boards, the walker and the floor for looks. The

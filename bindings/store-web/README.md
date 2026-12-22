@@ -24,11 +24,23 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   three times a second.
 - `web/map-worker.js`: the mapper. `web/view.js`: the 3D view.
   `web/app.js`: the page.
+- `web/shelf.js`: the screen "On the shelves", which opens once the walk is
+  over: every shelf from the front, its products row by row, possible gaps,
+  share of shelf, and a CSV. `web/contents.js` works these out;
+  `web/names-worker.js` reads the names off the packages.
 - `tools/make_demo.py`: writes `web/demo`. The demo plays as
   fast as the device keeps up with; `?speed=0.5` limits it.
 - `tools/record_result.mjs`: plays the demo to its end and keeps its result in
   `web/demo`, which the start screen's second button, or `?result`, shows at
   once. Run it again when the demo or the method changes.
+
+## The reader
+
+Also not part of the page: a button downloads PP-OCRv5 mobile
+([detection](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx),
+[recognition](https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx);
+PaddleOCR, Apache-2.0, 21 MB, checked by SHA-256 and kept in the browser). It
+runs on the phone's CPU.
 
 ## The detector
 
