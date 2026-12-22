@@ -130,6 +130,11 @@ product's share of sales with its share of the shelf width:
 These are candidates to check. The two limits are round numbers, not fitted to
 any store, and the comparison has only been tried with made-up sales.
 
+A finished walk is kept in the browser, on the device only, with its names and
+sales, and can be opened again from the start screen or deleted there. A walk
+also ends, and is kept, when the page goes to the background. Clearing the
+browser's data removes the walks.
+
 Measured on the page's demo (the store above, 457 products listed, 438 of them
 matched to true ones):
 

@@ -84,9 +84,14 @@ export class Contents {
     this.progress = null;
   }
 
+  /** What was read, typed or loaded, to be kept with the walk. */
+  edits() {
+    return { words: this.words, typed: [...this.typed], sales: this.sales };
+  }
+
   /** `map`: { faces, products }; `crops`: every product's picture (a canvas or
    * null); `kept`: { groups (-1: no
-   * product), words } if they are known. */
+   * product), and what `edits` gave } if they are known. */
   set(map, crops, kept) {
     this.key = map; // the map as it was given
     const small = el("canvas", { width: 48, height: 72 }), c = small.getContext("2d", { willReadFrequently: true });
@@ -112,6 +117,8 @@ export class Contents {
     this.groups = [];
     for (const p of map.products) (this.groups[p.group] ??= []).push(p);
     this.words = kept?.words ?? [];
+    this.typed = new Map(kept?.typed);
+    this.sales = kept?.sales ?? null;
     this.left = map.faces.map((_, k) => Math.min(...map.products.filter((p) => p.face === k).map((p) => p.u[0])));
   }
 
@@ -157,7 +164,10 @@ export class Contents {
   }
 
   item(g, count, detail) {
-    const name = el("input", { value: this.name(g), placeholder: T.name, onchange: () => this.typed.set(g, name.value.trim()) });
+    const name = el("input", { value: this.name(g), placeholder: T.name, onchange: () => {
+      this.typed.set(g, name.value.trim());
+      this.onChange?.();
+    } });
     name.setAttribute("aria-label", T.name);
     return el("div", { className: "item" }, this.picture(g), el("div", {}, name, el("small", { textContent: detail })), el("b", { textContent: `×${count}` }));
   }
@@ -241,6 +251,7 @@ export class Contents {
   setSales(sales, made = false) {
     this.problem = null;
     this.sales = sales && { ...sales, measure: sales.measure ?? sales.measures[0], made };
+    this.onChange?.();
     const at = this.root.querySelector(".body")?.scrollTop;
     this.draw();
     this.root.querySelector(".body").scrollTop = at ?? 0;
@@ -361,6 +372,7 @@ export class Contents {
       }
       if (run !== this.run) return;
       this.words = words(reads);
+      this.onChange?.();
     } catch (err) {
       this.worker?.terminate();
       this.worker = null;

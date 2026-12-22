@@ -24,6 +24,7 @@ All notable changes to `visloc-rs` will be documented here.
   shelf from the front, facings, possible gaps, share of shelf, products at eye
   level, names read off the packages, and a CSV (docs/store_map.md). Takes the
   store's sales by product and lists candidates for more and for less room.
+  Finished walks are kept in the browser and can be opened again.
 - `visloc_objects::StoreMapper`, the same map built live from a tracker's
   frames and late, occasional detections, and `bindings/store-web`, a page
   that does it in a phone's browser.
