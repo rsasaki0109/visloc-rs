@@ -26,6 +26,9 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   `web/app.js`: the page.
 - `tools/make_demo.py`: writes `web/demo`. The demo plays as
   fast as the device keeps up with; `?speed=0.5` limits it.
+- `tools/record_result.mjs`: plays the demo to its end and keeps its result in
+  `web/demo`, which the start screen's second button, or `?result`, shows at
+  once. Run it again when the demo or the method changes.
 
 ## The detector
 

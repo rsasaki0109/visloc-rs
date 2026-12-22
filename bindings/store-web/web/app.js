@@ -23,7 +23,7 @@ const TEXT = {
     title: "Store map", lead: "Walk along the shelves with your phone: the shelves and products appear in 3D. Everything runs on the phone; no picture is sent.",
     detector: "Product detector", missing: "Needed for your own store, not for the demo.",
     terms: "38 MB from Hugging Face (chistopat/sku110k-yolo11-object-detector). Trained on SKU-110K: for non-commercial use only.",
-    download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo",
+    download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
     demoNote: "A virtual store with real product photos (SKUs_on_shelves_PL, CC BY 4.0).", permission: "Ask the store before you film.",
     still: "Hold still for a moment…", walk: "Products found. Walk slowly sideways to place them", none: "No product found yet: point at a shelf, 1 to 1.5 m away", first: "Looking for products…", lost: "Tracking restarted", done: "Done",
     shelves: "shelves", products: "products", stop: "Stop", back: "Back", save: "Save", follow: "Follow",
@@ -32,7 +32,7 @@ const TEXT = {
     title: "店舗3Dマップ", lead: "スマホを持って棚に沿って歩くと、棚と商品が3Dで現れます。処理はすべてスマホの中で行い、映像は送信しません。",
     detector: "商品検出モデル", missing: "自分で撮るときに必要です（デモには不要）。",
     terms: "Hugging Faceから38 MB（chistopat/sku110k-yolo11-object-detector）。SKU-110Kで学習されたモデルで、非商用利用に限られます。",
-    download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る",
+    download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
     demoNote: "実物の商品写真を並べた仮想店舗です（SKUs_on_shelves_PL, CC BY 4.0）。", permission: "店内で撮る前に、お店の許可を取ってください。",
     still: "そのまま少し静止…", walk: "商品を検出中。ゆっくり横に歩くと地図に載ります", none: "商品が見つかりません。1〜1.5 m離れて棚に向けてください", first: "商品を探しています…", lost: "追跡をやり直しました", done: "完了",
     shelves: "棚", products: "商品", stop: "停止", back: "戻る", save: "保存", follow: "追従",
@@ -46,7 +46,7 @@ document.title = `${T.title} · visloc-rs`;
 const video = $("video"), overlay = $("overlay");
 const view = new StoreView($("map"));
 view.onManual = () => ($("b-follow").hidden = false);
-let mode = null; // "camera", "demo", "done"
+let mode = null; // "camera", "demo", "done", "result"
 let detector = null; // { backend } once a model is loaded
 let looking = null; // t of the frame at the detector
 let lastLook = -Infinity;
@@ -57,6 +57,7 @@ let found = null; // { boxes, q }: the latest look, and the camera's attitude th
 let lookedFrom = null;
 let picture = null; // of the look under way
 let map = { faces: [], products: [] };
+let walk = []; // [position, direction] of the phone, every few centimetres
 let resets = 0;
 const timing = { vio: 0, detect: 0, map: 0 };
 const smooth = (old, now) => (old ? 0.9 * old + 0.1 * now : now);
@@ -72,7 +73,7 @@ const mapper = new Worker(new URL("./map-worker.js", import.meta.url), { type: "
 mapper.onerror = (e) => fail(`map: ${e.message}`);
 mapper.onmessage = ({ data: m }) => {
   if (m.type === "error") fail(`map: ${m.message}`);
-  else if (m.type === "map" && mode) onMap(m);
+  else if (m.type === "map" && mode && mode !== "result") onMap(m);
 };
 const detect = new Worker(new URL("./detect-worker.js", import.meta.url), { type: "module" });
 detect.onerror = (e) => fail(`detector: ${e.message}`);
@@ -147,6 +148,7 @@ const phone = new PhoneVio(video, {
     pictures = new Map();
     taken = [];
     map = { faces: [], products: [] };
+    walk = [];
     looking = found = null;
     lastLook = -Infinity;
     resets = 0;
@@ -236,10 +238,21 @@ function onMap(m) {
   }
   taken.push(m.view);
   while (pictures.size > KEPT_LOOKS) pictures.delete(pictures.keys().next().value);
+  showMap(m, (i, best, box) => (context, x, y, w, h, shown) => {
+    const look = pictures.get(taken[best]), pixels = look?.sizes[box] ?? 0;
+    if (!pixels || pixels < 1.3 * shown) return 0;
+    context.drawImage(look.sheet, CELL[0] * box, 0, ...CELL, x, y, w, h);
+    return pixels;
+  });
+}
+
+/** Shows the mapper's flat `faces` and `products`; `pictureOf(i, best, box)`
+ * gives the function that draws product i. */
+function showMap(m, pictureOf) {
   const products = [];
   for (let i = 0; i < m.products.length; i += PRODUCT) {
     const [face, u0, u1, v0, v1, , best, box] = m.products.subarray(i, i + PRODUCT);
-    products.push({ face, u: [u0, u1], v: [v0 + CAMERA_HEIGHT, v1 + CAMERA_HEIGHT], best, box });
+    products.push({ face, u: [u0, u1], v: [v0 + CAMERA_HEIGHT, v1 + CAMERA_HEIGHT], picture: pictureOf(i / PRODUCT, best, box) });
   }
   const faces = [];
   for (let i = 0, k = 0; i < m.faces.length; i += FACE, k++) {
@@ -258,14 +271,8 @@ function onMap(m) {
     p.at = [f.origin[0] + f.along[0] * middle, f.origin[1] + f.along[1] * middle, Math.abs(foot - p.v[0]) < 0.12 ? foot : p.v[0]];
     p.w = p.u[1] - p.u[0];
     p.h = p.v[1] - p.v[0];
-    p.picture = (context, x, y, w, h, shown) => {
-      const look = pictures.get(taken[p.best]), pixels = look?.sizes[p.box] ?? 0;
-      if (!pixels || pixels < 1.3 * shown) return 0;
-      context.drawImage(look.sheet, CELL[0] * p.box, 0, ...CELL, x, y, w, h);
-      return pixels;
-    };
   }
-  map = { faces, products };
+  map = { faces, products, raw: m };
   view.setMap(faces, products);
   count();
 }
@@ -350,7 +357,9 @@ function drawOverlay() {
   }
   // A sign that the detector works, until the map has the products in view.
   if (!seen.length && found && mode !== "done") drawFound(c, now, cover, left, top);
-  view.setPhone(p, r.map((row) => row[2]), mode === "done" ? [] : seen);
+  const forward = r.map((row) => row[2]);
+  if (!walk.length || Math.hypot(p[0] - walk.at(-1)[0][0], p[1] - walk.at(-1)[0][1]) > 0.06) walk.push([p, forward]);
+  view.setPhone(p, forward, mode === "done" ? [] : seen);
 }
 
 // ---------------------------------------------------------------- page
@@ -385,11 +394,53 @@ async function begin(kind) {
   }
 }
 
+/** The demo's last screen, as tools/record_result.mjs kept it. */
+async function showResult() {
+  $("error").textContent = "";
+  try {
+    const get = (file) => fetch(`demo/${file}`).then((r) => (r.ok ? r : Promise.reject(new Error(`${file}: ${r.status}`))));
+    const [kept, sheet] = await Promise.all([
+      get("result.json").then((r) => r.json()),
+      get("result.jpg").then((r) => r.blob()).then((b) => createImageBitmap(b)),
+    ]);
+    if (mode) return;
+    mode = "result";
+    view.reset();
+    const columns = sheet.width / CELL[0];
+    showMap({ faces: Float64Array.from(kept.faces), products: Float64Array.from(kept.products) }, (i) => (context, x, y, w, h, shown) => {
+      if (shown || !kept.pictured[i]) return 0;
+      context.drawImage(sheet, CELL[0] * (i % columns), CELL[1] * Math.floor(i / columns), ...CELL, x, y, w, h);
+      return 1;
+    });
+    for (const [p, forward] of kept.walk) view.setPhone(p, forward, []);
+    status("");
+    $("b-stop").textContent = T.back;
+    document.body.classList.add("running", "result");
+    follow();
+  } catch (err) {
+    mode = null;
+    fail(String(err.message ?? err));
+  }
+}
+
+/** For tools/record_result.mjs: the map, and a sheet of its pictures. */
+window.demoResult = () => {
+  if (mode !== "done") return null;
+  const columns = 20, sheet = document.createElement("canvas");
+  [sheet.width, sheet.height] = [CELL[0] * columns, CELL[1] * Math.ceil(view.products.length / columns)];
+  const context = sheet.getContext("2d");
+  view.products.forEach((p, i) => {
+    if (p.pixels) context.drawImage(view.pictures, ...view.cellAt(p.cell), ...CELL, CELL[0] * (i % columns), CELL[1] * Math.floor(i / columns), ...CELL);
+  });
+  const { faces, products } = map.raw;
+  return { result: { faces: [...faces], products: [...products], pictured: view.products.map((p) => (p.pixels ? 1 : 0)), walk }, sheet: sheet.toDataURL("image/jpeg", 0.85) };
+};
+
 function end() {
   mode = null;
   looking = null;
   phone.stop();
-  document.body.classList.remove("running");
+  document.body.classList.remove("running", "result");
   status("");
   $("b-start").disabled = !detector;
   $("b-demo").disabled = false;
@@ -421,8 +472,8 @@ function loop(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   if (now - last < 14) return;
   last = now;
-  drawOverlay();
-  view.render(dt, mode === "done" ? 0.35 : 0);
+  if (mode !== "result") drawOverlay();
+  view.render(dt, mode === "done" || mode === "result" ? 0.35 : 0);
   if (now > nextStats) {
     nextStats = now + 500;
     const ms = (v) => (v ? v.toFixed(0) : "–");
@@ -431,11 +482,14 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-// ?speed=0.5 limits the demo's speed.
-phone.speed = Number(new URLSearchParams(location.search).get("speed")) || 1;
+// ?speed=0.5 limits the demo's speed; ?result opens its result.
+const query = new URLSearchParams(location.search);
+phone.speed = Number(query.get("speed")) || 1;
+if (query.has("result")) showResult();
 
 $("b-start").onclick = () => begin("camera");
 $("b-demo").onclick = () => begin("demo");
+$("b-result").onclick = showResult;
 $("b-stop").onclick = end;
 $("b-follow").onclick = follow;
 $("b-save").onclick = save;

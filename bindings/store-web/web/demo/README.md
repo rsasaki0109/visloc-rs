@@ -5,6 +5,9 @@
 the video, its simulated IMU, the camera rig and the product boxes of every
 frame (found beforehand, so that the demo needs no detector).
 
+`result.json` and `result.jpg` are what the page made of that walk, kept by
+`tools/record_result.mjs`: the map, the phone's path and the products' pictures.
+
 The product pictures are cut out of
 [SKUs_on_shelves_PL](https://huggingface.co/datasets/shelfwise-by-form/SKUs_on_shelves_PL)
 (CC BY 4.0, <https://creativecommons.org/licenses/by/4.0/>), resized and placed
