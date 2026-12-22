@@ -3,8 +3,8 @@ name: pages
 # The GitHub Pages site: docs/ as is, plus the browser VIO demo
 # (bindings/wasm, both builds from its build.sh) under slam/, the splat
 # viewer (bindings/splat-web) under splat/, the browser SfM
-# (bindings/sfm-web) under sfm/ and the store map (bindings/store-web) under
-# store/. Needs Settings > Pages > Source set to
+# (bindings/sfm-web) under sfm/, the store map (bindings/store-web) under
+# store/ and the floor plan (bindings/plan-web) under plan/. Needs Settings > Pages > Source set to
 # "GitHub Actions".
 
 on:
@@ -44,6 +44,7 @@ jobs:
             bindings/splat-web -> target
             bindings/sfm-web -> target
             bindings/store-web -> target
+            bindings/plan-web -> target
 
       - name: Install wasm-bindgen-cli
         run: |
@@ -64,6 +65,9 @@ jobs:
       - name: Build the store map
         run: bindings/store-web/build.sh
 
+      - name: Build the floor plan
+        run: bindings/plan-web/build.sh
+
       - name: Assemble the site
         run: |
           cp -r docs _site
@@ -71,6 +75,7 @@ jobs:
           cp -r bindings/splat-web/web _site/splat
           cp -r bindings/sfm-web/web _site/sfm
           cp -r bindings/store-web/web _site/store
+          cp -r bindings/plan-web/web _site/plan
           test -f _site/slam/index.html
           test -f _site/slam/pkg/visloc_wasm_bg.wasm
           test -f _site/slam/pkg-mt/visloc_wasm_bg.wasm
@@ -81,6 +86,10 @@ jobs:
           test -f _site/store/pkg/visloc_store_web_bg.wasm
           test -f _site/store/vio/pkg-mt/visloc_wasm_bg.wasm
           test -f _site/store/vendor/ort/ort-wasm-simd-threaded.asyncify.wasm
+          test -f _site/plan/phone.js
+          test -f _site/plan/pkg/visloc_plan_web_bg.wasm
+          test -f _site/plan/vio/pkg-mt/visloc_wasm_bg.wasm
+          test -f _site/plan/vendor/ort/ort-wasm-simd-threaded.asyncify.wasm
 
       - name: Upload
         uses: actions/upload-pages-artifact@v5

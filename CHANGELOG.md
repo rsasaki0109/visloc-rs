@@ -23,6 +23,11 @@ All notable changes to `visloc-rs` will be documented here.
 - `visloc_objects::StoreMapper`, the same map built live from a tracker's
   frames and late, occasional detections, and `bindings/store-web`, a page
   that does it in a phone's browser.
+- `visloc_objects::FloorPlanner`: a home's rooms, areas, ceiling height and
+  doors from a phone's walk, from the VIO and a single-image depth network;
+  `examples/objects_floor_plan.rs`, scripts for a virtual test home, and
+  `bindings/plan-web`, a page that does it in a phone's browser
+  (docs/floor_plan.md).
 - `photos_sfm` example in `gsplat-train`: photos to a COLMAP text model on the
   CPU.
 - `gsplat_photos --video FILE`: a video in place of `--images`. ffmpeg

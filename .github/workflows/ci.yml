@@ -315,6 +315,44 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  # The floor plan page (WebAssembly), checked like the splat viewer.
+  plan-web:
+    name: Floor plan (bindings/plan-web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: bindings/plan-web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Add the wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: plan-web
+          workspaces: bindings/plan-web -> target
+
+      - name: Format
+        run: cargo fmt -- --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (wasm32)
+        run: cargo clippy --locked --lib --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
   # The workspace checks run as three parallel jobs. As one job they took
   # about 14.5 min on a 4-core runner: `cargo test` runs its 189 test
   # binaries one after another (visloc-slam's unit tests alone take ~4 min),

@@ -1,0 +1,8 @@
+{
+  "name": "visloc-plan-web",
+  "private": true,
+  "description": "The page's JavaScript library, copied into web/vendor by build.sh.",
+  "dependencies": {
+    "onnxruntime-web": "1.31.1"
+  }
+}
