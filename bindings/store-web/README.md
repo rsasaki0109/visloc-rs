@@ -27,7 +27,8 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
 - `web/shelf.js`: the screen "On the shelves", which opens once the walk is
   over: every shelf from the front, its products row by row, possible gaps,
   share of shelf, and a CSV. `web/contents.js` works these out;
-  `web/names-worker.js` reads the names off the packages.
+  `web/names-worker.js` reads the names off the packages; `web/sales.js` sets
+  the store's own sales (a CSV, read on the device) against the shelves.
 - `tools/make_demo.py`: writes `web/demo`. The demo plays as
   fast as the device keeps up with; `?speed=0.5` limits it.
 - `tools/record_result.mjs`: plays the demo to its end and keeps its result in

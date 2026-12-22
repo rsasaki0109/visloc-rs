@@ -22,7 +22,8 @@ All notable changes to `visloc-rs` will be documented here.
   test store, scoring and a video (docs/store_map.md).
 - `bindings/store-web`: "On the shelves", what stands where after a walk: every
   shelf from the front, facings, possible gaps, share of shelf, products at eye
-  level, names read off the packages, and a CSV (docs/store_map.md).
+  level, names read off the packages, and a CSV (docs/store_map.md). Takes the
+  store's sales by product and lists candidates for more and for less room.
 - `visloc_objects::StoreMapper`, the same map built live from a tracker's
   frames and late, occasional detections, and `bindings/store-web`, a page
   that does it in a phone's browser.
