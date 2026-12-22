@@ -2,7 +2,7 @@
 //
 // Messages in:  start { rig }, frame { t, camera, trackIds, trackXY, resets },
 //               depth { t, width, map }, finish.
-// Messages out: plan { yaw, floor, ceiling, rooms: [{ area, outline }],
+// Messages out: plan { yaw, floor, ceiling, rooms: [{ area, outline, unseen }],
 //               doors: [[x0, y0, x1, y1]], final, ms }, error { message }.
 import init, { Planner } from "./pkg/visloc_plan_web.js";
 
@@ -16,9 +16,11 @@ function send(started, final) {
   for (let i = 0; i < flat.length; ) {
     const area = flat[i], n = flat[i + 1], outline = [];
     for (let k = 0; k < n; k++) outline.push([flat[i + 2 + 2 * k], flat[i + 3 + 2 * k]]);
-    rooms.push({ area, outline });
+    rooms.push({ area, outline, unseen: [] });
     i += 2 + 2 * n;
   }
+  const u = planner.unseen();
+  for (let i = 0; i < u.length; i += 5) rooms[u[i]].unseen.push([...u.subarray(i + 1, i + 5)]);
   for (let i = 0; i < d.length; i += 4) doors.push([...d.subarray(i, i + 4)]);
   postMessage({ type: "plan", yaw, floor, ceiling, rooms, doors, final, ms: performance.now() - started });
 }

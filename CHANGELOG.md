@@ -28,6 +28,9 @@ All notable changes to `visloc-rs` will be documented here.
 - `visloc_objects::StoreMapper`, the same map built live from a tracker's
   frames and late, occasional detections, and `bindings/store-web`, a page
   that does it in a phone's browser.
+- `bindings/plan-web`: says while you walk what is still missing (floor,
+  ceiling, walls not seen yet and the way to turn) and when a room is done;
+  `visloc_objects::Room` has the stretches nobody looked at (`unseen`, `seen()`).
 - `visloc_objects::FloorPlanner`: a home's rooms, areas, ceiling height and
   doors from a phone's walk, from the VIO and a single-image depth network;
   `examples/objects_floor_plan.rs`, scripts for a virtual test home, and

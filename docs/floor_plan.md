@@ -24,6 +24,15 @@ odometry (VIO) gives it, with the poses:
 <https://rsasaki0109.github.io/visloc-rs/plan/>, with a demo that needs no
 camera ([bindings/plan-web](../bindings/plan-web/README.md)).
 
+While you walk, the page says what is still missing: ticks for the floor and
+the ceiling (one after the other is enough) once their heights stay the same,
+and how much of the room's walls was looked at. Walls that no picture showed
+yet are orange, in the plan and over the video, with the way to turn. A room is
+done when 90 % of its walls were seen, with no gap over 0.8 m, the phone has
+looked in every direction from inside it, and its area stays within 4 %. That
+says enough was seen, not that the sizes are right. Walls still missing at the
+end stay orange: they are guesses.
+
 ## Run
 
 On the virtual home (Node with Playwright, ffmpeg, three.js, onnxruntime,
@@ -51,7 +60,9 @@ simulated IMU), with a map every 10th frame and after the final pass:
 | Door | 0.75 m | 0.80 m |
 
 With a map every 25th or 30th frame, as on a slow phone, areas were off by up
-to 13 % and one run lost the L's corner.
+to 13 % and one run lost the L's corner. Played live in the page (a slow
+computer, once), the second home came out 19 % too large in all, its living
+room 25 %.
 
 The method was made on that home. On a second one (`--home corridor`, 36 s)
 that it had not seen, it found all three rooms and both doors:

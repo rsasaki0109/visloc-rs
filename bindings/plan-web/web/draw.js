@@ -1,6 +1,6 @@
 // Draws a floor plan as an estate agent would: rooms, wall lengths, areas and
 // doors, with the way walked.
-const INK = "#22262b", FLOORS = ["#f6ead3", "#e3edf3", "#e8efdc", "#f3e3e1", "#ebe5f2"];
+const INK = "#22262b", MISSING = "#f08a00", FLOORS = ["#f6ead3", "#e3edf3", "#e8efdc", "#f3e3e1", "#ebe5f2"];
 
 /** The widest upright box around a point inside the outline: for the label. */
 function middle(outline) {
@@ -67,6 +67,18 @@ export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, m
     trace(r.outline, true);
     c.stroke();
   }
+  // Walls that no picture showed yet.
+  c.setLineDash([1.6 * wall, wall]);
+  for (const [ax, ay, bx, by] of rooms.flatMap((r) => r.unseen ?? [])) {
+    trace([[ax, ay], [bx, by]], false);
+    c.strokeStyle = "#fff";
+    c.lineWidth = 1.2 * wall;
+    c.stroke();
+    c.strokeStyle = MISSING;
+    c.lineWidth = wall;
+    c.stroke();
+  }
+  c.setLineDash([]);
   for (const [ax, ay, bx, by] of plan?.doors ?? []) {
     // The gap, the leaf and its swing.
     const [a, b] = [at([ax, ay]), at([bx, by])], l = Math.hypot(b[0] - a[0], b[1] - a[1]);

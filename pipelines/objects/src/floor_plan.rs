@@ -30,6 +30,10 @@ const MAX_OBSERVATIONS: usize = 64;
 const CELL: f64 = 0.05;
 /// Wall points lie this far below the ceiling.
 const BAND: (f64, f64) = (0.33, 0.03);
+/// Votes (one a frame, less from afar) for a place that was looked at.
+const LOOKED_AT: f64 = 0.6;
+/// Metres; shorter stretches that nobody looked at do not matter.
+const SHORTEST_UNSEEN: f64 = 0.3;
 /// Between two rooms.
 const THICKEST_WALL: f64 = 0.3;
 /// Bins of heights around the phone's start, 2 cm each.
@@ -51,6 +55,9 @@ const FACING: [Vector2<f64>; 4] = [
 pub struct Room {
     pub outline: Vec<Point2<f64>>,
     pub area: f64,
+    /// Stretches of the outline that no camera has looked at near the ceiling
+    /// yet: guesses. Where rays went through (an opening) is looked at.
+    pub unseen: Vec<(Point2<f64>, Point2<f64>)>,
 }
 
 impl Room {
@@ -62,6 +69,16 @@ impl Room {
             inside ^= (a.y > p.y) != (b.y > p.y) && p.x < a.x;
         }
         inside
+    }
+
+    /// How much of the outline was looked at, 0 to 1.
+    pub fn seen(&self) -> f64 {
+        let n = self.outline.len();
+        let around: f64 = (0..n)
+            .map(|i| (self.outline[(i + 1) % n] - self.outline[i]).norm())
+            .sum();
+        let missing: f64 = self.unseen.iter().map(|(a, b)| (b - a).norm()).sum();
+        1.0 - missing / around.max(1e-9)
     }
 }
 
@@ -1198,7 +1215,60 @@ impl Votes {
             .filter(|r| r.area > 1.0)
             .collect();
         rooms.sort_by(|a, b| b.area.total_cmp(&a.area));
+        for r in &mut rooms {
+            r.unseen = self.unseen(&r.outline);
+        }
         (rooms, partitions)
+    }
+
+    /// Stretches of a room's outline without votes for a wall that faces the
+    /// room, nor rays that went on behind it.
+    fn unseen(&self, outline: &[Point2<f64>]) -> Vec<(Point2<f64>, Point2<f64>)> {
+        let mut found = Vec::new();
+        for (i, a) in outline.iter().enumerate() {
+            let b = outline[(i + 1) % outline.len()];
+            // Along y the wall is at an x; the room is on the left.
+            let axis = usize::from((b.x - a.x).abs() > (b.y - a.y).abs());
+            let up = if axis == 0 { b.y < a.y } else { b.x > a.x };
+            let facing = 2 * axis + usize::from(!up);
+            let across = ((a[axis] - self.origin[axis]) / CELL).round() as usize;
+            let behind = if up {
+                across.saturating_sub(3)
+            } else {
+                across + 2
+            };
+            let wall = self.profile(facing, across.min(self.size[axis] - 1));
+            let cell = |v: f64| ((v - self.origin[1 - axis]) / CELL).round().max(0.0) as usize;
+            let (from, to) = (cell(a[1 - axis]), cell(b[1 - axis]));
+            let (from, to) = (from.min(to), from.max(to).min(wall.len()));
+            let looked_at = |u: usize| {
+                let near = u.saturating_sub(2)..(u + 3).min(wall.len());
+                let wall = wall[near].iter().copied().fold(0.0, f64::max);
+                let free = if behind < self.size[axis] {
+                    self.free[self.index(axis, behind, u)]
+                } else {
+                    0.0
+                };
+                wall.max(free) > LOOKED_AT
+            };
+            let mut u = from;
+            while u < to {
+                let start = u;
+                while u < to && !looked_at(u) {
+                    u += 1;
+                }
+                if (u - start) as f64 * CELL >= SHORTEST_UNSEEN {
+                    let end = |u: usize| {
+                        let mut p = *a;
+                        p[1 - axis] = self.origin[1 - axis] + u as f64 * CELL;
+                        p
+                    };
+                    found.push((end(start), end(u)));
+                }
+                u += 1;
+            }
+        }
+        found
     }
 }
 
@@ -1275,7 +1345,11 @@ fn outline(cells: &[[usize; 2]], edges: &[Vec<f64>; 2]) -> Option<Room> {
         .iter()
         .map(|&[i, j]| (edges[0][i + 1] - edges[0][i]) * (edges[1][j + 1] - edges[1][j]))
         .sum();
-    Some(Room { outline, area })
+    Some(Room {
+        outline,
+        area,
+        unseen: Vec::new(),
+    })
 }
 
 /// Where the path goes through a partition, as wide as rays at door height
@@ -1521,12 +1595,49 @@ mod tests {
         assert!((areas[0] - 12.0).abs() < 0.6, "{plan:?}");
         assert!((areas[1] - 9.0).abs() < 0.6, "{plan:?}");
         assert!(plan.rooms.iter().all(|r| r.outline.len() == 4), "{plan:?}");
+        assert!(plan.rooms.iter().all(|r| r.seen() > 0.95), "{plan:?}");
         assert_eq!(plan.doors.len(), 1, "{plan:?}");
         let door = plan.doors[0];
         assert!(
             ((door.to - door.from).norm() - 0.8).abs() < 0.25,
             "{plan:?}"
         );
+    }
+
+    #[test]
+    fn walls_that_no_ray_met_are_unseen() {
+        // Rays from (1, 1) in a room of 3 m by 2 m, not at the wall x = 3; the
+        // wall y = 2 is open from x = 0 to 1.
+        let mut votes = Votes {
+            origin: Vector2::new(-0.5, -0.5),
+            size: [80, 60],
+            free: vec![0.0; 80 * 60],
+            wall: std::array::from_fn(|_| vec![0.0; 80 * 60]),
+        };
+        for u in 10..70 {
+            votes.wall[2][u * 60 + 10] = 1.0;
+            if u >= 30 {
+                votes.wall[3][u * 60 + 50] = 1.0;
+            } else {
+                votes.free[u * 60 + 52] = 1.0;
+            }
+        }
+        for u in 10..50 {
+            votes.wall[0][10 * 60 + u] = 1.0;
+        }
+        let corners = [(0.0, 0.0), (3.0, 0.0), (3.0, 2.0), (0.0, 2.0)];
+        let outline: Vec<_> = corners.map(|(x, y)| Point2::new(x, y)).into();
+        let unseen = votes.unseen(&outline);
+        assert_eq!(unseen.len(), 1, "{unseen:?}");
+        let (a, b) = unseen[0];
+        assert!((a.x - 3.0).abs() < 1e-9 && (b.x - 3.0).abs() < 1e-9);
+        assert!(a.y.abs() < 0.01 && (b.y - 2.0).abs() < 0.01, "{unseen:?}");
+        let room = Room {
+            outline,
+            area: 6.0,
+            unseen,
+        };
+        assert!((room.seen() - 0.8).abs() < 0.01);
     }
 
     #[test]
