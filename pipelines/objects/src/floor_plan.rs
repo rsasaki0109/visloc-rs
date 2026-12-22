@@ -1099,35 +1099,45 @@ impl Votes {
         }
         let mut label = graph.source_side(inside, outside);
 
-        // Lines through the inside that are mostly wall part it.
+        // Where a wall stands on a line through the inside, it parts it.
         let mut parted = std::collections::HashSet::new();
         let mut partitions = Vec::new();
         for axis in 0..2 {
             let other = 1 - axis;
             let at = |k: usize, u: usize| if axis == 0 { [k, u] } else { [u, k] };
             for k in 1..n[axis] {
-                let both = |u: usize| label[id(at(k - 1, u))] && label[id(at(k, u))];
+                let [a, b] = &evidence[axis][k];
+                let wall: Vec<f64> = a.iter().zip(b).map(|(a, b)| a.max(*b)).collect();
+                let row = grid[axis][k].min(self.size[axis] - 1);
+                let free: Vec<f64> = (0..wall.len())
+                    .map(|u| self.free[self.index(axis, row, u)])
+                    .collect();
+                let runs = runs(&wall, &free);
+                let stands = |u: usize| {
+                    let span = grid[other][u]..grid[other][u + 1];
+                    let covered = span
+                        .clone()
+                        .filter(|u| runs.iter().any(|r| r.contains(u)))
+                        .count();
+                    let both = label[id(at(k - 1, u))] && label[id(at(k, u))];
+                    both && 2 * covered > span.len()
+                };
                 let mut u = 0;
                 while u < n[other] {
                     let from = u;
-                    while u < n[other] && both(u) {
+                    while u < n[other] && stands(u) {
                         u += 1;
                     }
                     if u == from {
                         u += 1;
                         continue;
                     }
-                    let span = grid[other][from]..grid[other][u];
-                    let [a, b] = &evidence[axis][k];
-                    let filled = span.clone().filter(|&i| a[i].max(b[i]) > 0.4).count();
-                    if span.len() as f64 * CELL > 0.5 && filled as f64 > 0.45 * span.len() as f64 {
-                        parted.extend((from..u).map(|u| (axis, k, u)));
-                        partitions.push(Partition {
-                            axis,
-                            position: edges[axis][k],
-                            ends: (edges[other][from], edges[other][u]),
-                        });
-                    }
+                    parted.extend((from..u).map(|u| (axis, k, u)));
+                    partitions.push(Partition {
+                        axis,
+                        position: edges[axis][k],
+                        ends: (edges[other][from], edges[other][u]),
+                    });
                 }
             }
         }
@@ -1190,6 +1200,31 @@ impl Votes {
         rooms.sort_by(|a, b| b.area.total_cmp(&a.area));
         (rooms, partitions)
     }
+}
+
+/// The stretches of a line where a wall stands. It goes on where nobody
+/// looked, and may have short gaps where rays passed.
+fn runs(wall: &[f64], free: &[f64]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut open = 0;
+    for (u, (wall, free)) in wall.iter().zip(free).enumerate() {
+        if *wall > 0.5 {
+            match runs.last_mut() {
+                Some(run) if open as f64 * CELL < 0.7 => run.end = u + 1,
+                _ => runs.push(u..u + 1),
+            }
+            open = 0;
+        } else if *free > 0.5 {
+            open += 1;
+        }
+    }
+    runs.retain(|r| r.len() as f64 * CELL > 0.7);
+    let unseen = |u: &usize| free[*u] <= 0.5;
+    for r in &mut runs {
+        r.start -= (0..r.start).rev().take_while(unseen).count();
+        r.end += (r.end..free.len()).take_while(unseen).count();
+    }
+    runs
 }
 
 /// The outer outline of connected cells, counter-clockwise.

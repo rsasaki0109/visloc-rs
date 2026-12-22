@@ -17,8 +17,9 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color("#dfeaf2");
 scene.add(new THREE.HemisphereLight("#ffffff", "#b8a98f", 1.7));
 // A ceiling lamp in each room, for shading and shadows.
-for (const [x, y] of [[3.0, 1.8], [7.05, 1.65]]) {
-  const lamp = new THREE.PointLight("#fff2dd", 6, 9, 1.6);
+const second = data.home === "corridor";
+for (const [x, y] of second ? [[6.4, 2.2], [1.5, 2.6], [2.6, 0.55]] : [[3.0, 1.8], [7.05, 1.65]]) {
+  const lamp = new THREE.PointLight("#fff2dd", second ? 4.5 : 6, 9, 1.6);
   lamp.position.set(x, y, 2.2);
   lamp.castShadow = true;
   lamp.shadow.mapSize.set(1024, 1024); lamp.shadow.radius = 6; lamp.shadow.bias = -0.004;
@@ -62,11 +63,12 @@ const cloth = (base) => (g, w, h) => {
 };
 
 const H = data.ceiling;
-box(-0.3, 8.9, -0.3, 4.1, -0.1, 0, mapped(pattern(1024, 1024, wood([186, 142, 96], 8), 7.5, 3.6)));
-box(-0.3, 8.9, -0.3, 4.1, H, H + 0.1, plain("#f3f1ec"));
+const depth = second ? 4.7 : 4.1;
+box(-0.3, 8.9, -0.3, depth, -0.1, 0, mapped(pattern(1024, 1024, wood(second ? [128, 96, 72] : [186, 142, 96], 8), 7.5, second ? 4.1 : 3.6)));
+box(-0.3, 8.9, -0.3, depth, H, H + 0.1, plain("#f3f1ec"));
 // White wallpaper with a faint weave.
 const paper = mapped(pattern(512, 512, (g, w, h) => {
-  g.fillStyle = "#ece9e2"; g.fillRect(0, 0, w, h);
+  g.fillStyle = second ? "#dcdfd8" : "#ece9e2"; g.fillRect(0, 0, w, h);
   for (let k = 0; k < 9000; k++) { g.fillStyle = `rgba(110,100,85,${rand() * 0.07})`; g.fillRect(rand() * w, rand() * h, 3, 1.5); }
 }, 2, 2));
 const base = plain("#a98a64"), frame = plain("#f7f7f5");
@@ -79,7 +81,7 @@ const view = (turn) => { // through a window; `turn` undoes the box face's own d
   map.center.set(0.5, 0.5); map.rotation = turn;
   return new THREE.MeshBasicMaterial({ map });
 };
-const sky = { x: view(Math.PI), y: view(-Math.PI / 2) };
+const sky = second ? { x: view(0), y: view(Math.PI / 2) } : { x: view(Math.PI), y: view(-Math.PI / 2) }; // turned for the sides its windows are on
 const T = 0.12; // walls, outside the outline
 // Along x (`y` fixed) or y; `side` is where the wall's body is; openings [from, to, bottom, top].
 function wall(axis, at, side, from, to, openings = []) {
@@ -102,34 +104,63 @@ function wall(axis, at, side, from, to, openings = []) {
   let v = from;
   for (const [a, b, z0] of [...openings.filter((o) => o[2] === 0), [to, to, 0]]) { put(v, a, 0, 0.06, base, -0.012, 0); v = b; }
 }
-wall("x", 0, -1, 0, 8.6, [[1.4, 3.4, 0.75, 2.05]]);
-wall("y", 5.4, 1, 0, 3.8, [[2.2, 3.0, 0, 2.05]]);
-wall("y", 5.52, -1, 0, 3.3, [[2.2, 3.0, 0, 2.05]]);
-wall("x", 3.8, 1, 1.7, 5.4); wall("y", 1.7, -1, 2.9, 3.8); wall("x", 2.9, 1, 0, 1.7); wall("y", 0, -1, 0, 2.9);
-wall("y", 8.6, 1, 0, 3.3, [[1.0, 2.4, 0.8, 2.0]]);
-wall("x", 3.3, 1, 5.52, 8.6);
-for (const y of [2.16, 3.0]) box(5.38, 5.54, y, y + 0.04, 0, 2.09, frame);
-box(5.38, 5.54, 2.16, 3.04, 2.05, 2.09, frame);
+if (second) {
+  wall("x", 0, -1, 4.12, 8.6); wall("y", 8.6, 1, 0, 4.4); wall("x", 4.4, 1, 4.12, 8.6, [[5.2, 7.6, 0.1, 2.1]]);
+  wall("y", 4.12, -1, 0, 4.4, [[0.15, 0.95, 0, 2.0]]); wall("y", 4.0, 1, 0, 1.1, [[0.15, 0.95, 0, 2.0]]);
+  wall("x", 0, -1, 0, 4.0); wall("y", 0, -1, 0, 1.1); wall("x", 1.1, 1, 0, 4.0, [[1.5, 2.3, 0, 2.0]]);
+  wall("x", 1.22, -1, 0, 3.0, [[1.5, 2.3, 0, 2.0]]); wall("y", 3.0, 1, 1.22, 4.1); wall("x", 4.1, 1, 0, 3.0);
+  wall("y", 0, -1, 1.22, 4.1, [[2.0, 3.3, 0.9, 2.0]]);
+  for (const y of [0.11, 0.95]) box(3.98, 4.14, y, y + 0.04, 0, 2.04, frame);
+  for (const x of [1.46, 2.3]) box(x, x + 0.04, 1.08, 1.24, 0, 2.04, frame);
+  box(3.98, 4.14, 0.11, 0.99, 2.0, 2.04, frame); box(1.46, 2.34, 1.08, 1.24, 2.0, 2.04, frame);
+} else {
+  wall("x", 0, -1, 0, 8.6, [[1.4, 3.4, 0.75, 2.05]]);
+  wall("y", 5.4, 1, 0, 3.8, [[2.2, 3.0, 0, 2.05]]);
+  wall("y", 5.52, -1, 0, 3.3, [[2.2, 3.0, 0, 2.05]]);
+  wall("x", 3.8, 1, 1.7, 5.4); wall("y", 1.7, -1, 2.9, 3.8); wall("x", 2.9, 1, 0, 1.7); wall("y", 0, -1, 0, 2.9);
+  wall("y", 8.6, 1, 0, 3.3, [[1.0, 2.4, 0.8, 2.0]]);
+  wall("x", 3.3, 1, 5.52, 8.6);
+  for (const y of [2.16, 3.0]) box(5.38, 5.54, y, y + 0.04, 0, 2.09, frame);
+  box(5.38, 5.54, 2.16, 3.04, 2.05, 2.09, frame);
+}
 
 // Furniture.
 const oak = mapped(pattern(256, 256, wood([172, 128, 82], 3))), dark = mapped(pattern(256, 256, wood([96, 68, 48], 3)));
 const grey = mapped(pattern(256, 256, cloth([118, 126, 134]), 3, 2)), blue = mapped(pattern(256, 256, cloth([70, 96, 128]), 3, 2)), linen = mapped(pattern(256, 256, cloth([214, 208, 196]), 3, 3));
-box(1.9, 3.7, 0.05, 0.9, 0.08, 0.42, grey); box(1.9, 3.7, 0.03, 0.25, 0.42, 0.8, grey); box(1.9, 2.05, 0.05, 0.9, 0.42, 0.6, grey); box(3.55, 3.7, 0.05, 0.9, 0.42, 0.6, grey);
-box(2.2, 2.6, 0.26, 0.4, 0.43, 0.78, mapped(pattern(64, 64, (g) => { for (let i = 0; i < 8; i++) { g.fillStyle = i % 2 ? "#d79a3c" : "#f3e7cf"; g.fillRect(0, i * 8, 64, 8); } })));
-box(1.7, 3.9, 0.95, 2.1, 0, 0.012, mapped(pattern(256, 256, (g, w, h) => { cloth([176, 160, 140])(g, w, h); g.strokeStyle = "#7d6d5c"; g.lineWidth = 7; g.strokeRect(12, 12, w - 24, h - 24); g.strokeRect(34, 34, w - 68, h - 68); })));
-box(2.3, 3.3, 3.36, 3.78, 0, 0.45, oak); box(2.0, 3.5, 3.68, 3.73, 0.55, 1.38, plain("#15171a")); // television
-box(0.02, 0.36, 0.5, 1.6, 0, 1.75, dark); // bookcase
-for (let k = 0; k < 4; k++) for (let y = 0.54; y < 1.5; ) { const w = 0.02 + rand() * 0.04, h = 0.2 + rand() * 0.12; box(0.3, 0.375, y, y + w, 0.1 + k * 0.42, 0.1 + k * 0.42 + h, plain(`hsl(${rand() * 360},${30 + rand() * 40}%,${30 + rand() * 40}%)`)); y += w + 0.003; }
-box(4.4, 5.3, 0.5, 1.7, 0.7, 0.74, oak); for (const [x, y] of [[4.45, 0.55], [5.2, 0.55], [4.45, 1.6], [5.2, 1.6]]) box(x, x + 0.05, y, y + 0.05, 0, 0.7, oak);
-for (const y of [0.7, 1.2]) { box(4.0, 4.4, y, y + 0.4, 0.42, 0.46, dark); box(4.0, 4.04, y, y + 0.4, 0.46, 0.85, dark); for (const [a, b] of [[4, y], [4.36, y], [4, y + 0.36], [4.36, y + 0.36]]) box(a, a + 0.04, b, b + 0.04, 0, 0.42, dark); }
-box(4.75, 4.95, 1.0, 1.2, 0.74, 0.95, plain("#3f7a52"));
-box(4.4, 5.35, 3.42, 3.78, 0, 0.9, plain("#e8e6e0")); box(4.4, 5.35, 3.4, 3.78, 0.9, 0.93, oak);
-box(6.7, 8.55, 0.05, 1.45, 0, 0.3, oak); box(6.72, 8.5, 0.08, 1.42, 0.3, 0.5, linen); box(6.7, 7.9, 0.04, 1.46, 0.45, 0.56, blue); box(8.1, 8.5, 0.2, 0.65, 0.5, 0.62, linen); box(8.1, 8.5, 0.85, 1.3, 0.5, 0.62, linen);
-box(5.55, 6.1, 0.05, 1.3, 0, 2.0, oak); box(6.1, 6.11, 0.67, 0.68, 0.05, 1.95, dark); // wardrobe
-box(7.6, 8.55, 2.8, 3.28, 0.7, 0.74, dark); box(7.62, 7.67, 2.82, 3.26, 0, 0.7, dark); box(8.48, 8.53, 2.82, 3.26, 0, 0.7, dark); box(7.9, 8.3, 3.1, 3.13, 0.8, 1.1, plain("#202327"));
+const books = (x0, x1, y0, y1, z, lit) => { // spines facing +y
+  for (let x = x0; x < x1; ) { const w = 0.02 + rand() * 0.04; box(x, x + w, y0, y1, z, z + 0.18 + rand() * 0.1, plain(`hsl(${rand() * 360},${25 + rand() * 35}%,${lit + rand() * 40}%)`)); x += w + 0.003; }
+};
+if (second) {
+  box(7.6, 8.55, 1.2, 3.2, 0.06, 0.4, blue); box(8.3, 8.55, 1.2, 3.2, 0.4, 0.82, blue); box(8.1, 8.3, 1.4, 1.8, 0.42, 0.78, linen); // sofa
+  box(6.7, 7.2, 1.7, 2.7, 0.3, 0.36, dark); for (const [x, y] of [[6.72, 1.72], [7.14, 1.72], [6.72, 2.64], [7.14, 2.64]]) box(x, x + 0.04, y, y + 0.04, 0, 0.3, dark);
+  box(5.6, 8.0, 0.02, 0.62, 0, 0.86, plain("#e4e2da")); box(5.6, 8.0, 0.0, 0.64, 0.86, 0.9, dark); box(8.0, 8.58, 0.02, 0.66, 0, 1.8, plain("#c9ccd0")); // kitchen, fridge
+  box(5.6, 7.9, 0.01, 0.35, 1.5, 2.1, oak); box(6.2, 6.7, 0.2, 0.5, 0.9, 1.1, plain("#30343a"));
+  box(4.14, 4.5, 2.4, 3.9, 0, 0.5, oak); box(4.2, 4.25, 2.5, 3.7, 0.6, 1.3, plain("#15171a")); // television
+  box(4.15, 4.45, 1.3, 2.1, 0, 1.4, dark);
+  box(7.9, 8.2, 3.9, 4.2, 0, 0.35, plain("#a7643f")); box(7.85, 8.25, 3.85, 4.25, 0.35, 1.2, plain("#47784f"));
+  box(0.05, 2.0, 3.0, 4.05, 0, 0.3, oak); box(0.07, 1.98, 3.02, 4.03, 0.3, 0.5, linen); box(0.6, 2.0, 3.0, 4.06, 0.46, 0.56, grey); // bed
+  box(2.45, 2.98, 1.25, 2.3, 0, 1.9, oak); box(2.44, 2.45, 1.77, 1.78, 0.05, 1.85, dark);
+  box(0.02, 0.5, 1.3, 1.36, 0, 0.7, dark); box(0.02, 0.5, 2.0, 2.06, 0, 0.7, dark); box(0.02, 0.52, 1.3, 2.06, 0.7, 0.74, dark);
+  box(3.0, 3.8, 0.02, 0.3, 0, 0.85, oak); books(3.05, 3.7, 0.05, 0.25, 0.85, 30);
+  box(0.02, 0.35, 0.1, 0.9, 0, 1.0, dark);
+} else {
+  box(1.9, 3.7, 0.05, 0.9, 0.08, 0.42, grey); box(1.9, 3.7, 0.03, 0.25, 0.42, 0.8, grey); box(1.9, 2.05, 0.05, 0.9, 0.42, 0.6, grey); box(3.55, 3.7, 0.05, 0.9, 0.42, 0.6, grey);
+  box(2.2, 2.6, 0.26, 0.4, 0.43, 0.78, mapped(pattern(64, 64, (g) => { for (let i = 0; i < 8; i++) { g.fillStyle = i % 2 ? "#d79a3c" : "#f3e7cf"; g.fillRect(0, i * 8, 64, 8); } })));
+  box(1.7, 3.9, 0.95, 2.1, 0, 0.012, mapped(pattern(256, 256, (g, w, h) => { cloth([176, 160, 140])(g, w, h); g.strokeStyle = "#7d6d5c"; g.lineWidth = 7; g.strokeRect(12, 12, w - 24, h - 24); g.strokeRect(34, 34, w - 68, h - 68); })));
+  box(2.3, 3.3, 3.36, 3.78, 0, 0.45, oak); box(2.0, 3.5, 3.68, 3.73, 0.55, 1.38, plain("#15171a")); // television
+  box(0.02, 0.36, 0.5, 1.6, 0, 1.75, dark); // bookcase
+  for (let k = 0; k < 4; k++) for (let y = 0.54; y < 1.5; ) { const w = 0.02 + rand() * 0.04, h = 0.2 + rand() * 0.12; box(0.3, 0.375, y, y + w, 0.1 + k * 0.42, 0.1 + k * 0.42 + h, plain(`hsl(${rand() * 360},${30 + rand() * 40}%,${30 + rand() * 40}%)`)); y += w + 0.003; }
+  box(4.4, 5.3, 0.5, 1.7, 0.7, 0.74, oak); for (const [x, y] of [[4.45, 0.55], [5.2, 0.55], [4.45, 1.6], [5.2, 1.6]]) box(x, x + 0.05, y, y + 0.05, 0, 0.7, oak);
+  for (const y of [0.7, 1.2]) { box(4.0, 4.4, y, y + 0.4, 0.42, 0.46, dark); box(4.0, 4.04, y, y + 0.4, 0.46, 0.85, dark); for (const [a, b] of [[4, y], [4.36, y], [4, y + 0.36], [4.36, y + 0.36]]) box(a, a + 0.04, b, b + 0.04, 0, 0.42, dark); }
+  box(4.75, 4.95, 1.0, 1.2, 0.74, 0.95, plain("#3f7a52"));
+  box(4.4, 5.35, 3.42, 3.78, 0, 0.9, plain("#e8e6e0")); box(4.4, 5.35, 3.4, 3.78, 0.9, 0.93, oak);
+  box(6.7, 8.55, 0.05, 1.45, 0, 0.3, oak); box(6.72, 8.5, 0.08, 1.42, 0.3, 0.5, linen); box(6.7, 7.9, 0.04, 1.46, 0.45, 0.56, blue); box(8.1, 8.5, 0.2, 0.65, 0.5, 0.62, linen); box(8.1, 8.5, 0.85, 1.3, 0.5, 0.62, linen);
+  box(5.55, 6.1, 0.05, 1.3, 0, 2.0, oak); box(6.1, 6.11, 0.67, 0.68, 0.05, 1.95, dark); // wardrobe
+  box(7.6, 8.55, 2.8, 3.28, 0.7, 0.74, dark); box(7.62, 7.67, 2.82, 3.26, 0, 0.7, dark); box(8.48, 8.53, 2.82, 3.26, 0, 0.7, dark); box(7.9, 8.3, 3.1, 3.13, 0.8, 1.1, plain("#202327"));
+}
 // Pictures.
 const art = () => mapped(pattern(256, 192, (g, w, h) => { for (let k = 0; k < 40; k++) { g.fillStyle = `hsl(${rand() * 360},${40 + rand() * 40}%,${35 + rand() * 45}%)`; g.fillRect(rand() * w - 30, rand() * h - 30, 20 + rand() * 90, 20 + rand() * 70); } }));
-for (const [x0, x1, y0, y1, z0, z1] of [[4.1, 4.9, 0, 0.02, 1.2, 1.75], [0.5, 1.1, 2.88, 2.9, 1.2, 1.65], [0, 0.02, 1.9, 2.6, 1.15, 1.7], [6.3, 7.1, 3.28, 3.3, 1.25, 1.8], [5.52, 5.54, 1.5, 2.0, 1.3, 1.7], [5.38, 5.4, 1.0, 1.7, 1.25, 1.75], [6.6, 7.4, 0, 0.02, 1.3, 1.8]]) box(x0, x1, y0, y1, z0, z1, art());
+for (const [x0, x1, y0, y1, z0, z1] of second ? [[4.12, 4.14, 1.4, 2.0, 1.55, 1.95], [8.58, 8.6, 1.6, 2.8, 1.2, 1.8], [4.4, 5.0, 4.38, 4.4, 1.2, 1.7], [4.6, 5.3, 0, 0.02, 1.2, 1.75], [0.6, 1.3, 1.08, 1.1, 1.2, 1.7], [1.2, 2.0, 0, 0.02, 1.2, 1.75], [2.7, 3.4, 1.08, 1.1, 1.3, 1.7], [0, 0.02, 0.3, 0.8, 1.3, 1.8], [0.5, 1.5, 4.08, 4.1, 1.1, 1.7], [2.98, 3.0, 2.7, 3.6, 1.2, 1.8], [0.5, 1.2, 1.22, 1.24, 1.2, 1.7]] : [[4.1, 4.9, 0, 0.02, 1.2, 1.75], [0.5, 1.1, 2.88, 2.9, 1.2, 1.65], [0, 0.02, 1.9, 2.6, 1.15, 1.7], [6.3, 7.1, 3.28, 3.3, 1.25, 1.8], [5.52, 5.54, 1.5, 2.0, 1.3, 1.7], [5.38, 5.4, 1.0, 1.7, 1.25, 1.75], [6.6, 7.4, 0, 0.02, 1.3, 1.8]]) box(x0, x1, y0, y1, z0, z1, art());
 
 const camera = new THREE.PerspectiveCamera(2 * Math.atan(data.height / 2 / data.focal) * 180 / Math.PI, data.width / data.height, 0.05, 40);
 camera.matrixAutoUpdate = false;
