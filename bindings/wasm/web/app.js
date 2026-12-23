@@ -703,6 +703,8 @@ function stop(reason) {
   worker.postMessage({ type: "stop" });
   $("controls").hidden = true;
   $("metrics").hidden = true;
+  $("start-info").hidden = true;
+  startTries = startTryMs = 0;
   $("map-wrap").hidden = true;
   $("start-sheet").hidden = false;
   $("b-start").disabled = false;
@@ -864,9 +866,34 @@ const posed = (status) => status !== "init" && status !== "wait";
 const startMessage = () =>
   prefs.stillStart ? ["Hold still", "then move the phone slowly side to side"] : ["Initializing", "move the phone side to side"];
 
+// How tracking last (re)started. A start in motion is solved for within one
+// frame, which may take long enough to see on a phone: its time stays on
+// screen until the next wait.
+let startTries = 0, startTryMs = 0;
+
+function onStart(m) {
+  const ms = m.finishMs ?? m.ms;
+  const usual = finishAvg || msAvg;
+  if (m.start === "moving" || m.start === "failed") {
+    startTries++;
+    startTryMs = Math.max(startTryMs, ms);
+  }
+  emit("vio-start", {
+    kind: m.start, ms: Math.round(ms), usualMs: Math.round(usual), tries: startTries, speed: m.startSpeed, inliers: m.startInliers, resets: m.resets,
+  });
+  if (m.start === "failed") return;
+  const cost = startTries ? ` · solved in ${startTryMs.toFixed(0)} ms, ${startTries} ${startTries > 1 ? "tries" : "try"}` : "";
+  const how = { still: "held still", moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
+  $("start-info").textContent = `started ${how}${cost}`;
+  $("start-info").hidden = false;
+  startTries = startTryMs = 0;
+}
+
 function onResult(m) {
   latest = m;
   results++;
+  if (m.start) onStart(m);
+  else if (m.status === "wait") $("start-info").hidden = true;
   msAvg = msAvg ? 0.9 * msAvg + 0.1 * m.ms : m.ms;
   if (m.gpuWaitMs != null) {
     gpuWaitAvg = gpuWaitAvg ? 0.9 * gpuWaitAvg + 0.1 * m.gpuWaitMs : m.gpuWaitMs;
@@ -901,7 +928,7 @@ function onResult(m) {
     setStatus("reset", "Lost tracking", `restarting (${m.status.slice(6)})`);
     toast(prefs.stillStart ? "Tracking diverged: hold the phone still to restart." : "Tracking diverged: re-initializing. Move side to side.");
   } else if (m.status === "wait") {
-    setStatus("init", "Hold still", "tracking starts once the phone is still");
+    setStatus("init", "Hold still", "or keep walking: tracking starts within a few seconds");
   } else if (m.status === "init") {
     setStatus("init", "Initializing", "move the phone slowly side to side");
   } else if (m.status === "coast") {

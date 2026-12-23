@@ -412,12 +412,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             run.1 = t_ns;
             run.2 = frame_index;
         }
-        if let Some(m) = session.last_moving_start.take() {
+        if let Some(start) = &update.start {
             println!(
-                "{:.2} s moving start: speed {:.2} m/s, inliers {:.2}, frame took {:.0} ms",
+                "{:.2} s start: {start:.2?}, frame took {:.0} ms",
                 frames[n][0],
-                m.velocity_m_s.norm(),
-                m.inliers,
                 times_ms.last().unwrap()
             );
         }
