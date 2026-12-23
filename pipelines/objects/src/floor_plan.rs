@@ -23,6 +23,10 @@ use nalgebra::{Isometry3, Matrix2, Point2, Vector2, Vector3};
 
 use crate::metric::{triangulate, BearingObservation, TriangulationParams};
 
+fn knob(n: &str, d: f64) -> f64 {
+    std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
 /// Frames a disparity map may lag behind, and that an unseen track is kept.
 const RECENT_FRAMES: usize = 150;
 const MAX_OBSERVATIONS: usize = 64;
@@ -380,11 +384,12 @@ impl FloorPlanner {
             }
             let on = |level: f64| {
                 let gap = level - d.center.z;
+                let least = if gap > 0.0 { knob("K_ADJ", 0.45) } else { 0.12 };
                 let pixels = (0..d.rays.len())
                     .step_by(3)
                     .filter(|&i| {
                         let (rise, inverse) = (d.rays[i].z, a * d.disparity[i] + b);
-                        rise / gap > 0.12 && (rise / inverse.max(0.05) - gap).abs() < 0.12
+                        rise / gap > 0.12 && (gap < 0.0 || rise > least) && (rise / inverse.max(0.05) - gap).abs() < 0.12
                     })
                     .map(|i| (d.disparity[i], d.rays[i].z))
                     .collect();
@@ -451,6 +456,10 @@ impl FloorPlanner {
             heights[0] += step[0];
             heights[1] += step[1];
         }
+        let far = |k: usize, from: f64| (heights[k] - from).abs() > knob("K_FAR", 9.0);
+        if far(0, floor) || far(1, ceiling) {
+            return (floor, ceiling);
+        }
         (heights[0], heights[1])
     }
 
@@ -502,6 +511,9 @@ impl FloorPlanner {
         if let (Some(f), Some(c)) = (floor, ceiling) {
             let (f, c) = self.adjust(f, c);
             (floor, ceiling) = (Some(f), Some(c));
+        }
+        if std::env::var("K_DBG").is_ok() {
+            eprintln!("{} own {:?} all {:?} -> {:?} {:?}", self.depths.len(), own, all, floor, ceiling);
         }
         self.plan.floor = floor;
         self.plan.ceiling = ceiling;
@@ -684,11 +696,13 @@ impl DepthFrame {
             .iter()
             .map(|p| {
                 let gap = p.offset - self.center.dot(&p.normal);
+                let up = p.wall.is_none() && gap > 0.0;
+                let least = if up { knob("K_SOL", 0.45) } else { -9.0 };
                 (0..self.rays.len())
                     .filter(|&i| p.wall.is_none() || normals[i].dot(&p.normal) > 0.8)
                     .filter_map(|i| {
                         let inverse = self.rays[i].dot(&p.normal) / gap;
-                        (inverse > 0.12).then_some((self.disparity[i], inverse, self.rays[i]))
+                        (inverse > 0.12 && self.rays[i].z > least).then_some((self.disparity[i], inverse, self.rays[i]))
                     })
                     .collect()
             })
@@ -771,7 +785,7 @@ fn levels(clouds: &[Cloud]) -> (Option<f64>, Option<f64>) {
     for c in clouds {
         for ((p, n), z) in c.points.iter().zip(&c.normals).zip(&c.depths) {
             let bin = ((p.z - low) / step).floor();
-            if n.z.abs() > 0.93 && *z < 4.0 && bin >= 0.0 && (bin as usize) < bins {
+            if n.z.abs() > 0.93 && *z < 4.0 && (p.z < c.center.z || (p.z - c.center.z) / z > knob("K_LEV", 0.45)) && bin >= 0.0 && (bin as usize) < bins {
                 counts[bin as usize] += 1.0;
             }
         }
@@ -858,7 +872,7 @@ impl Votes {
             let center = turn(c.center.xy());
             let mut around: Vec<(Vec<f64>, Vector2<f64>)> = vec![Default::default(); 360];
             for ((p, n), z) in c.points.iter().zip(&c.normals).zip(&c.depths) {
-                let in_band = p.z > ceiling - BAND.0 && p.z < ceiling - BAND.1;
+                let in_band = p.z > ceiling - knob("K_BAND", BAND.0) && p.z < ceiling - BAND.1;
                 if !in_band || n.z.abs() > 0.35 || n.norm_squared() < 0.5 || *z > 6.0 {
                     continue;
                 }
