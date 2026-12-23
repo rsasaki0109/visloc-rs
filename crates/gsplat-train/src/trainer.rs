@@ -9,7 +9,9 @@
 use visloc_gsplat_core::camera::{CameraView, PinholeCamera};
 use visloc_gsplat_core::cpu_render::Image;
 use visloc_gsplat_core::gaussian::Scene;
-use visloc_gsplat_render::{GpuContext, GpuError, GpuScene, PackedScene, PrefixScanner, Renderer};
+use visloc_gsplat_render::{
+    read_many_async, GpuContext, GpuError, GpuScene, PackedScene, PrefixScanner, Renderer,
+};
 
 pub use crate::config::TrainConfig;
 use crate::config::{central_bound_size, central_bounds, pack_rgba8, population_to_scene};
@@ -28,6 +30,8 @@ pub enum TrainError {
     NoViews,
     #[error("all views must share one resolution ({0}x{1} vs {2}x{3})")]
     MixedResolution(u32, u32, u32, u32),
+    #[error("the trainer needs {0} images of {1}x{2} pixels, one per view")]
+    Images(usize, u32, u32),
 }
 
 struct AdamGroup {
@@ -506,57 +510,15 @@ impl NormalLoss {
     }
 }
 
-/// Blocking read of `len` f32 values from a device buffer.
-fn read_f32(dev: &wgpu::Device, queue: &wgpu::Queue, buf: &wgpu::Buffer, len: usize) -> Vec<f32> {
-    if len == 0 {
-        return Vec::new();
-    }
-    let bytes = (len * 4) as u64;
-    let staging = dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("read_f32"),
-        size: bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    enc.copy_buffer_to_buffer(buf, 0, &staging, 0, bytes);
-    queue.submit(Some(enc.finish()));
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    dev.poll(wgpu::PollType::wait_indefinitely()).ok();
-    let _ = rx.recv();
-    let out = bytemuck::cast_slice(&slice.get_mapped_range().expect("map")).to_vec();
-    staging.unmap();
-    out
-}
-
-/// Blocking read of the `index`-th u32 of a device buffer.
-fn read_u32_at(dev: &wgpu::Device, queue: &wgpu::Queue, buf: &wgpu::Buffer, index: usize) -> u32 {
-    let staging = dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("read_u32_at"),
-        size: 4,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    enc.copy_buffer_to_buffer(buf, (index * 4) as u64, &staging, 0, 4);
-    queue.submit(Some(enc.finish()));
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    dev.poll(wgpu::PollType::wait_indefinitely()).ok();
-    let _ = rx.recv();
-    let v = {
-        let data = slice.get_mapped_range().expect("map");
-        u32::from_le_bytes([data[0], data[1], data[2], data[3]])
-    };
-    staging.unmap();
-    v
+/// The first `len` f32 values of a device buffer.
+async fn read_f32(
+    dev: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buf: &wgpu::Buffer,
+    len: usize,
+) -> Result<Vec<f32>, GpuError> {
+    let words = read_many_async(dev, queue, &[(buf, len * 4)]).await?;
+    Ok(bytemuck::pod_collect_to_vec(&words[0]))
 }
 
 impl Trainer {
@@ -567,10 +529,43 @@ impl Trainer {
         init: &Scene,
         cfg: TrainConfig,
     ) -> Result<Self, TrainError> {
-        let views = dataset.train.clone();
+        let mut images = Vec::with_capacity(dataset.train.len());
+        for v in &dataset.train {
+            images.push(if cfg.alpha_mask {
+                let (rgb, valid) = load_view_rgb_mask(v)?;
+                pack_rgba8(&rgb, valid.as_deref())
+            } else {
+                pack_rgba8(&load_view_rgb(v)?, None)
+            });
+        }
+        if let (Some(a), Some(b)) = (dataset.train.first(), dataset.eval.first()) {
+            let size = |v: &View| (v.camera.camera.width, v.camera.camera.height);
+            let ((w, h), (ew, eh)) = (size(a), size(b));
+            if (w, h) != (ew, eh) {
+                return Err(TrainError::MixedResolution(w, h, ew, eh));
+            }
+        }
+        Self::from_images(ctx, dataset.train.clone(), images, init, cfg)
+    }
+
+    /// [`Trainer::new`] with the training images in memory, for a host
+    /// without files (a browser): `images[i]` is `views[i]`'s, row-major
+    /// RGBA8 with R in the low byte, a pixel of alpha 0 left out of the loss
+    /// (see [`pack_rgba8`]). The views' `image_path` is not read.
+    pub fn from_images(
+        ctx: GpuContext,
+        views: Vec<View>,
+        images: Vec<Vec<u32>>,
+        init: &Scene,
+        cfg: TrainConfig,
+    ) -> Result<Self, TrainError> {
         let first = views.first().ok_or(TrainError::NoViews)?;
         let (width, height) = (first.camera.camera.width, first.camera.camera.height);
-        for v in dataset.train.iter().chain(&dataset.eval) {
+        let pixels = width as usize * height as usize;
+        if images.len() != views.len() || images.iter().any(|i| i.len() != pixels) {
+            return Err(TrainError::Images(views.len(), width, height));
+        }
+        for v in &views {
             let (w, h) = (v.camera.camera.width, v.camera.camera.height);
             if (w, h) != (width, height) {
                 return Err(TrainError::MixedResolution(width, height, w, h));
@@ -593,15 +588,6 @@ impl Trainer {
         let queue = ctx.queue.clone();
         let npix = (width * height) as u64;
         let gt = storage(&dev, "gt", npix * 4);
-        let mut gt_host = Vec::with_capacity(views.len());
-        for v in &views {
-            if cfg.alpha_mask {
-                let (rgb, valid) = load_view_rgb_mask(v)?;
-                gt_host.push(pack_rgba8(&rgb, valid.as_deref()));
-            } else {
-                gt_host.push(pack_rgba8(&load_view_rgb(v)?, None));
-            }
-        }
         let loss_pipeline = pipeline(
             &dev,
             "loss_l1",
@@ -691,7 +677,7 @@ impl Trainer {
             appearance,
             sh_degree: init.sh_degree,
             gt,
-            gt_host,
+            gt_host: images,
             loss_pipeline,
             loss_uniforms,
             loss_acc,
@@ -965,6 +951,14 @@ impl Trainer {
 
     /// One optimisation step on the next training view.
     pub fn step(&mut self) -> Result<(), TrainError> {
+        // Natively every readback is ready when first polled.
+        pollster::block_on(self.step_async())
+    }
+
+    /// [`Trainer::step`] without blocking on the GPU, for a browser. A
+    /// failed readback (a lost device) is an error; await each step before
+    /// the next.
+    pub async fn step_async(&mut self) -> Result<(), TrainError> {
         // A LiDAR step (see `add_lidar_views`): depth only, no photo.
         let lidar = self.cfg.lidar_weight > 0.0
             && self.cfg.lidar_every > 0
@@ -1013,7 +1007,7 @@ impl Trainer {
                 && self.step.is_multiple_of(self.cfg.depth_every.max(1))
                 && self.depth_host.get(vi).is_some_and(Option::is_some));
         st.renderer.set_geometry(normal_on || depth_on);
-        let _ = st.renderer.render(&view, bg);
+        st.renderer.render_async(&view, bg).await?;
         if let Some(p) = self.profile.as_mut() {
             p.mark(&dev, "forward");
         }
@@ -1361,7 +1355,7 @@ impl Trainer {
 
         if let Some(b) = self.cfg.brush_refine.clone() {
             if !last && self.step.is_multiple_of(b.refine_every.max(1)) {
-                self.brush_refine_now(&b)?;
+                self.brush_refine_now(&b).await?;
                 let dev = self.st().renderer.ctx.device.clone();
                 if let Some(p) = self.profile.as_mut() {
                     p.mark(&dev, "densify");
@@ -1372,7 +1366,7 @@ impl Trainer {
             let at_densify = s >= d.start && s <= d.stop && s.is_multiple_of(d.interval);
             let at_reset = s < d.stop && s.is_multiple_of(d.opacity_reset_interval);
             if !last && (at_densify || at_reset) {
-                self.densify_now(&d, at_densify, at_reset)?;
+                self.densify_now(&d, at_densify, at_reset).await?;
                 let dev = self.st().renderer.ctx.device.clone();
                 if let Some(p) = self.profile.as_mut() {
                     p.mark(&dev, "densify");
@@ -1386,13 +1380,14 @@ impl Trainer {
     /// prefix-sum the output row counts, scatter parameters and Adam moments
     /// into new buffers, and rebuild the renderer around them. No host copy of
     /// the scene is made.
-    fn densify_now(
+    async fn densify_now(
         &mut self,
         d: &DensifyConfig,
         grow: bool,
         reset: bool,
     ) -> Result<(), TrainError> {
-        let t0 = std::time::Instant::now();
+        // Profiling only (`Instant::now` panics on wasm32).
+        let t0 = self.profile.as_ref().map(|_| std::time::Instant::now());
         let st = self.state.as_ref().expect("trainer state");
         let dev = st.renderer.ctx.device.clone();
         let queue = st.renderer.ctx.queue.clone();
@@ -1447,13 +1442,14 @@ impl Trainer {
         }
         queue.submit(Some(enc.finish()));
 
-        let n_after = self.apply_actions(n, &actions, &counts, reset)?;
+        let n_after = self.apply_actions(n, &actions, &counts, reset).await?;
         let st = self.state.as_ref().expect("trainer state");
         let (dev, queue) = (
             st.renderer.ctx.device.clone(),
             st.renderer.ctx.queue.clone(),
         );
         let t: Vec<u32> = read_f32(&dev, &queue, &tallies, 3)
+            .await?
             .iter()
             .map(|x| x.to_bits())
             .collect();
@@ -1467,7 +1463,7 @@ impl Trainer {
             });
         }
 
-        if self.profile.is_some() && self.step.is_multiple_of(1000) {
+        if let Some(t0) = t0.filter(|_| self.step.is_multiple_of(1000)) {
             eprintln!(
                 "[densify] {n} -> {n_after} on device in {:.0} ms",
                 t0.elapsed().as_secs_f64() * 1e3
@@ -1479,7 +1475,7 @@ impl Trainer {
     /// brush's refine step (see [`BrushRefineConfig`]): decide on the host
     /// which gaussians to prune and which to split (weighted sampling, as
     /// brush does), then apply the actions on the device.
-    fn brush_refine_now(&mut self, b: &BrushRefineConfig) -> Result<(), TrainError> {
+    async fn brush_refine_now(&mut self, b: &BrushRefineConfig) -> Result<(), TrainError> {
         let st = self.state.as_ref().expect("trainer state");
         let dev = st.renderer.ctx.device.clone();
         let queue = st.renderer.ctx.queue.clone();
@@ -1488,10 +1484,16 @@ impl Trainer {
             return Ok(());
         }
         let params = st.renderer.param_buffers();
-        let transforms = read_f32(&dev, &queue, params.transforms, n * 10);
-        let opacity_logit = read_f32(&dev, &queue, params.opacity, n);
-        let weight_max = read_f32(&dev, &queue, &st.grad_accum, n);
-        let seen = read_f32(&dev, &queue, &st.grad_count, n);
+        let parts = [
+            (params.transforms, n * 40),
+            (params.opacity, n * 4),
+            (&st.grad_accum, n * 4),
+            (&st.grad_count, n * 4),
+        ];
+        let read = read_many_async(&dev, &queue, &parts).await?;
+        let f32s = |k: usize| -> &[f32] { bytemuck::cast_slice(&read[k]) };
+        let (transforms, opacity_logit) = (f32s(0), f32s(1));
+        let (weight_max, seen) = (f32s(2), f32s(3));
 
         // Bounds of the current splat centres (brush: central 75% box).
         let means: Vec<[f32; 3]> = transforms
@@ -1590,7 +1592,7 @@ impl Trainer {
         let counts = storage(&dev, "refine_counts", n as u64 * 4);
         queue.write_buffer(&actions, 0, bytemuck::cast_slice(&actions_host));
         queue.write_buffer(&counts, 0, bytemuck::cast_slice(&counts_host));
-        let n_after = self.apply_actions(n, &actions, &counts, false)?;
+        let n_after = self.apply_actions(n, &actions, &counts, false).await?;
         self.bound_size = size;
         self.last_densify = Some(DensifyReport {
             cloned: grown,
@@ -1606,7 +1608,7 @@ impl Trainer {
     /// 4 brush split) with their output row counts: prefix-sum the counts,
     /// scatter parameters and Adam moments into new buffers, and rebuild the
     /// renderer around them. Returns the new gaussian count.
-    fn apply_actions(
+    async fn apply_actions(
         &mut self,
         n: usize,
         actions: &wgpu::Buffer,
@@ -1630,7 +1632,11 @@ impl Trainer {
         let (scanner, _) = self.scanner.as_ref().expect("scanner");
         scanner.scan(&dev, &queue, counts, &cum, n);
         let n_after = if n > 0 {
-            read_u32_at(&dev, &queue, &cum, n - 1) as usize
+            let last = storage(&dev, "densify_total", 4);
+            let mut enc = dev.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(&cum, (n as u64 - 1) * 4, &last, 0, 4);
+            queue.submit(Some(enc.finish()));
+            read_many_async(&dev, &queue, &[(&last, 4)]).await?[0][0] as usize
         } else {
             0
         };
@@ -1699,25 +1705,57 @@ impl Trainer {
         Ok(n_after)
     }
 
-    /// Mean L1 loss over the steps since the last call (reads the device).
     /// The training views with their current poses (refined when
     /// `TrainConfig::pose_lr` is on).
     pub fn train_views(&self) -> &[View] {
         &self.views
     }
 
+    /// Mean L1 loss over the steps since the last call (reads the device).
     pub fn take_mean_loss(&mut self) -> f32 {
+        pollster::block_on(self.take_mean_loss_async()).unwrap_or(0.0)
+    }
+
+    /// [`Trainer::take_mean_loss`] without blocking (for a browser).
+    pub async fn take_mean_loss_async(&mut self) -> Result<f32, TrainError> {
         let host = std::mem::take(&mut self.host_loss_acc);
         let st = self.st();
         let (dev, queue) = (&st.renderer.ctx.device, &st.renderer.ctx.queue);
-        let v = read_f32(dev, queue, &self.loss_acc, 1);
+        let v = read_f32(dev, queue, &self.loss_acc, 1).await?;
         let bits = v.first().map(|x| x.to_bits()).unwrap_or(0) as u64 + host;
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         enc.clear_buffer(&self.loss_acc, 0, None);
         queue.submit(Some(enc.finish()));
         let steps = self.loss_steps.max(1);
         self.loss_steps = 0;
-        bits as f32 * 1e-6 / steps as f32
+        Ok(bits as f32 * 1e-6 / steps as f32)
+    }
+
+    /// Change the length of the run while it goes, e.g. once the device's
+    /// speed is known (see [`TrainConfig::stretch`]).
+    pub fn set_total_steps(&mut self, steps: usize) {
+        self.cfg.stretch(steps);
+    }
+
+    /// The length of the run in steps.
+    pub fn total_steps(&self) -> usize {
+        self.cfg.steps
+    }
+
+    /// Give the GPU context back, the run over (e.g. to show its scene).
+    pub fn into_context(self) -> GpuContext {
+        self.state.expect("trainer state").renderer.into_context()
+    }
+
+    /// Render a view of the training size without blocking or reading it
+    /// back: the image is left in the returned renderer's
+    /// [`Renderer::output`], to be shown from there. For watching a run in a
+    /// browser, between two steps.
+    pub async fn render_async(&mut self, view: &CameraView) -> Result<&Renderer, TrainError> {
+        let bg = self.cfg.background;
+        let r = &mut self.state.as_mut().expect("trainer state").renderer;
+        r.render_async(view, bg).await?;
+        Ok(r)
     }
 
     /// Render a view (with image readback), e.g. for evaluation.
@@ -1730,7 +1768,6 @@ impl Trainer {
         img
     }
 
-    /// Download the current gaussians as a [`Scene`].
     /// GPU memory summary from the allocator (backends that expose one):
     /// allocated / reserved MiB and the largest buffers grouped by label.
     pub fn memory_report(&self) -> Option<String> {
@@ -1758,8 +1795,17 @@ impl Trainer {
         Some(line)
     }
 
+    /// Download the current gaussians as a [`Scene`].
     pub fn scene(&self) -> Scene {
-        let (t, o, sh) = self.st().renderer.read_params();
+        self.to_scene(self.st().renderer.read_params())
+    }
+
+    /// [`Trainer::scene`] without blocking (for a browser).
+    pub async fn scene_async(&self) -> Result<Scene, TrainError> {
+        Ok(self.to_scene(self.st().renderer.read_params_async().await?))
+    }
+
+    fn to_scene(&self, (t, o, sh): (Vec<f32>, Vec<f32>, Vec<f32>)) -> Scene {
         let group = |stride: usize, values: Vec<f32>| Group {
             stride,
             m1: Vec::new(),
@@ -2026,7 +2072,7 @@ mod tests {
                 pass.dispatch_workgroups(x, y, 1);
             }
             queue.submit(Some(enc.finish()));
-            let got = read_f32(dev, queue, &d_geo, n * 4);
+            let got = pollster::block_on(read_f32(dev, queue, &d_geo, n * 4)).expect("read back");
             for i in 0..n {
                 let p = prior[i];
                 let diff = geo[i][3] - p;

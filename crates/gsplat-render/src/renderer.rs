@@ -624,6 +624,8 @@ pub struct Renderer {
     /// Run `rasterize` and `rasterize_backward` on the host (rayon) instead
     /// of the device; see `set_cpu_raster`.
     cpu_raster: bool,
+    /// See [`Renderer::set_portable_backward`].
+    portable_backward: bool,
     /// Background of the last render (the backward pass needs it).
     last_bg: [f32; 3],
     /// Host copies of the last frame's lists and residuals when it was
@@ -694,6 +696,8 @@ impl Renderer {
         image_h: u32,
         initial_isects: Option<usize>,
     ) -> Result<Self, GpuError> {
+        let portable_backward =
+            cfg!(target_arch = "wasm32") || !ctx.features.contains(wgpu::Features::SUBGROUP);
         let sh_degree = gpu_scene.packed.sh_degree;
         let n = gpu_scene.packed.num_gaussians;
         let (tbw, tbh) = tile_bounds(image_w, image_h);
@@ -919,6 +923,7 @@ impl Renderer {
             geo: None,
             geo_enabled: false,
             cpu_raster,
+            portable_backward,
             last_bg: [0.0; 3],
             host_frame: None,
         })
@@ -1598,15 +1603,26 @@ fn cpu_raster_default(info: &wgpu::AdapterInfo) -> bool {
     }
 }
 
-/// Read several buffer prefixes (byte lengths, multiples of 4) back with
-/// one copy submit and one map, as 4-byte words: a `Vec<u8>` is only
-/// byte-aligned, so `bytemuck::cast_slice` of it to `u32` or `f32` panics
-/// whenever the allocator returns an odd address.
+/// [`read_many_async`] for a host that may block.
 fn read_many(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     parts: &[(&wgpu::Buffer, usize)],
 ) -> Vec<Vec<u32>> {
+    pollster::block_on(read_many_async(device, queue, parts)).expect("map range")
+}
+
+/// Read several buffer prefixes (byte lengths, multiples of 4) back with
+/// one copy submit and one map, as 4-byte words: a `Vec<u8>` is only
+/// byte-aligned, so `bytemuck::cast_slice` of it to `u32` or `f32` panics
+/// whenever the allocator returns an odd address.
+/// Awaits the mapping, so it also works in a browser; natively it is ready
+/// at the first poll.
+pub async fn read_many_async(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    parts: &[(&wgpu::Buffer, usize)],
+) -> Result<Vec<Vec<u32>>, GpuError> {
     let mut offsets = Vec::with_capacity(parts.len());
     let mut size = 0u64;
     for &(_, len) in parts {
@@ -1614,7 +1630,7 @@ fn read_many(
         size = (size + len as u64).next_multiple_of(256);
     }
     if size == 0 {
-        return parts.iter().map(|_| Vec::new()).collect();
+        return Ok(parts.iter().map(|_| Vec::new()).collect());
     }
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("staging-many"),
@@ -1632,14 +1648,19 @@ fn read_many(
     }
     queue.submit(Some(encoder.finish()));
     let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
+    let mapped = MapFuture::default();
+    let done = mapped.clone();
     slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
+        done.complete(r.map_err(|e| e.to_string()))
     });
+    // Natively the callback runs inside this poll; in a browser the event
+    // loop runs it later and the poll returns at once.
     device.poll(wgpu::PollType::wait_indefinitely()).ok();
-    let _ = rx.recv();
+    mapped.await.map_err(GpuError::Readback)?;
     let out = {
-        let view = slice.get_mapped_range().expect("map range");
+        let view = slice
+            .get_mapped_range()
+            .map_err(|e| GpuError::Readback(format!("{e:?}")))?;
         parts
             .iter()
             .zip(&offsets)
@@ -1649,7 +1670,7 @@ fn read_many(
             .collect()
     };
     staging.unmap();
-    out
+    Ok(out)
 }
 
 /// Read a buffer prefix (`len` bytes, a multiple of 4) back as 4-byte

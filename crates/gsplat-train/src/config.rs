@@ -142,6 +142,52 @@ impl TrainConfig {
         }
     }
 
+    /// [`brush_preset`](Self::brush_preset) compressed into a short run on a
+    /// small GPU (a phone's browser): `steps` in the hundreds or low
+    /// thousands, at most `max_gaussians`. The population grows about ten
+    /// times faster and only in the first half, in refines at every twelfth
+    /// of that schedule; the learning rates are higher to match, and the mean
+    /// noise is off. Tuned on one scene (ETH3D courtyard, 33 photos at 400 px,
+    /// 600 steps, every 8th photo held out): 22.8 dB, against 20.1 dB for
+    /// brush's own rates and growth with only its end moved.
+    pub fn quick_preset(steps: usize, max_gaussians: usize) -> Self {
+        Self {
+            steps,
+            sh_degree_interval: (steps / 4).max(1),
+            lr_mean: 4e-4,
+            lr_scale: 2e-2,
+            lr_opacity: 5e-2,
+            lr_sh_dc: 1e-2,
+            lr_sh_rest: 1e-2 / 20.0,
+            brush_refine: Some(BrushRefineConfig {
+                refine_every: (steps / 12).max(1),
+                growth_grad_threshold: 1e-5,
+                growth_select_fraction: 0.5,
+                growth_stop: steps / 2,
+                max_gaussians,
+                mean_noise_weight: 0.0,
+                ..BrushRefineConfig::default()
+            }),
+            ..Self::brush_preset()
+        }
+    }
+
+    /// Change the length of the run, the rest of the schedule in proportion:
+    /// refines, the end of growth and the SH degrees (the learning rates
+    /// follow `steps` themselves).
+    pub fn stretch(&mut self, steps: usize) {
+        let scale = steps as f64 / self.steps.max(1) as f64;
+        let to = |v: usize| ((v as f64 * scale).round() as usize).max(1);
+        if self.sh_degree_interval > 0 {
+            self.sh_degree_interval = to(self.sh_degree_interval);
+        }
+        if let Some(b) = self.brush_refine.as_mut() {
+            b.refine_every = to(b.refine_every);
+            b.growth_stop = to(b.growth_stop);
+        }
+        self.steps = steps;
+    }
+
     /// [`brush_preset`](Self::brush_preset) growing more, for the best
     /// quality on a large GPU: half the growth threshold (2e-5) and a 10M
     /// cap. On the outdoor Mip-NeRF 360 scenes (RTX 4090, three runs
@@ -227,6 +273,21 @@ pub fn population_to_scene(pop: &Population, degree: u32) -> Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_preset_stretches_to_itself() {
+        let mut cfg = TrainConfig::quick_preset(600, 60_000);
+        cfg.stretch(1800);
+        let want = TrainConfig::quick_preset(1800, 60_000);
+        let (b, w) = (cfg.brush_refine.unwrap(), want.brush_refine.unwrap());
+        assert_eq!((b.refine_every, b.growth_stop), (150, 900));
+        assert_eq!(
+            (b.refine_every, b.growth_stop),
+            (w.refine_every, w.growth_stop)
+        );
+        assert_eq!(cfg.sh_degree_interval, want.sh_degree_interval);
+        assert_eq!(cfg.steps, 1800);
+    }
 
     #[test]
     fn high_quality_preset_only_grows_more() {

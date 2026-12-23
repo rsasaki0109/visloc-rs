@@ -16,6 +16,21 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian
+  splat** trains a splat of the photos on the device, on WebGPU, for about a
+  minute, showing it as it trains, and saves `.ply` and `.splat`. For it:
+  - `Trainer::from_images` (images in memory), `step_async`,
+    `render_async`, `scene_async`, `take_mean_loss_async` and
+    `set_total_steps`; the blocking methods drive the same code.
+  - A `trainer` feature of `visloc-gsplat-train`: the wgpu trainer without
+    the rest of `gpu`, which also builds for wasm32.
+  - `TrainConfig::quick_preset`, a schedule for hundreds to a few thousand
+    steps.
+  - A rasterizer backward pass without subgroup operations
+    (`Renderer::set_portable_backward`), used where the device has none and
+    in browsers, so training no longer needs the `SUBGROUP` feature (the
+    geometry losses still do).
+  - `visloc_gsplat_render::Present`, moved from `bindings/splat-web`.
 - Browser SfM: the photos' GPS fixes take part in the reconstruction. Above
   40 photos each is also matched with its 16 nearest, and the mapper's
   global bundle adjustments hold the cameras to their fixes: new

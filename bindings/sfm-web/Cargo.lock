@@ -1273,6 +1273,7 @@ dependencies = [
  "rayon",
  "thiserror",
  "visloc-core",
+ "visloc-io",
 ]
 
 [[package]]
@@ -1285,6 +1286,23 @@ dependencies = [
  "rayon",
  "thiserror",
  "visloc-gsplat-core",
+ "wgpu",
+]
+
+[[package]]
+name = "visloc-gsplat-train"
+version = "0.6.0"
+dependencies = [
+ "bytemuck",
+ "image",
+ "nalgebra",
+ "pollster",
+ "rayon",
+ "thiserror",
+ "visloc-core",
+ "visloc-gsplat-core",
+ "visloc-gsplat-render",
+ "visloc-io",
  "wgpu",
 ]
 
@@ -1345,6 +1363,9 @@ dependencies = [
  "nalgebra",
  "serde_json",
  "visloc-core",
+ "visloc-gsplat-core",
+ "visloc-gsplat-render",
+ "visloc-gsplat-train",
  "visloc-io",
  "visloc-mvs",
  "visloc-sift-gpu",
@@ -1352,6 +1373,7 @@ dependencies = [
  "visloc-vision",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
  "wgpu",
 ]
 

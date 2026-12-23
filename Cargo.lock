@@ -1707,6 +1707,7 @@ dependencies = [
  "bytemuck",
  "image",
  "nalgebra",
+ "pollster",
  "rayon",
  "serde_json",
  "thiserror",

@@ -13,11 +13,15 @@
 
 mod dense;
 mod gps;
+mod splat;
 
 #[cfg(target_arch = "wasm32")]
 pub use dense::densify_gpu;
 pub use dense::{densify, rasters, split_points, Dense, DenseOptions, Rasters};
 pub use gps::{exif_fix, photo_pairs, position_priors};
+#[cfg(target_arch = "wasm32")]
+pub use splat::SplatRun;
+pub use splat::{splat_input, SplatInput, SplatOptions};
 
 use image::RgbImage;
 use nalgebra::{Point2, Vector3};
@@ -1039,6 +1043,30 @@ mod web {
             out.push(&js_sys::Uint8Array::from(&dem.geotiff()[..]));
             out.push(&js_sys::Uint8Array::from(&ortho.geotiff(&dem)[..]));
             Ok(out)
+        }
+
+        /// Start training a Gaussian splat of the last model on WebGPU,
+        /// drawn into `canvas`: the photos at a long side of `max_size`,
+        /// `steps` steps, at most `max_gaussians` (see [`SplatOptions`]).
+        pub async fn splat_start(
+            &self,
+            canvas: web_sys::OffscreenCanvas,
+            max_size: u32,
+            steps: u32,
+            max_gaussians: u32,
+        ) -> Result<SplatRun, JsValue> {
+            let options = SplatOptions {
+                max_image_size: max_size,
+                steps: steps as usize,
+                max_gaussians: max_gaussians as usize,
+                ..SplatOptions::default()
+            };
+            let input = {
+                let s = self.state.borrow();
+                let model = s.model.as_ref().ok_or_else(|| err("no model yet"))?;
+                splat_input(model, &s.images, &options).map_err(err)?
+            };
+            SplatRun::start(input, &options, canvas).await
         }
 
         /// The model as COLMAP text (see [`colmap_text`]) for the photos

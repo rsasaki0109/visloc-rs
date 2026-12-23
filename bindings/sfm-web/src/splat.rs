@@ -1,0 +1,379 @@
+//! A Gaussian splat of the last model, trained on the device: the registered
+//! photos and the mapper's points into `visloc-gsplat-train`'s wgpu trainer,
+//! with a schedule short enough for a phone (`TrainConfig::quick_preset`).
+//! In the page the trainer runs on WebGPU in the worker and draws itself into
+//! a canvas as it goes (`Session::splat_start`); natively
+//! `examples/photos.rs --splat` runs the same code.
+
+use image::imageops::FilterType;
+use image::RgbImage;
+use nalgebra::{Quaternion, UnitQuaternion, Vector3};
+use visloc_gsplat_core::camera::{CameraView, PinholeCamera};
+use visloc_gsplat_core::gaussian::Scene;
+use visloc_gsplat_train::dataset::View;
+use visloc_gsplat_train::init::{seed_scene, ColoredPoint};
+
+use crate::Model;
+
+/// How the splat is trained.
+#[derive(Debug, Clone)]
+pub struct SplatOptions {
+    /// The long side of the training images, in pixels (at most the photos'
+    /// working size).
+    pub max_image_size: u32,
+    /// Optimisation steps, one photo each.
+    pub steps: usize,
+    /// Growth stops at this many gaussians.
+    pub max_gaussians: usize,
+    /// Spherical-harmonic degree of the colours.
+    pub sh_degree: u32,
+}
+
+impl Default for SplatOptions {
+    fn default() -> Self {
+        Self {
+            max_image_size: 480,
+            steps: 1200,
+            max_gaussians: 60_000,
+            sh_degree: 1,
+        }
+    }
+}
+
+/// What the trainer starts from.
+pub struct SplatInput {
+    /// The registered photos' cameras, at the training size.
+    pub views: Vec<View>,
+    /// Their images, RGBA8 with R in the low byte.
+    pub images: Vec<Vec<u32>>,
+    /// Gaussians on the mapper's points.
+    pub init: Scene,
+}
+
+/// The registered photos and the points of `model`, scaled to the training
+/// size: `images[i]` is photo `i` at its working size.
+pub fn splat_input(
+    model: &Model,
+    images: &[RgbImage],
+    options: &SplatOptions,
+) -> Result<SplatInput, String> {
+    let first = model.cameras.first().ok_or("no registered photos")?;
+    let (w0, h0) = images
+        .get(first.index)
+        .ok_or("the photos' images are gone")?
+        .dimensions();
+    let s = (f64::from(options.max_image_size) / f64::from(w0.max(h0))).min(1.0);
+    let size = |v: u32| ((f64::from(v) * s).round() as u32).max(1);
+    let (w, h) = (size(w0), size(h0));
+    let (sx, sy) = (f64::from(w) / f64::from(w0), f64::from(h) / f64::from(h0));
+    let (fx, fy, cx, cy) = model.intrinsics;
+    let camera = PinholeCamera::new(
+        w,
+        h,
+        (fx * sx) as f32,
+        (fy * sy) as f32,
+        (cx * sx) as f32,
+        (cy * sy) as f32,
+    );
+    let mut views = Vec::with_capacity(model.cameras.len());
+    let mut packed = Vec::with_capacity(model.cameras.len());
+    for c in &model.cameras {
+        let [qw, qx, qy, qz] = c.quaternion;
+        let rotation = UnitQuaternion::from_quaternion(Quaternion::new(qw, qx, qy, qz))
+            .to_rotation_matrix()
+            .into_inner()
+            .cast::<f32>();
+        let translation = Vector3::from(c.translation).cast::<f32>();
+        views.push(View {
+            name: c.index.to_string(),
+            camera: CameraView::new(rotation, translation, camera),
+            image_path: Default::default(),
+        });
+        let img = &images[c.index];
+        let small;
+        let img = if (w, h) == img.dimensions() {
+            img
+        } else {
+            small = image::imageops::resize(img, w, h, FilterType::Triangle);
+            &small
+        };
+        packed.push(
+            img.pixels()
+                .map(|p| u32::from_le_bytes([p[0], p[1], p[2], 255]))
+                .collect(),
+        );
+    }
+    let points: Vec<ColoredPoint> = model
+        .points
+        .iter()
+        .map(|p| ColoredPoint {
+            position: Vector3::from(p.xyz).cast::<f32>(),
+            rgb: p.colour,
+        })
+        .collect();
+    if points.is_empty() {
+        return Err("the model has no points".into());
+    }
+    Ok(SplatInput {
+        views,
+        images: packed,
+        init: seed_scene(&points, options.sh_degree),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use web::SplatRun;
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::*;
+    use nalgebra::Matrix3;
+    use visloc_gsplat_core::{ply, splat};
+    use visloc_gsplat_render::{GpuContext, Present, Renderer};
+    use visloc_gsplat_train::config::TrainConfig;
+    use visloc_gsplat_train::trainer::Trainer;
+    use wasm_bindgen::prelude::*;
+
+    fn err(message: impl std::fmt::Display) -> JsValue {
+        JsValue::from_str(&message.to_string())
+    }
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = console, js_name = error)]
+        fn console_error(message: &str);
+    }
+
+    /// A splat being trained, then shown, on a canvas: `step` until `done`
+    /// reaches `total`, `render` between steps to watch it, `finish` for the
+    /// files and a view at the canvas's display size. Every promise must be
+    /// awaited before the next call.
+    #[wasm_bindgen]
+    pub struct SplatRun {
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+        present: Present,
+        /// While training.
+        trainer: Option<Trainer>,
+        /// Once finished.
+        viewer: Option<Renderer>,
+        width: u32,
+        height: u32,
+    }
+
+    impl SplatRun {
+        pub(crate) async fn start(
+            input: SplatInput,
+            options: &SplatOptions,
+            canvas: web_sys::OffscreenCanvas,
+        ) -> Result<Self, JsValue> {
+            let camera = input.views[0].camera.camera;
+            let (width, height) = (camera.width, camera.height);
+            canvas.set_width(width);
+            canvas.set_height(height);
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::BROWSER_WEBGPU,
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let surface = instance
+                .create_surface(wgpu::SurfaceTarget::OffscreenCanvas(canvas))
+                .map_err(err)?;
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    force_fallback_adapter: false,
+                    compatible_surface: Some(&surface),
+                    apply_limit_buckets: false,
+                })
+                .await
+                .map_err(|e| err(format!("no WebGPU adapter: {e}")))?;
+            let ctx = GpuContext::from_adapter(instance, &adapter)
+                .await
+                .map_err(err)?;
+            ctx.device
+                .on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| {
+                    console_error(&format!("WebGPU: {e}"));
+                }));
+            let mut config = surface
+                .get_default_config(&adapter, width, height)
+                .ok_or_else(|| err("the canvas does not take this adapter"))?;
+            // Splat colours are display values: an 8-bit target without the
+            // sRGB encode shows them as they are.
+            let caps = surface.get_capabilities(&adapter);
+            if let Some(f) = caps.formats.iter().find(|f| !f.has_srgb_suffix()) {
+                config.format = *f;
+            }
+            surface.configure(&ctx.device, &config);
+            let present = Present::new(&ctx.device, config.format);
+            let cfg = TrainConfig::quick_preset(options.steps, options.max_gaussians);
+            let trainer = Trainer::from_images(ctx, input.views, input.images, &input.init, cfg)
+                .map_err(err)?;
+            Ok(Self {
+                surface,
+                config,
+                present,
+                trainer: Some(trainer),
+                viewer: None,
+                width,
+                height,
+            })
+        }
+
+        fn trainer(&mut self) -> Result<&mut Trainer, JsValue> {
+            self.trainer
+                .as_mut()
+                .ok_or_else(|| err("the splat is finished"))
+        }
+    }
+
+    #[wasm_bindgen]
+    impl SplatRun {
+        #[wasm_bindgen(getter)]
+        pub fn width(&self) -> u32 {
+            self.width
+        }
+
+        #[wasm_bindgen(getter)]
+        pub fn height(&self) -> u32 {
+            self.height
+        }
+
+        /// Up to `count` optimisation steps; resolves to `[steps done, total
+        /// steps, gaussians, mean L1 loss of these steps]`.
+        pub async fn step(&mut self, count: u32) -> Result<Vec<f64>, JsValue> {
+            let t = self.trainer()?;
+            for _ in 0..count {
+                if t.steps_done() >= t.total_steps() {
+                    break;
+                }
+                t.step_async().await.map_err(err)?;
+            }
+            let loss = t.take_mean_loss_async().await.map_err(err)?;
+            Ok(vec![
+                t.steps_done() as f64,
+                t.total_steps() as f64,
+                t.num_gaussians() as f64,
+                f64::from(loss),
+            ])
+        }
+
+        /// Make the run `steps` long (see `TrainConfig::stretch`).
+        pub fn set_total(&mut self, steps: u32) -> Result<(), JsValue> {
+            self.trainer()?.set_total_steps(steps as usize);
+            Ok(())
+        }
+
+        /// Draw the splat into the canvas from a camera: `pose` the rows of
+        /// its world-to-camera `[R | t]` (x right, y down, z forward), the
+        /// focal length in canvas pixels.
+        pub async fn render(&mut self, pose: Vec<f32>, focal: f32) -> Result<(), JsValue> {
+            if pose.len() != 12 {
+                return Err(err("a pose is 12 numbers"));
+            }
+            let (w, h) = (self.width, self.height);
+            let view = CameraView::new(
+                Matrix3::from_fn(|r, c| pose[4 * r + c]),
+                Vector3::from_fn(|r, _| pose[4 * r + 3]),
+                PinholeCamera::new(w, h, focal, focal, w as f32 / 2.0, h as f32 / 2.0),
+            );
+            let renderer: &Renderer = match (&mut self.viewer, &mut self.trainer) {
+                (Some(r), _) => {
+                    r.render_async(&view, [0.0; 3]).await.map_err(err)?;
+                    r
+                }
+                (None, Some(t)) => t.render_async(&view).await.map_err(err)?,
+                (None, None) => return Err(err("no splat")),
+            };
+            let ctx = renderer.context();
+            let frame = match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+                _ => {
+                    // Skip this frame.
+                    self.surface.configure(&ctx.device, &self.config);
+                    return Ok(());
+                }
+            };
+            self.present
+                .bind(&ctx.device, &ctx.queue, renderer.output(), w, h);
+            let target = frame.texture.create_view(&Default::default());
+            let mut encoder = ctx.device.create_command_encoder(&Default::default());
+            self.present.draw(&mut encoder, &target);
+            ctx.queue.submit(Some(encoder.finish()));
+            ctx.queue.present(frame);
+            Ok(())
+        }
+
+        /// End the run. Resolves to the splat as `[PLY, .splat]` bytes;
+        /// `render` then draws at `width` x `height`.
+        pub async fn finish(&mut self, width: u32, height: u32) -> Result<js_sys::Array, JsValue> {
+            let scene = self.trainer()?.scene_async().await.map_err(err)?;
+            let ctx = self
+                .trainer
+                .take()
+                .ok_or_else(|| err("the splat is finished"))?
+                .into_context();
+            self.width = width.max(1);
+            self.height = height.max(1);
+            self.config.width = self.width;
+            self.config.height = self.height;
+            self.surface.configure(&ctx.device, &self.config);
+            self.viewer = Some(Renderer::new(ctx, &scene, self.width, self.height).map_err(err)?);
+            let out = js_sys::Array::new();
+            let ply = ply::encode_ply(&scene).map_err(err)?;
+            out.push(&js_sys::Uint8Array::from(&ply[..]));
+            let small = splat::encode_splat(&scene).map_err(err)?;
+            out.push(&js_sys::Uint8Array::from(&small[..]));
+            Ok(out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Placed, Point};
+
+    /// A 40 x 20 photo at half size: the camera scales with it, the pose is
+    /// the mapper's, and only registered photos go in.
+    #[test]
+    fn input_is_the_registered_photos_at_the_training_size() {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let model = Model {
+            cameras: vec![Placed {
+                index: 1,
+                centre: [0.0; 3],
+                rotation: [[0.0; 3]; 3],
+                // 90 degrees about z: x to y
+                quaternion: [h, 0.0, 0.0, h],
+                translation: [1.0, 2.0, 3.0],
+            }],
+            points: (0..4)
+                .map(|i| Point {
+                    xyz: [f64::from(i), 0.0, 5.0],
+                    colour: [255, 0, 0],
+                    error: 0.0,
+                    track: Vec::new(),
+                })
+                .collect(),
+            intrinsics: (30.0, 32.0, 20.0, 10.0),
+        };
+        let grey = RgbImage::new(40, 20);
+        let red = RgbImage::from_pixel(40, 20, image::Rgb([200, 10, 5]));
+        let options = SplatOptions {
+            max_image_size: 20,
+            ..SplatOptions::default()
+        };
+        let input = splat_input(&model, &[grey, red], &options).unwrap();
+        assert_eq!((input.views.len(), input.images.len()), (1, 1));
+        let view = &input.views[0].camera;
+        let c = view.camera;
+        assert_eq!((c.width, c.height), (20, 10));
+        assert_eq!((c.fx, c.fy, c.cx, c.cy), (15.0, 16.0, 10.0, 5.0));
+        let p = view.world_to_camera_point(Vector3::new(1.0, 0.0, 0.0));
+        assert!((p - Vector3::new(1.0, 3.0, 3.0)).norm() < 1e-6, "{p}");
+        assert_eq!(input.images[0].len(), 200);
+        assert_eq!(input.images[0][0].to_le_bytes(), [200, 10, 5, 255]);
+        assert_eq!((input.init.len(), input.init.sh_degree), (4, 1));
+    }
+}
