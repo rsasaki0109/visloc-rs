@@ -71,6 +71,11 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   headless Chromium emulating a Pixel 7 (CPU), a 19 s VP9 slideshow of the
   courtyard photos gave 38 frames in 11 s and placed all 38, the focal
   length refined from 600 px to 440 px (the sample's given 440 px).
+- Photos whose EXIF holds GPS fixes (at least 3 with an altitude, spread
+  over more than a few metres) are reconstructed with them: above 40 photos
+  each is matched with its 16 nearest as well as the next 8, which ties the
+  strips of a flight together, and the bundle adjustment holds the cameras
+  to the fixes (`src/gps.rs`; measured in `docs/web-wasm-sfm_plan.md` §9).
 - Frames come in order, so a video is not matched every pair against every
   pair: each frame is matched with its next 8, and every 4th frame with
   every other 4th (`Session::plan_sequential`), so a loop back to the start

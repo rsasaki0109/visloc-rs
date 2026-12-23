@@ -4,7 +4,7 @@
 //! ```text
 //! cargo run --release --example photos -- <folder> [--max-size 800] [--max-keypoints 2000]
 //!     [--focal F] [--window 8] [--exhaustive-max 40] [--out model.json]
-//!     [--dense 640] [--dense-sources 6] [--dense-out dense.ply] [--raster <dir>]
+//!     [--dense 640] [--dense-sources 6] [--dense-out dense.ply] [--raster <dir>] [--no-gps]
 //! ```
 //!
 //! `--dense` runs the page's dense step after the mapper (PatchMatch on
@@ -18,8 +18,8 @@ use std::time::Instant;
 
 use visloc_core::types::Camera;
 use visloc_sfm_web::{
-    candidate_pairs, decode, densify, exif_fix, extract, model_json, rasters, reconstruct,
-    sift_config, verify_matches, DenseOptions, Rasters,
+    decode, densify, exif_fix, extract, model_json, photo_pairs, rasters, reconstruct, sift_config,
+    verify_matches, DenseOptions, Rasters,
 };
 use visloc_vision::matching::BruteForceMatcher;
 
@@ -31,12 +31,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out: Option<String> = None;
     let mut dense: Option<DenseOptions> = None;
     let mut dense_out: Option<String> = None;
+    let mut no_gps = false;
     let mut raster_dir: Option<std::path::PathBuf> = None;
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--max-size" => max_size = next()?.parse()?,
             "--max-keypoints" => max_keypoints = next()?.parse()?,
+            "--no-gps" => no_gps = true,
             "--focal" => focal = next()?.parse()?,
             "--window" => window = next()?.parse()?,
             "--exhaustive-max" => exhaustive_max = next()?.parse()?,
@@ -113,7 +115,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let camera = Camera::pinhole(1, w, h, f, f, w as f64 / 2.0, h as f64 / 2.0);
     let t = Instant::now();
-    let candidates = candidate_pairs(photos.len(), window, exhaustive_max);
+    if no_gps {
+        fixes.fill(None);
+    }
+    let candidates = photo_pairs(photos.len(), &fixes, window, exhaustive_max);
     let matches: Vec<_> = candidates
         .iter()
         .map(|&(i, j)| {
@@ -139,7 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         t.elapsed().as_secs_f64()
     );
     let t = Instant::now();
-    let model = reconstruct(&camera, &photos, &pairs)?;
+    let model = reconstruct(&camera, &photos, &pairs, &fixes)?;
     println!(
         "{} of {} photos registered, {} points, focal {:.1} px: mapper {:.1} s",
         model.cameras.len(),

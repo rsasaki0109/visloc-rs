@@ -32,7 +32,7 @@ pub(crate) mod test_support;
 pub mod types;
 
 pub use bundle_adjustment::{
-    BundleAdjustmentConfig, BundleAdjustmentOptions, Gauge, LocalBaPointPolicy,
+    BundleAdjustmentConfig, BundleAdjustmentOptions, Gauge, ImageCentrePrior, LocalBaPointPolicy,
 };
 pub use database_cache::{DatabaseCache, DatabaseCacheError, MemoryPair};
 pub use incremental_triangulator::IncrementalTriangulator;

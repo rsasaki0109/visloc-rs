@@ -58,7 +58,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nalgebra::{Point2, Point3, Vector3};
-use visloc_core::geometry::{reproject, SE3};
+use visloc_core::geometry::{reproject, Pose, SE3};
 use visloc_vision::pnp::{
     estimate_gr6p_ransac_with_config, Correspondence2D3D, GaussNewtonPoseRefiner,
     GeneralizedCameraObservation, GeneralizedCameraRig, GeneralizedCorrespondence2D3D,
@@ -69,9 +69,12 @@ use visloc_vision::ransac::{PnPRansac, RobustPoseEstimator};
 use visloc_vision::two_view::CorrespondenceGraph;
 
 use super::bundle_adjustment::{
-    self, BundleAdjustmentConfig, BundleAdjustmentOptions, Gauge, LocalBaPointPolicy, LossFunction,
+    self, BundleAdjustmentConfig, BundleAdjustmentOptions, Gauge, ImageCentrePrior,
+    LocalBaPointPolicy, LossFunction,
 };
 pub use super::incremental_triangulator::Options as TriangulatorOptions;
+use crate::incremental_sfm::{estimate_position_prior_alignment, SfmPositionPriors};
+
 use super::incremental_triangulator::{estimate_triangulation_of_views, IncrementalTriangulator};
 pub use super::mapper_impl::CandidateRound;
 use super::mapper_impl::{self, InitGateOptions};
@@ -278,6 +281,8 @@ pub struct IncrementalMapper {
     num_structure_less_reg_trials: BTreeMap<ImageT, usize>,
     filtered_frames: BTreeSet<FrameT>,
     existing_frame_ids: BTreeSet<FrameT>,
+    /// [`super::PipelineOptions::position_priors`].
+    pub position_priors: Option<SfmPositionPriors>,
 }
 
 impl IncrementalMapper {
@@ -1449,9 +1454,74 @@ impl IncrementalMapper {
         report
     }
 
-    /// Port of `AdjustGlobalBundle` (`.cc:1118-1246`), pose-prior/redundant-
-    /// point pruning paths omitted (`use_prior_position=false`,
-    /// `ba_global_ignore_redundant_points3D=false` in this control).
+    /// Moves the model onto [`Self::position_priors`] (a robust similarity)
+    /// and returns them as BA priors; empty, the model untouched, when too
+    /// few registered images have one or an image is not its rig's only
+    /// sensor (a rig's own scale is not the priors' to change).
+    fn align_to_priors(&mut self, recon: &mut Reconstruction) -> Vec<ImageCentrePrior> {
+        let Some(priors) = &self.position_priors else {
+            return Vec::new();
+        };
+        let mut poses: Vec<Option<Pose>> = vec![None; priors.priors.len()];
+        for &frame_id in recon.reg_frame_ids() {
+            let frame = recon.frame(frame_id);
+            if recon.rig(frame.rig_id()).num_sensors() != 1 {
+                return Vec::new();
+            }
+            for image_id in frame.image_ids() {
+                if let Some(slot) = poses.get_mut(image_id as usize) {
+                    *slot = Some(Pose {
+                        world_to_camera: frame.rig_from_world().clone(),
+                    });
+                }
+            }
+        }
+        let Some(alignment) = estimate_position_prior_alignment(&poses, priors) else {
+            return Vec::new();
+        };
+        let similarity = &alignment.similarity;
+        for frame_id in recon.reg_frame_ids().to_vec() {
+            let pose = similarity.transform_pose(&Pose {
+                world_to_camera: recon.frame(frame_id).rig_from_world().clone(),
+            });
+            recon
+                .frame_mut(frame_id)
+                .set_rig_from_world(pose.world_to_camera);
+        }
+        for id in recon.point3d_ids() {
+            let point = recon.point3d_mut(id);
+            point.xyz = similarity.transform_point(&point.xyz);
+        }
+        let used: Vec<ImageCentrePrior> = (0..poses.len())
+            .filter(|&i| poses[i].is_some())
+            .filter(|i| !priors.reject_outliers || alignment.inliers.contains(i))
+            .filter_map(|i| {
+                let prior = priors.priors[i]?;
+                Some(ImageCentrePrior {
+                    image_id: i as ImageT,
+                    position: prior.position,
+                    weights: prior.axis_weights(),
+                    loss_scale: priors.robust_loss_scale,
+                })
+            })
+            .collect();
+        let message = format!(
+            "PRIORS images={} inliers={} rmse={:.3} max_error={:.3} collinear={}",
+            alignment.num_candidates,
+            alignment.inliers.len(),
+            alignment.inlier_rmse,
+            alignment.max_error,
+            alignment.degenerate
+        );
+        self.log_event(message);
+        used
+    }
+
+    /// Port of `AdjustGlobalBundle` (`.cc:1118-1246`), the redundant-point
+    /// pruning path omitted (`ba_global_ignore_redundant_points3D=false` in
+    /// this control). With [`Self::position_priors`] the model is first
+    /// moved onto them and they join the BA in place of the fixed frame
+    /// (COLMAP's `use_prior_position`).
     pub fn adjust_global_bundle(
         &mut self,
         ba_options: &BundleAdjustmentOptions,
@@ -1481,7 +1551,12 @@ impl IncrementalMapper {
                 config.add_variable_point(point3d_id);
             }
         }
-        config.fix_gauge(Gauge::OneFrameFromWorld);
+        let priors = self.align_to_priors(recon);
+        if priors.is_empty() {
+            config.fix_gauge(Gauge::OneFrameFromWorld);
+        } else {
+            config.set_centre_priors(priors);
+        }
         let num_images = config.num_images();
         let num_points = recon.num_points3d();
         let config_ms = t.elapsed().as_millis();

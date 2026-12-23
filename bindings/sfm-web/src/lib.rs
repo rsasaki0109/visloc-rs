@@ -12,10 +12,12 @@
 //! run them on a synthetic scene.
 
 mod dense;
+mod gps;
 
 #[cfg(target_arch = "wasm32")]
 pub use dense::densify_gpu;
-pub use dense::{densify, exif_fix, rasters, split_points, Dense, DenseOptions, Rasters};
+pub use dense::{densify, rasters, split_points, Dense, DenseOptions, Rasters};
+pub use gps::{exif_fix, photo_pairs, position_priors};
 
 use image::RgbImage;
 use nalgebra::{Point2, Vector3};
@@ -251,10 +253,15 @@ pub struct Model {
 /// thresholds for single cameras, the structure-less registration fallback,
 /// the focal length and principal point refined, and a converged final
 /// global bundle adjustment.
+///
+/// `fixes[i]` is photo `i`'s GPS fix, if known. When they say enough
+/// ([`position_priors`]) every global bundle adjustment holds the cameras to
+/// them, and the model is in metres, east-north-up around their mean.
 pub fn reconstruct(
     camera: &Camera,
     photos: &[Photo],
     pairs: &[MemoryPair],
+    fixes: &[Option<visloc_mvs::Fix>],
 ) -> Result<Model, String> {
     // Only photos in a verified pair (the correspondence graph has no node
     // for an isolated one), renumbered.
@@ -301,6 +308,11 @@ pub fn reconstruct(
             .apply_override(&kv)
             .map_err(|e| format!("mapper option {kv}: {e}"))?;
     }
+    let order_fixes: Vec<_> = order
+        .iter()
+        .map(|&i| fixes.get(i).copied().flatten())
+        .collect();
+    options.position_priors = position_priors(&order_fixes);
     let run = pipeline::run(&options, &db);
     let best = run
         .models
@@ -695,7 +707,8 @@ mod web {
             self.state.borrow_mut().focal_px = focal_px;
         }
 
-        /// Photo `index`'s GPS fix (WGS84 degrees, metres), for `rasters`.
+        /// Photo `index`'s GPS fix (WGS84 degrees, metres), for `reconstruct`
+        /// and `rasters`.
         pub fn set_fix(&self, index: u32, lat: f64, lon: f64, alt: f64) {
             let fixes = &mut self.state.borrow_mut().fixes;
             let index = index as usize;
@@ -801,11 +814,19 @@ mod web {
             })
         }
 
-        /// List the pairs to match (see [`candidate_pairs`]) and, on the
+        /// List the pairs to match (see [`photo_pairs`]) and, on the
         /// GPU, upload every photo's descriptors; returns the pair count.
         pub fn plan_pairs(&self, window: u32, exhaustive_max: u32) -> u32 {
-            let n = self.state.borrow().photos.len();
-            self.plan(candidate_pairs(n, window as usize, exhaustive_max as usize))
+            let pairs = {
+                let s = self.state.borrow();
+                photo_pairs(
+                    s.photos.len(),
+                    &s.fixes,
+                    window as usize,
+                    exhaustive_max as usize,
+                )
+            };
+            self.plan(pairs)
         }
 
         /// As [`Session::plan_pairs`], for a video's frames in time order
@@ -901,7 +922,7 @@ mod web {
         /// Run the mapper; returns the model as JSON (see [`model_json`]).
         pub fn reconstruct(&self) -> Result<String, JsValue> {
             let mut s = self.state.borrow_mut();
-            let model = reconstruct(&s.camera(), &s.photos, &s.verified).map_err(err)?;
+            let model = reconstruct(&s.camera(), &s.photos, &s.verified, &s.fixes).map_err(err)?;
             let json = model_json(&model, &s.photos);
             s.model = Some(model);
             Ok(json)
@@ -1125,7 +1146,7 @@ mod tests {
             })
             .collect();
         assert!(pairs.len() >= n_cams - 1, "{} verified pairs", pairs.len());
-        let model = reconstruct(&camera, &photos, &pairs).expect("a model");
+        let model = reconstruct(&camera, &photos, &pairs, &[]).expect("a model");
         assert_eq!(model.cameras.len(), n_cams, "every camera registered");
         assert!(model.points.len() > 300, "{} points", model.points.len());
         // the centres match up to a similarity: the distances to the first
