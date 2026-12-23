@@ -51,6 +51,10 @@ All notable changes to `visloc-rs` will be documented here.
 - `visloc_objects::StoreMapper`, the same map built live from a tracker's
   frames and late, occasional detections, and `bindings/store-web`, a page
   that does it in a phone's browser.
+- `scripts/floor_plan/arkit_home.py`: real rooms of ARKitScenes, with their
+  motion samples, as phone recordings. Tuned on 11 of them and checked on 7
+  others, `bindings/plan-web` now gives the VIO a third of the IMU noise:
+  distances are off by half as much.
 - `bindings/plan-web`: says while you walk what is still missing (floor,
   ceiling, walls not seen yet and the way to turn) and when a room is done;
   `visloc_objects::Room` has the stretches nobody looked at (`unseen`, `seen()`).

@@ -51,5 +51,8 @@ with the demo's virtual home:
 - The camera path with a fake camera and synthetic motion events: starts,
   estimates depth, finishes, goes back.
 
-**It has not been run on a real phone, in a real home, or with the network on a
-GPU yet.**
+The method was also run, outside the page, on recordings of 18 real rooms: see
+"Real rooms" in [docs/floor_plan.md](../../docs/floor_plan.md).
+
+**The page has not been run on a real phone, in a real home, or with the network
+on a GPU yet.**

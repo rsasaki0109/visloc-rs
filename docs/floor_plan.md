@@ -78,11 +78,39 @@ So there the VIO's scale makes most of the error. Dropping the first 3 to 5
 seconds of a walk broke 3 of 6 plans of the two homes: the first look
 around matters.
 
+### Real rooms
+
+18 rooms of [ARKitScenes](https://github.com/apple/ARKitScenes) (walks through
+real homes with an iPad, 30 to 74 s), replayed on a desktop from the video and
+the motion sensors alone, against ARKit's path and its LiDAR mesh.
+`scripts/floor_plan/arkit_home.py` makes the recordings. How far the walked
+distances were off, as the median over the rooms:
+
+| The VIO's IMU noise | 11 rooms used to choose it | 7 rooms kept aside | all 18, motion as a browser gives it |
+|---|---|---|---|
+| As in the SLAM demo | 6.7 % | 3.7 % | 10.2 % |
+| A third (what the iPhone of ADVIO measures) | 2.8 % | 2.4 % | 4.8 % |
+
+Too much noise lets distances shrink, so the plan page takes a third. Longer
+walks lose by it (ADVIO's four, 142 to 244 m: 2.7 m off on average with the
+demo's noise, 3.6 m with a third), so the other pages keep theirs. In 1 of the
+18 rooms, with a browser's motion, it made things much worse (40 % off after a
+restart of the tracker; 3 % before), against 2 rooms over 30 % off without it.
+On the second virtual home it brought the sizes closer, but joined the
+corridor to the living room.
+
+Laid over the mesh, most outlines follow the main room's walls. Not all: with
+a browser's motion one room of the 18 gave no plan, and others lost a part of
+the room or gained one that is not there. Slanted walls and bays come out as
+steps. With ARKit's poses instead of the VIO's the large rooms fit almost
+everywhere, so the tracker still makes most of the error.
+
 An update takes about 55 ms on a desktop core, the final pass 1.1 s.
 
 ## Limits
 
-- **Not tried in a real home.** The sizes are estimates, not for contracts or
+- **Not tried live on a phone in a real home**, only on recordings of real
+  rooms. The sizes are estimates, not for contracts or
   building work.
 - Walls stand at right angles, and the ceiling is level and one height.
 - Windows are not found, nor doors that nobody walked through; rooms not
