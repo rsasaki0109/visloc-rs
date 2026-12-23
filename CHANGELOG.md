@@ -365,6 +365,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): when the phone is never still, the estimator
+  starts from the velocity and gravity solved from the last 2 s
+  (`moving_start`, `BasaltVioEstimator::set_initial_body_velocity`) instead
+  of at zero velocity, which made the speed run away after a start or a reset
+  in mid-walk. Walking past a far scene no longer passes for a still start
+  (`StillStart::max_accel_rms_m_s2`).
+- `bindings/wasm/examples/advio.rs`: `--start` could begin one video frame
+  late, putting every image 17 ms off the IMU.
 - Browser VIO (`bindings/wasm`): observations more than 2 px from where the
   solved window puts their landmark are dropped (`vio_filter_outliers`).
   Crossings of near edges and far lines, which are no points of the scene,

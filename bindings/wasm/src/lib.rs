@@ -10,6 +10,7 @@
 
 pub mod gpu_flow;
 pub mod loops;
+pub mod moving_start;
 pub mod recording;
 pub mod sync;
 pub mod vio;
