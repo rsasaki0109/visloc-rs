@@ -58,6 +58,8 @@ All notable changes to `visloc-rs` will be documented here.
   of 3, so that a lost estimate is noticed sooner.
 - `scripts/floor_plan/score_plan.py`: the overlap of a floor plan with the
   real room, from ARKitScenes' LiDAR mesh.
+- `bindings/plan-web`: a real living room (ARKitScenes) as a second demo, its
+  plan drawn with the walls of a laser scan.
 - `bindings/plan-web`: says while you walk what is still missing (floor,
   ceiling, walls not seen yet and the way to turn) and when a room is done;
   `visloc_objects::Room` has the stretches nobody looked at (`unseen`, `seen()`).

@@ -25,9 +25,11 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   `web/demo/check.jpg`.
 - `web/plan-worker.js`: the planner. `web/draw.js`: the plan's drawing.
   `web/app.js`: the page.
-- `tools/make_demo.py`: writes `web/demo`. The demo plays as
+- `tools/make_demo.py`: writes `web/demo`: a real room of ARKitScenes, whose
+  result is drawn with the room's walls from a laser scan, and a virtual home
+  (`?demo=home`). A demo plays as
   fast as the device keeps up with; `?speed=0.5` limits it.
-- `tools/record_result.mjs`: plays the demo to its end and keeps its result in
+- `tools/record_result.mjs`: plays a demo to its end and keeps its result in
   `web/demo`, which the start screen's second button, or `?result`, shows at
   once. Run it again when the demo or the method changes.
 
@@ -48,6 +50,9 @@ with the demo's virtual home:
   a ceiling of 2.37 m (2.40).
 - With the demo's maps made beforehand, at the speed that machine keeps up with
   (about half): both rooms and the door, 27.2 and 29.8 m² in two runs.
+- The real room's demo, at the speed that machine keeps up with: 20.3, 20.4
+  and 21.4 m² in three runs (true: about 19.5), twice with its recess and once
+  without, which is the result kept, and a ceiling of 2.60 to 2.64 m (2.65).
 - The camera path with a fake camera and synthetic motion events: starts,
   estimates depth, finishes, goes back.
 

@@ -24,7 +24,9 @@ const TEXT = {
     model: "Depth network", missing: "Needed for your own home, not for the demo.",
     terms: "50 MB from Hugging Face (Depth Anything V2 Small, Apache-2.0), kept in the browser.",
     download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
-    demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, and in tests with real rooms some were far off: not for contracts or building work.",
+    demos: "Demo", room: "A real room", home: "A virtual home",
+    roomNote: "A living room filmed with an iPad: Apple's ARKitScenes, public research data. The result is compared with its walls as a laser scanner measured them.", homeNote: "Two furnished rooms, computer-made.",
+    real: (size) => `Green: the real walls, from a laser scan (${size}).`, rough: "Sizes are estimates, and in tests with real rooms some were far off: not for contracts or building work.",
     still: "Hold still for a moment…", first: "Look around slowly…",
     levels: "Show the floor, then the ceiling: tilt slowly, not both at once", floorMissing: "Ceiling done. Now tilt down a little and show the floor", ceilingMissing: "Floor done. Now tilt up a little and show the ceiling",
     walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
@@ -39,7 +41,9 @@ const TEXT = {
     model: "奥行き推定モデル", missing: "自分の部屋で使うときに必要です（デモには不要）。",
     terms: "Hugging Faceから50 MB（Depth Anything V2 Small、Apache-2.0）。ブラウザに保存されます。",
     download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
-    demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
+    demos: "デモの種類", room: "本物の居間", home: "仮想の家",
+    roomNote: "iPadで撮った本物の居間です（Appleの公開研究データ ARKitScenes）。結果に、レーザーで測った実際の壁を重ねて見比べられます。", homeNote: "家具を置いた、2部屋の仮想の家です。",
+    real: (size) => `緑の線：レーザーで測った実際の壁（${size}）。`, rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
     still: "そのまま少し静止…", first: "ゆっくり見回してください…",
     levels: "床と天井を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、天井を映してください",
     walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
@@ -54,6 +58,7 @@ const japanese = !!navigator.language?.startsWith("ja");
 const T = TEXT[japanese ? "ja" : "en"];
 document.documentElement.lang = japanese ? "ja" : "en";
 for (const el of document.querySelectorAll("[data-t]")) el.textContent = T[el.dataset.t];
+$("demos").setAttribute("aria-label", T.demos);
 document.title = `${T.title} · visloc-rs`;
 const areaText = (m2) => (japanese ? [`${m2.toFixed(1)} ㎡`, `約${(m2 / JO).toFixed(1)}畳`] : [`${m2.toFixed(1)} m²`]);
 
@@ -63,9 +68,11 @@ let network = null; // { backend } once the model is loaded
 let looking = null; // t of the frame at the network
 let planning = false; // a map is at the planner
 let lastLook = -Infinity;
-let demoData = null;
+let demo = "room"; // or "home"
+const demoData = {}; // by its name
 let plan = null;
 let path = []; // [x, y] in the VIO's world
+let times = []; // [s, x, y] of every pose of a demo
 let areas = []; // of the room the phone is in, after the last maps
 let guide = { text: null, done: false }; // what to do next
 let looks = []; // [x, y, direction] of the phone in the VIO's world, whenever it turned or moved
@@ -91,6 +98,7 @@ planner.onmessage = ({ data: m }) => {
   if (m.final ? mode !== "finishing" : mode !== "camera" && mode !== "demo") return;
   plan = m;
   if (m.final) {
+    plan.real = realWalls();
     mode = "done";
     document.body.classList.add("done");
     status(plan.rooms.length ? "" : T.empty);
@@ -171,6 +179,7 @@ const phone = new PhoneVio(video, {
     planner.postMessage({ type: "start", rig });
     plan = null;
     path = [];
+    times = [];
     areas = [];
     looks = [];
     levels = [];
@@ -187,7 +196,7 @@ const phone = new PhoneVio(video, {
   onFrame(t) {
     if (looking !== null || planning || performance.now() - lastLook < LOOK_EVERY || !posed(phone.latest?.status ?? "wait")) return;
     // Without the network the demo has the maps of some frames only.
-    if (!network && !demoData?.depth.maps.has(phone.demoFrame)) return;
+    if (!network && !demoData[demo]?.depth.maps.has(phone.demoFrame)) return;
     looking = t;
     lastLook = performance.now();
     look(t);
@@ -198,6 +207,7 @@ const phone = new PhoneVio(video, {
     planner.postMessage({ type: "frame", t: m.t, camera: ok ? m.camera : null, trackIds: m.trackIds, trackXY: m.trackXY, resets: m.resets });
     if (ok) {
       const at = [m.camera[4], m.camera[5]], last = path.at(-1);
+      if (mode === "demo") times.push([m.t / 1e9, ...at]);
       if (!last || Math.hypot(at[0] - last[0], at[1] - last[1]) > 0.05) path.push(at);
       const [dx, dy] = quatMatrix(m.camera).map((row) => row[2]), way = Math.atan2(dy, dx), old = looks.at(-1);
       if (!old || Math.abs(angle(way - old[2])) > 0.08 || Math.hypot(at[0] - old[0], at[1] - old[1]) > 0.3) looks.push([...at, way]);
@@ -223,7 +233,7 @@ function plotMap(t, width, map) {
 async function look(t) {
   if (!network) {
     // As late as a phone's network would be.
-    const { width, maps } = demoData.depth, map = maps.get(phone.demoFrame);
+    const { width, maps } = demoData[demo].depth, map = maps.get(phone.demoFrame);
     setTimeout(() => {
       if (looking !== t) return;
       looking = null;
@@ -246,6 +256,36 @@ function finish() {
   phone.stop();
   status(T.finishing);
   planner.postMessage({ type: "finish" });
+}
+
+const size = (outline) => Math.abs(outline.reduce((sum, a, i) => {
+  const b = outline[(i + 1) % outline.length];
+  return sum + (a[0] * b[1] - b[0] * a[1]) / 2;
+}, 0));
+
+/** The real room of the demo, laid on the plan by the two paths: turned and
+ * moved, not scaled. */
+function realWalls() {
+  const real = demoData[demo]?.real;
+  if (!real || times.length < 100) return null;
+  const pairs = [];
+  for (const [t, x, y] of real.path) {
+    const i = times.findIndex((p) => p[0] >= t);
+    if (i > 0 && times[i][0] - times[i - 1][0] < 0.5) pairs.push([x, y, times[i][1], times[i][2]]);
+  }
+  if (pairs.length < 30) return null;
+  const mean = [0, 1, 2, 3].map((k) => pairs.reduce((sum, p) => sum + p[k], 0) / pairs.length);
+  let [along, across] = [0, 0];
+  for (const p of pairs) {
+    const [a, b, c, d] = p.map((v, k) => v - mean[k]);
+    along += a * c + b * d;
+    across += a * d - b * c;
+  }
+  const way = Math.atan2(across, along);
+  return real.outline.map(([x, y]) => {
+    const [a, b] = turn(x - mean[0], y - mean[1], -way);
+    return turn(a + mean[2], b + mean[3], plan.yaw);
+  });
 }
 
 // ---------------------------------------------------------------- what is still missing
@@ -424,7 +464,7 @@ function count() {
   tick("t-ceiling", T.up, steady(1));
   tick("t-walls", T.wall, guide.done, part == null ? "–" : `${Math.min(99, Math.floor(100 * part))}%`);
   $("b-finish").classList.toggle("main", rooms.length > 0 && rooms.every(complete) && guide.done);
-  $("rough").textContent = `${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${T.rough}`;
+  $("rough").textContent = `${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${plan?.real ? `${T.real(areaText(size(plan.real))[0])} ` : ""}${T.rough}`;
   $("n-ceiling").textContent = heights() ? `${(plan.ceiling - plan.floor).toFixed(2)} m` : "–";
 }
 
@@ -436,12 +476,12 @@ async function begin(kind) {
   try {
     if (kind === "camera") await phone.startCamera();
     else {
-      if (!demoData) {
-        const get = (file) => fetch(`demo/${file}`).then((r) => (r.ok ? r : Promise.reject(new Error(`${file}: ${r.status}`))));
-        const [walk, maps] = await Promise.all([get("home.json").then((r) => r.json()), get("depth.bin").then((r) => r.arrayBuffer())]);
-        demoData = { ...walk, depth: readDepthFile(maps) };
+      if (!demoData[demo]) {
+        const get = (file) => fetch(`demo/${demo}/${file}`).then((r) => (r.ok ? r : Promise.reject(new Error(`${file}: ${r.status}`))));
+        const [walk, maps] = await Promise.all([get("walk.json").then((r) => r.json()), get("depth.bin").then((r) => r.arrayBuffer())]);
+        demoData[demo] = { ...walk, depth: readDepthFile(maps) };
       }
-      await phone.startDemo(demoData, "demo/home.mp4");
+      await phone.startDemo(demoData[demo], `demo/${demo}/walk.mp4`);
     }
     document.body.classList.add("running");
   } catch (err) {
@@ -454,7 +494,7 @@ async function begin(kind) {
 async function showResult() {
   $("error").textContent = "";
   try {
-    const response = await fetch("demo/result.json");
+    const response = await fetch(`demo/${demo}/result.json`);
     if (!response.ok) throw new Error(`result.json: ${response.status}`);
     const kept = await response.json();
     if (mode) return;
@@ -529,15 +569,24 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-// ?speed=0.5 limits the demo's speed; ?result opens its result.
+function choose(name) {
+  demo = name;
+  for (const b of document.querySelectorAll("[data-demo]")) b.setAttribute("aria-pressed", b.dataset.demo === name);
+  $("demo-note").textContent = T[`${name}Note`];
+}
+for (const b of document.querySelectorAll("[data-demo]")) b.onclick = () => choose(b.dataset.demo);
+
+// ?demo=home chooses the virtual home; ?speed=0.5 limits a demo's speed;
+// ?result opens its result.
 const query = new URLSearchParams(location.search);
 phone.speed = Number(query.get("speed")) || 1;
+choose(query.get("demo") === "home" ? "home" : "room");
 if (query.has("result")) showResult();
 // For tools/record_result.mjs.
 window.demoResult = () => {
   if (mode !== "done") return null;
-  const { yaw, floor, ceiling, rooms, doors } = plan;
-  return { yaw, floor, ceiling, rooms, doors };
+  const { yaw, floor, ceiling, rooms, doors, real } = plan;
+  return { yaw, floor, ceiling, rooms, doors, ...(real && { real }) };
 };
 
 $("b-start").onclick = () => begin("camera");
