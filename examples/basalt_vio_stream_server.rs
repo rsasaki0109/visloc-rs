@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -76,9 +76,9 @@
 //! corner only to the query corners within 40 px of where the guess puts
 //! it (a scale or viewpoint change leaves too few whole-image matches),
 //! and P3P RANSAC gives `T_peer_query`, the
-//! query camera in the peer camera's frame (`OpenCV` axes), from 30 inliers
-//! within 2 px. It needs pinhole cameras (`xi = alpha = 0`). With the peer's
-//! estimated pose, that places this robot; `A` adds it to the pose graph as
+//! query camera in the peer camera's frame (`OpenCV` axes), from
+//! `--match-inliers` (30) inliers within 2 px. It needs pinhole cameras
+//! (`xi = alpha = 0`). With the peer's estimated pose, that places this robot; `A` adds it to the pose graph as
 //! a prior on the keyframe nearest that frame (moved there by the VIO's
 //! motion in between, and kept for when that keyframe reaches the mapper),
 //! and the graph is solved again as on a new loop.
@@ -213,7 +213,7 @@ fn keyframe_priors(priors: &[FramePrior], keyframes: &BTreeMap<u64, SE3>) -> Vec
 
 /// Corners `M` matches with.
 const MATCH_POINTS: usize = 1500;
-/// `M`'s RANSAC inlier threshold (px) and the inliers it needs.
+/// `M`'s RANSAC inlier threshold (px) and, by default, the inliers it needs.
 const MATCH_THRESHOLD_PX: f64 = 2.0;
 const MATCH_MIN_INLIERS: usize = 30;
 
@@ -292,13 +292,14 @@ fn guided_matches(
 }
 
 /// `M`: `T_peer_query` and its inlier count, or `None` when fewer than
-/// [`MATCH_MIN_INLIERS`] agree.
+/// `min_inliers` agree.
 fn match_peer(
     camera: &DoubleSphereCamera,
     query: &Path,
     peer: &Path,
     peer_depth: &Path,
     max_depth_m: f64,
+    min_inliers: usize,
     prior: Option<&SE3>,
 ) -> Result<Option<(SE3, usize)>, Box<dyn std::error::Error>> {
     if camera.xi != 0.0 || camera.alpha != 0.0 {
@@ -376,7 +377,7 @@ fn match_peer(
     };
     let found = ransac
         .estimate(&correspondences, &pinhole)
-        .filter(|report| report.inliers.len() >= MATCH_MIN_INLIERS);
+        .filter(|report| report.inliers.len() >= min_inliers);
     eprintln!(
         "peer match{}: {} corners, {} with depth, {} matches, {} inliers",
         if prior.is_some() { " (guided)" } else { "" },
@@ -415,6 +416,7 @@ struct Args {
     moving_tracks: bool,
     moving: visloc_basalt::dynamic_objects::MovingTrackParams,
     match_depth: f64,
+    match_inliers: usize,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -434,6 +436,7 @@ fn parse_args() -> Result<Args, String> {
     let mut moving_tracks = false;
     let mut moving = visloc_basalt::dynamic_objects::MovingTrackParams::default();
     let mut match_depth = 40.0;
+    let mut match_inliers = MATCH_MIN_INLIERS;
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -496,6 +499,11 @@ fn parse_args() -> Result<Args, String> {
             "--loop-depth" => {
                 loop_depth = Some(value()?.parse().map_err(|_| "--loop-depth takes metres")?);
             }
+            "--match-inliers" => {
+                match_inliers = value()?
+                    .parse()
+                    .map_err(|_| "--match-inliers takes a number")?;
+            }
             "--match-depth" => {
                 match_depth = value()?.parse().map_err(|_| "--match-depth takes metres")?;
             }
@@ -519,6 +527,7 @@ fn parse_args() -> Result<Args, String> {
         moving_tracks,
         moving,
         match_depth,
+        match_inliers,
     })
 }
 
@@ -791,6 +800,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Path::new(fields[2]),
                     Path::new(fields[3]),
                     args.match_depth,
+                    args.match_inliers,
                     prior.as_ref(),
                 )? {
                     Some((pose, inliers)) => writeln!(out, "M {inliers} {}", pose_fields(&pose))?,

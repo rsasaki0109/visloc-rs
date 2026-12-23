@@ -6,6 +6,9 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server --match-inliers N`: the inliers `M` needs, 30
+  by default. On images of facades with few corners 20 still place the
+  camera to 0.3 m.
 - `basalt_vio_stream_server --pose-graph` writes
   `trajectory_final.tum`: every frame where the last pose graph puts it,
   loops and priors included, in the answers' gauge. It is for rebuilding
