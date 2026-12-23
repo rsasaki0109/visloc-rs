@@ -57,9 +57,10 @@ fn svg(plan: &FloorPlan) -> String {
     let (x0, y1) = (low(0), high(1));
     let at = |x: f64, y: f64| format!("{:.1},{:.1}", 100.0 * (x - x0), 100.0 * (y1 - y));
     let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {:.0} {:.0}\" font-family=\"sans-serif\" font-size=\"26\" text-anchor=\"middle\">\n",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {:.0} {:.0}\" font-family=\"sans-serif\" font-size=\"26\" text-anchor=\"middle\">\n<!-- turned by {:.4} rad; the left and top edges are at {x0:.3},{y1:.3} m -->\n",
         100.0 * (high(0) - x0),
-        100.0 * (y1 - low(1))
+        100.0 * (y1 - low(1)),
+        plan.yaw
     );
     for r in &plan.rooms {
         let points: Vec<_> = r.outline.iter().map(|p| at(p.x, p.y)).collect();
