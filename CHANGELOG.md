@@ -366,9 +366,26 @@ All notable changes to `visloc-rs` will be documented here.
   `LocalizeCore::localize` takes `(width, height, pixels in [0, 1], camera)`
   as `localize_unit`; the ROS 2 `LocalizeRos` trait keeps `localize` on a
   `LumaImage`, and `pose_msg`.
+- Browser VIO (`bindings/wasm`): the page shows how tracking last started
+  (held still, in motion with its speed, or with the speed unknown) and how
+  long the frame that solved for a start in motion took (`FrameUpdate::start`).
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): when the phone is never still, the estimator
+  starts from the velocity and gravity solved from the last 2 s
+  (`moving_start`, `BasaltVioEstimator::set_initial_body_velocity`) instead
+  of at zero velocity, which made the speed run away after a start or a reset
+  in mid-walk. Walking past a far scene no longer passes for a still start
+  (`StillStart::max_accel_rms_m_s2`).
+- `bindings/wasm/examples/advio.rs`: `--start` could begin one video frame
+  late, putting every image 17 ms off the IMU. The lens calibration for
+  advio-18 and advio-19 no longer has its tangential terms, which bent the
+  heading by 28 degrees over 125 s of advio-19 (ATE 4.28 m, now 1.39 m).
+- Browser VIO (`bindings/wasm`): observations more than 2 px from where the
+  solved window puts their landmark are dropped (`vio_filter_outliers`).
+  Crossings of near edges and far lines, which are no points of the scene,
+  made the estimate too fast.
 - Browser VIO (`bindings/wasm`): the rest between a still start and the
   first move gets zero velocity (`StillHold::start_max_flow_px`). The
   accelerometer's bias passed for motion there, and points triangulated from

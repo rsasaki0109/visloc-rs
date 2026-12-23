@@ -234,6 +234,9 @@ function post(v, u, frame, timing) {
     resets: u.resets,
     loopKeyframe: u.loopKeyframe,
     loopClosed: u.loopClosed,
+    start: u.start,
+    startSpeed: u.startSpeed,
+    startInliers: u.startInliers,
     width: frame.width,
     height: frame.height,
   };

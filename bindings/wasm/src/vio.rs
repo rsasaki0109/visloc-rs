@@ -24,7 +24,7 @@
 
 use std::collections::VecDeque;
 
-use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector3};
+use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector2, Vector3};
 use visloc_basalt::config::BasaltConfig;
 use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement};
 use visloc_basalt::{
@@ -35,6 +35,7 @@ use visloc_core::geometry::SE3;
 
 use crate::gpu_flow::{GpuContext, GpuFlow};
 use crate::loops::{LoopCloser, LoopConfig, Pinhole};
+use crate::moving_start::{self, MovingStart, StartFrame};
 use crate::sync::{SyncEstimate, TimeSync};
 
 /// The pinned EuRoC configuration the phone settings start from.
@@ -57,9 +58,26 @@ const GRID_CELLS_ACROSS: f64 = 13.0;
 /// runs' spread and had the fewest resets (3 against 8), for about 40 % more
 /// time per frame.
 const MIN_TRIANGULATION_M: f64 = 0.01;
+/// Observations this far (px) from where the solved window puts their
+/// landmark are dropped, and the window solved again (`vio_filter_outliers`,
+/// `vio_outlier_threshold`; off in the EuRoC file). Where a near edge crosses
+/// a far line (a tree trunk before a roof) the crossing looks like a corner
+/// and tracks well, but is no point of the scene. In the simulator's street
+/// 5 % of such observations made the estimate 12 % too fast. On ADVIO (seven
+/// walks, 21 stretches of 40 s) 2 px took the mean trajectory error from
+/// 1.27 m to 1.12 m and the resets from 5 to 3. 1 px with a tighter robust
+/// loss was better still in the simulator and diverged on ADVIO.
+const OUTLIER_PX: f64 = 2.0;
 /// The still-start gate judges motion over at least this long (every other
 /// frame at 60 Hz), so its threshold means the same at either rate.
 const MIN_GATE_INTERVAL_NS: i64 = 25_000_000;
+/// How long samples are kept for a (re)start: over [`StillStart::max_wait_s`].
+const RECENT_IMU_NS: i64 = 3_000_000_000;
+/// The frames kept for a start in motion: the last so many ns, this far apart.
+const START_WINDOW_NS: i64 = 2_050_000_000;
+const START_FRAME_INTERVAL_NS: i64 = 95_000_000;
+/// Between two tries to solve for such a start.
+const SOLVE_INTERVAL_NS: i64 = 480_000_000;
 /// After landmarks were seen, frames without one for this long report
 /// coasting (two frames at 30 Hz, three at 60).
 const COAST_AFTER_S: f64 = 0.025;
@@ -248,6 +266,42 @@ pub struct StillStart {
     pub still_s: f64,
     /// Seconds to wait for stillness before starting anyway.
     pub max_wait_s: f64,
+    /// RMS of the specific force about its mean, m/s², over the last
+    /// `accel_window_s` seconds, above which the phone is being carried:
+    /// far points hardly move in the image of someone walking. On iPhone
+    /// recordings 95 % of standing still was under 0.8, 95 % of walking over
+    /// 0.9.
+    pub max_accel_rms_m_s2: f64,
+    pub accel_window_s: f64,
+}
+
+/// Starting the estimator in motion, when the phone was never still
+/// ([`StillStart::max_wait_s`]): from the velocity and gravity that the frames
+/// of the wait give ([`crate::moving_start`]), if they fit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovingStartGate {
+    pub enabled: bool,
+    /// The share of the tracks that must fit.
+    pub min_inliers: f64,
+    /// Speeds taken as true, m/s.
+    pub max_speed_m_s: f64,
+    /// Seconds to try again, with the newest frames, when they do not fit.
+    pub retry_s: f64,
+    /// Standard deviation of the solved velocity, m/s, as a prior on the
+    /// first frame's.
+    pub velocity_sigma_m_s: f64,
+}
+
+impl Default for MovingStartGate {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_inliers: 0.6,
+            max_speed_m_s: 2.5,
+            retry_s: 1.5,
+            velocity_sigma_m_s: 0.2,
+        }
+    }
 }
 
 impl Default for StillStart {
@@ -259,6 +313,8 @@ impl Default for StillStart {
             min_points: 20,
             still_s: 0.18,
             max_wait_s: 2.0,
+            max_accel_rms_m_s2: 0.8,
+            accel_window_s: 0.5,
         }
     }
 }
@@ -487,6 +543,20 @@ struct Prepared {
     held: bool,
 }
 
+/// How a wait for stillness ([`StillStart`]) went on, on the frame where it did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StartEvent {
+    /// The phone was still: the estimator starts at rest on the next frame.
+    Still,
+    /// It was not: the estimator started on this frame in this state.
+    Moving(MovingStart),
+    /// The state in motion was solved for, but did not fit (none: nothing to
+    /// solve); it is tried again.
+    MovingFailed(Option<MovingStart>),
+    /// It started at zero velocity, neither still nor solved for.
+    GaveUp,
+}
+
 /// What one processed frame produced.
 #[derive(Debug, Clone)]
 pub struct FrameUpdate {
@@ -514,6 +584,8 @@ pub struct FrameUpdate {
     pub loop_keyframe: Option<u64>,
     /// A loop closed on this frame: [`Session::loop_corrections`] changed.
     pub loop_closed: bool,
+    /// The start, on the frames where the wait for it moved on.
+    pub start: Option<StartEvent>,
 }
 
 /// Bilinear remap of distorted frames to the rig's pinhole camera: per
@@ -617,8 +689,8 @@ pub struct Session {
     overrides: Vec<(String, serde_json::Value)>,
     adapter: BasaltVioEstimatorAdapter,
     imu: VecDeque<ImuSample>,
-    /// The last second of samples, consumed or not: a (re)started
-    /// estimator's first attitude averages them.
+    /// The last [`RECENT_IMU_NS`] of samples, consumed or not: a (re)started
+    /// estimator's first state comes from them.
     recent_imu: VecDeque<ImuSample>,
     last_frame_ns: Option<i64>,
     next_frame_id: u64,
@@ -670,6 +742,13 @@ pub struct Session {
     last_tracks_ns: i64,
     /// Start of the motion samples the next estimator's attitude averages.
     gravity_since_ns: Option<i64>,
+    /// While waiting for stillness: the tracked points of some frames, for a
+    /// start in motion ([`crate::moving_start`]).
+    gate_frames: VecDeque<StartFrame>,
+    next_solve_ns: i64,
+    pub moving_start: MovingStartGate,
+    /// This frame's [`FrameUpdate::start`].
+    start_event: Option<StartEvent>,
     /// Set while the rest before the first move is held.
     start_hold: Option<StartHold>,
     pub still_hold: StillHold,
@@ -728,6 +807,10 @@ impl Session {
             last_tracks: std::collections::HashMap::new(),
             last_tracks_ns: 0,
             gravity_since_ns: None,
+            gate_frames: VecDeque::new(),
+            next_solve_ns: i64::MIN,
+            moving_start: MovingStartGate::default(),
+            start_event: None,
             start_hold: None,
             still_hold: StillHold::default(),
             hold: HoldState::default(),
@@ -787,6 +870,14 @@ impl Session {
             (
                 "config.vio_max_states".to_string(),
                 serde_json::json!(MAX_STATES),
+            ),
+            (
+                "config.vio_filter_outliers".to_string(),
+                serde_json::json!(true),
+            ),
+            (
+                "config.vio_outlier_threshold".to_string(),
+                serde_json::json!(OUTLIER_PX),
             ),
             // A phone's motion events come at about 60 Hz, one or two per
             // frame: the steps at each frame's edges are shorter than a
@@ -923,10 +1014,6 @@ impl Session {
     /// A new estimator from the next frame; the caller's world is kept.
     fn restart(&mut self) -> Result<(), String> {
         self.adapter = Self::adapter(&self.rig, &self.overrides)?;
-        self.sync.break_chain();
-        self.last_frame_ns = None;
-        self.next_frame_id = 0;
-        self.unconnected_since_ns = None;
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.reset();
         }
@@ -934,6 +1021,28 @@ impl Session {
         self.gpu_ready = None;
         self.front_seq = 0;
         self.front_count = 0;
+        self.gate_frames.clear();
+        self.next_solve_ns = i64::MIN;
+        self.clear_estimate();
+        Ok(())
+    }
+
+    /// Restarts the estimator alone: the frontend goes on tracking the same
+    /// points.
+    fn restart_estimator(&mut self) -> Result<(), String> {
+        let fresh = Self::adapter(&self.rig, &self.overrides)?;
+        let old = std::mem::replace(&mut self.adapter, fresh);
+        self.adapter.frontend = old.frontend;
+        self.clear_estimate();
+        Ok(())
+    }
+
+    /// What belongs to the estimator that was just replaced.
+    fn clear_estimate(&mut self) {
+        self.sync.break_chain();
+        self.last_frame_ns = None;
+        self.next_frame_id = 0;
+        self.unconnected_since_ns = None;
         self.connected_once = false;
         self.connected_since_ns = None;
         self.committed = false;
@@ -944,7 +1053,101 @@ impl Session {
         self.gravity_since_ns = None;
         self.start_hold = None;
         self.hold = HoldState::default();
-        Ok(())
+    }
+
+    /// While waiting for stillness, keeps the frames' points; when the wait
+    /// is over, solves for the state at this frame and restarts the
+    /// estimator for it to begin here. `None` leaves the start as it was.
+    fn start_in_motion(
+        &mut self,
+        timestamp_ns: i64,
+        tracks: &TrackFrameOutput,
+    ) -> Result<Option<MovingStart>, String> {
+        if !self.moving_start.enabled || !self.still_start.enabled || self.committed {
+            return Ok(None);
+        }
+        let over = self.waiting_since_ns.is_some_and(|since| {
+            (timestamp_ns - since) as f64 * 1e-9 >= self.still_start.max_wait_s
+        });
+        let due = self
+            .gate_frames
+            .back()
+            .is_none_or(|f| timestamp_ns - f.timestamp_ns >= START_FRAME_INTERVAL_NS);
+        if !due {
+            return Ok(None);
+        }
+        let points = tracks
+            .observations
+            .iter()
+            .filter(|o| o.camera_id == 0)
+            .map(|o| {
+                let x = (f64::from(o.pixel.x as f32) - self.rig.cx) / self.rig.fx;
+                let y = (f64::from(o.pixel.y as f32) - self.rig.cy) / self.rig.fy;
+                (o.track_id, Vector2::new(x, y))
+            })
+            .collect();
+        self.gate_frames.push_back(StartFrame {
+            timestamp_ns,
+            points,
+        });
+        while self
+            .gate_frames
+            .front()
+            .is_some_and(|f| timestamp_ns - f.timestamp_ns > START_WINDOW_NS)
+        {
+            self.gate_frames.pop_front();
+        }
+        if !over || timestamp_ns < self.next_solve_ns {
+            return Ok(None);
+        }
+        self.next_solve_ns = timestamp_ns + SOLVE_INTERVAL_NS;
+        let imu: Vec<ImuSample> = self.recent_imu.iter().copied().collect();
+        let start = moving_start::solve(
+            self.gate_frames.make_contiguous(),
+            &imu,
+            &self.rig.imu_from_camera,
+            self.rig.fx,
+        );
+        let solved = start;
+        let start = start.filter(|s| {
+            s.inliers >= self.moving_start.min_inliers
+                && s.velocity_m_s.norm() <= self.moving_start.max_speed_m_s
+        });
+        if start.is_some() {
+            self.restart_estimator()?;
+            self.committed = true;
+            self.waiting_since_ns = None;
+            self.gate_frames.clear();
+        }
+        self.start_event = Some(match start {
+            Some(start) => StartEvent::Moving(start),
+            None => StartEvent::MovingFailed(solved),
+        });
+        Ok(start)
+    }
+
+    /// Makes the estimator's first frame begin in this state.
+    fn apply_moving_start(&mut self, p: &mut Prepared, start: &MovingStart) {
+        let gyro = p
+            .initialization_imu
+            .map_or(Vector3::zeros(), |s| s.gyro_rad_s);
+        // The estimator takes its attitude from the first specific force.
+        p.initialization_imu = Some(ImuSample::new(p.timestamp_ns, gyro, -start.gravity_m_s2));
+        self.adapter
+            .estimator
+            .set_initial_body_velocity(start.velocity_m_s);
+        let sigma = self.moving_start.velocity_sigma_m_s;
+        if sigma > 0.0 {
+            self.adapter.estimator.add_external_factor(ExternalFactor {
+                frame_id: p.frame_id,
+                measurement: ExternalMeasurement::BodyVelocity {
+                    imu_from_body: SE3::identity(),
+                    imu_angular_velocity: Vector3::zeros(),
+                    body_velocity: start.velocity_m_s,
+                    sqrt_information: Vector3::repeat(1.0 / sigma),
+                },
+            });
+        }
     }
 
     /// The still-start gate ([`StillStart`]) after a frame of an estimator
@@ -982,25 +1185,35 @@ impl Session {
         self.last_tracks_ns = timestamp_ns;
         let still = flow.len() >= gate.min_points
             && max_gyro <= gate.max_gyro_rad_s
-            && median(flow).is_some_and(|m| m <= gate.max_flow_px);
+            && median(flow).is_some_and(|m| m <= gate.max_flow_px)
+            && self
+                .accel_rms(timestamp_ns, gate.accel_window_s)
+                .is_none_or(|rms| rms <= gate.max_accel_rms_m_s2);
         if still {
             let since_ns = *self.still_since_ns.get_or_insert(previous_ns);
             if (timestamp_ns - since_ns) as f64 * 1e-9 >= gate.still_s {
                 let since = self.still_since_ns;
                 self.restart()?;
                 self.committed = true;
+                self.start_event = Some(StartEvent::Still);
                 self.gravity_since_ns = since;
                 self.waiting_since_ns = None;
             }
             return Ok(true);
         }
-        if (timestamp_ns - waiting_since) as f64 * 1e-9 >= gate.max_wait_s {
+        let retry_s = if self.moving_start.enabled {
+            self.moving_start.retry_s
+        } else {
+            0.0
+        };
+        if (timestamp_ns - waiting_since) as f64 * 1e-9 >= gate.max_wait_s + retry_s {
             // Never still: keep this estimator, as without the gate.
             self.committed = true;
+            self.start_event = Some(StartEvent::GaveUp);
             self.waiting_since_ns = None;
             return Ok(false);
         }
-        self.restart()?;
+        self.restart_estimator()?;
         Ok(true)
     }
 
@@ -1212,7 +1425,7 @@ impl Session {
         while self
             .recent_imu
             .front()
-            .is_some_and(|s| sample.timestamp_ns - s.timestamp_ns > 1_000_000_000)
+            .is_some_and(|s| sample.timestamp_ns - s.timestamp_ns > RECENT_IMU_NS)
         {
             self.recent_imu.pop_front();
         }
@@ -1272,7 +1485,11 @@ impl Session {
         if skip {
             return Ok(self.propagated(timestamp_ns, &tracks));
         }
+        let start = self.start_in_motion(timestamp_ns, &tracks)?;
         let mut p = self.prepare(timestamp_ns)?;
+        if let Some(start) = start {
+            self.apply_moving_start(&mut p, &start);
+        }
         // The frontend numbers every frame; the estimator only its own.
         tracks.frame = BasaltFrame::new(p.frame_id, timestamp_ns, 0);
         for observation in &mut tracks.observations {
@@ -1312,6 +1529,7 @@ impl Session {
             .process_tracks_no_trace(tracks, &p.imu, p.initialization_imu)
             .map_err(|e| e.to_string())?;
         let mut update = self.finish(p, output)?;
+        update.start = self.start_event.take();
         self.close_loops(&mut update);
         self.last_update = Some(update.clone());
         Ok(update)
@@ -1385,6 +1603,7 @@ impl Session {
             resets: self.resets,
             loop_keyframe: None,
             loop_closed: false,
+            start: None,
         }
     }
 
@@ -1713,6 +1932,7 @@ impl Session {
             resets: self.resets,
             loop_keyframe: None,
             loop_closed: false,
+            start: None,
         })
     }
 
@@ -1928,6 +2148,29 @@ mod tests {
     }
 
     #[test]
+    fn a_walk_past_a_far_scene_is_not_a_still_start() {
+        // Points that do not move in the image, for 1 s at 30 Hz.
+        let tracks: Vec<(u64, f32, f32)> = (0..40).map(|k| (k, 5.0 * k as f32, 100.0)).collect();
+        let commits = |swing: f64| {
+            let mut session = session_with_imu(1.5, swing);
+            for frame in 0..30i64 {
+                let t = 500_000_000 + frame * 33_333_333;
+                let id = u64::from(!session.last_tracks.is_empty());
+                let turn = UnitQuaternion::identity();
+                session.still_gate(t, id, &tracks, 0.0, &turn).unwrap();
+                if session.committed {
+                    assert_eq!(session.start_event, Some(StartEvent::Still));
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(commits(0.0), "held still");
+        // Steps of 2.5 m/s²: RMS about 1.7.
+        assert!(!commits(2.5), "walking");
+    }
+
+    #[test]
     fn hold_starts_after_stillness_and_ends_with_motion() {
         let mut session = Session::new(rig(), Vec::new()).expect("session");
         let mut imu = Imu {
@@ -1962,6 +2205,20 @@ mod tests {
         };
         assert!(judge(&mut session, &mut imu, 0..40, &grid(0.0), 0.0)[39].1);
         assert!(!judge(&mut session, &mut imu, 40..41, &grid(0.0), 1.0)[0].1);
+    }
+
+    #[test]
+    fn the_phone_defaults_reach_the_estimator() {
+        let session = Session::new(rig(), Vec::new()).expect("session");
+        let filter = session.adapter.estimator.config.outlier_filter;
+        assert_eq!(filter.map(|f| f.threshold_px), Some(OUTLIER_PX));
+        // The caller's overrides win.
+        let off = (
+            "config.vio_filter_outliers".to_string(),
+            serde_json::json!(false),
+        );
+        let session = Session::new(rig(), vec![off]).expect("session");
+        assert!(session.adapter.estimator.config.outlier_filter.is_none());
     }
 
     #[test]
@@ -2013,6 +2270,7 @@ mod tests {
             resets: 0,
             loop_keyframe: None,
             loop_closed: false,
+            start: None,
         };
         let mut session = Session::new(rig(), Vec::new()).expect("session");
         let mut imu = Imu {

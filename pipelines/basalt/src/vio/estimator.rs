@@ -632,6 +632,9 @@ pub struct BasaltVioEstimator {
     prior: Option<WindowPrior>,
     anchor_point: Option<DVector<f64>>,
     gravity_world: Option<Vector3<f64>>,
+    /// The first frame's velocity in its IMU axes (zero when unset, as
+    /// upstream): [`Self::set_initial_body_velocity`].
+    initial_body_velocity: Option<Vector3<f64>>,
     /// Visual-only bootstrap and gauge state (`EstimatorConfig::visual_only`).
     vo: VisualOnlyState,
     /// Mirrors upstream `SqrtKeypointVioEstimator::opt_started`: the first
@@ -772,6 +775,7 @@ impl BasaltVioEstimator {
             // option preserves the existing test/configuration seam, while
             // the production default is the upstream constant.
             gravity_world: Some(Vector3::new(0.0, 0.0, -9.81)),
+            initial_body_velocity: None,
             opt_started: false,
             take_kf: true,
             frames_after_kf: 0,
@@ -797,6 +801,13 @@ impl BasaltVioEstimator {
     /// Returns the cumulative internal timing snapshot for the adapter sidecar.
     pub(crate) const fn timing_breakdown(&self) -> &TimingBreakdown {
         &self.timing
+    }
+
+    /// Starts at this velocity (m/s, in the first frame's IMU axes) in place
+    /// of zero, for an IMU already moving at the first frame. Not upstream;
+    /// no effect once a frame has been processed.
+    pub fn set_initial_body_velocity(&mut self, velocity_m_s: Vector3<f64>) {
+        self.initial_body_velocity = Some(velocity_m_s);
     }
 
     /// Enables the compact MargData LM path (byte-identical trajectory and
@@ -1401,6 +1412,9 @@ impl BasaltVioEstimator {
                 initialization_samples,
                 self.config.scalar_mode,
             );
+            if let Some(velocity) = self.initial_body_velocity {
+                previous_nav.velocity_world_m_s = previous_nav.imu_to_world.rotation * velocity;
+            }
             if self.config.init_static_bias {
                 // Only when the IMU really was at rest before the first
                 // frame: a vehicle already moving (AQUALOC's ROVs) would
