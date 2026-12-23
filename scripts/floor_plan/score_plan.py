@@ -112,6 +112,21 @@ def turn(a):
     return np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
 
 
+def read_room(video, room):
+    """real_room() of a folder of arkit_home.py, and ARKit's path in it."""
+    mesh = room / "mesh.ply"
+    if not mesh.exists():
+        with urllib.request.urlopen(f"{URL}/metadata.csv") as f:
+            rows = csv.DictReader(io.TextIOWrapper(f))
+            fold = next(r["fold"] for r in rows if r["video_id"] == video)
+        part = mesh.with_suffix(".part")
+        urllib.request.urlretrieve(f"{URL}/{fold}/{video}/{video}_3dod_mesh.ply", part)
+        part.rename(mesh)
+    arkit = np.load(room / "arkit.npz")
+    path = arkit["place"][:, :2]
+    return real_room(read_mesh(mesh), path), arkit["t"], path
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", required=True)
@@ -121,17 +136,7 @@ def main():
     ap.add_argument("--picture", type=Path)
     args = ap.parse_args()
 
-    mesh = args.room / "mesh.ply"
-    if not mesh.exists():
-        with urllib.request.urlopen(f"{URL}/metadata.csv") as f:
-            rows = csv.DictReader(io.TextIOWrapper(f))
-            fold = next(r["fold"] for r in rows if r["video_id"] == args.video)
-        part = mesh.with_suffix(".part")
-        urllib.request.urlretrieve(f"{URL}/{fold}/{args.video}/{args.video}_3dod_mesh.ply", part)
-        part.rename(mesh)
-    arkit = np.load(args.room / "arkit.npz")
-    path = arkit["place"][:, :2]
-    room, wall, low = real_room(read_mesh(mesh), path)
+    (room, wall, low), times, path = read_room(args.video, args.room)
     plan = read_plan(args.plan)
     if not plan:
         print("overlap 0.000 (no room in the plan)")
@@ -140,8 +145,8 @@ def main():
     with open(args.poses) as f:
         rows = [r for r in csv.DictReader(f) if r["status"] not in ("wait", "init")]
     t = np.array([float(r["t"]) for r in rows])
-    both = (arkit["t"] >= t[0]) & (arkit["t"] <= t[-1])
-    ours = np.column_stack([np.interp(arkit["t"][both], t, [float(r[k]) for r in rows]) for k in "xy"])
+    both = (times >= t[0]) & (times <= t[-1])
+    ours = np.column_stack([np.interp(times[both], t, [float(r[k]) for r in rows]) for k in "xy"])
     from_, to = ours.mean(0), path[both].mean(0)
     u, _, v = np.linalg.svd((path[both] - to).T @ (ours - from_))
     start = u @ np.diag([1, np.linalg.det(u @ v)]) @ v

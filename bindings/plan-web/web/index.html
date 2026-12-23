@@ -33,6 +33,8 @@
   small, .muted { color: var(--muted); font-size: 14px; }
   .card { background: var(--paper); border-radius: 14px; padding: 16px; display: grid; gap: 10px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; }
+  #demos button { flex: 1; }
+  #demos button[aria-pressed="true"] { border: 2px solid var(--blue); color: var(--blue); font-weight: 600; }
   .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   #error { color: #b3261e; font-size: 14px; overflow-wrap: anywhere; }
   #stage { position: fixed; inset: 0; display: grid; grid-template: 46% 54% / 100%; visibility: hidden; }
@@ -64,9 +66,13 @@
 <main id="sheet">
   <h1 data-t="title"></h1>
   <p data-t="lead"></p>
+  <div class="row" id="demos" role="group" data-label="demos">
+    <button data-demo="room" data-t="room"></button>
+    <button data-demo="home" data-t="home"></button>
+  </div>
+  <small id="demo-note"></small>
   <button class="main" id="b-demo" data-t="demo"></button>
   <button id="b-result" data-t="result"></button>
-  <small data-t="demoNote"></small>
   <section class="card">
     <div class="head"><b data-t="model"></b><span class="muted" id="model-state" aria-live="polite"></span></div>
     <div id="model-get" class="card" style="padding:0">
