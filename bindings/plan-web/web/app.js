@@ -8,6 +8,7 @@ import { drawPlan } from "./draw.js";
 import { readDepthFile } from "./depth-file.js";
 
 const $ = (id) => document.getElementById(id);
+const STEADY = 4; // maps over which a room's area stays the same
 const LOOK_EVERY = 330; // ms, at least, between depth maps
 const LOOK_SIDE = 504; // px, short side of the picture the network gets
 const JO = 1.62; // m² of a tatami mat, as estate agents count
@@ -23,8 +24,13 @@ const TEXT = {
     model: "Depth network", missing: "Needed for your own home, not for the demo.",
     terms: "50 MB from Hugging Face (Depth Anything V2 Small, Apache-2.0), kept in the browser.",
     download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
-    demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, off by a few to over ten percent: not for contracts or building work.",
-    still: "Hold still for a moment…", first: "Turn slowly on the spot…", levels: "Hold the phone upright so that it sees both the floor and the ceiling", walk: "Turn slowly to see every wall, then walk to the next room",
+    demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, areas off by up to about 25 percent in tests: not for contracts or building work.",
+    still: "Hold still for a moment…", first: "Look around slowly…",
+    levels: "Show the floor, then the ceiling: tilt slowly, not both at once", floorMissing: "Ceiling done. Now tilt down a little and show the floor", ceilingMissing: "Floor done. Now tilt up a little and show the ceiling",
+    walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
+    missing_ahead: "Show the orange wall in front of you, up to the ceiling", missing_left: "← Turn left: a wall there is still missing", missing_right: "Turn right: a wall there is still missing →", missing_behind: "Turn around: the wall behind you is still missing",
+    settling: "All walls seen. Checking the sizes: look around a little more", roomDone: "✓ This room is done. Go to the next one, or press Finish",
+    floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange, dashed: walls that were not seen, guessed.",
     lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
     rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Save image", data: "Save data",
   },
@@ -33,8 +39,13 @@ const TEXT = {
     model: "奥行き推定モデル", missing: "自分の部屋で使うときに必要です（デモには不要）。",
     terms: "Hugging Faceから50 MB（Depth Anything V2 Small、Apache-2.0）。ブラウザに保存されます。",
     download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
-    demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、数%〜十数%の誤差があります。契約や工事には使えません。",
-    still: "そのまま少し静止…", first: "その場でゆっくり見回してください…", levels: "スマホを立てて、床と天井の両方を映してください", walk: "壁を一周ゆっくり映して、次の部屋へ",
+    demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、面積は試験で最大25%ほどずれました。契約や工事には使えません。",
+    still: "そのまま少し静止…", first: "ゆっくり見回してください…",
+    levels: "床と天井を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、天井を映してください",
+    walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
+    missing_ahead: "正面のオレンジの壁を、天井まで映してください", missing_left: "← 左を向いてください。まだの壁があります", missing_right: "右を向いてください。まだの壁があります →", missing_behind: "後ろを向いてください。まだの壁があります",
+    settling: "壁は全部映りました。寸法を確認中です。もう少し見回してください", roomDone: "✓ この部屋はOK。次の部屋へ行くか「完成」を押してください",
+    floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線は、映っていないため推測した壁です。",
     lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
     rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像を保存", data: "データを保存",
   },
@@ -55,6 +66,12 @@ let lastLook = -Infinity;
 let demoData = null;
 let plan = null;
 let path = []; // [x, y] in the VIO's world
+let areas = []; // of the room the phone is in, after the last maps
+let guide = { text: null, done: false }; // what to do next
+let looks = []; // [x, y, direction] of the phone in the VIO's world, whenever it turned or moved
+let levels = []; // [floor, ceiling] after the last maps
+let known = [null, null]; // both, once they stayed where they are
+let finished = []; // areas of rooms that were done, by a point inside: [x, y, area]
 let resets = 0;
 const timing = { vio: 0, depth: 0, plan: 0 };
 const smooth = (old, now) => (old ? 0.9 * old + 0.1 * now : now);
@@ -79,6 +96,7 @@ planner.onmessage = ({ data: m }) => {
     status(plan.rooms.length ? "" : T.empty);
   } else timing.plan = smooth(timing.plan, m.ms);
   planning = false;
+  if (!m.final) judge();
   count();
 };
 const depth = new Worker(new URL("./depth-worker.js", import.meta.url), { type: "module" });
@@ -153,6 +171,12 @@ const phone = new PhoneVio(video, {
     planner.postMessage({ type: "start", rig });
     plan = null;
     path = [];
+    areas = [];
+    looks = [];
+    levels = [];
+    known = [null, null];
+    finished = [];
+    guide = { text: null, done: false };
     planning = false;
     looking = null;
     lastLook = -Infinity;
@@ -175,10 +199,12 @@ const phone = new PhoneVio(video, {
     if (ok) {
       const at = [m.camera[4], m.camera[5]], last = path.at(-1);
       if (!last || Math.hypot(at[0] - last[0], at[1] - last[1]) > 0.05) path.push(at);
+      const [dx, dy] = quatMatrix(m.camera).map((row) => row[2]), way = Math.atan2(dy, dx), old = looks.at(-1);
+      if (!old || Math.abs(angle(way - old[2])) > 0.08 || Math.hypot(at[0] - old[0], at[1] - old[1]) > 0.3) looks.push([...at, way]);
     }
     if (m.resets !== resets) status(T.lost);
-    else if (mode === "demo") status("");
-    else status(!ok ? T.still : !plan ? T.first : !heights() ? T.levels : T.walk);
+    else if (mode === "demo") status(guide.done ? guide.text : ""); // its walk follows nobody
+    else status(!ok ? T.still : (guide.text ?? T.first));
     resets = m.resets;
   },
   onEnd: finish,
@@ -215,6 +241,89 @@ function finish() {
   phone.stop();
   status(T.finishing);
   planner.postMessage({ type: "finish" });
+}
+
+// ---------------------------------------------------------------- what is still missing
+
+const inside = (outline, x, y) => outline.reduce((odd, a, i) => {
+  const b = outline[(i + 1) % outline.length];
+  return a[1] > y !== b[1] > y && x < a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]) ? !odd : odd;
+}, false);
+const long = ([a, b, x, y]) => Math.hypot(x - a, y - b);
+
+/** How much of a room's walls was seen, 0 to 1. */
+function seen(room) {
+  const around = room.outline.reduce((sum, a, i) => sum + long([...a, ...room.outline[(i + 1) % room.outline.length]]), 0);
+  return 1 - room.unseen.reduce((sum, s) => sum + long(s), 0) / around;
+}
+const complete = (room) => seen(room) >= 0.9 && !room.unseen.some((s) => long(s) > 0.8);
+const angle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+
+/** Directions (of 24, in the VIO's world) the phone has not looked in from
+ * inside a room. An outline can look closed before the phone went around. */
+function blind(room) {
+  const open = new Set(Array.from({ length: 24 }, (_, i) => i));
+  for (const [x, y, way] of looks) {
+    if (!inside(room.outline, ...turn(x, y, plan.yaw))) continue;
+    for (const i of open) if (Math.abs(angle((i * Math.PI) / 12 - way)) < 0.35) open.delete(i);
+  }
+  return [...open].map((i) => (i * Math.PI) / 12);
+}
+/** Heights are known once they stay where they are, until they are far off. */
+function settle() {
+  levels = [...levels.slice(1 - STEADY), [plan.floor, plan.ceiling]];
+  known = known.map((height, k) => {
+    const now = levels.at(-1)[k];
+    if (height !== null && Math.abs(now - height) < 0.2) return height;
+    return levels.length === STEADY && levels.every((l) => Math.abs(l[k] - now) < 0.05) ? now : null;
+  });
+}
+const steady = (k) => known[k] !== null;
+
+/** After every map: what the room the phone is in still lacks. */
+function judge() {
+  const now = phone.cameraNow(), before = guide.text;
+  guide = { text: null, done: false, seen: null };
+  const say = (text) => (guide.text = text);
+  settle();
+  if (!heights() || !plan.rooms.length) say(steady(0) ? (steady(1) ? T.walls : T.ceilingMissing) : steady(1) ? T.floorMissing : T.levels);
+  else if (!now) say(before ?? T.walls);
+  else {
+    const [x, y] = turn(now.p[0], now.p[1], plan.yaw), room = plan.rooms.find((r) => inside(r.outline, x, y));
+    if (!room) {
+      areas = [];
+      say(T.toRoom);
+      return;
+    }
+    // Done stays done, unless the room became another one.
+    finished = finished.filter(([a, b, area]) => !inside(room.outline, ...turn(a, b, plan.yaw)) || (Math.abs(room.area / area - 1) < 0.12 && seen(room) > 0.75));
+    if (finished.some(([a, b]) => inside(room.outline, ...turn(a, b, plan.yaw)))) {
+      guide.done = true;
+      say(T.roomDone);
+      return;
+    }
+    const missing = blind(room), whole = complete(room);
+    guide.seen = Math.min(seen(room), 1 - missing.length / 24);
+    // Another room, or a wall found elsewhere: start again.
+    areas = [...areas.slice(1 - STEADY), room.area];
+    const to = (left) => say(Math.abs(left) < 30 ? T.missing_ahead : Math.abs(left) > 135 ? T.missing_behind : left > 0 ? T.missing_left : T.missing_right);
+    const degrees = (a) => (angle(a) * 180) / Math.PI;
+    if (whole && missing.length > 1) {
+      // The nearest direction not looked in.
+      const forward = quatMatrix(now.q).map((row) => row[2]), way = Math.atan2(forward[1], forward[0]);
+      const left = missing.map((m) => degrees(m - way)).reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
+      say(Math.abs(left) > 135 ? T.missing_behind : left > 0 ? T.missing_left : T.missing_right);
+    } else if (!whole) {
+      const forward = quatMatrix(now.q).map((row) => row[2]), [fx, fy] = turn(forward[0], forward[1], plan.yaw);
+      const s = room.unseen.reduce((a, b) => (long(b) > long(a) ? b : a)), dx = (s[0] + s[2]) / 2 - x, dy = (s[1] + s[3]) / 2 - y;
+      to(degrees(Math.atan2(fx * dy - fy * dx, fx * dx + fy * dy)));
+    } else if (!steady(0) || !steady(1) || areas.length < STEADY || Math.max(...areas) > 1.04 * Math.min(...areas)) say(T.settling);
+    else {
+      guide.done = true;
+      finished.push([now.p[0], now.p[1], room.area]);
+      say(T.roomDone);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- drawing
@@ -258,11 +367,7 @@ function drawOverlay(now) {
     c.stroke();
   };
   const [x, y] = turn(now.p[0], now.p[1], plan.yaw);
-  const inside = (outline) => outline.reduce((odd, a, i) => {
-    const b = outline[(i + 1) % outline.length];
-    return a[1] > y !== b[1] > y && x < a[0] + ((y - a[1]) * (b[0] - a[0])) / (b[1] - a[1]) ? !odd : odd;
-  }, false);
-  const room = plan.rooms.find((r) => inside(r.outline));
+  const room = plan.rooms.find((r) => inside(r.outline, x, y));
   if (!room) return;
   c.strokeStyle = "#3d8bff";
   c.lineWidth = 2.5;
@@ -276,6 +381,10 @@ function drawOverlay(now) {
     line([...p, plan.floor], [...p, plan.ceiling]);
     line([...q, plan.floor], [...q, plan.ceiling]);
   });
+  // What is still missing, where it meets the ceiling.
+  c.strokeStyle = "#ff9d1a";
+  c.lineWidth = 7;
+  for (const [ax, ay, bx, by] of room.unseen) line([...turn(ax, ay, -plan.yaw), plan.ceiling], [...turn(bx, by, -plan.yaw), plan.ceiling]);
 }
 
 function draw() {
@@ -301,6 +410,16 @@ function count() {
   const rooms = plan?.rooms ?? [], total = rooms.reduce((sum, r) => sum + r.area, 0);
   $("n-rooms").textContent = rooms.length;
   $("n-total").textContent = rooms.length ? areaText(total)[0] : "–";
+  const tick = (id, text, done, rest = "–") => {
+    $(id).textContent = `${text} ${done ? "✓" : rest}`;
+    $(id).classList.toggle("ok", !!done);
+  };
+  const part = guide.done ? 1 : guide.seen;
+  tick("t-floor", T.floor, steady(0));
+  tick("t-ceiling", T.up, steady(1));
+  tick("t-walls", T.wall, guide.done, part == null ? "–" : `${Math.min(99, Math.floor(100 * part))}%`);
+  $("b-finish").classList.toggle("main", rooms.length > 0 && rooms.every(complete) && guide.done);
+  $("rough").textContent = `${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${T.rough}`;
   $("n-ceiling").textContent = heights() ? `${(plan.ceiling - plan.floor).toFixed(2)} m` : "–";
 }
 
@@ -376,6 +495,7 @@ function saveImage() {
   c.font = "14px system-ui, sans-serif";
   c.fillStyle = "#62666e";
   c.fillText(T.rough, 70, h - 30);
+  if (plan.rooms.some((r) => r.unseen?.length)) c.fillText(T.guessed, 70, h - 50);
   canvas.toBlob((blob) => save(blob, "floor_plan.png"));
 }
 
@@ -384,7 +504,7 @@ function saveData() {
   const doc = {
     units: "metres; estimates",
     ceiling: round(plan.ceiling - plan.floor),
-    rooms: plan.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)) })),
+    rooms: plan.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)), guessed: (r.unseen ?? []).map((s) => s.map(round)) })),
     doors: plan.doors.map(([a, b, x, y]) => ({ from: [round(a), round(b)], to: [round(x), round(y)] })),
   };
   save(new Blob([JSON.stringify(doc)], { type: "application/json" }), "floor_plan.json");
