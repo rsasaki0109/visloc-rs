@@ -365,6 +365,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): observations more than 2 px from where the
+  solved window puts their landmark are dropped (`vio_filter_outliers`).
+  Crossings of near edges and far lines, which are no points of the scene,
+  made the estimate too fast.
 - Browser VIO (`bindings/wasm`): the rest between a still start and the
   first move gets zero velocity (`StillHold::start_max_flow_px`). The
   accelerometer's bias passed for motion there, and points triangulated from

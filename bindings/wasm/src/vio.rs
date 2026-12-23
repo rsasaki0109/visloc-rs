@@ -57,6 +57,16 @@ const GRID_CELLS_ACROSS: f64 = 13.0;
 /// runs' spread and had the fewest resets (3 against 8), for about 40 % more
 /// time per frame.
 const MIN_TRIANGULATION_M: f64 = 0.01;
+/// Observations this far (px) from where the solved window puts their
+/// landmark are dropped, and the window solved again (`vio_filter_outliers`,
+/// `vio_outlier_threshold`; off in the EuRoC file). Where a near edge crosses
+/// a far line (a tree trunk before a roof) the crossing looks like a corner
+/// and tracks well, but is no point of the scene. In the simulator's street
+/// 5 % of such observations made the estimate 12 % too fast. On ADVIO (eight
+/// walks, 25 stretches of 40 s) 2 px took the mean trajectory error from
+/// 1.76 m to 1.58 m and the resets from 8 to 5. 1 px with a tighter robust
+/// loss was better still in the simulator and diverged on ADVIO.
+const OUTLIER_PX: f64 = 2.0;
 /// The still-start gate judges motion over at least this long (every other
 /// frame at 60 Hz), so its threshold means the same at either rate.
 const MIN_GATE_INTERVAL_NS: i64 = 25_000_000;
@@ -787,6 +797,14 @@ impl Session {
             (
                 "config.vio_max_states".to_string(),
                 serde_json::json!(MAX_STATES),
+            ),
+            (
+                "config.vio_filter_outliers".to_string(),
+                serde_json::json!(true),
+            ),
+            (
+                "config.vio_outlier_threshold".to_string(),
+                serde_json::json!(OUTLIER_PX),
             ),
             // A phone's motion events come at about 60 Hz, one or two per
             // frame: the steps at each frame's edges are shorter than a
@@ -1962,6 +1980,20 @@ mod tests {
         };
         assert!(judge(&mut session, &mut imu, 0..40, &grid(0.0), 0.0)[39].1);
         assert!(!judge(&mut session, &mut imu, 40..41, &grid(0.0), 1.0)[0].1);
+    }
+
+    #[test]
+    fn the_phone_defaults_reach_the_estimator() {
+        let session = Session::new(rig(), Vec::new()).expect("session");
+        let filter = session.adapter.estimator.config.outlier_filter;
+        assert_eq!(filter.map(|f| f.threshold_px), Some(OUTLIER_PX));
+        // The caller's overrides win.
+        let off = (
+            "config.vio_filter_outliers".to_string(),
+            serde_json::json!(false),
+        );
+        let session = Session::new(rig(), vec![off]).expect("session");
+        assert!(session.adapter.estimator.config.outlier_filter.is_none());
     }
 
     #[test]
