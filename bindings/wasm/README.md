@@ -339,6 +339,15 @@ that is not still. It waits until the window has tracked for 1 s: on a
 synthetic scene, holding through a slow first move right after the first
 landmarks collapsed the scale.
 
+The rest before the first move is held apart, from the still start's first
+frame on. Unheld, the accelerometer's bias passes for motion there: in the
+browser simulator the estimate was 9 cm off at 0.3 m/s before the camera had
+moved 1 mm, and points triangulated from that false baseline kept the scale
+wrong. This hold compares each frame with the first one, so that a slow move
+adds up, and ends for good once the points moved 0.25 px (median). On twelve
+40 s stretches of advio-02, -13 and -16 it changes little (mean ATE 1.07 m
+with and without): a hand's sway soon ends it.
+
 No phone recording with people walking past a still phone is at hand, so it
 was measured on synthetic recordings (360 x 480, 30 fps, IMU at 60 Hz with
 noise and biases). A hand-held phone moves side to side for 6 s, then is
