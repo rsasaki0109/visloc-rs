@@ -16,6 +16,9 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server --match-inliers N`: the inliers `M` needs, 30
+  by default. On images of facades with few corners 20 still place the
+  camera to 0.3 m.
 - Browser SfM: the photos' GPS fixes take part in the reconstruction. Above
   40 photos each is also matched with its 16 nearest, and the mapper's
   global bundle adjustments hold the cameras to their fixes: new
