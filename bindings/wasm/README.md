@@ -243,10 +243,12 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   but is no point of the scene: it moves with the trunk sideways and with
   the roof up and down. In the browser simulator's street, 5 % of such
   observations made the estimate 12 % too fast. On seven ADVIO walks (21
-  stretches of 40 s) the filter took the mean ATE from 1.28 m to 1.17 m
-  (ARKit: 0.92 m), the resets from 5 to 3 and the mean scale error from
-  11 % to 9 %; 12 of the 21 improved, most of the gain coming from the worst
-  ones. 1.5 px did about as well. Left out: advio-23, whose ground truth
+  stretches of 40 s) the filter took the mean ATE from 1.34 m to 1.14 m
+  (ARKit: 0.92 m), the resets from 4 to 2 and the mean scale error from
+  11 % to 9 %; 14 of the 21 improved, most of the gain coming from the worst
+  ones. 1.5 px did about as well (this and the 1 px below measured before
+  advio-19's lens calibration and a one-frame seek error were corrected).
+  Left out: advio-23, whose ground truth
   has a steady walk (1.7 to 1.9 steps/s) take 0.35 to 1.7 m a step, and a
   stretch of advio-01 that starts on a moving escalator, which at constant
   speed no IMU can tell from standing. 1 px with a tighter robust loss (0.5) was better
@@ -324,7 +326,7 @@ so the specific force must also be calm: an RMS about its mean under
 **Starting in motion** (`src/moving_start.rs`, `MovingStartGate`). Started at
 zero velocity in mid-walk, the estimator triangulates its first points from
 the wrong motion; on ADVIO it took about 5 s to recover, and once ran away to
-the speed limit twice. So the points tracked during the 2 s wait, with the
+the speed limit. So the points tracked during the 2 s wait, with the
 gyroscope's rotations and the accelerometer's double integral, are solved for
 the velocity and gravity: in closed form from random samples of 8 tracks,
 then by minimizing the reprojection errors with the gyroscope's bias. The
@@ -334,10 +336,10 @@ after 1.5 s starts at zero velocity as before. One solve took 60–130 ms
 (native, one thread, on a busy machine).
 
 On the 21 ADVIO stretches of 40 s above, the ten that start in motion went
-from a mean ATE of 1.43 m to 1.19 m (ARKit: 0.92 m, but it had been running
-since the recording began) and from 2 resets to none; one of them, on an
+from a mean ATE of 1.38 m to 1.16 m (ARKit: 0.92 m, but it had been running
+since the recording began) and from 1 reset to none; one of them, on an
 escalator at constant speed, still reads as rest. The eleven that start still
-stayed at 0.9 m, nine of them bit for bit. The solve needs the camera and IMU
+stayed at 0.9 m, ten of them with the same error. The solve needs the camera and IMU
 clocks aligned: with images one frame (17 ms) off, no tracks fitted and the
 start fell back to zero velocity.
 
