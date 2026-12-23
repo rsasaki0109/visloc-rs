@@ -24,7 +24,7 @@ const TEXT = {
     model: "Depth network", missing: "Needed for your own home, not for the demo.",
     terms: "50 MB from Hugging Face (Depth Anything V2 Small, Apache-2.0), kept in the browser.",
     download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
-    demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, areas off by up to about 25 percent in tests: not for contracts or building work.",
+    demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, and in tests with real rooms some were far off: not for contracts or building work.",
     still: "Hold still for a moment…", first: "Look around slowly…",
     levels: "Show the floor, then the ceiling: tilt slowly, not both at once", floorMissing: "Ceiling done. Now tilt down a little and show the floor", ceilingMissing: "Floor done. Now tilt up a little and show the ceiling",
     walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
@@ -39,7 +39,7 @@ const TEXT = {
     model: "奥行き推定モデル", missing: "自分の部屋で使うときに必要です（デモには不要）。",
     terms: "Hugging Faceから50 MB（Depth Anything V2 Small、Apache-2.0）。ブラウザに保存されます。",
     download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
-    demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、面積は試験で最大25%ほどずれました。契約や工事には使えません。",
+    demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
     still: "そのまま少し静止…", first: "ゆっくり見回してください…",
     levels: "床と天井を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、天井を映してください",
     walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
@@ -209,6 +209,9 @@ const phone = new PhoneVio(video, {
   },
   onEnd: finish,
 });
+// The default suits long walks. In rooms it makes distances too short: with a
+// third of it, half as wrong in 18 real ones (docs/floor_plan.md).
+phone.imuNoise = 1 / 3;
 
 function plotMap(t, width, map) {
   planning = true;
