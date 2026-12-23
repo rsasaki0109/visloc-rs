@@ -237,6 +237,19 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   instead of 3 (`vio_max_states`). A monocular window only gets new
   landmarks at keyframes, and a phone that turns loses most of its tracks
   within 5 frames. The smaller window pays for the extra keyframes.
+- **Outlier filter:** on, at 2 px (`vio_filter_outliers`,
+  `vio_outlier_threshold`). Where a near edge crosses a far line (a tree
+  trunk before a roof), the crossing looks like a corner and tracks well,
+  but is no point of the scene: it moves with the trunk sideways and with
+  the roof up and down. In the browser simulator's street, 5 % of such
+  observations made the estimate 12 % too fast. On eight ADVIO walks (25
+  stretches of 40 s) the filter took the mean ATE from 1.76 m to 1.58 m,
+  the resets from 8 to 5 and the mean scale error from 14 % to 11 %; 14 of
+  the 25 improved, most of the gain coming from the worst ones. At 1.5 px
+  the mean was 1.67 m. 1 px with a tighter robust loss (0.5) was better
+  still in the simulator, but on the 12 stretches it was tried on it was
+  worse than no filter (1.18 m against 1.07 m, one diverged). It costs up
+  to 5 ms on a 30 ms frame (one native thread).
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and
