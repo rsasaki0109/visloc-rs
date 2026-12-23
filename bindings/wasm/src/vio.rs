@@ -62,9 +62,9 @@ const MIN_TRIANGULATION_M: f64 = 0.01;
 /// `vio_outlier_threshold`; off in the EuRoC file). Where a near edge crosses
 /// a far line (a tree trunk before a roof) the crossing looks like a corner
 /// and tracks well, but is no point of the scene. In the simulator's street
-/// 5 % of such observations made the estimate 12 % too fast. On ADVIO (eight
-/// walks, 25 stretches of 40 s) 2 px took the mean trajectory error from
-/// 1.76 m to 1.58 m and the resets from 8 to 5. 1 px with a tighter robust
+/// 5 % of such observations made the estimate 12 % too fast. On ADVIO (seven
+/// walks, 21 stretches of 40 s) 2 px took the mean trajectory error from
+/// 1.27 m to 1.12 m and the resets from 5 to 3. 1 px with a tighter robust
 /// loss was better still in the simulator and diverged on ADVIO.
 const OUTLIER_PX: f64 = 2.0;
 /// The still-start gate judges motion over at least this long (every other
