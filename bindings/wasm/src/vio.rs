@@ -543,6 +543,20 @@ struct Prepared {
     held: bool,
 }
 
+/// How a wait for stillness ([`StillStart`]) went on, on the frame where it did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StartEvent {
+    /// The phone was still: the estimator starts at rest on the next frame.
+    Still,
+    /// It was not: the estimator started on this frame in this state.
+    Moving(MovingStart),
+    /// The state in motion was solved for, but did not fit (none: nothing to
+    /// solve); it is tried again.
+    MovingFailed(Option<MovingStart>),
+    /// It started at zero velocity, neither still nor solved for.
+    GaveUp,
+}
+
 /// What one processed frame produced.
 #[derive(Debug, Clone)]
 pub struct FrameUpdate {
@@ -570,6 +584,8 @@ pub struct FrameUpdate {
     pub loop_keyframe: Option<u64>,
     /// A loop closed on this frame: [`Session::loop_corrections`] changed.
     pub loop_closed: bool,
+    /// The start, on the frames where the wait for it moved on.
+    pub start: Option<StartEvent>,
 }
 
 /// Bilinear remap of distorted frames to the rig's pinhole camera: per
@@ -731,8 +747,8 @@ pub struct Session {
     gate_frames: VecDeque<StartFrame>,
     next_solve_ns: i64,
     pub moving_start: MovingStartGate,
-    /// The last such start solved for, used or not.
-    pub last_moving_start: Option<MovingStart>,
+    /// This frame's [`FrameUpdate::start`].
+    start_event: Option<StartEvent>,
     /// Set while the rest before the first move is held.
     start_hold: Option<StartHold>,
     pub still_hold: StillHold,
@@ -794,7 +810,7 @@ impl Session {
             gate_frames: VecDeque::new(),
             next_solve_ns: i64::MIN,
             moving_start: MovingStartGate::default(),
-            last_moving_start: None,
+            start_event: None,
             start_hold: None,
             still_hold: StillHold::default(),
             hold: HoldState::default(),
@@ -1092,7 +1108,7 @@ impl Session {
             &self.rig.imu_from_camera,
             self.rig.fx,
         );
-        self.last_moving_start = start;
+        let solved = start;
         let start = start.filter(|s| {
             s.inliers >= self.moving_start.min_inliers
                 && s.velocity_m_s.norm() <= self.moving_start.max_speed_m_s
@@ -1103,6 +1119,10 @@ impl Session {
             self.waiting_since_ns = None;
             self.gate_frames.clear();
         }
+        self.start_event = Some(match start {
+            Some(start) => StartEvent::Moving(start),
+            None => StartEvent::MovingFailed(solved),
+        });
         Ok(start)
     }
 
@@ -1175,6 +1195,7 @@ impl Session {
                 let since = self.still_since_ns;
                 self.restart()?;
                 self.committed = true;
+                self.start_event = Some(StartEvent::Still);
                 self.gravity_since_ns = since;
                 self.waiting_since_ns = None;
             }
@@ -1188,6 +1209,7 @@ impl Session {
         if (timestamp_ns - waiting_since) as f64 * 1e-9 >= gate.max_wait_s + retry_s {
             // Never still: keep this estimator, as without the gate.
             self.committed = true;
+            self.start_event = Some(StartEvent::GaveUp);
             self.waiting_since_ns = None;
             return Ok(false);
         }
@@ -1507,6 +1529,7 @@ impl Session {
             .process_tracks_no_trace(tracks, &p.imu, p.initialization_imu)
             .map_err(|e| e.to_string())?;
         let mut update = self.finish(p, output)?;
+        update.start = self.start_event.take();
         self.close_loops(&mut update);
         self.last_update = Some(update.clone());
         Ok(update)
@@ -1580,6 +1603,7 @@ impl Session {
             resets: self.resets,
             loop_keyframe: None,
             loop_closed: false,
+            start: None,
         }
     }
 
@@ -1908,6 +1932,7 @@ impl Session {
             resets: self.resets,
             loop_keyframe: None,
             loop_closed: false,
+            start: None,
         })
     }
 
@@ -2134,6 +2159,7 @@ mod tests {
                 let turn = UnitQuaternion::identity();
                 session.still_gate(t, id, &tracks, 0.0, &turn).unwrap();
                 if session.committed {
+                    assert_eq!(session.start_event, Some(StartEvent::Still));
                     return true;
                 }
             }
@@ -2244,6 +2270,7 @@ mod tests {
             resets: 0,
             loop_keyframe: None,
             loop_closed: false,
+            start: None,
         };
         let mut session = Session::new(rig(), Vec::new()).expect("session");
         let mut imu = Imu {

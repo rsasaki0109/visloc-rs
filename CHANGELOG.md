@@ -362,6 +362,9 @@ All notable changes to `visloc-rs` will be documented here.
   `LocalizeCore::localize` takes `(width, height, pixels in [0, 1], camera)`
   as `localize_unit`; the ROS 2 `LocalizeRos` trait keeps `localize` on a
   `LumaImage`, and `pose_msg`.
+- Browser VIO (`bindings/wasm`): the page shows how tracking last started
+  (held still, in motion with its speed, or with the speed unknown) and how
+  long the frame that solved for a start in motion took (`FrameUpdate::start`).
 
 ### Fixed
 

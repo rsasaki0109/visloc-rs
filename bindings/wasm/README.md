@@ -332,8 +332,11 @@ the velocity and gravity: in closed form from random samples of 8 tracks,
 then by minimizing the reprojection errors with the gyroscope's bias. The
 estimator starts from that state, with the velocity as a 0.2 m/s prior. If
 under 60% of the tracks fit within 2 px, it tries again every 0.5 s, and
-after 1.5 s starts at zero velocity as before. One solve took 60–130 ms
-(native, one thread, on a busy machine).
+after 1.5 s starts at zero velocity as before. The frame that solves
+took 28–40 ms in WebAssembly under Node on a PC, no more than a tracked frame
+(34–52 ms). The page shows how tracking last started, the solve's frame time
+and the tries under the metrics (`started at 1.0 m/s · solved in 61 ms, 1
+try`), as phones have not been measured.
 
 On the 21 ADVIO stretches of 40 s above, the ten that start in motion went
 from a mean ATE of 1.38 m to 1.16 m (ARKit: 0.92 m, but it had been running
