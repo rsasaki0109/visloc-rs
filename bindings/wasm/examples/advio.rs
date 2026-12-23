@@ -35,7 +35,9 @@ use visloc_wasm::vio::{PhoneRig, Session};
 
 /// ADVIO's per-batch iPhone calibrations (`calibration/README.md`): the
 /// first sequence of the batch, pinhole at 720x1280, radial-tangential
-/// `[k1, k2, p1, p2]`. All batches share Kalibr's `T_cam_imu`.
+/// `[k1, k2, p1, p2]`. Left out: the third batch's tangential terms
+/// (-0.0054, 0.0473), a hundred times the others'; with them the camera turned
+/// 3.5 % less than the gyroscope on advio-19. All batches share Kalibr's `T_cam_imu`.
 const BATCHES: [(u32, [f64; 4], [f64; 4]); 4] = [
     (
         1,
@@ -50,7 +52,7 @@ const BATCHES: [(u32, [f64; 4], [f64; 4]); 4] = [
     (
         18,
         [1076.9, 1078.5, 360.96, 639.31],
-        [0.0510, -0.0354, -0.0054, 0.0473],
+        [0.0510, -0.0354, 0.0, 0.0],
     ),
     (
         20,

@@ -372,7 +372,9 @@ All notable changes to `visloc-rs` will be documented here.
   in mid-walk. Walking past a far scene no longer passes for a still start
   (`StillStart::max_accel_rms_m_s2`).
 - `bindings/wasm/examples/advio.rs`: `--start` could begin one video frame
-  late, putting every image 17 ms off the IMU.
+  late, putting every image 17 ms off the IMU. The lens calibration for
+  advio-18 and advio-19 no longer has its tangential terms, which bent the
+  heading by 28 degrees over 125 s of advio-19 (ATE 4.28 m, now 1.39 m).
 - Browser VIO (`bindings/wasm`): observations more than 2 px from where the
   solved window puts their landmark are dropped (`vio_filter_outliers`).
   Crossings of near edges and far lines, which are no points of the scene,
