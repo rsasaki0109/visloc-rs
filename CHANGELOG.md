@@ -56,6 +56,8 @@ All notable changes to `visloc-rs` will be documented here.
   others, `bindings/plan-web` now gives the VIO a third of the IMU noise:
   distances are off by half as much. It also starts over at 2 m/s instead
   of 3, so that a lost estimate is noticed sooner.
+- `scripts/floor_plan/score_plan.py`: the overlap of a floor plan with the
+  real room, from ARKitScenes' LiDAR mesh.
 - `bindings/plan-web`: says while you walk what is still missing (floor,
   ceiling, walls not seen yet and the way to turn) and when a room is done;
   `visloc_objects::Room` has the stretches nobody looked at (`unseen`, `seen()`).
@@ -361,6 +363,8 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- `visloc_objects::FloorPlanner` found no floor in walks that start with the
+  phone held low (about 0.5 m), and so gave no plan.
 - Browser VIO (`bindings/wasm`): the still hold no longer starts while the
   estimate itself moves faster than 0.3 m/s (`StillHold::max_speed_m_s`).
   Gliding smoothly past far points read as still, and one to three frames of

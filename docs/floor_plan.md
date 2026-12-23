@@ -101,13 +101,24 @@ gives up at 2 m/s (the iPads never went over 1.9): that room is then 1 % off,
 and no other got worse. This limit was chosen on all 18 rooms, so it has not
 been checked on others.
 
-On the second virtual home it brought the sizes closer, but joined the
-corridor to the living room.
+`scripts/floor_plan/score_plan.py` lays a plan over the mesh and gives the
+overlap with the real room (common area over that of both, 1 at best). The
+planner used to look for the floor at least 0.8 m below where the walk
+*started*; many of these start with the iPad held low, one of them at 0.5 m,
+which then gave no plan. Now the phone's usual height counts, and until both
+the floor and the ceiling are known a picture of either is used. Over 16 rooms
+(in two small bathrooms the real outline could not be told from the mesh):
 
-Laid over the mesh, most outlines follow the main room's walls. Not all: with
-a browser's motion one room of the 18 gave no plan, and others lost a part of
-the room or gained one that is not there. Slanted walls and bays come out as
-steps. With ARKit's poses instead of the VIO's the large rooms fit almost
+| Overlap with the real room | iPad's motion, before | after | browser's motion, before | after |
+|---|---|---|---|---|
+| Mean | 0.753 | 0.779 | 0.696 | 0.724 |
+| Rooms over 0.8 | 7 | 9 | 7 | 9 |
+| Rooms under 0.5 | 3 | 1 | 2 | 2 |
+
+The changes were made looking at these rooms, so expect somewhat less in
+others. With a browser's motion one small bathroom gives no plan (it did
+before): hardly a point is tracked on its ceiling. Notches and small extra
+rooms that are not there remain, and slanted walls and bays come out as steps. With ARKit's poses instead of the VIO's the large rooms fit almost
 everywhere, so the tracker still makes most of the error.
 
 An update takes about 55 ms on a desktop core, the final pass 1.1 s.
