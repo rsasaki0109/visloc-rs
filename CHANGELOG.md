@@ -361,6 +361,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): the rest between a still start and the
+  first move gets zero velocity (`StillHold::start_max_flow_px`). The
+  accelerometer's bias passed for motion there, and points triangulated from
+  that false baseline kept the scale of slow starts wrong.
 - Browser VIO (`bindings/wasm`): the still hold no longer starts while the
   estimate itself moves faster than 0.3 m/s (`StillHold::max_speed_m_s`).
   Gliding smoothly past far points read as still, and one to three frames of

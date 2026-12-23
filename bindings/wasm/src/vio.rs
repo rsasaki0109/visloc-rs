@@ -298,6 +298,14 @@ impl Default for StillStart {
 /// 1.00 to 0.4-0.7. So a hold does not start while the estimate itself moves
 /// faster than `max_speed_m_s`; a phone that really stopped has its speed
 /// near zero by the end of `hold_after_s`.
+///
+/// The rest before the first move is held apart, from the still start's
+/// first frame on and without `settle_s`. Unheld, the accelerometer's bias
+/// passes for motion there: the estimate drifted up to 9 cm off at 0.3 m/s
+/// before the simulator's camera had moved 1 mm, triangulated points from
+/// that false baseline at 100 m and more, and kept the wrong scale. That
+/// hold compares each frame with the first one, so that a slow move adds up,
+/// and ends for good once the points moved `start_max_flow_px`.
 #[derive(Debug, Clone)]
 pub struct StillHold {
     pub enabled: bool,
@@ -323,6 +331,11 @@ pub struct StillHold {
     /// hold: a young window's scale rests on little motion, and holding it
     /// through a slow first move collapses it.
     pub settle_s: f64,
+    /// Median motion of the tracked points since the still start's first
+    /// frame, pixels, that ends the hold there: just above a still camera's
+    /// noise (up to 0.13 px in the simulator), as every pixel held through is
+    /// motion lost. 0 holds nothing there.
+    pub start_max_flow_px: f64,
     /// 1-sigma of the zero velocity, m/s per axis: loose enough for a hand's
     /// sway of a few cm/s.
     pub velocity_sigma_m_s: f64,
@@ -340,6 +353,7 @@ impl Default for StillHold {
             min_points: 20,
             hold_after_s: 0.5,
             settle_s: 1.0,
+            start_max_flow_px: 0.25,
             velocity_sigma_m_s: 0.02,
         }
     }
@@ -358,6 +372,14 @@ struct HoldState {
     still_since_ns: Option<i64>,
     /// The last judgement held.
     holding: bool,
+}
+
+/// The hold from a still start's first frame to the first move
+/// ([`StillHold::start_max_flow_px`]): that frame's tracks and the rotation
+/// since.
+struct StartHold {
+    tracks: std::collections::HashMap<u64, (f32, f32)>,
+    turn: UnitQuaternion<f64>,
 }
 
 /// Where the session stands after a frame.
@@ -648,6 +670,8 @@ pub struct Session {
     last_tracks_ns: i64,
     /// Start of the motion samples the next estimator's attitude averages.
     gravity_since_ns: Option<i64>,
+    /// Set while the rest before the first move is held.
+    start_hold: Option<StartHold>,
     pub still_hold: StillHold,
     hold: HoldState,
     resets: u32,
@@ -704,6 +728,7 @@ impl Session {
             last_tracks: std::collections::HashMap::new(),
             last_tracks_ns: 0,
             gravity_since_ns: None,
+            start_hold: None,
             still_hold: StillHold::default(),
             hold: HoldState::default(),
             resets: 0,
@@ -917,6 +942,7 @@ impl Session {
         self.gate_max_gyro = 0.0;
         self.last_tracks.clear();
         self.gravity_since_ns = None;
+        self.start_hold = None;
         self.hold = HoldState::default();
         Ok(())
     }
@@ -976,6 +1002,49 @@ impl Session {
         }
         self.restart()?;
         Ok(true)
+    }
+
+    /// Whether the frame still belongs to the rest a still start began in
+    /// ([`StillHold::start_max_flow_px`]), and so gets a zero-velocity
+    /// factor.
+    fn judge_start_hold(
+        &mut self,
+        frame_id: u64,
+        tracks: &[(u64, f32, f32)],
+        max_gyro: f64,
+        turn: &UnitQuaternion<f64>,
+    ) -> bool {
+        let max_flow_px = self.still_hold.start_max_flow_px;
+        if frame_id == 0 {
+            // `gravity_since_ns` is set when stillness started the estimator.
+            let still = self.committed && self.gravity_since_ns.is_some() && max_flow_px > 0.0;
+            self.start_hold = still.then(|| StartHold {
+                tracks: tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect(),
+                turn: UnitQuaternion::identity(),
+            });
+            return still;
+        }
+        let Some(start) = self.start_hold.as_mut() else {
+            return false;
+        };
+        start.turn *= turn;
+        // The motion beyond the gyroscope's rotation, or all of it if that is
+        // less: over a second its bias alone turns the points by a pixel.
+        let moved = |turn: &UnitQuaternion<f64>| {
+            let flow = residual_flow(&self.rig, &start.tracks, tracks, turn);
+            (flow.len() >= self.still_hold.min_points)
+                .then(|| median(flow))
+                .flatten()
+        };
+        let still = max_gyro <= self.still_hold.max_gyro_rad_s
+            && [start.turn, UnitQuaternion::identity()]
+                .iter()
+                .filter_map(moved)
+                .any(|flow| flow <= max_flow_px);
+        if !still {
+            self.start_hold = None;
+        }
+        still
     }
 
     /// The still hold ([`StillHold`]) for a frame of a running estimator,
@@ -1214,14 +1283,17 @@ impl Session {
             && self.connected_since_ns.is_some_and(|since| {
                 (timestamp_ns - since) as f64 * 1e-9 >= self.still_hold.settle_s
             });
-        if self.still_hold.enabled && running && p.frame_id > 0 {
+        if self.still_hold.enabled {
             let points: Vec<(u64, f32, f32)> = tracks
                 .observations
                 .iter()
                 .filter(|o| o.camera_id == 0)
                 .map(|o| (o.track_id, o.pixel.x as f32, o.pixel.y as f32))
                 .collect();
-            p.held = self.judge_hold(timestamp_ns, &points, p.max_gyro, &p.turn);
+            p.held = self.judge_start_hold(p.frame_id, &points, p.max_gyro, &p.turn)
+                || (running
+                    && p.frame_id > 0
+                    && self.judge_hold(timestamp_ns, &points, p.max_gyro, &p.turn));
             if p.held {
                 let sigma = self.still_hold.velocity_sigma_m_s;
                 self.adapter.estimator.add_external_factor(ExternalFactor {
@@ -1890,6 +1962,35 @@ mod tests {
         };
         assert!(judge(&mut session, &mut imu, 0..40, &grid(0.0), 0.0)[39].1);
         assert!(!judge(&mut session, &mut imu, 40..41, &grid(0.0), 1.0)[0].1);
+    }
+
+    #[test]
+    fn the_rest_before_the_first_move_is_held() {
+        let still = UnitQuaternion::identity();
+        let start = |committed_still: bool| {
+            let mut session = Session::new(rig(), Vec::new()).expect("session");
+            session.committed = true;
+            session.gravity_since_ns = committed_still.then_some(0);
+            session
+        };
+        let mut session = start(true);
+        assert!(session.judge_start_hold(0, &grid(0.0), 0.0, &still));
+        // A gyroscope bias of 0.3 deg/s for 2 s does not end it.
+        let bias = UnitQuaternion::from_scaled_axis(Vector3::new(0.0, 0.0052 / 30.0, 0.0));
+        for k in 1..60 {
+            assert!(session.judge_start_hold(k, &grid(0.1), 0.0, &bias));
+        }
+        // A move of 0.05 px a frame, under any frame-to-frame test, adds up.
+        let held = (1..20)
+            .take_while(|&k| session.judge_start_hold(60 + k, &grid(0.05 * k as f32), 0.0, &still))
+            .count();
+        assert!((4..=5).contains(&held), "held {held} frames");
+        // It does not come back.
+        assert!(!session.judge_start_hold(90, &grid(0.0), 0.0, &still));
+        // Nor does it start when the estimator did not start from stillness.
+        let mut session = start(false);
+        assert!(!session.judge_start_hold(0, &grid(0.0), 0.0, &still));
+        assert!(!session.judge_start_hold(1, &grid(0.0), 0.0, &still));
     }
 
     #[test]
