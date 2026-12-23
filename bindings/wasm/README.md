@@ -243,10 +243,10 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   but is no point of the scene: it moves with the trunk sideways and with
   the roof up and down. In the browser simulator's street, 5 % of such
   observations made the estimate 12 % too fast. On seven ADVIO walks (21
-  stretches of 40 s) the filter took the mean ATE from 1.27 m to 1.12 m
+  stretches of 40 s) the filter took the mean ATE from 1.28 m to 1.17 m
   (ARKit: 0.92 m), the resets from 5 to 3 and the mean scale error from
-  11 % to 8 %; 12 of the 21 improved, most of the gain coming from the worst
-  ones. At 1.5 px the mean was 1.13 m. Left out: advio-23, whose ground truth
+  11 % to 9 %; 12 of the 21 improved, most of the gain coming from the worst
+  ones. 1.5 px did about as well. Left out: advio-23, whose ground truth
   has a steady walk (1.7 to 1.9 steps/s) take 0.35 to 1.7 m a step, and a
   stretch of advio-01 that starts on a moving escalator, which at constant
   speed no IMU can tell from standing. 1 px with a tighter robust loss (0.5) was better
@@ -316,7 +316,30 @@ its median was 0.5–0.7 px a frame below 0.05 m/s, 1 px at 0.1–0.2 m/s and
 2.5 px at 0.3–0.5 m/s. It judges that motion over at least 25 ms (every
 frame at 30 Hz, every other at 60). After 0.18 s under 1.2 px (six frames
 at 30 Hz) it restarts the estimator with its attitude from those motion
-samples alone. After 2 s without stillness it starts anyway, as before.
+samples alone. Points far away hardly move in the image of someone walking,
+so the specific force must also be calm: an RMS about its mean under
+0.8 m/s² over 0.5 s (on seven ADVIO walks 95% of standing still was under it,
+95% of walking over 0.9). After 2 s without stillness it starts in motion.
+
+**Starting in motion** (`src/moving_start.rs`, `MovingStartGate`). Started at
+zero velocity in mid-walk, the estimator triangulates its first points from
+the wrong motion; on ADVIO it took about 5 s to recover, and once ran away to
+the speed limit twice. So the points tracked during the 2 s wait, with the
+gyroscope's rotations and the accelerometer's double integral, are solved for
+the velocity and gravity: in closed form from random samples of 8 tracks,
+then by minimizing the reprojection errors with the gyroscope's bias. The
+estimator starts from that state, with the velocity as a 0.2 m/s prior. If
+under 60% of the tracks fit within 2 px, it tries again every 0.5 s, and
+after 1.5 s starts at zero velocity as before. One solve took 60–130 ms
+(native, one thread, on a busy machine).
+
+On the 21 ADVIO stretches of 40 s above, the ten that start in motion went
+from a mean ATE of 1.43 m to 1.19 m (ARKit: 0.92 m, but it had been running
+since the recording began) and from 2 resets to none; one of them, on an
+escalator at constant speed, still reads as rest. The eleven that start still
+stayed at 0.9 m, nine of them bit for bit. The solve needs the camera and IMU
+clocks aligned: with images one frame (17 ms) off, no tracks fitted and the
+start fell back to zero velocity.
 
 The recordings cannot show what this does for someone who holds still when
 asked: their phones never stop. Replaying them in full (four recordings at
@@ -784,7 +807,8 @@ Besides resets and timing, the replay reports how many landmarks stayed in
 view, how often tracking held and why the frontend dropped tracks: with no
 ground truth, those are what to tune a phone recording by. `--skip-s` and
 `--max-s` replay a slice (a fresh start at any point),
-`--no-still-start` starts without waiting for a still phone,
+`--no-still-start` starts without waiting for a still phone (in `advio`,
+`--no-moving-start` starts at zero velocity when it never is),
 `--no-still-hold` replays without the still hold, `--gpu`
 tracks on the GPU, `--every 2` replays every other frame (a 60 fps
 recording at 30 Hz) and `--estimate-every 2` runs the estimator on every

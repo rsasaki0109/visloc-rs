@@ -152,6 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut record: Option<PathBuf> = None;
     let mut focal_scale = 1.0f64;
     let mut still_start = true;
+    let mut moving_start = true;
     let mut gpu = false;
     let mut estimate_every: Option<u32> = None;
     let mut loops = false;
@@ -184,6 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--focal-scale" => focal_scale = next()?.parse()?,
             // Start (and restart) without waiting for a still phone.
             "--no-still-start" => still_start = false,
+            "--no-moving-start" => moving_start = false,
             "--gpu" => gpu = true,
             "--estimate-every" => estimate_every = Some(next()?.parse()?),
             "--loops" => loops = true,
@@ -270,7 +272,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-ss"])
-        .arg(format!("{:.3}", frames[first][0] - frames[0][0]))
+        // A few ms early: rounded up past the frame, the seek would skip it
+        // and every image would be one frame off.
+        .arg(format!(
+            "{:.3}",
+            (frames[first][0] - frames[0][0] - 0.004).max(0.0)
+        ))
         .arg("-i")
         .arg(iphone.join("frames.mov"))
         .args([
@@ -288,6 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut session = Session::new(rig.clone(), overrides)?;
     session.still_start.enabled = still_start;
+    session.moving_start.enabled = moving_start;
     if let Some(every) = estimate_every {
         session.estimate_every = every;
     }
@@ -401,6 +409,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             run.1 = t_ns;
             run.2 = frame_index;
+        }
+        if let Some(m) = session.last_moving_start.take() {
+            println!(
+                "{:.2} s moving start: speed {:.2} m/s, inliers {:.2}, frame took {:.0} ms",
+                frames[n][0],
+                m.velocity_m_s.norm(),
+                m.inliers,
+                times_ms.last().unwrap()
+            );
         }
         if tracks_out.is_some() {
             for &(id, x, y) in &update.tracks {
