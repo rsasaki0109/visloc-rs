@@ -96,6 +96,11 @@ walks lose by it (ADVIO's four, 142 to 244 m: 2.7 m off on average with the
 demo's noise, 3.6 m with a third), so the other pages keep theirs. In 1 of the
 18 rooms, with a browser's motion, it made things much worse (40 % off after a
 restart of the tracker; 3 % before), against 2 rooms over 30 % off without it.
+There the estimate had run away, and was only given up at 3 m/s. The plan page
+gives up at 2 m/s (the iPads never went over 1.9): that room is then 1 % off,
+and no other got worse. This limit was chosen on all 18 rooms, so it has not
+been checked on others.
+
 On the second virtual home it brought the sizes closer, but joined the
 corridor to the living room.
 

@@ -212,6 +212,8 @@ const phone = new PhoneVio(video, {
 // The default suits long walks. In rooms it makes distances too short: with a
 // third of it, half as wrong in 18 real ones (docs/floor_plan.md).
 phone.imuNoise = 1 / 3;
+// Nobody films a room faster; a lost estimate is then noticed sooner.
+phone.maxSpeed = 2;
 
 function plotMap(t, width, map) {
   planning = true;
