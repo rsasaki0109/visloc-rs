@@ -23,6 +23,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 nalgebra = "0.33"
 serde_json = "1"
 visloc-core = { path = "../../crates/core" }
+visloc-io = { path = "../../crates/io" }
+visloc-mvs = { path = "../../crates/mvs" }
 visloc-slam = { path = "../../pipelines/slam" }
 visloc-vision = { path = "../../crates/vision" }
 
@@ -32,6 +34,8 @@ console_error_panic_hook = "0.1"
 # turns it on for the whole graph)
 getrandom = { version = "0.2", features = ["js"] }
 js-sys = "0.3"
+# PatchMatch on WebGPU (`Session::densify`)
+visloc-mvs = { path = "../../crates/mvs", features = ["gpu"] }
 # SIFT and matching on WebGPU (`Session::init_gpu`)
 visloc-sift-gpu = { path = "../../crates/sift-gpu", features = ["gpu"] }
 wasm-bindgen = "0.2"

@@ -32,6 +32,24 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   - a COLMAP dataset (`colmap.zip`) for 3DGS trainers;
   - PLY (the points);
   - JSON (the cameras, intrinsics and points).
+- After a model, **Make the dense point cloud** runs `visloc-mvs`'s
+  PatchMatch multi-view stereo (ACMMP: two scales, a planar prior pass and
+  a geometric pass per scale) on 640 px images (`?dense=480` to change it)
+  with 6 source views each, then fuses the depth maps into a coloured
+  point cloud, drawn in place of the sparse points and saved as
+  `dense.ply` (positions, normals, colours). PatchMatch runs on WebGPU,
+  awaited so nothing blocks (`Session::densify`, `densify_gpu`); fusion on
+  the CPU. Without WebGPU it falls back to the CPU with a light schedule,
+  which takes minutes (see `docs/web-wasm-sfm_plan.md` §9).
+- After the dense points, **Make a DEM and an orthophoto** (for aerial and
+  drone sets) rasters them over the ground plane the photos suggest
+  (`Session::rasters`, `visloc_mvs::raster`): `dem.asc` (an ESRI ASCII
+  grid, the top surface with trees and buildings), `dem.json` (its frame in
+  the model), `relief.png` and `ortho.png`, and the GeoTIFFs `dem.tif` and
+  `ortho.tif`. When at least 3 photos, spread over more than a few metres,
+  have a GPS fix with an altitude in their EXIF, they are on the UTM grid in
+  metres and open in place in QGIS (to the fixes' accuracy: metres); else
+  they are in the model's arbitrary units, and the page says why.
 - `colmap.zip` holds `images/` and `sparse/0/` (`cameras.txt`, `images.txt`,
   `points3D.txt`, from `colmap_text`).
   - The photos go in at their own size, and the intrinsics and keypoints

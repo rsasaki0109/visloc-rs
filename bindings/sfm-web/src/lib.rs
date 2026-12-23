@@ -11,6 +11,12 @@
 //! mapper stay on the CPU. The same functions build natively, where the tests
 //! run them on a synthetic scene.
 
+mod dense;
+
+#[cfg(target_arch = "wasm32")]
+pub use dense::densify_gpu;
+pub use dense::{densify, exif_fix, rasters, split_points, Dense, DenseOptions, Rasters};
+
 use image::RgbImage;
 use nalgebra::{Point2, Vector3};
 use visloc_core::types::Camera;
@@ -592,14 +598,19 @@ mod web {
     }
 
     /// A photo's EXIF (see [`read_exif`]) as `[35 mm focal length,
-    /// orientation]`, 0 for what it does not say.
+    /// orientation]`, 0 for what it does not say, then its GPS fix (see
+    /// [`exif_fix`]) as latitude, longitude and altitude if it has one.
     #[wasm_bindgen]
     pub fn photo_exif(bytes: &[u8]) -> Vec<f64> {
         let exif = read_exif(bytes);
-        vec![
+        let mut out = vec![
             exif.focal_35mm.unwrap_or(0.0),
             exif.orientation.map_or(0.0, f64::from),
-        ]
+        ];
+        if let Some(fix) = exif_fix(bytes) {
+            out.extend([fix.lat, fix.lon, fix.alt]);
+        }
+        out
     }
 
     /// [`focal_from_35mm`] for the page.
@@ -629,6 +640,12 @@ mod web {
         gpu: Option<Gpu>,
         /// The last `reconstruct`'s model.
         model: Option<Model>,
+        /// Every photo at its working size, for the dense step.
+        images: Vec<RgbImage>,
+        /// The last `densify`'s points.
+        dense: Option<Dense>,
+        /// Each photo's GPS fix, as far as set.
+        fixes: Vec<Option<visloc_mvs::Fix>>,
     }
 
     impl State {
@@ -664,6 +681,9 @@ mod web {
                     verified: Vec::new(),
                     gpu: None,
                     model: None,
+                    images: Vec::new(),
+                    dense: None,
+                    fixes: Vec::new(),
                 })),
             }
         }
@@ -673,6 +693,16 @@ mod web {
         /// before `match_some`.
         pub fn set_focal(&self, focal_px: f64) {
             self.state.borrow_mut().focal_px = focal_px;
+        }
+
+        /// Photo `index`'s GPS fix (WGS84 degrees, metres), for `rasters`.
+        pub fn set_fix(&self, index: u32, lat: f64, lon: f64, alt: f64) {
+            let fixes = &mut self.state.borrow_mut().fixes;
+            let index = index as usize;
+            if fixes.len() <= index {
+                fixes.resize(index + 1, None);
+            }
+            fixes[index] = Some(visloc_mvs::Fix { lat, lon, alt });
         }
 
         /// Run SIFT and matching on WebGPU from now on. Resolves to the
@@ -766,6 +796,7 @@ mod web {
                 let p = found.map_err(err)?;
                 let n = p.features.keypoints.len() as u32;
                 s.photos.push(p);
+                s.images.push(img);
                 Ok(JsValue::from(n))
             })
         }
@@ -876,6 +907,119 @@ mod web {
             Ok(json)
         }
 
+        /// Dense reconstruction of the last model (see [`densify`]): PatchMatch
+        /// on images whose long side is `max_size` with `sources` source
+        /// views each, on WebGPU when the browser has it (else on the CPU,
+        /// far slower), then fusion. `on_log` receives a line per stage.
+        /// Resolves to `[positions, colours]`: `x y z` (`Float32Array`) and
+        /// `r g b` (`Uint8Array`) per point.
+        pub fn densify(
+            &self,
+            max_size: u32,
+            sources: u32,
+            on_log: js_sys::Function,
+        ) -> js_sys::Promise {
+            let state = Rc::clone(&self.state);
+            future_to_promise(async move {
+                let mut log = |line: &str| {
+                    let _ = on_log.call1(&JsValue::NULL, &JsValue::from_str(line));
+                };
+                let options = DenseOptions {
+                    max_image_size: max_size,
+                    num_sources: sources as usize,
+                    ..DenseOptions::default()
+                };
+                // Model, photos and images are taken out of the state while
+                // the GPU is awaited, and put back after.
+                let (model, photos, images) = {
+                    let mut s = state.borrow_mut();
+                    let model = s.model.take().ok_or_else(|| err("no model yet"))?;
+                    (
+                        model,
+                        std::mem::take(&mut s.photos),
+                        std::mem::take(&mut s.images),
+                    )
+                };
+                let gpu = match gpu_patch_match().await {
+                    Ok(gpu) => {
+                        log("PatchMatch on WebGPU");
+                        Some(gpu)
+                    }
+                    Err(e) => {
+                        log(&format!("PatchMatch on the CPU, one thread: {e}"));
+                        None
+                    }
+                };
+                let points = match &gpu {
+                    Some(gpu) => {
+                        densify_gpu(&model, &photos, &images, &options, gpu, &mut log).await
+                    }
+                    None => {
+                        let cpu = DenseOptions {
+                            scales: 1,
+                            iterations: 2,
+                            planar_prior: false,
+                            ..options
+                        };
+                        densify(&model, &photos, &images, &cpu, &mut log)
+                    }
+                };
+                let mut s = state.borrow_mut();
+                s.model = Some(model);
+                s.photos = photos;
+                s.images = images;
+                let dense = points.map_err(err)?;
+                let (positions, colours) = split_points(&dense.points);
+                s.dense = Some(dense);
+                let out = js_sys::Array::new();
+                out.push(&js_sys::Float32Array::from(&positions[..]));
+                out.push(&js_sys::Uint8Array::from(&colours[..]));
+                Ok(out.into())
+            })
+        }
+
+        /// The last `densify`'s points as a binary PLY (positions, normals,
+        /// colours), in the model's frame.
+        pub fn dense_ply(&self) -> Vec<u8> {
+            let s = self.state.borrow();
+            visloc_mvs::ply_bytes(s.dense.as_ref().map_or(&[][..], |d| &d.points[..]))
+        }
+
+        /// A DEM and an orthophoto of the last `densify`'s points (see
+        /// [`rasters`]), the DEM at most `max_size` cells on a side and the
+        /// orthophoto `ortho_scale` pixels per cell, georeferenced when the
+        /// photos' fixes (`set_fix`) allow it. Returns `[dem.asc (text),
+        /// dem.json (text), shaded relief PNG, orthophoto PNG, DEM GeoTIFF,
+        /// orthophoto GeoTIFF]`; `on_log` receives a line per step.
+        pub fn rasters(
+            &self,
+            max_size: u32,
+            ortho_scale: u32,
+            on_log: js_sys::Function,
+        ) -> Result<js_sys::Array, JsValue> {
+            let s = self.state.borrow();
+            let dense = s.dense.as_ref().ok_or_else(|| err("no dense points yet"))?;
+            let options = visloc_mvs::RasterOptions {
+                max_size: max_size as usize,
+                ortho_scale: ortho_scale as usize,
+                ..visloc_mvs::RasterOptions::default()
+            };
+            let Rasters { dem, ortho } = rasters(dense, &s.fixes, &options, &mut |line| {
+                let _ = on_log.call1(&JsValue::NULL, &JsValue::from_str(line));
+            })
+            .map_err(err)?;
+            let out = js_sys::Array::new();
+            out.push(&JsValue::from_str(&dem.esri_ascii()));
+            out.push(&JsValue::from_str(&dem.metadata_json()));
+            let relief = visloc_mvs::png_rgba(dem.width, dem.height, &dem.hillshade_rgba());
+            out.push(&js_sys::Uint8Array::from(&relief[..]));
+            let ortho_png = visloc_mvs::png_rgba(ortho.width, ortho.height, &ortho.rgba);
+            out.push(&js_sys::Uint8Array::from(&ortho_png[..]));
+            out.push(&js_sys::Uint8Array::from(&dem.geotiff()[..]));
+            out.push(&js_sys::Uint8Array::from(&ortho.geotiff(&dem)[..]));
+            Ok(out)
+        }
+
         /// The model as COLMAP text (see [`colmap_text`]) for the photos
         /// at `width` x `height`: `[cameras.txt, images.txt, points3D.txt]`.
         pub fn colmap(&self, width: u32, height: u32) -> Result<Vec<String>, JsValue> {
@@ -883,6 +1027,27 @@ mod web {
             let model = s.model.as_ref().ok_or_else(|| err("no model yet"))?;
             Ok(colmap_text(model, &s.photos, width, height).into())
         }
+    }
+
+    /// A WebGPU device for PatchMatch, separate from SIFT's.
+    async fn gpu_patch_match() -> Result<visloc_mvs::GpuPatchMatch, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::BROWSER_WEBGPU,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| format!("no WebGPU adapter: {e}"))?;
+        let ctx = GpuContext::from_adapter(instance, &adapter)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(visloc_mvs::GpuPatchMatch::with_context(ctx))
     }
 }
 

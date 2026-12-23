@@ -16,6 +16,23 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a dense step after
+  the model. **Make the dense point cloud** runs `visloc-mvs`'s PatchMatch
+  (ACMMP) on WebGPU in the worker, fuses the maps into a coloured cloud,
+  draws it and saves `dense.ply`. For it, `visloc-mvs` gained
+  `multi_scale_depth_maps_async` (and `geometric_pass_async`,
+  `planar_prior_pass_async`) over an `AsyncEstimators` trait, non-blocking
+  `GpuPatchMatch::estimate*_async`, `Workspace::from_images`,
+  `parse_text_model` and `ply_bytes`; the blocking functions run the same
+  code, and their results are unchanged. Prompted by WebSfM
+  (arXiv:2612.31255); see docs/web-wasm-sfm_plan.md §9.
+- DEM and orthophoto from a dense cloud: `visloc_mvs::raster` (`dem`,
+  `orthophoto`, `GroundFrame`), in the browser SfM after the dense step
+  (`dem.asc`, `dem.json`, `relief.png`, `ortho.png`) and in its native
+  example (`photos --dense 640 --raster <dir>`). Photos with GPS fixes in
+  their EXIF place them on the UTM grid in metres (`visloc_mvs::georef`),
+  as GeoTIFFs (`dem.tif`, `ortho.tif`); without, they are in the model's
+  units.
 - `visloc_objects::store_map` and `examples/objects_store_map.rs`: a metric 3D
   map of a store's shelves and products from a phone's walk, from the browser
   demo's VIO (or a COLMAP model) and product boxes, with scripts for a virtual
