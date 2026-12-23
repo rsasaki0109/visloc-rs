@@ -53,6 +53,9 @@
   #counts span { font-size: 13px; color: var(--muted); }
   #tools { position: absolute; right: 12px; bottom: max(14px, env(safe-area-inset-bottom)); display: flex; gap: 8px; }
   #stats { position: absolute; left: 16px; bottom: max(16px, env(safe-area-inset-bottom)); max-width: 45%; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #ticks { position: absolute; left: 0; right: 0; top: max(10px, env(safe-area-inset-top)); display: flex; justify-content: center; gap: 8px; }
+  #ticks span { padding: 3px 12px; border-radius: 14px; background: rgba(20, 22, 26, 0.82); color: #ffc46b; font-size: 15px; font-variant-numeric: tabular-nums; }
+  #ticks .ok { background: #17803d; color: #fff; }
   #status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 6px 14px; border-radius: 10px; background: rgba(20, 22, 26, 0.82); color: #fff; font-size: 15px; text-align: center; }
   @media (orientation: landscape) { #stage { grid-template: 100% / 36% 64%; } .done #stage { grid-template: 100% / 0 100%; } }
 </style>
@@ -84,6 +87,7 @@
   <div id="camera">
     <video id="video" playsinline muted></video>
     <canvas id="overlay"></canvas>
+    <div id="ticks"><span id="t-floor"></span><span id="t-ceiling"></span><span id="t-walls"></span></div>
     <div id="status" role="status" hidden></div>
   </div>
   <div id="scene">
@@ -93,7 +97,7 @@
     <div id="stats"></div>
     <div id="rough" data-t="rough"></div>
     <div id="tools">
-      <button class="main" id="b-finish" data-t="finish"></button>
+      <button id="b-finish" data-t="finish"></button>
       <button id="b-back" data-t="back"></button>
       <button id="b-data" data-t="data"></button>
       <button class="main" id="b-image" data-t="image"></button>

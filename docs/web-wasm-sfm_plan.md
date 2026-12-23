@@ -35,6 +35,13 @@ visitor's photos dropped as files or folders, and starts the mapper from
 their EXIF's 35 mm equivalent focal length. Still open: threads, video, and
 photos of several sizes (one camera each).
 
+And a dense step after the mapper (W5, §9): `Session::densify` runs
+`visloc-mvs`'s PatchMatch (ACMMP: multi-scale, planar prior, geometric
+consistency) on WebGPU in the page's worker and fuses the maps into a
+coloured point cloud the page draws and exports (`dense.ply`). From it,
+`Session::rasters` makes a DEM and an orthophoto. Still open there: a GPU
+fusion and colour balancing.
+
 ## 0. Product UX (the target)
 
 > No upload, no install, no setup. Drop images or a video, run the pipeline in
@@ -214,3 +221,189 @@ Minimum microbenchmarks before any performance claim:
 
 (Both since superseded by `bindings/sfm-web`, except the string export; see
 the status at the top.)
+
+## 9. Reference: WebSfM, and the dense step (W5)
+
+F. Dahle, "WebSfM: photogrammetry in a browser tab", arXiv:2612.31255
+(December 2026; MIT code at github.com/fdahle/websfm). It is the closest
+prior art to this page: Rust kernels compiled to WebAssembly, with WebGPU
+shaders, running SfM *and* multi-view stereo in a tab, and producing dense
+clouds, DEMs, orthophotos and meshes. It compares against COLMAP, Metashape
+and OpenDroneMap on ETH3D, drone (EuroSDR RPAS, UseGeo, Mill19) and
+historical film datasets.
+
+| | WebSfM | `bindings/sfm-web` |
+|---|---|---|
+| Features | SIFT; ALIKED, DISK, SuperPoint (ONNX) | SIFT (VLFeat-compatible, WebGPU or CPU) |
+| Matching | NN + ratio, or LightGlue; RANSAC F | ratio-tested mutual NN (WebGPU or CPU); two-view verification |
+| Mapper | E seed pair, P3P PnP, LM BA (Huber, Schur) | the COLMAP-port incremental mapper |
+| Lenses | Brown-Conrady, Kannala-Brandt | one PINHOLE camera, one photo size |
+| Dense | PatchMatch with planar priors, depth fusion | **PatchMatch (ACMMP) on WebGPU, CPU fusion (W5)** |
+| Rasters | DEM, orthophoto, mesh | **DEM, orthophoto** (mesh natively only: TSDF) |
+
+What to take from it, in order:
+
+1. **Dense in the tab (done, W5).** `visloc-mvs` already had a wgpu
+   PatchMatch; what kept it out of the browser was the blocking readback
+   (`device.poll(wait)`), which a page cannot do. Now:
+   - `visloc-mvs` reads its model and images from memory
+     (`parse_text_model`, `Workspace::from_images`), writes PLY to memory
+     (`ply_bytes`), and has a clock that stands still on wasm
+     (`time_compat`, as `visloc-slam`'s).
+   - The multi-scale pipeline is async at its core
+     (`multi_scale_depth_maps_async` over an `AsyncEstimators` trait);
+     the existing blocking functions drive the same code with a waker that
+     never waits, so native results do not change (the dense PLY of the
+     courtyard sample is byte-identical before and after).
+   - `GpuPatchMatch` reads back without blocking (`estimate_async` and
+     friends) and implements `AsyncEstimators`. Natively the readback still
+     polls the device to completion, so its blocking API is unchanged.
+   - `sfm-web` keeps each photo at its working size and, after the model,
+     `Session::densify(max_size, sources, on_log)` runs the passes on a
+     second WebGPU device (SIFT's stays as it is), then fusion on the CPU.
+     Without WebGPU it falls back to the CPU with a light schedule (one
+     scale, two iterations, no planar prior), which is slow (below).
+2. **DEM and orthophoto rasters (done).** `visloc_mvs::raster`, on the
+   CPU, natively (`examples/photos.rs --raster <dir>`) and in the page:
+   - *Ground frame* (without GPS): up is against the mean viewing direction when the
+     photos mostly look one way (a nadir set), else against their mean
+     image-down direction. It is a guess from the photos, not a levelled
+     frame: a set tilted as a whole gives a tilted DEM.
+   - *DEM*: per cell, the 90% quantile of the points' heights; cells far
+     off their neighbours' median take it; holes within 4 cells are filled.
+     It is a surface model (DSM): trees and buildings are in it, the ground
+     below them is not.
+   - *Orthophoto*: each pixel's surface point takes its colour from the
+     view most directly above it whose fused depth there does not
+     disagree (which would mean an occluder).
+   - *Files*: `dem.asc` (ESRI ASCII grid), `dem.json` (the ground frame in
+     the model), `relief.png`, `ortho.png`.
+   - *Georeferencing*: from the photos' GPS fixes when they allow it (see
+     below), as GeoTIFFs; else units are the model's (arbitrary scale).
+   - *Limits*: colours are not balanced, so exposure changes show as seams.
+3. **Its benchmarks.** Run the page (headless, as §1 and the README do) on
+   ETH3D and a small drone set and report against native COLMAP, so the
+   page's numbers sit next to WebSfM's.
+4. Later: other lens models (needs undistortion before MVS, which assumes
+   PINHOLE), photos of several sizes, wasm threads for the CPU paths.
+
+### Measurements (ETH3D courtyard sample, 38 photos at 800 px)
+
+Native, one thread (`RAYON_NUM_THREADS=1`, the page's CPU fallback), with
+`examples/photos.rs --dense`:
+
+| schedule | images | time | points |
+|---|---|---|---|
+| default (2 scales, planar prior, 1 geometric pass, 6 sources) | 640 px | > 8 min (stopped after the first scale's photometric and prior passes: 230 s + 250 s) | – |
+| light (1 scale, 2 iterations, no prior, 1 geometric pass, 4 sources) | 400 px | 455 s | 164,624 |
+
+So the CPU path is a fallback only; the page is meant to densify on
+WebGPU.
+
+In headless Chromium with WebGPU on SwiftShader (a software Vulkan, so
+far slower than any real GPU; SfM with `?cpu`), the page's whole path, from
+picking photos to the drawn dense cloud and `dense.ply`:
+
+| photos | dense images | PatchMatch on | dense time | points |
+|---|---|---|---|---|
+| 10 | 240 px (default schedule) | WebGPU (SwiftShader) | 187 s | 40,453 |
+| 10 | 240 px (same) | native CPU, 4 threads | 43 s | 40,152 |
+| 8 | 160 px (same) | WebGPU (SwiftShader) | 71 s | 10,380 |
+
+The GPU and CPU passes agree (planar priors cover 91.4% / 94.8% of pixels
+at the two scales on WebGPU, 91.3% / 94.8% on the CPU; fused point counts
+within 1%). Times on a real GPU are still to be measured (§5).
+
+### Rasters on a drone set
+
+The first 20 photos of OpenDroneMap's `odm_data_toledo` (DJI FC300X, nadir;
+not in this repository), SfM at 800 px, 20 of 20 placed. No reference DEM
+was compared; the results were checked by eye.
+
+| photos | dense images | where | points | dense time | DEM | covered | orthophoto coloured | raster time |
+|---|---|---|---|---|---|---|---|---|
+| 20 | 320 px | native CPU, 4 threads | 245,735 | 159 s | 363 x 339 | 94% | 95% | 0.2 s |
+| 20 | 640 px | native CPU, 4 threads | 1,019,074 | 822 s | 740 x 690 | 93% | 89% (before views without a depth were used as a second choice) | 0.9 s |
+| 8 | 160 px | headless Chromium, WebGPU on SwiftShader | 19,019 | 61 s | 103 x 94 | 95% | 97% | < 0.1 s |
+
+The 8-photo DEM slopes across the whole scene, which the 20-photo one does
+not: its refined focal length is 530.7 px against 459.0 px with 20 photos.
+A few nadir photos at one height hardly constrain the focal length, so
+small sets need a known one, or GNSS, before their heights can be trusted.
+
+### Georeferencing
+
+`visloc_mvs::georef` fits the model to the photos' EXIF GPS fixes: each is
+taken to UTM (WGS84, the first fix's zone; within 1 mm of PROJ on four test
+points), and a similarity with outlier rejection maps the camera centres
+onto them. The rasters are then on the UTM grid in metres, and `dem.tif` and
+`ortho.tif` are GeoTIFFs with the EPSG code.
+
+- Fixes near one line (under 10 m standard deviation across it) do not say
+  how the model rolls about that line: that one angle comes from the photos'
+  mean viewing direction, the rest from the fixes.
+- With fewer than 3 fixes with an altitude, or under 5 m of spread, the
+  rasters stay in the model's units, and the page says why.
+- The fixes also take part in the SfM itself (next section).
+- Heights are as good as the EXIF altitude, which can be off by a large
+  constant: Toledo's puts the ground at about 5 to 10 m. Differences in
+  height do not suffer from that.
+
+On the Toledo photos:
+
+| photos | dense images | fit RMS (horizontal, vertical) | check |
+|---|---|---|---|
+| 20 | 320 px | 0.8 m, 0.4 m | ground slope 0.1% or less along either axis |
+| 12, one strip | 160 px | 0.4 m, 0.3 m | vertical was 1.3 m (page run) with both level angles from the photos |
+
+These are residuals on the fixes used, not errors against survey points.
+Against the orthophoto OpenDroneMap publishes with the set (a picture
+without coordinates), matched by SIFT, ours is turned by 0.09 degrees and
+its two axes' scales differ by 0.4%; that checks north, handedness and
+shape, not position or scale. `rasterio` reads both files as EPSG:32617.
+
+### GPS in the SfM
+
+With the same minimum of fixes (3, over 5 m of spread), they are used twice
+before the rasters:
+
+- **Which photos to match.** Above 40 photos the page matches each photo
+  with the next 8 only, which misses the neighbouring strips of a flight.
+  With GPS each is also matched with its 16 nearest
+  (`photo_pairs`). Videos have no fixes and are matched as before.
+- **In the mapper's global bundle adjustments.** The COLMAP port gained
+  `PipelineOptions::position_priors` (COLMAP's `use_prior_position`): each
+  global BA first moves the model onto the fixes, then holds the camera
+  centres to them, sigma 1 m horizontal and 2 m vertical, under a Cauchy
+  loss that lets go of bad ones. Off without fixes: the courtyard sample's
+  model is byte for byte what it was.
+
+All 87 photos of the Toledo set (strips in two directions, 800 px, 2,000
+keypoints), every fifth photo's GPS withheld from the run; RMS distance of
+those 17 cameras from their own fixes after a similarity on the other 70:
+
+| pairs | BA priors | pairs matched | withheld, horizontal | withheld, vertical |
+|---|---|---:|---:|---:|
+| next 8 | no | 660 | 3.55 m | 1.87 m |
+| next 8 | yes | 660 | 3.32 m | 1.83 m |
+| **next 8 and 16 nearest** | **yes** | 1,098 | **1.48 m** | 2.61 m |
+| every pair | no | 3,741 | 1.48 m | 2.63 m |
+| every pair | yes | 3,741 | 1.47 m | 2.63 m |
+
+- **Here the pairs are the gain**: as good as matching everything, for 29%
+  of the pairs. The priors add little once the block is well tied.
+- **The vertical figure gets worse, by 0.7 m.** Against the
+  well-tied models the first 34 photos' altitudes are about 2 m off one way
+  and most of the others' a few metres the other; there is no reference
+  that says which is right.
+- **The priors matter for long, weakly tied captures.** On a synthetic 1 km
+  road flight (two strips of 40 photos, few and noisy keypoints), they take
+  the error of the camera positions from 6.1 m (after the best similarity)
+  to 1.2 m.
+- **Poor fixes do not bend a good model.** The courtyard photos with 5 m of
+  noise (10 m vertical) and two 30 m jumps: 0.07 m from the model without
+  GPS, over a 10 m spread, the same as with 1 m of noise. The model's own
+  scale was 23% off its true value there; `rasters` fits its scale anew.
+
+In the page (headless Chromium, CPU), 45 of these photos matched 519 pairs
+instead of 324 and all were placed, in 152 s.

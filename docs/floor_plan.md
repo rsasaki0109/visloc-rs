@@ -24,6 +24,15 @@ odometry (VIO) gives it, with the poses:
 <https://rsasaki0109.github.io/visloc-rs/plan/>, with a demo that needs no
 camera ([bindings/plan-web](../bindings/plan-web/README.md)).
 
+While you walk, the page says what is still missing: ticks for the floor and
+the ceiling (one after the other is enough) once their heights stay the same,
+and how much of the room's walls was looked at. Walls that no picture showed
+yet are orange, in the plan and over the video, with the way to turn. A room is
+done when 90 % of its walls were seen, with no gap over 0.8 m, the phone has
+looked in every direction from inside it, and its area stays within 4 %. That
+says enough was seen, not that the sizes are right. Walls still missing at the
+end stay orange: they are guesses.
+
 ## Run
 
 On the virtual home (Node with Playwright, ffmpeg, three.js, onnxruntime,
@@ -51,7 +60,9 @@ simulated IMU), with a map every 10th frame and after the final pass:
 | Door | 0.75 m | 0.80 m |
 
 With a map every 25th or 30th frame, as on a slow phone, areas were off by up
-to 13 % and one run lost the L's corner.
+to 13 % and one run lost the L's corner. Played live in the page (a slow
+computer, once), the second home came out 19 % too large in all, its living
+room 25 %.
 
 The method was made on that home. On a second one (`--home corridor`, 36 s)
 that it had not seen, it found all three rooms and both doors:
@@ -67,11 +78,44 @@ So there the VIO's scale makes most of the error. Dropping the first 3 to 5
 seconds of a walk broke 3 of 6 plans of the two homes: the first look
 around matters.
 
+### Real rooms
+
+18 rooms of [ARKitScenes](https://github.com/apple/ARKitScenes) (walks through
+real homes with an iPad, 30 to 74 s), replayed on a desktop from the video and
+the motion sensors alone, against ARKit's path and its LiDAR mesh.
+`scripts/floor_plan/arkit_home.py` makes the recordings. How far the walked
+distances were off, as the median over the rooms:
+
+| The VIO's IMU noise | 11 rooms used to choose it | 7 rooms kept aside | all 18, motion as a browser gives it |
+|---|---|---|---|
+| As in the SLAM demo | 6.7 % | 3.7 % | 10.2 % |
+| A third (what the iPhone of ADVIO measures) | 2.8 % | 2.4 % | 4.8 % |
+
+Too much noise lets distances shrink, so the plan page takes a third. Longer
+walks lose by it (ADVIO's four, 142 to 244 m: 2.7 m off on average with the
+demo's noise, 3.6 m with a third), so the other pages keep theirs. In 1 of the
+18 rooms, with a browser's motion, it made things much worse (40 % off after a
+restart of the tracker; 3 % before), against 2 rooms over 30 % off without it.
+There the estimate had run away, and was only given up at 3 m/s. The plan page
+gives up at 2 m/s (the iPads never went over 1.9): that room is then 1 % off,
+and no other got worse. This limit was chosen on all 18 rooms, so it has not
+been checked on others.
+
+On the second virtual home it brought the sizes closer, but joined the
+corridor to the living room.
+
+Laid over the mesh, most outlines follow the main room's walls. Not all: with
+a browser's motion one room of the 18 gave no plan, and others lost a part of
+the room or gained one that is not there. Slanted walls and bays come out as
+steps. With ARKit's poses instead of the VIO's the large rooms fit almost
+everywhere, so the tracker still makes most of the error.
+
 An update takes about 55 ms on a desktop core, the final pass 1.1 s.
 
 ## Limits
 
-- **Not tried in a real home.** The sizes are estimates, not for contracts or
+- **Not tried live on a phone in a real home**, only on recordings of real
+  rooms. The sizes are estimates, not for contracts or
   building work.
 - Walls stand at right angles, and the ceiling is level and one height.
 - Windows are not found, nor doors that nobody walked through; rooms not

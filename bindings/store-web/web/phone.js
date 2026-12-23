@@ -98,6 +98,8 @@ export class PhoneVio {
     this.rig = null;
     this.demo = null;
     this.speed = 1; // of the demo, at most
+    this.imuNoise = 1; // of IMU_DEFAULT's white noise, with the camera
+    this.maxSpeed = 3; // m/s, with the camera: faster, and the estimate starts over
     this.capture = document.createElement("canvas");
     this.context = this.capture.getContext("2d", { willReadFrequently: true });
     this.history = []; // { t (ms), g }
@@ -219,6 +221,8 @@ export class PhoneVio {
         imuFromCamera: [...imuFromCamera(angle), ...this.calibration.cameraOffset],
         imuRateHz: Math.max(20, Math.round(this.motionPeriod > 0 ? 1000 / this.motionPeriod : 60)),
         ...IMU_DEFAULT,
+        accelNoise: IMU_DEFAULT.accelNoise * this.imuNoise,
+        gyroNoise: IMU_DEFAULT.gyroNoise * this.imuNoise,
         frameRateHz: 30,
       };
     }
@@ -232,7 +236,7 @@ export class PhoneVio {
     this.starting = true;
     this.worker.postMessage({
       type: "start", rig: this.rig, gpu: true, estimateEvery: 1, loops: false,
-      watchdog: { enabled: true, stillStart: !this.demo, stillHold: true },
+      watchdog: { enabled: true, stillStart: !this.demo, stillHold: true, maxSpeed: this.demo ? 3 : this.maxSpeed },
     });
     if (!this.demo) {
       // The first frame's attitude averages the half second before it.

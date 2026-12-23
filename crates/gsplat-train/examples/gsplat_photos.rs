@@ -80,7 +80,7 @@ use visloc_gsplat_train::photos::{
     build_photo_dataset, calibrate_insv_lenses, parse_camera_row, BackLens, PhotoSfmConfig,
 };
 use visloc_gsplat_train::trainer::{TrainConfig, Trainer};
-use visloc_gsplat_train::video_frames::{extract_video_frames, VideoFrameOptions};
+use visloc_gsplat_train::video_frames::{video_frames, VideoFrameOptions, VideoFrames};
 
 const USAGE: &str = "\
 usage: gsplat_photos --images <folder> --out <work dir> [options]
@@ -327,23 +327,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) if video.is_some() => {
             let video = video.as_deref().unwrap_or_else(|| unreachable!());
             let frames = out.join("frames");
-            let have = std::fs::read_dir(&frames).map_or(0, |d| {
-                d.filter_map(|e| e.ok())
-                    .filter(|e| e.path().extension().is_some_and(|x| x == "jpg"))
-                    .count()
-            });
-            if have > 0 {
-                println!("video: reusing the {have} frames in {}", frames.display());
+            // A panorama's --max-size is its faces' size, not its own.
+            video_opts.max_size = if sfm.equirect || sfm.equirect_native {
+                0
             } else {
-                // A panorama's --max-size is its faces' size, not its own.
-                video_opts.max_size = if sfm.equirect || sfm.equirect_native {
-                    0
-                } else {
-                    sfm.max_size
-                };
-                let t = Instant::now();
-                let report = extract_video_frames(video, &frames, &video_opts)?;
-                println!(
+                sfm.max_size
+            };
+            let t = Instant::now();
+            match video_frames(video, &frames, &video_opts)? {
+                VideoFrames::Reused(n) => {
+                    println!("video: reusing the {n} frames in {}", frames.display())
+                }
+                VideoFrames::Cut(report) => println!(
                     "video: kept {} of {} frames sampled at {} fps (the sharpest of every {}) \
                      in {} ({:.1} s)",
                     report.kept(),
@@ -352,7 +347,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     video_opts.sharpest_of.max(1),
                     frames.display(),
                     t.elapsed().as_secs_f64()
-                );
+                ),
             }
             frames
         }

@@ -99,6 +99,13 @@ pub struct PipelineOptions {
     /// geometry difference is caused by the initial-pair choice (see
     /// `docs/colmap_rig_mapper_port_plan.md` §4.2 item 1).
     pub forced_init_pair: Option<(ImageT, ImageT)>,
+    /// COLMAP's `use_prior_position`: camera centres known beforehand (GPS
+    /// fixes in a metric frame), indexed by image id. Once enough registered
+    /// images have one, every global BA moves the model into their frame and
+    /// holds it to them, which also takes out the bending a long capture
+    /// accumulates. Single-camera frames only. `None` (the default) changes
+    /// nothing.
+    pub position_priors: Option<crate::incremental_sfm::SfmPositionPriors>,
 }
 
 impl Default for PipelineOptions {
@@ -124,6 +131,7 @@ impl Default for PipelineOptions {
             local_ba: BundleAdjustmentOptions::local(),
             global_ba: BundleAdjustmentOptions::global(),
             forced_init_pair: None,
+            position_priors: None,
         }
     }
 }
@@ -629,6 +637,7 @@ pub struct RunResult {
 /// mapper's run log.
 pub fn run(options: &PipelineOptions, db: &DatabaseCache) -> RunResult {
     let mut mapper = IncrementalMapper::new();
+    mapper.position_priors = options.position_priors.clone();
     let mut kept: Vec<ModelResult> = Vec::new();
     let num_images = db.num_images();
 
@@ -745,6 +754,153 @@ mod tests {
         build_synthetic_central_rig_scene, build_synthetic_lens_scene, build_synthetic_rig_scene,
         build_synthetic_spherical_scene, build_three_view_scene,
     };
+
+    /// A flight along a road: two nadir strips of 40 photos, 30 m apart and
+    /// 60 m up, few keypoints, up to `noise_px` off, matched to near
+    /// neighbours only. The errors add up along it and the model bends.
+    /// Returns the photos' keypoints and matches, and the true centres.
+    #[allow(clippy::type_complexity)]
+    fn bending_block(noise_px: f64) -> (DatabaseCache, Vec<Point3<f64>>) {
+        let camera = visloc_core::types::Camera::pinhole(1, 1000, 750, 800.0, 800.0, 500.0, 375.0);
+        let noise = |k: usize| ((k as f64 * 12.9898).sin() * 43_758.545_3).fract();
+        let ground: Vec<Point3<f64>> = (0..1700)
+            .map(|k| {
+                Point3::new(
+                    490.0 + 540.0 * noise(3 * k),
+                    15.0 + 50.0 * noise(3 * k + 1),
+                    4.0 * noise(3 * k + 2),
+                )
+            })
+            .collect();
+        let centres: Vec<Point3<f64>> = (0..80)
+            .map(|k| {
+                let (strip, along) = (k / 40, k % 40);
+                Point3::new(25.0 * along as f64, 30.0 * strip as f64, 60.0)
+            })
+            .collect();
+        let mut images = Vec::new();
+        let mut seen: Vec<BTreeMap<usize, usize>> = Vec::new();
+        for (k, c) in centres.iter().enumerate() {
+            let mut keypoints = Vec::new();
+            let mut index = BTreeMap::new();
+            for (g, p) in ground.iter().enumerate() {
+                let (x, y) = ((p.x - c.x) / (c.z - p.z), -(p.y - c.y) / (c.z - p.z));
+                let (u, v) = (
+                    800.0 * x + 500.0 + noise_px * noise(7919 * k + 2 * g),
+                    800.0 * y + 375.0 + noise_px * noise(7919 * k + 2 * g + 1),
+                );
+                if (0.0..1000.0).contains(&u) && (0.0..750.0).contains(&v) {
+                    index.insert(g, keypoints.len());
+                    keypoints.push(nalgebra::Point2::new(u, v));
+                }
+            }
+            images.push((format!("{k:02}.jpg"), keypoints));
+            seen.push(index);
+        }
+        let mut pairs = Vec::new();
+        for i in 0..seen.len() {
+            for j in i + 1..seen.len() {
+                let matches: Vec<(u32, u32)> = seen[i]
+                    .iter()
+                    .filter_map(|(g, &a)| Some((a as u32, *seen[j].get(g)? as u32)))
+                    .collect();
+                if matches.len() >= 20 {
+                    pairs.push((i, j, matches));
+                }
+            }
+        }
+        let db = DatabaseCache::from_memory(camera, images, &pairs).unwrap();
+        (db, centres)
+    }
+
+    /// RMS distance of the model's centres from `centres`, the images of
+    /// `skip` left out: as they are, and after the best similarity.
+    fn centre_errors(
+        recon: &Reconstruction,
+        centres: &[Point3<f64>],
+        skip: &[usize],
+    ) -> (f64, f64) {
+        assert_eq!(recon.num_reg_images(), centres.len());
+        let (got, want): (Vec<_>, Vec<_>) = (0..centres.len())
+            .filter(|k| !skip.contains(k))
+            .map(|k| {
+                let pose = recon.frame(k as u64).rig_from_world();
+                (Point3::from(pose.inverse().translation), centres[k])
+            })
+            .unzip();
+        let rms = |f: &dyn Fn(&Point3<f64>) -> Point3<f64>| {
+            let sum: f64 = got
+                .iter()
+                .zip(&want)
+                .map(|(g, w)| (f(g) - w).norm_squared())
+                .sum();
+            (sum / got.len() as f64).sqrt()
+        };
+        let fit = umeyama_similarity_transform(&got, &want, true).unwrap();
+        let aligned =
+            rms(&|p| Point3::from(fit.scale * (fit.rotation * p.coords) + fit.translation));
+        (rms(&|p| *p), aligned)
+    }
+
+    #[test]
+    fn position_priors_straighten_a_bending_block() {
+        use crate::incremental_sfm::{ImagePositionPrior, SfmPositionPriors};
+        let (db, centres) = bending_block(4.0);
+        let mut options = PipelineOptions {
+            ba_global_final_converge_min_frames: 0,
+            ..PipelineOptions::default()
+        };
+        let free = run(&options, &db);
+        let (_, bent) = centre_errors(&free.models[0].reconstruction, &centres, &[]);
+
+        // Fixes about 0.3 m off, one of them 40 m; one photo has none.
+        let mut priors: Vec<Option<ImagePositionPrior>> = centres
+            .iter()
+            .enumerate()
+            .map(|(k, c)| {
+                let off = |p: f64| 0.4 * (k as f64 * p).sin();
+                let mut position = c + nalgebra::Vector3::new(off(1.7), off(2.9), off(4.1));
+                if k == 13 {
+                    position.x += 40.0;
+                }
+                Some(ImagePositionPrior::isotropic(position, 0.3))
+            })
+            .collect();
+        priors[5] = None;
+        options.position_priors = Some(SfmPositionPriors::new(priors));
+        let held = run(&options, &db);
+        let (absolute, shape) = centre_errors(&held.models[0].reconstruction, &centres, &[]);
+        println!("bent {bent:.3} m; with priors {absolute:.3} m, shape {shape:.3} m");
+        assert!(bent > 3.0, "the block did not bend: {bent}");
+        assert!(
+            absolute < bent / 3.0 && shape < bent / 3.0,
+            "{absolute} {shape}"
+        );
+    }
+
+    /// Fixes on one line leave the model's roll about it open; the solve
+    /// must still converge.
+    #[test]
+    fn position_priors_on_one_line_still_solve() {
+        use crate::incremental_sfm::{ImagePositionPrior, SfmPositionPriors};
+        let (db, centres) = bending_block(1.0);
+        let priors = (0..centres.len())
+            .map(|k| (k < 40).then(|| ImagePositionPrior::isotropic(centres[k], 0.3)))
+            .collect();
+        let options = PipelineOptions {
+            ba_global_final_converge_min_frames: 0,
+            position_priors: Some(SfmPositionPriors::new(priors)),
+            ..PipelineOptions::default()
+        };
+        let result = run(&options, &db);
+        let recon = &result.models[0].reconstruction;
+        assert_eq!(recon.num_reg_images(), centres.len());
+        for (k, want) in centres.iter().enumerate().take(40) {
+            let got = recon.frame(k as u64).rig_from_world().inverse().translation;
+            assert!((got - want.coords).norm() < 1.0, "{k}: {got} {want}");
+        }
+        assert!(result.log.iter().all(|l| !l.contains("ok=false")));
+    }
 
     /// `complete_model` registers an image its model left out from 2D-2D
     /// correspondences alone (it sees no 3D point, so neither COLMAP's

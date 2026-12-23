@@ -16,6 +16,29 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser SfM: the photos' GPS fixes take part in the reconstruction. Above
+  40 photos each is also matched with its 16 nearest, and the mapper's
+  global bundle adjustments hold the cameras to their fixes: new
+  `colmap_incremental::PipelineOptions::position_priors` (COLMAP's
+  `use_prior_position`), `None` by default and then without effect. See
+  docs/web-wasm-sfm_plan.md §9.
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a dense step after
+  the model. **Make the dense point cloud** runs `visloc-mvs`'s PatchMatch
+  (ACMMP) on WebGPU in the worker, fuses the maps into a coloured cloud,
+  draws it and saves `dense.ply`. For it, `visloc-mvs` gained
+  `multi_scale_depth_maps_async` (and `geometric_pass_async`,
+  `planar_prior_pass_async`) over an `AsyncEstimators` trait, non-blocking
+  `GpuPatchMatch::estimate*_async`, `Workspace::from_images`,
+  `parse_text_model` and `ply_bytes`; the blocking functions run the same
+  code, and their results are unchanged. Prompted by WebSfM
+  (arXiv:2612.31255); see docs/web-wasm-sfm_plan.md §9.
+- DEM and orthophoto from a dense cloud: `visloc_mvs::raster` (`dem`,
+  `orthophoto`, `GroundFrame`), in the browser SfM after the dense step
+  (`dem.asc`, `dem.json`, `relief.png`, `ortho.png`) and in its native
+  example (`photos --dense 640 --raster <dir>`). Photos with GPS fixes in
+  their EXIF place them on the UTM grid in metres (`visloc_mvs::georef`),
+  as GeoTIFFs (`dem.tif`, `ortho.tif`); without, they are in the model's
+  units.
 - `visloc_objects::store_map` and `examples/objects_store_map.rs`: a metric 3D
   map of a store's shelves and products from a phone's walk, from the browser
   demo's VIO (or a COLMAP model) and product boxes, with scripts for a virtual
@@ -28,6 +51,14 @@ All notable changes to `visloc-rs` will be documented here.
 - `visloc_objects::StoreMapper`, the same map built live from a tracker's
   frames and late, occasional detections, and `bindings/store-web`, a page
   that does it in a phone's browser.
+- `scripts/floor_plan/arkit_home.py`: real rooms of ARKitScenes, with their
+  motion samples, as phone recordings. Tuned on 11 of them and checked on 7
+  others, `bindings/plan-web` now gives the VIO a third of the IMU noise:
+  distances are off by half as much. It also starts over at 2 m/s instead
+  of 3, so that a lost estimate is noticed sooner.
+- `bindings/plan-web`: says while you walk what is still missing (floor,
+  ceiling, walls not seen yet and the way to turn) and when a room is done;
+  `visloc_objects::Room` has the stretches nobody looked at (`unseen`, `seen()`).
 - `visloc_objects::FloorPlanner`: a home's rooms, areas, ceiling height and
   doors from a phone's walk, from the VIO and a single-image depth network;
   `examples/objects_floor_plan.rs`, scripts for a virtual test home, and
@@ -42,6 +73,8 @@ All notable changes to `visloc-rs` will be documented here.
   motion-blurred frames are passed over. Scores in
   `<out>/video_frames.txt`; `visloc_gsplat_train::video_frames`. See
   docs/photos_to_splat.md ("From a video").
+- `visloc_web` takes a video as well as a photo folder, and opens its page
+  in the default browser when started (`--no-open` to not).
 
 - `StereoVoFrontendConfig::motion_prior_pnp` (example `--motion-prior-pnp`; off
   by default): when PnP consensus is weak, a constant-velocity challenger is

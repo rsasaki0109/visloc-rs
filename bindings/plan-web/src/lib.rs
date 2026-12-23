@@ -66,6 +66,16 @@ impl Planner {
         numbers
     }
 
+    /// Stretches of outlines that nobody looked at yet: the room's number and
+    /// `x, y` of both ends.
+    pub fn unseen(&self) -> Vec<f64> {
+        let rooms = self.0.plan().rooms.iter().enumerate();
+        rooms
+            .flat_map(|(i, r)| r.unseen.iter().map(move |s| (i, s)))
+            .flat_map(|(i, (a, b))| [i as f64, a.x, a.y, b.x, b.y])
+            .collect()
+    }
+
     /// `x, y` of both ends, per door.
     pub fn doors(&self) -> Vec<f64> {
         let doors = &self.0.plan().doors;
@@ -129,6 +139,10 @@ mod web {
             self.0.rooms()
         }
 
+        pub fn unseen(&self) -> Vec<f64> {
+            self.0.unseen()
+        }
+
         pub fn doors(&self) -> Vec<f64> {
             self.0.doors()
         }
@@ -149,6 +163,6 @@ mod tests {
         planner.refine(1);
         planner.restart_tracks();
         assert!(planner.frame()[1].is_nan());
-        assert!(planner.rooms().is_empty() && planner.doors().is_empty());
+        assert!(planner.rooms().is_empty() && planner.unseen().is_empty());
     }
 }

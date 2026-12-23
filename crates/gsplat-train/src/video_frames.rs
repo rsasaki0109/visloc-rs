@@ -15,6 +15,7 @@
 //! comes from FeedForward for LichtFeld Studio (GPL-3.0); no code was taken
 //! (docs/decisions.md, "GPL-Licensed Reference Projects").
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -150,11 +151,79 @@ fn jpgs(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(v)
 }
 
+fn report_path(dir: &Path) -> PathBuf {
+    dir.parent()
+        .unwrap_or(Path::new("."))
+        .join("video_frames.txt")
+}
+
+/// The report's first lines: which video, sampled how. Frames whose report
+/// starts otherwise were cut from something else.
+fn report_header(video: &Path, opts: &VideoFrameOptions) -> String {
+    format!(
+        "# video {} ({} bytes)\n# fps {} sharpest_of {} max_size {}\n",
+        video.display(),
+        std::fs::metadata(video).map_or(0, |m| m.len()),
+        opts.fps,
+        opts.sharpest_of.max(1),
+        opts.max_size,
+    )
+}
+
+/// What [`video_frames`] found or did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VideoFrames {
+    /// `dir` already held this many frames of this video, cut the same way.
+    Reused(usize),
+    /// The frames were cut now.
+    Cut(VideoFrameReport),
+}
+
+/// [`extract_video_frames`], unless `dir` already holds the frames of the
+/// same video with the same options (by the report beside it). Frames of
+/// another video or other options are replaced: only files the report
+/// lists are deleted, and any other JPEG in `dir` is an error.
+pub fn video_frames(
+    video: &Path,
+    dir: &Path,
+    opts: &VideoFrameOptions,
+) -> Result<VideoFrames, String> {
+    let have = if dir.is_dir() { jpgs(dir)? } else { Vec::new() };
+    if !have.is_empty() {
+        let report = std::fs::read_to_string(report_path(dir)).unwrap_or_default();
+        if report.starts_with(&report_header(video, opts)) {
+            return Ok(VideoFrames::Reused(have.len()));
+        }
+        let ours: HashSet<&str> = report
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
+        let listed = |p: &PathBuf| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| ours.contains(n))
+        };
+        if !have.iter().all(listed) {
+            return Err(format!(
+                "{} holds images that were not cut from a video by --video: choose another \
+                 output folder, or move them away",
+                dir.display()
+            ));
+        }
+        for p in &have {
+            std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    extract_video_frames(video, dir, opts).map(VideoFrames::Cut)
+}
+
 /// Samples `video` with ffmpeg into `dir` as `opts` says, keeping the
-/// sharpest of every `opts.sharpest_of` candidates (module docs). The
-/// candidates are cut into `dir` and the ones not kept are deleted;
-/// `dir` should be empty or missing. Writes the report to
-/// `video_frames.txt` beside `dir`, and returns it.
+/// sharpest of every `opts.sharpest_of` candidates (module docs). `dir`
+/// must hold no JPEGs yet. The candidates are cut into a folder beside it
+/// (`<dir>.partial-<pid>`) and only the kept ones moved to `dir`, once all
+/// are scored, so an interrupted run leaves no unfiltered frames there.
+/// Writes the report to `video_frames.txt` beside `dir`, and returns it.
 pub fn extract_video_frames(
     video: &Path,
     dir: &Path,
@@ -163,11 +232,41 @@ pub fn extract_video_frames(
     if !(opts.fps.is_finite() && opts.fps > 0.0) {
         return Err(format!("video frame rate {} must be positive", opts.fps));
     }
-    let sharpest_of = opts.sharpest_of.max(1);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if !jpgs(dir)?.is_empty() {
         return Err(format!("{} already holds frames", dir.display()));
     }
+    // What interrupted runs left behind.
+    let partial_prefix = format!(
+        "{}.partial-",
+        dir.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let parent = match dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    for e in std::fs::read_dir(parent)
+        .map_err(|e| format!("{}: {e}", parent.display()))?
+        .flatten()
+    {
+        if e.file_name().to_string_lossy().starts_with(&partial_prefix) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let partial = parent.join(format!("{partial_prefix}{}", std::process::id()));
+    std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let result = cut_frames(video, dir, &partial, opts);
+    let _ = std::fs::remove_dir_all(&partial);
+    result
+}
+
+fn cut_frames(
+    video: &Path,
+    dir: &Path,
+    partial: &Path,
+    opts: &VideoFrameOptions,
+) -> Result<VideoFrameReport, String> {
+    let sharpest_of = opts.sharpest_of.max(1);
     let rate = opts.fps * sharpest_of as f64;
     let mut filter = format!("fps={rate}");
     if opts.max_size > 0 {
@@ -181,7 +280,7 @@ pub fn extract_video_frames(
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(video)
         .args(["-vf", &filter, "-q:v", "2"])
-        .arg(dir.join("%06d.jpg"))
+        .arg(partial.join("%06d.jpg"))
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -199,7 +298,7 @@ pub fn extract_video_frames(
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    let files = jpgs(dir)?;
+    let files = jpgs(partial)?;
     if files.is_empty() {
         return Err(format!("ffmpeg cut no frames from {}", video.display()));
     }
@@ -218,9 +317,6 @@ pub fn extract_video_frames(
     }
     let mut candidates = Vec::with_capacity(files.len());
     for ((path, score), keep) in files.iter().zip(&scores).zip(&kept) {
-        if !keep {
-            std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
         candidates.push(CandidateFrame {
             name: path
                 .file_name()
@@ -232,11 +328,8 @@ pub fn extract_video_frames(
     }
     let report = VideoFrameReport { candidates };
     let mut text = format!(
-        "# video {}\n# fps {} sharpest_of {sharpest_of} max_size {}\n\
-         # candidates {} kept {}\n# name sharpness kept\n",
-        video.display(),
-        opts.fps,
-        opts.max_size,
+        "{}# candidates {} kept {}\n# name sharpness kept\n",
+        report_header(video, opts),
         report.candidates.len(),
         report.kept()
     );
@@ -248,11 +341,17 @@ pub fn extract_video_frames(
             u8::from(c.kept)
         ));
     }
-    let report_path = dir
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("video_frames.txt");
-    std::fs::write(&report_path, text).map_err(|e| format!("{}: {e}", report_path.display()))?;
+    // The report first: whatever it lists in `dir` is known to be ours, so
+    // a run stopped while moving (its report marked incomplete) is redone.
+    let path = report_path(dir);
+    let write = |t: &str| std::fs::write(&path, t).map_err(|e| format!("{}: {e}", path.display()));
+    write(&format!("# incomplete\n{text}"))?;
+    for c in report.candidates.iter().filter(|c| c.kept) {
+        let to = dir.join(&c.name);
+        std::fs::rename(partial.join(&c.name), &to)
+            .map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    write(&text)?;
     Ok(report)
 }
 
@@ -357,6 +456,36 @@ mod tests {
         assert!(text.contains("candidates 12 kept 4"));
         // A second run into the same folder refuses rather than mixing.
         assert!(extract_video_frames(&video, &dir, &opts).is_err());
+        // The same cut is reused; another replaces it.
+        let again = video_frames(&video, &dir, &opts).unwrap();
+        assert_eq!(again, VideoFrames::Reused(4));
+        let denser = VideoFrameOptions {
+            sharpest_of: 1,
+            fps: 5.0,
+            ..opts.clone()
+        };
+        assert!(matches!(
+            video_frames(&video, &dir, &denser).unwrap(),
+            VideoFrames::Cut(r) if r.kept() == 10
+        ));
+        assert_eq!(jpgs(&dir).unwrap().len(), 10);
+        // A run stopped while moving its frames is not taken as finished.
+        let report = std::fs::read_to_string(root.join("video_frames.txt")).unwrap();
+        std::fs::write(
+            root.join("video_frames.txt"),
+            format!("# incomplete\n{report}"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("frames.partial-1")).unwrap();
+        assert!(matches!(
+            video_frames(&video, &dir, &denser).unwrap(),
+            VideoFrames::Cut(_)
+        ));
+        assert!(!root.join("frames.partial-1").exists());
+        // Someone else's images are never deleted.
+        std::fs::write(dir.join("mine.jpg"), b"x").unwrap();
+        assert!(video_frames(&video, &dir, &opts).is_err());
+        assert_eq!(jpgs(&dir).unwrap().len(), 11);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

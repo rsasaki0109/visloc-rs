@@ -90,9 +90,25 @@ pub type StartEstimator<'a> =
 /// view's own earlier normals and classes, nothing else.
 pub fn geometric_pass(
     ws: &Workspace,
-    mut earlier: Vec<DepthMap>,
+    earlier: Vec<DepthMap>,
     options: &PatchMatchOptions,
     estimate: &Estimator<'_>,
+) -> Vec<DepthMap> {
+    let estimators = SyncEstimators {
+        photometric: estimate,
+        from_start: &unused_start,
+        prior: &unused_prior,
+        geometric: estimate,
+    };
+    block_on_ready(geometric_pass_async(ws, earlier, options, &estimators))
+}
+
+/// [`geometric_pass`] with [`AsyncEstimators::geometric`].
+pub async fn geometric_pass_async<E: AsyncEstimators>(
+    ws: &Workspace,
+    mut earlier: Vec<DepthMap>,
+    options: &PatchMatchOptions,
+    estimators: &E,
 ) -> Vec<DepthMap> {
     let n = ws.views.len();
     assert_eq!(earlier.len(), n, "one earlier depth map per view");
@@ -102,7 +118,7 @@ pub fn geometric_pass(
     }
     let mut maps = Vec::with_capacity(n);
     for v in 0..n {
-        maps.push(estimate(ws, v, options, Some(&earlier)));
+        maps.push(estimators.geometric(ws, v, options, &earlier).await);
         earlier[v].normal = Vec::new();
         earlier[v].classes = Vec::new();
         for &s in &last_read_by[v] {
@@ -124,18 +140,44 @@ pub fn planar_prior_pass(
     estimate: &PriorEstimator<'_>,
     log: &mut dyn FnMut(&str),
 ) -> Vec<DepthMap> {
+    let estimators = SyncEstimators {
+        photometric: &unused_estimate,
+        from_start: &unused_start,
+        prior: estimate,
+        geometric: &unused_estimate,
+    };
+    block_on_ready(planar_prior_pass_async(
+        ws,
+        maps,
+        options,
+        prior_options,
+        &estimators,
+        log,
+    ))
+}
+
+/// [`planar_prior_pass`] with [`AsyncEstimators::prior`].
+pub async fn planar_prior_pass_async<E: AsyncEstimators>(
+    ws: &Workspace,
+    maps: Vec<DepthMap>,
+    options: &PatchMatchOptions,
+    prior_options: &PlanarPriorOptions,
+    estimators: &E,
+    log: &mut dyn FnMut(&str),
+) -> Vec<DepthMap> {
     assert_eq!(maps.len(), ws.views.len(), "one photometric map per view");
     let (mut covered, mut total) = (0usize, 0usize);
-    let out = maps
-        .into_iter()
-        .enumerate()
-        .map(|(v, start)| {
-            let prior = planar_prior(&ws.views[v], &start, prior_options);
-            covered += prior.covered();
-            total += prior.planes.len();
-            estimate(ws, v, options, prior_options, &start, &prior)
-        })
-        .collect();
+    let mut out = Vec::with_capacity(maps.len());
+    for (v, start) in maps.into_iter().enumerate() {
+        let prior = planar_prior(&ws.views[v], &start, prior_options);
+        covered += prior.covered();
+        total += prior.planes.len();
+        out.push(
+            estimators
+                .prior(ws, v, options, prior_options, &start, &prior)
+                .await,
+        );
+    }
     log(&format!(
         "planar priors cover {:.1}% of pixels",
         100.0 * covered as f64 / total.max(1) as f64
@@ -157,6 +199,23 @@ pub fn multi_scale_depth_maps(
     geometric: &Estimator<'_>,
     log: &mut dyn FnMut(&str),
 ) -> Vec<DepthMap> {
+    let estimators = SyncEstimators {
+        photometric,
+        from_start,
+        prior,
+        geometric,
+    };
+    block_on_ready(multi_scale_depth_maps_async(ws, options, &estimators, log))
+}
+
+/// [`multi_scale_depth_maps`] with estimators that may wait, such as a
+/// GPU's in a browser, where a readback cannot block.
+pub async fn multi_scale_depth_maps_async<E: AsyncEstimators>(
+    ws: &Workspace,
+    options: &MultiScaleOptions,
+    estimators: &E,
+    log: &mut dyn FnMut(&str),
+) -> Vec<DepthMap> {
     let scales = options.scales.max(1);
     // The coarser levels, coarsest first; `ws` is the finest. Each is
     // dropped once the next finer one has been restored from it.
@@ -169,100 +228,38 @@ pub fn multi_scale_depth_maps(
     let mut coarser = coarser.into_iter();
     // The current level, `None` for `ws`.
     let mut current = coarser.next();
-    let pm = &options.patch_match;
-    // A pass's options at scale `level`: `pass` 0 for the photometric
-    // pass, 1 for the planar prior pass, 2 and on for the geometric ones.
-    // A pass followed by a deformable one (every pass from the last at the
-    // coarsest scale to the one before the very last) sorts its pixels for
-    // it, with its own settings.
-    let last_pass = if options.geom_passes > 0 {
-        1 + options.geom_passes
-    } else {
-        usize::from(options.planar_prior.is_some())
-    };
-    let pass_options = |level: usize, pass: usize| -> PatchMatchOptions {
-        let mut o = pm.clone();
-        if pass >= 2 {
-            o.iterations = options.geom_iterations;
-        }
-        let settings = options.deformable.as_ref().map(|d| {
-            let finest = level + 1 == scales;
-            Deformable {
-                sectors: if finest { 32 } else { 16 },
-                ransac_threshold: if finest { 0.0075 } else { 0.00875 },
-                peak_radius: [6, 4, 2][pass.min(2)],
-                ..d.clone()
-            }
-        });
-        let last = pass == last_pass;
-        let next_deformable = if level == 0 {
-            last && scales > 1
-        } else {
-            !(last && level + 1 == scales)
-        };
-        o.deformable = settings.clone().filter(|_| level > 0);
-        o.sort_pixels = settings.filter(|_| next_deformable);
-        o
-    };
-    // The planar prior and geometric passes of one scale.
-    let refine = |level: usize,
-                  ws: &Workspace,
-                  mut maps: Vec<DepthMap>,
-                  log: &mut dyn FnMut(&str)|
-     -> Vec<DepthMap> {
-        if let Some(prior_options) = &options.planar_prior {
-            let t = std::time::Instant::now();
-            let prior_pm = pass_options(level, 1);
-            maps = planar_prior_pass(ws, maps, &prior_pm, prior_options, prior, &mut |line| {
-                log(&format!("scale {level}: {line}"))
-            });
-            log(&format!(
-                "scale {level}: planar prior {:.1} s",
-                t.elapsed().as_secs_f64()
-            ));
-        }
-        for pass in 0..options.geom_passes {
-            let t = std::time::Instant::now();
-            let geom_pm = pass_options(level, 2 + pass);
-            maps = geometric_pass(ws, maps, &geom_pm, geometric);
-            log(&format!(
-                "scale {level}: geometric {} {:.1} s",
-                pass + 1,
-                t.elapsed().as_secs_f64()
-            ));
-        }
-        maps
-    };
 
     let coarsest = current.as_ref().unwrap_or(ws);
-    let started = std::time::Instant::now();
-    let coarsest_pm = pass_options(0, 0);
-    let maps: Vec<DepthMap> = (0..coarsest.views.len())
-        .map(|v| photometric(coarsest, v, &coarsest_pm, None))
-        .collect();
+    let started = crate::time_compat::Instant::now();
+    let coarsest_pm = pass_options(options, scales, 0, 0);
+    let mut maps: Vec<DepthMap> = Vec::with_capacity(coarsest.views.len());
+    for v in 0..coarsest.views.len() {
+        maps.push(estimators.photometric(coarsest, v, &coarsest_pm).await);
+    }
     log(&format!(
         "scale 0 ({}x{}): photometric {:.1} s",
         coarsest.views[0].width,
         coarsest.views[0].height,
         started.elapsed().as_secs_f64()
     ));
-    let mut maps = refine(0, coarsest, maps, log);
+    let mut maps = refine(options, scales, 0, coarsest, maps, estimators, log).await;
     for level in 1..scales {
         let next = coarser.next();
         let coarse = current.as_ref().unwrap_or(ws);
         let fine = next.as_ref().unwrap_or(ws);
-        let t = std::time::Instant::now();
-        let photometric_pm = pass_options(level, 0);
+        let t = crate::time_compat::Instant::now();
+        let photometric_pm = pass_options(options, scales, level, 0);
         // View by view, so each coarse map is dropped once upsampled.
-        let restored: Vec<DepthMap> = maps
-            .into_iter()
-            .enumerate()
-            .map(|(v, coarse_map)| {
-                let upsampled = upsample(&coarse_map, &coarse.views[v], &fine.views[v]);
-                drop(coarse_map);
-                from_start(fine, v, &photometric_pm, &upsampled, options.restorer)
-            })
-            .collect();
+        let mut restored: Vec<DepthMap> = Vec::with_capacity(maps.len());
+        for (v, coarse_map) in maps.into_iter().enumerate() {
+            let upsampled = upsample(&coarse_map, &coarse.views[v], &fine.views[v]);
+            drop(coarse_map);
+            restored.push(
+                estimators
+                    .photometric_from(fine, v, &photometric_pm, &upsampled, options.restorer)
+                    .await,
+            );
+        }
         log(&format!(
             "scale {level} ({}x{}): upsampled and photometric {:.1} s",
             fine.views[0].width,
@@ -271,9 +268,225 @@ pub fn multi_scale_depth_maps(
         ));
         current = next;
         let fine = current.as_ref().unwrap_or(ws);
-        maps = refine(level, fine, restored, log);
+        maps = refine(options, scales, level, fine, restored, estimators, log).await;
     }
     maps
+}
+
+/// A pass's options at scale `level` of `scales`: `pass` 0 for the
+/// photometric pass, 1 for the planar prior pass, 2 and on for the
+/// geometric ones. A pass followed by a deformable one (every pass from the
+/// last at the coarsest scale to the one before the very last) sorts its
+/// pixels for it, with its own settings.
+fn pass_options(
+    options: &MultiScaleOptions,
+    scales: usize,
+    level: usize,
+    pass: usize,
+) -> PatchMatchOptions {
+    let last_pass = if options.geom_passes > 0 {
+        1 + options.geom_passes
+    } else {
+        usize::from(options.planar_prior.is_some())
+    };
+    let mut o = options.patch_match.clone();
+    if pass >= 2 {
+        o.iterations = options.geom_iterations;
+    }
+    let settings = options.deformable.as_ref().map(|d| {
+        let finest = level + 1 == scales;
+        Deformable {
+            sectors: if finest { 32 } else { 16 },
+            ransac_threshold: if finest { 0.0075 } else { 0.00875 },
+            peak_radius: [6, 4, 2][pass.min(2)],
+            ..d.clone()
+        }
+    });
+    let last = pass == last_pass;
+    let next_deformable = if level == 0 {
+        last && scales > 1
+    } else {
+        !(last && level + 1 == scales)
+    };
+    o.deformable = settings.clone().filter(|_| level > 0);
+    o.sort_pixels = settings.filter(|_| next_deformable);
+    o
+}
+
+/// The planar prior and geometric passes of one scale.
+async fn refine<E: AsyncEstimators>(
+    options: &MultiScaleOptions,
+    scales: usize,
+    level: usize,
+    ws: &Workspace,
+    mut maps: Vec<DepthMap>,
+    estimators: &E,
+    log: &mut dyn FnMut(&str),
+) -> Vec<DepthMap> {
+    if let Some(prior_options) = &options.planar_prior {
+        let t = crate::time_compat::Instant::now();
+        let prior_pm = pass_options(options, scales, level, 1);
+        maps = planar_prior_pass_async(
+            ws,
+            maps,
+            &prior_pm,
+            prior_options,
+            estimators,
+            &mut |line| log(&format!("scale {level}: {line}")),
+        )
+        .await;
+        log(&format!(
+            "scale {level}: planar prior {:.1} s",
+            t.elapsed().as_secs_f64()
+        ));
+    }
+    for pass in 0..options.geom_passes {
+        let t = crate::time_compat::Instant::now();
+        let geom_pm = pass_options(options, scales, level, 2 + pass);
+        maps = geometric_pass_async(ws, maps, &geom_pm, estimators).await;
+        log(&format!(
+            "scale {level}: geometric {} {:.1} s",
+            pass + 1,
+            t.elapsed().as_secs_f64()
+        ));
+    }
+    maps
+}
+
+/// The four estimators of [`multi_scale_depth_maps_async`], each of which
+/// may wait (a GPU readback in a browser). [`multi_scale_depth_maps`] takes
+/// the same as plain functions.
+#[allow(async_fn_in_trait)]
+pub trait AsyncEstimators {
+    /// A photometric pass from random planes (the costs kept, for the
+    /// planar prior).
+    async fn photometric(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+    ) -> DepthMap;
+    /// A photometric pass from an upsampled start map.
+    async fn photometric_from(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        start: &DepthMap,
+        restorer: DetailRestorer,
+    ) -> DepthMap;
+    /// A planar prior pass.
+    async fn prior(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        prior_options: &PlanarPriorOptions,
+        start: &DepthMap,
+        prior: &PlanarPrior,
+    ) -> DepthMap;
+    /// A geometric pass against the earlier maps.
+    async fn geometric(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        earlier: &[DepthMap],
+    ) -> DepthMap;
+}
+
+/// Plain estimators as [`AsyncEstimators`] that never wait.
+struct SyncEstimators<'e, 'a> {
+    photometric: &'e Estimator<'a>,
+    from_start: &'e StartEstimator<'a>,
+    prior: &'e PriorEstimator<'a>,
+    geometric: &'e Estimator<'a>,
+}
+
+impl AsyncEstimators for SyncEstimators<'_, '_> {
+    async fn photometric(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+    ) -> DepthMap {
+        (self.photometric)(ws, view, options, None)
+    }
+    async fn photometric_from(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        start: &DepthMap,
+        restorer: DetailRestorer,
+    ) -> DepthMap {
+        (self.from_start)(ws, view, options, start, restorer)
+    }
+    async fn prior(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        prior_options: &PlanarPriorOptions,
+        start: &DepthMap,
+        prior: &PlanarPrior,
+    ) -> DepthMap {
+        (self.prior)(ws, view, options, prior_options, start, prior)
+    }
+    async fn geometric(
+        &self,
+        ws: &Workspace,
+        view: usize,
+        options: &PatchMatchOptions,
+        earlier: &[DepthMap],
+    ) -> DepthMap {
+        (self.geometric)(ws, view, options, Some(earlier))
+    }
+}
+
+fn unused_estimate(
+    _: &Workspace,
+    _: usize,
+    _: &PatchMatchOptions,
+    _: Option<&[DepthMap]>,
+) -> DepthMap {
+    unreachable!("this pass does not run this estimator")
+}
+
+fn unused_start(
+    _: &Workspace,
+    _: usize,
+    _: &PatchMatchOptions,
+    _: &DepthMap,
+    _: DetailRestorer,
+) -> DepthMap {
+    unreachable!("this pass does not run this estimator")
+}
+
+fn unused_prior(
+    _: &Workspace,
+    _: usize,
+    _: &PatchMatchOptions,
+    _: &PlanarPriorOptions,
+    _: &DepthMap,
+    _: &PlanarPrior,
+) -> DepthMap {
+    unreachable!("this pass does not run this estimator")
+}
+
+/// Runs a future that never waits to its end: plain estimators behind
+/// [`AsyncEstimators`], or GPU passes natively, where each readback polls
+/// the device until it is done. Panics on a future that waits (a GPU pass
+/// in a browser: use the `_async` functions there).
+pub(crate) fn block_on_ready<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(out) => out,
+        std::task::Poll::Pending => {
+            panic!("a blocking MVS call waited: use the async functions in a browser")
+        }
+    }
 }
 
 /// The workspace at half the size (images by 2×2 box averages, odd
