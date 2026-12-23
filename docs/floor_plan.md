@@ -118,10 +118,32 @@ the floor and the ceiling are known a picture of either is used. Over 16 rooms
 The changes were made looking at these rooms, so expect somewhat less in
 others. With a browser's motion one small bathroom gives no plan (it did
 before): hardly a point is tracked on its ceiling. Notches and small extra
-rooms that are not there remain, and slanted walls and bays come out as steps. With ARKit's poses instead of the VIO's the large rooms fit almost
-everywhere, so the tracker still makes most of the error.
+rooms that are not there remain, and slanted walls and bays come out as steps.
 
-An update takes about 55 ms on a desktop core, the final pass 1.1 s.
+Next, each room was planned from four inputs: the browser's motion with the
+camera taken to be at the sensor (as the page does) and at its real place, the
+iPad's motion, and ARKit's poses. The mean overlap was 0.72, 0.73, 0.78 and 0.77:
+better poses alone do not make better plans.
+
+- **Ceilings came out too low** (median 3.4 % over the 72 plans), floors
+  within a centimetre or two. Against the mesh, the network sees a ceiling at a
+  flat angle too near: by 2 to 4 % where the ray rises 0.3 to 0.45 m per metre
+  of depth, by 5 to 14 % below, and right where it is steeper, in the rooms used
+  for tuning and in those kept aside. Heights now count only pixels steeper than
+  0.45, if there are any: 2.2 %. The overlap did not change (0.75 before,
+  0.74 after). The small bathroom above now gives no usable plan with the
+  iPad's motion either.
+- **A plan can tell when it is probably wrong.** Shapes jump when settings
+  change a little, most where they are wrong. `FloorPlanner::agreement` makes the
+  plan again with four slightly other settings and gives the mean overlap with
+  them. Of the 72 plans, 23 were badly wrong (overlap under 0.7; for 8 of them
+  the real outline itself is doubtful). Under an agreement of 0.8 were 16 of
+  those 23, and 2 of the 49 others. Of the plans that pass, 1 in 8 is still
+  badly wrong, instead of 1 in 3. The limit was chosen on these plans. The page
+  then asks to film again.
+
+An update takes about 55 ms on a desktop core, the final pass 1.1 s,
+and the agreement about 5 s more, after the plan is shown.
 
 ## Limits
 

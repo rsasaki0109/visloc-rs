@@ -32,7 +32,8 @@ const TEXT = {
     walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
     missing_ahead: "Show the orange wall in front of you, up to the ceiling", missing_left: "← Turn left: a wall there is still missing", missing_right: "Turn right: a wall there is still missing →", missing_behind: "Turn around: the wall behind you is still missing",
     settling: "All walls seen. Checking the sizes: look around a little more", roomDone: "✓ This room is done. Go to the next one, or press Finish",
-    floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange, dashed: walls that were not seen, guessed.",
+    floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange, dashed: walls that were not seen, guessed.", checking: "Checking the result…", sure: "Slightly other settings gave nearly the same shape.",
+    again: "This plan may be wrong: film again.", unsure: "This plan may be wrong: slightly other settings gave another shape. Please film again, slowly, with the edges of walls and ceiling in the picture.",
     lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
     rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Save image", data: "Save data",
   },
@@ -49,7 +50,8 @@ const TEXT = {
     walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
     missing_ahead: "正面のオレンジの壁を、天井まで映してください", missing_left: "← 左を向いてください。まだの壁があります", missing_right: "右を向いてください。まだの壁があります →", missing_behind: "後ろを向いてください。まだの壁があります",
     settling: "壁は全部映りました。寸法を確認中です。もう少し見回してください", roomDone: "✓ この部屋はOK。次の部屋へ行くか「完成」を押してください",
-    floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線は、映っていないため推測した壁です。",
+    floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線は、映っていないため推測した壁です。", checking: "結果を検算中…", sure: "条件を少し変えて検算しても、ほぼ同じ形でした。",
+    again: "この間取りは間違っているかもしれません。撮り直してください。", unsure: "この間取りは間違っているかもしれません（条件を少し変えると形が変わります）。壁と天井の境目を入れて、ゆっくり撮り直してください。",
     lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
     rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像を保存", data: "データを保存",
   },
@@ -91,10 +93,20 @@ const fail = (message) => {
   console.error(message);
   $("error").textContent = message;
 };
+// Less agreement than this between slightly other settings: in tests with real
+// rooms nearly all such plans were badly wrong (docs/floor_plan.md).
+const TRUSTED = 0.8;
 const planner = new Worker(new URL("./plan-worker.js", import.meta.url), { type: "module" });
 planner.onerror = (e) => fail(`plan: ${e.message}`);
 planner.onmessage = ({ data: m }) => {
   if (m.type === "error") return fail(`plan: ${m.message}`);
+  if (m.type === "agreement") {
+    if (mode !== "done" || !plan) return;
+    plan.agreement = m.value;
+    if (m.value < TRUSTED) status(T.unsure, true);
+    count();
+    return;
+  }
   if (m.final ? mode !== "finishing" : mode !== "camera" && mode !== "demo") return;
   plan = m;
   if (m.final) {
@@ -446,7 +458,8 @@ function draw() {
 
 // ---------------------------------------------------------------- page
 
-function status(text) {
+function status(text, warning = false) {
+  $("note").classList.toggle("warning", warning);
   $("status").textContent = $("note").textContent = text;
   $("status").hidden = $("note").hidden = !text;
 }
@@ -464,7 +477,8 @@ function count() {
   tick("t-ceiling", T.up, steady(1));
   tick("t-walls", T.wall, guide.done, part == null ? "–" : `${Math.min(99, Math.floor(100 * part))}%`);
   $("b-finish").classList.toggle("main", rooms.length > 0 && rooms.every(complete) && guide.done);
-  $("rough").textContent = `${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${plan?.real ? `${T.real(areaText(size(plan.real))[0])} ` : ""}${T.rough}`;
+  const checked = mode !== "done" || !rooms.length ? "" : plan.agreement == null ? `${T.checking} ` : plan.agreement < TRUSTED ? "" : `${T.sure} `;
+  $("rough").textContent = `${checked}${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${plan?.real ? `${T.real(areaText(size(plan.real))[0])} ` : ""}${T.rough}`;
   $("n-ceiling").textContent = heights() ? `${(plan.ceiling - plan.floor).toFixed(2)} m` : "–";
 }
 
@@ -541,6 +555,7 @@ function saveImage() {
   c.fillStyle = "#62666e";
   c.fillText(T.rough, 70, h - 30);
   if (plan.rooms.some((r) => r.unseen?.length)) c.fillText(T.guessed, 70, h - 50);
+  if (plan.agreement < TRUSTED) c.fillText(T.again, 70, h - 70);
   canvas.toBlob((blob) => save(blob, "floor_plan.png"));
 }
 
@@ -549,6 +564,7 @@ function saveData() {
   const doc = {
     units: "metres; estimates",
     ceiling: round(plan.ceiling - plan.floor),
+    agreement: plan.agreement == null ? null : round(plan.agreement), // under 0.8: probably wrong
     rooms: plan.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)), guessed: (r.unseen ?? []).map((s) => s.map(round)) })),
     doors: plan.doors.map(([a, b, x, y]) => ({ from: [round(a), round(b)], to: [round(x), round(y)] })),
   };
@@ -585,8 +601,9 @@ if (query.has("result")) showResult();
 // For tools/record_result.mjs.
 window.demoResult = () => {
   if (mode !== "done") return null;
-  const { yaw, floor, ceiling, rooms, doors, real } = plan;
-  return { yaw, floor, ceiling, rooms, doors, ...(real && { real }) };
+  const { yaw, floor, ceiling, rooms, doors, real, agreement } = plan;
+  if (rooms.length && agreement == null) return null;
+  return { yaw, floor, ceiling, rooms, doors, agreement, ...(real && { real }) };
 };
 
 $("b-start").onclick = () => begin("camera");

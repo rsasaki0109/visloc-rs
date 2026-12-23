@@ -3,11 +3,14 @@
 // Messages in:  start { rig }, frame { t, camera, trackIds, trackXY, resets },
 //               depth { t, width, map }, finish.
 // Messages out: plan { yaw, floor, ceiling, rooms: [{ area, outline, unseen }],
-//               doors: [[x0, y0, x1, y1]], final, ms }, error { message }.
+//               doors: [[x0, y0, x1, y1]], final, ms },
+//               agreement { value } (0 to 1, some time after the final plan),
+//               error { message }.
 import init, { Planner } from "./pkg/visloc_plan_web.js";
 
 const loaded = init();
 let planner = null, width = 0, resets = 0, newest = -1;
+let walks = 0;
 let waiting = null; // a map whose frame the VIO has not finished
 
 function send(started, final) {
@@ -31,10 +34,24 @@ function depth(m) {
   send(started, false);
 }
 
+/** How much of the plan slightly other settings find too. Between them, a new
+ * walk can start. */
+async function agreement() {
+  const walk = walks, n = Planner.trials();
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    await new Promise((next) => setTimeout(next));
+    if (walk !== walks) return;
+    sum += planner.trial(i, 3);
+  }
+  postMessage({ type: "agreement", value: sum / n });
+}
+
 onmessage = async ({ data: m }) => {
   try {
     await loaded;
     if (m.type === "start") {
+      walks++;
       planner?.free();
       const { fx, fy, cx, cy } = m.rig;
       planner = new Planner(fx, fy, cx, cy);
@@ -59,6 +76,7 @@ onmessage = async ({ data: m }) => {
       const started = performance.now();
       planner.refine(3);
       send(started, true);
+      if (planner.rooms().length) await agreement();
     }
   } catch (err) {
     postMessage({ type: "error", message: String(err?.message ?? err) });
