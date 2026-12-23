@@ -242,11 +242,14 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   trunk before a roof), the crossing looks like a corner and tracks well,
   but is no point of the scene: it moves with the trunk sideways and with
   the roof up and down. In the browser simulator's street, 5 % of such
-  observations made the estimate 12 % too fast. On eight ADVIO walks (25
-  stretches of 40 s) the filter took the mean ATE from 1.76 m to 1.58 m,
-  the resets from 8 to 5 and the mean scale error from 14 % to 11 %; 14 of
-  the 25 improved, most of the gain coming from the worst ones. At 1.5 px
-  the mean was 1.67 m. 1 px with a tighter robust loss (0.5) was better
+  observations made the estimate 12 % too fast. On seven ADVIO walks (21
+  stretches of 40 s) the filter took the mean ATE from 1.27 m to 1.12 m
+  (ARKit: 0.92 m), the resets from 5 to 3 and the mean scale error from
+  11 % to 8 %; 12 of the 21 improved, most of the gain coming from the worst
+  ones. At 1.5 px the mean was 1.13 m. Left out: advio-23, whose ground truth
+  has a steady walk (1.7 to 1.9 steps/s) take 0.35 to 1.7 m a step, and a
+  stretch of advio-01 that starts on a moving escalator, which at constant
+  speed no IMU can tell from standing. 1 px with a tighter robust loss (0.5) was better
   still in the simulator, but on the 12 stretches it was tried on it was
   worse than no filter (1.18 m against 1.07 m, one diverged). It costs up
   to 5 ms on a 30 ms frame (one native thread).
