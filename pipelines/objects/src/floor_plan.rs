@@ -36,7 +36,7 @@ const LOOKED_AT: f64 = 0.6;
 const SHORTEST_UNSEEN: f64 = 0.3;
 /// Between two rooms.
 const THICKEST_WALL: f64 = 0.3;
-/// Bins of heights around the phone's start, 2 cm each.
+/// Bins of heights around the phone's usual height, 2 cm each.
 const HEIGHTS: (f64, f64, usize) = (-2.2, 0.02, 220);
 /// Earlier frames fitted again with every new one.
 const REFITS: usize = 5;
@@ -737,11 +737,9 @@ impl DepthFrame {
             let x = m.try_inverse()? * v;
             (a, b) = (x[0], x[1]);
         }
-        let held = if planes.is_empty() {
-            anchors.len() >= 8
-        } else {
-            covered > 40
-        };
+        // Until both levels are known, a frame may well show the other one.
+        let levels = planes.iter().filter(|p| p.wall.is_none()).count();
+        let held = covered > 40 || levels < 2 && anchors.len() >= 8;
         (a > 0.0 && b.is_finite() && held).then_some((a, b))
     }
 }
@@ -758,9 +756,17 @@ fn anchor_start(anchors: &[(f64, f64)]) -> (f64, f64) {
 }
 
 /// Heights of the floor and the ceiling: where most level points are, below
-/// and above the phone's start.
+/// and above the phone. A walk may start with the phone held low, so all of its
+/// heights count, not the first.
 fn levels(clouds: &[Cloud]) -> (Option<f64>, Option<f64>) {
-    let (low, step, bins) = HEIGHTS;
+    let mut heights: Vec<f64> = clouds.iter().map(|c| c.center.z).collect();
+    if heights.is_empty() {
+        return (None, None);
+    }
+    heights.sort_by(f64::total_cmp);
+    let usual = heights[heights.len() / 2];
+    let (lowest, highest) = (heights[0], heights[heights.len() - 1]);
+    let (low, step, bins) = (usual + HEIGHTS.0, HEIGHTS.1, HEIGHTS.2);
     let mut counts = vec![0.0; bins];
     for c in clouds {
         for ((p, n), z) in c.points.iter().zip(&c.normals).zip(&c.depths) {
@@ -784,7 +790,10 @@ fn levels(clouds: &[Cloud]) -> (Option<f64>, Option<f64>) {
         let height = |i: usize| low + (i as f64 + 0.5) * step;
         Some(around.map(|i| height(i) * counts[i]).sum::<f64>() / smooth(best))
     };
-    (peak(low, -0.8), peak(0.5, low + step * bins as f64))
+    (
+        peak(low, (usual - 0.6).min(lowest - 0.2).max(low)),
+        peak((usual + 0.5).max(highest + 0.1), low + step * bins as f64),
+    )
 }
 
 /// The walls' direction, modulo a quarter turn.
@@ -1602,6 +1611,28 @@ mod tests {
             ((door.to - door.from).norm() - 0.8).abs() < 0.25,
             "{plan:?}"
         );
+    }
+
+    /// Heights count from where the walk started: here half a metre over the
+    /// floor. A washing machine stands 0.4 m over the start.
+    #[test]
+    fn levels_of_a_walk_that_started_with_the_phone_held_low() {
+        let level = |center: f64, z: f64, count: usize| Cloud {
+            center: Vector3::new(0.0, 0.0, center),
+            points: vec![Vector3::new(1.0, 0.0, z); count],
+            normals: vec![Vector3::z(); count],
+            depths: vec![1.5; count],
+        };
+        let clouds = [
+            level(0.0, -0.49, 100),
+            level(0.9, -0.49, 400),
+            level(1.0, 0.41, 600),
+            level(0.9, 2.11, 300),
+        ];
+        let (floor, ceiling) = levels(&clouds);
+        assert!((floor.unwrap() + 0.49).abs() < 0.02, "{floor:?}");
+        assert!((ceiling.unwrap() - 2.11).abs() < 0.02, "{ceiling:?}");
+        assert_eq!(levels(&[]), (None, None));
     }
 
     #[test]
