@@ -50,9 +50,10 @@ with the demo's virtual home:
   a ceiling of 2.37 m (2.40).
 - With the demo's maps made beforehand, at the speed that machine keeps up with
   (about half): both rooms and the door, 27.2 and 29.8 m² in two runs.
-- The real room's demo, at the speed that machine keeps up with: 20.3, 20.4
-  and 21.4 m² in three runs (true: about 19.5), twice with its recess and once
-  without, which is the result kept, and a ceiling of 2.60 to 2.64 m (2.65).
+- The real room's demo, at the speed that machine keeps up with: 19.7 m²
+  (true: about 19.5) with its recess and a ceiling of 2.59 m (2.65); earlier
+  versions gave 20.1 to 21.4 m² in five runs. Its shape changes a little from run
+  to run.
 - The camera path with a fake camera and synthetic motion events: starts,
   estimates depth, finishes, goes back.
 

@@ -47,6 +47,7 @@
   .done #stage { grid-template: 0 100% / 100%; }
   .done #stats, .done #b-finish, body:not(.done) :is(#b-back, #b-image, #b-data) { display: none; }
   #note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 85%; padding: 8px 16px; border-radius: 10px; background: #fff; }
+  #note.warning { top: 76px; transform: translate(-50%, 0); width: 88%; max-width: none; font-size: 13px; background: #fff1d6; }
   body:not(.done) #note { display: none; }
   #rough { position: absolute; left: 16px; right: 16px; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 54px); font-size: 12px; color: var(--muted); }
   body:not(.done) #rough { display: none; }

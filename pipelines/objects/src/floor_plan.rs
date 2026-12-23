@@ -23,10 +23,6 @@ use nalgebra::{Isometry3, Matrix2, Point2, Vector2, Vector3};
 
 use crate::metric::{triangulate, BearingObservation, TriangulationParams};
 
-fn knob(n: &str, d: f64) -> f64 {
-    std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
-}
-
 /// Frames a disparity map may lag behind, and that an unseen track is kept.
 const RECENT_FRAMES: usize = 150;
 const MAX_OBSERVATIONS: usize = 64;
@@ -34,6 +30,12 @@ const MAX_OBSERVATIONS: usize = 64;
 const CELL: f64 = 0.05;
 /// Wall points lie this far below the ceiling.
 const BAND: (f64, f64) = (0.33, 0.03);
+/// Rise per depth of the rays that measure the ceiling. A depth network sees
+/// a ceiling at a flatter angle too near: by 2 to 4 % at 0.3 to 0.45, by 5 to
+/// 14 % below (docs/floor_plan.md).
+const STEEP: f64 = 0.45;
+/// Other settings for [`FloorPlanner::trial`]: [`STEEP`], [`BAND`]'s first.
+const OTHERS: [(f64, f64); 4] = [(0.0, 0.33), (0.3, 0.45), (0.45, 0.24), (0.6, 0.33)];
 /// Votes (one a frame, less from afar) for a place that was looked at.
 const LOOKED_AT: f64 = 0.6;
 /// Metres; shorter stretches that nobody looked at do not matter.
@@ -114,12 +116,14 @@ impl FloorPlan {
     }
 }
 
+#[derive(Clone)]
 struct Track {
     observations: Vec<BearingObservation>,
     last_seen: usize,
 }
 
 /// A pixel's ray in the world (unit depth), and what is on it.
+#[derive(Clone)]
 struct DepthFrame {
     center: Vector3<f64>,
     width: usize,
@@ -141,12 +145,14 @@ struct Plane {
     wall: Option<(Vector3<f64>, f64, f64)>,
 }
 
+#[derive(Clone)]
 struct RecentFrame {
     id: u64,
     camera_to_world: Isometry3<f64>,
     seen: Vec<(u64, f64, f64)>,
 }
 
+#[derive(Clone)]
 pub struct FloorPlanner {
     focal: (f64, f64),
     principal_point: (f64, f64),
@@ -162,6 +168,9 @@ pub struct FloorPlanner {
     next_refit: usize,
     planes: Vec<Plane>,
     plan: FloorPlan,
+    /// [`STEEP`] and [`BAND`]'s first.
+    steep: f64,
+    band: f64,
 }
 
 impl FloorPlanner {
@@ -185,6 +194,8 @@ impl FloorPlanner {
             next_refit: 0,
             planes: Vec::new(),
             plan: FloorPlan::default(),
+            steep: STEEP,
+            band: BAND.0,
         }
     }
 
@@ -330,6 +341,36 @@ impl FloorPlanner {
         }
     }
 
+    /// How far the plan can be trusted, 0 to 1: the mean of all [`Self::trial`]s.
+    /// In tests with real rooms most plans that were badly wrong had less than
+    /// 0.8, and nearly all good ones more.
+    pub fn agreement(&self, rounds: usize) -> f64 {
+        let trials = (0..Self::TRIALS).map(|i| self.trial(i, rounds));
+        trials.sum::<f64>() / Self::TRIALS as f64
+    }
+
+    /// How many slightly other settings there are.
+    pub const TRIALS: usize = OTHERS.len();
+
+    /// The overlap, 0 to 1, with the plan that the `i`th of some slightly other
+    /// settings makes of the same walk, found anew from the frames' own scales
+    /// in `rounds` rounds. For after [`Self::refine`]; takes as long.
+    pub fn trial(&self, i: usize, rounds: usize) -> f64 {
+        let mut other = self.clone();
+        (other.steep, other.band) = OTHERS[i % OTHERS.len()];
+        for d in &mut other.depths {
+            d.fit = d.own;
+        }
+        other.plan = FloorPlan {
+            yaw: self.plan.yaw,
+            ..Default::default()
+        };
+        other.planes.clear();
+        other.update();
+        other.refine(rounds);
+        overlap(&self.plan, &other.plan)
+    }
+
     /// Forgets the tracks and the frames awaiting a disparity map, not the plan:
     /// for a tracker that restarted in the same world.
     pub fn restart_tracks(&mut self) {
@@ -384,12 +425,13 @@ impl FloorPlanner {
             }
             let on = |level: f64| {
                 let gap = level - d.center.z;
-                let least = if gap > 0.0 { knob("K_ADJ", 0.45) } else { 0.12 };
                 let pixels = (0..d.rays.len())
                     .step_by(3)
                     .filter(|&i| {
                         let (rise, inverse) = (d.rays[i].z, a * d.disparity[i] + b);
-                        rise / gap > 0.12 && (gap < 0.0 || rise > least) && (rise / inverse.max(0.05) - gap).abs() < 0.12
+                        rise / gap > 0.12
+                            && (gap < 0.0 || rise > self.steep)
+                            && (rise / inverse.max(0.05) - gap).abs() < 0.12
                     })
                     .map(|i| (d.disparity[i], d.rays[i].z))
                     .collect();
@@ -456,10 +498,6 @@ impl FloorPlanner {
             heights[0] += step[0];
             heights[1] += step[1];
         }
-        let far = |k: usize, from: f64| (heights[k] - from).abs() > knob("K_FAR", 9.0);
-        if far(0, floor) || far(1, ceiling) {
-            return (floor, ceiling);
-        }
         (heights[0], heights[1])
     }
 
@@ -496,9 +534,9 @@ impl FloorPlanner {
             let cloud = |d: &DepthFrame| Some(d.cloud(fit(d)?));
             self.depths.iter().filter_map(cloud).collect()
         };
-        let own = levels(&clouds(|d| d.own));
+        let own = levels(&clouds(|d| d.own), self.steep);
         let clouds = clouds(|d| d.fit);
-        let all = levels(&clouds);
+        let all = levels(&clouds, self.steep);
         // Stay with the known heights, unless the level points are elsewhere:
         // a first guess may have been a table.
         let keep = |known: Option<f64>, own: Option<f64>, all: Option<f64>| {
@@ -511,9 +549,6 @@ impl FloorPlanner {
         if let (Some(f), Some(c)) = (floor, ceiling) {
             let (f, c) = self.adjust(f, c);
             (floor, ceiling) = (Some(f), Some(c));
-        }
-        if std::env::var("K_DBG").is_ok() {
-            eprintln!("{} own {:?} all {:?} -> {:?} {:?}", self.depths.len(), own, all, floor, ceiling);
         }
         self.plan.floor = floor;
         self.plan.ceiling = ceiling;
@@ -544,7 +579,7 @@ impl FloorPlanner {
         };
         let turn = |v: Vector2<f64>| axes.to_plan(v.x, v.y).coords;
         let path: Vec<_> = self.path.iter().map(|p| turn(*p)).collect();
-        let votes = Votes::new(&clouds, &path, ceiling, &turn);
+        let votes = Votes::new(&clouds, &path, ceiling, self.band, &turn);
         let lines = votes.lines();
         let strongest = lines.iter().map(|l| l.strength).fold(0.0, f64::max);
         let (s, c) = plan.yaw.sin_cos();
@@ -696,13 +731,11 @@ impl DepthFrame {
             .iter()
             .map(|p| {
                 let gap = p.offset - self.center.dot(&p.normal);
-                let up = p.wall.is_none() && gap > 0.0;
-                let least = if up { knob("K_SOL", 0.45) } else { -9.0 };
                 (0..self.rays.len())
                     .filter(|&i| p.wall.is_none() || normals[i].dot(&p.normal) > 0.8)
                     .filter_map(|i| {
                         let inverse = self.rays[i].dot(&p.normal) / gap;
-                        (inverse > 0.12 && self.rays[i].z > least).then_some((self.disparity[i], inverse, self.rays[i]))
+                        (inverse > 0.12).then_some((self.disparity[i], inverse, self.rays[i]))
                     })
                     .collect()
             })
@@ -772,7 +805,7 @@ fn anchor_start(anchors: &[(f64, f64)]) -> (f64, f64) {
 /// Heights of the floor and the ceiling: where most level points are, below
 /// and above the phone. A walk may start with the phone held low, so all of its
 /// heights count, not the first.
-fn levels(clouds: &[Cloud]) -> (Option<f64>, Option<f64>) {
+fn levels(clouds: &[Cloud], steep: f64) -> (Option<f64>, Option<f64>) {
     let mut heights: Vec<f64> = clouds.iter().map(|c| c.center.z).collect();
     if heights.is_empty() {
         return (None, None);
@@ -782,15 +815,22 @@ fn levels(clouds: &[Cloud]) -> (Option<f64>, Option<f64>) {
     let (lowest, highest) = (heights[0], heights[heights.len() - 1]);
     let (low, step, bins) = (usual + HEIGHTS.0, HEIGHTS.1, HEIGHTS.2);
     let mut counts = vec![0.0; bins];
+    let mut flat = vec![0.0; bins]; // the ceiling at a flat angle
     for c in clouds {
         for ((p, n), z) in c.points.iter().zip(&c.normals).zip(&c.depths) {
             let bin = ((p.z - low) / step).floor();
-            if n.z.abs() > 0.93 && *z < 4.0 && (p.z < c.center.z || (p.z - c.center.z) / z > knob("K_LEV", 0.45)) && bin >= 0.0 && (bin as usize) < bins {
+            if n.z.abs() > 0.93 && *z < 4.0 && bin >= 0.0 && (bin as usize) < bins {
+                let rise = (p.z - c.center.z) / z;
+                let counts = if rise > 0.0 && rise < steep {
+                    &mut flat
+                } else {
+                    &mut counts
+                };
                 counts[bin as usize] += 1.0;
             }
         }
     }
-    let peak = |from: f64, to: f64| {
+    let peak = |counts: &[f64], from: f64, to: f64| {
         let index = |z: f64| ((z - low) / step).round() as usize;
         let smooth = |i: usize| -> f64 {
             counts[i.saturating_sub(2)..(i + 3).min(bins)]
@@ -804,10 +844,45 @@ fn levels(clouds: &[Cloud]) -> (Option<f64>, Option<f64>) {
         let height = |i: usize| low + (i as f64 + 0.5) * step;
         Some(around.map(|i| height(i) * counts[i]).sum::<f64>() / smooth(best))
     };
+    let over = |counts: &[f64]| {
+        let top = low + step * bins as f64;
+        peak(counts, (usual + 0.5).max(highest + 0.1), top)
+    };
     (
-        peak(low, (usual - 0.6).min(lowest - 0.2).max(low)),
-        peak((usual + 0.5).max(highest + 0.1), low + step * bins as f64),
+        peak(&counts, low, (usual - 0.6).min(lowest - 0.2).max(low)),
+        over(&counts).or_else(|| over(&flat)),
     )
+}
+
+/// The area two plans of the same world share, over the area of both.
+fn overlap(a: &FloorPlan, b: &FloorPlan) -> f64 {
+    let world = |plan: &FloorPlan| {
+        let (s, c) = plan.yaw.sin_cos();
+        let corners = plan.rooms.iter().flat_map(|r| &r.outline);
+        corners
+            .map(|p| Vector2::new(c * p.x - s * p.y, s * p.x + c * p.y))
+            .collect::<Vec<_>>()
+    };
+    let corners = [world(a), world(b)].concat();
+    let Some(first) = corners.first() else {
+        return 0.0;
+    };
+    let low = corners.iter().fold(*first, |l, p| l.inf(p));
+    let size = (corners.iter().fold(*first, |h, p| h.sup(p)) - low) / CELL;
+    let inside = |plan: &FloorPlan, p: Vector2<f64>| {
+        let p = plan.to_plan(p.x, p.y).coords;
+        plan.rooms.iter().any(|r| r.contains(p))
+    };
+    let (mut both, mut either) = (0, 0);
+    for i in 0..=size.x as usize {
+        for j in 0..=size.y as usize {
+            let p = low + Vector2::new(i as f64, j as f64) * CELL;
+            let (a, b) = (inside(a, p), inside(b, p));
+            both += usize::from(a && b);
+            either += usize::from(a || b);
+        }
+    }
+    both as f64 / either.max(1) as f64
 }
 
 /// The walls' direction, modulo a quarter turn.
@@ -852,6 +927,7 @@ impl Votes {
         clouds: &[Cloud],
         path: &[Vector2<f64>],
         ceiling: f64,
+        band: f64,
         turn: &dyn Fn(Vector2<f64>) -> Vector2<f64>,
     ) -> Self {
         // A frame's walls, one hit per degree around it.
@@ -872,7 +948,7 @@ impl Votes {
             let center = turn(c.center.xy());
             let mut around: Vec<(Vec<f64>, Vector2<f64>)> = vec![Default::default(); 360];
             for ((p, n), z) in c.points.iter().zip(&c.normals).zip(&c.depths) {
-                let in_band = p.z > ceiling - knob("K_BAND", BAND.0) && p.z < ceiling - BAND.1;
+                let in_band = p.z > ceiling - band && p.z < ceiling - BAND.1;
                 if !in_band || n.z.abs() > 0.35 || n.norm_squared() < 0.5 || *z > 6.0 {
                     continue;
                 }
@@ -1625,6 +1701,7 @@ mod tests {
             ((door.to - door.from).norm() - 0.8).abs() < 0.25,
             "{plan:?}"
         );
+        assert!(planner.agreement(2) > 0.95);
     }
 
     /// Heights count from where the walk started: here half a metre over the
@@ -1643,10 +1720,57 @@ mod tests {
             level(1.0, 0.41, 600),
             level(0.9, 2.11, 300),
         ];
-        let (floor, ceiling) = levels(&clouds);
+        let (floor, ceiling) = levels(&clouds, 0.0);
         assert!((floor.unwrap() + 0.49).abs() < 0.02, "{floor:?}");
         assert!((ceiling.unwrap() - 2.11).abs() < 0.02, "{ceiling:?}");
-        assert_eq!(levels(&[]), (None, None));
+        assert_eq!(levels(&[], 0.0), (None, None));
+    }
+
+    #[test]
+    fn a_ceiling_seen_at_a_flat_angle_counts_only_without_a_better_one() {
+        // A ceiling 1 m above the camera, seen too low (0.8 m) from the side.
+        let cloud = |ceilings: &[(f64, f64)]| {
+            let mut points = vec![Vector3::new(0.5, 0.0, -1.4); 400];
+            let mut depths = vec![1.5; 400];
+            for &(height, depth) in ceilings {
+                points.extend(vec![Vector3::new(0.5, 0.0, height); 400]);
+                depths.extend(vec![depth; 400]);
+            }
+            Cloud {
+                center: Vector3::zeros(),
+                normals: vec![Vector3::z(); points.len()],
+                points,
+                depths,
+            }
+        };
+        let ceiling = |c: Cloud| levels(&[c], STEEP).1.unwrap();
+        assert!((ceiling(cloud(&[(0.8, 3.0)])) - 0.8).abs() < 0.02);
+        assert!((ceiling(cloud(&[(0.8, 3.0), (0.8, 3.0), (1.0, 1.5)])) - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn plans_overlap_by_the_area_they_share() {
+        let plan = |x: f64, yaw: f64| {
+            let corners = [(x, 0.0), (x + 4.0, 0.0), (x + 4.0, 3.0), (x, 3.0)];
+            let turned = FloorPlan {
+                yaw,
+                ..Default::default()
+            };
+            let outline = corners.map(|(x, y)| turned.to_plan(x, y)).to_vec();
+            FloorPlan {
+                rooms: vec![Room {
+                    outline,
+                    area: 12.0,
+                    unseen: Vec::new(),
+                }],
+                ..turned
+            }
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        assert!(overlap(&plan(0.0, 0.0), &plan(0.0, quarter)) > 0.96);
+        assert!((overlap(&plan(0.0, 0.0), &plan(1.0, 0.0)) - 0.6).abs() < 0.03);
+        assert_eq!(overlap(&plan(0.0, 0.0), &FloorPlan::default()), 0.0);
+        assert_eq!(overlap(&FloorPlan::default(), &FloorPlan::default()), 0.0);
     }
 
     #[test]

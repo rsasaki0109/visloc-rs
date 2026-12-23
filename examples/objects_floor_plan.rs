@@ -193,6 +193,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     planner.refine(3);
     let refined = started.elapsed().as_secs_f64() * 1e3;
     report("refined", planner.plan());
+    let started = Instant::now();
+    println!(
+        "agreement {:.2} of slightly other settings, {:.1} s",
+        planner.agreement(3),
+        started.elapsed().as_secs_f64()
+    );
     times.sort_by(f64::total_cmp);
     println!(
         "{} of {} disparity maps fitted; update median {:.0} ms, longest {:.0} ms; refining {refined:.0} ms",

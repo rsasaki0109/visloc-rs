@@ -58,6 +58,10 @@ All notable changes to `visloc-rs` will be documented here.
   of 3, so that a lost estimate is noticed sooner.
 - `scripts/floor_plan/score_plan.py`: the overlap of a floor plan with the
   real room, from ARKitScenes' LiDAR mesh.
+- `visloc_objects::FloorPlanner::agreement`: how much of a plan slightly other
+  settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
+  with real rooms 16 of 23 badly wrong plans were found that way, with 2 false
+  warnings in 49 others.
 - `bindings/plan-web`: a real living room (ARKitScenes) as a second demo, its
   plan drawn with the walls of a laser scan.
 - `bindings/plan-web`: says while you walk what is still missing (floor,
@@ -369,6 +373,10 @@ All notable changes to `visloc-rs` will be documented here.
   first move gets zero velocity (`StillHold::start_max_flow_px`). The
   accelerometer's bias passed for motion there, and points triangulated from
   that false baseline kept the scale of slow starts wrong.
+- `visloc_objects::FloorPlanner` placed ceilings too low: it now measures them
+  only where the camera looks up steeply, as the depth network sees a ceiling at
+  a flat angle too near. In 18 real rooms, 2.2 % too low instead of 3.4 %
+  (median).
 - `visloc_objects::FloorPlanner` found no floor in walks that start with the
   phone held low (about 0.5 m), and so gave no plan.
 - Browser VIO (`bindings/wasm`): the still hold no longer starts while the

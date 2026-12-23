@@ -44,6 +44,16 @@ impl Planner {
         self.0.refine(rounds);
     }
 
+    /// The overlap (0 to 1) with the plan of the `i`th of [`Self::trials`]
+    /// slightly other settings.
+    pub fn trial(&self, i: usize, rounds: usize) -> f64 {
+        self.0.trial(i, rounds)
+    }
+
+    pub fn trials() -> usize {
+        FloorPlanner::TRIALS
+    }
+
     pub fn restart_tracks(&mut self) {
         self.0.restart_tracks();
     }
@@ -126,6 +136,14 @@ mod web {
             self.0.refine(rounds);
         }
 
+        pub fn trial(&self, i: usize, rounds: usize) -> f64 {
+            self.0.trial(i, rounds)
+        }
+
+        pub fn trials() -> usize {
+            crate::Planner::trials()
+        }
+
         #[wasm_bindgen(js_name = restartTracks)]
         pub fn restart_tracks(&mut self) {
             self.0.restart_tracks();
@@ -161,6 +179,7 @@ mod tests {
         assert!(planner.add_frame(1, &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &[7], &[1.0, 2.0]));
         assert!(planner.add_depth(1, 360.0, 45, &[1.0; 45 * 80]));
         planner.refine(1);
+        assert_eq!(planner.trial(Planner::trials() - 1, 1), 0.0);
         planner.restart_tracks();
         assert!(planner.frame()[1].is_nan());
         assert!(planner.rooms().is_empty() && planner.unseen().is_empty());
