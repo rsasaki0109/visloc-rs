@@ -84,7 +84,7 @@ impl ImagePositionPrior {
     }
 
     /// Per-axis BA weights `1/σ²` (zero for an invalid axis).
-    fn axis_weights(&self) -> Vector3<f64> {
+    pub(crate) fn axis_weights(&self) -> Vector3<f64> {
         self.std_dev.map(|s| {
             if s.is_finite() && s > 0.0 {
                 1.0 / (s * s)

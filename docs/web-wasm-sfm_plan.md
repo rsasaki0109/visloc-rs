@@ -344,9 +344,7 @@ onto them. The rasters are then on the UTM grid in metres, and `dem.tif` and
   mean viewing direction, the rest from the fixes.
 - With fewer than 3 fixes with an altitude, or under 5 m of spread, the
   rasters stay in the model's units, and the page says why.
-- The fixes are only aligned to after the SfM; they do not constrain it, so
-  a bent model or a wrong focal length stays (`docs/gps_prior_sfm.md` has
-  priors inside the native bundle adjustment).
+- The fixes also take part in the SfM itself (next section).
 - Heights are as good as the EXIF altitude, which can be off by a large
   constant: Toledo's puts the ground at about 5 to 10 m. Differences in
   height do not suffer from that.
@@ -363,3 +361,49 @@ Against the orthophoto OpenDroneMap publishes with the set (a picture
 without coordinates), matched by SIFT, ours is turned by 0.09 degrees and
 its two axes' scales differ by 0.4%; that checks north, handedness and
 shape, not position or scale. `rasterio` reads both files as EPSG:32617.
+
+### GPS in the SfM
+
+With the same minimum of fixes (3, over 5 m of spread), they are used twice
+before the rasters:
+
+- **Which photos to match.** Above 40 photos the page matches each photo
+  with the next 8 only, which misses the neighbouring strips of a flight.
+  With GPS each is also matched with its 16 nearest
+  (`photo_pairs`). Videos have no fixes and are matched as before.
+- **In the mapper's global bundle adjustments.** The COLMAP port gained
+  `PipelineOptions::position_priors` (COLMAP's `use_prior_position`): each
+  global BA first moves the model onto the fixes, then holds the camera
+  centres to them, sigma 1 m horizontal and 2 m vertical, under a Cauchy
+  loss that lets go of bad ones. Off without fixes: the courtyard sample's
+  model is byte for byte what it was.
+
+All 87 photos of the Toledo set (strips in two directions, 800 px, 2,000
+keypoints), every fifth photo's GPS withheld from the run; RMS distance of
+those 17 cameras from their own fixes after a similarity on the other 70:
+
+| pairs | BA priors | pairs matched | withheld, horizontal | withheld, vertical |
+|---|---|---:|---:|---:|
+| next 8 | no | 660 | 3.55 m | 1.87 m |
+| next 8 | yes | 660 | 3.32 m | 1.83 m |
+| **next 8 and 16 nearest** | **yes** | 1,098 | **1.48 m** | 2.61 m |
+| every pair | no | 3,741 | 1.48 m | 2.63 m |
+| every pair | yes | 3,741 | 1.47 m | 2.63 m |
+
+- **Here the pairs are the gain**: as good as matching everything, for 29%
+  of the pairs. The priors add little once the block is well tied.
+- **The vertical figure gets worse, by 0.7 m.** Against the
+  well-tied models the first 34 photos' altitudes are about 2 m off one way
+  and most of the others' a few metres the other; there is no reference
+  that says which is right.
+- **The priors matter for long, weakly tied captures.** On a synthetic 1 km
+  road flight (two strips of 40 photos, few and noisy keypoints), they take
+  the error of the camera positions from 6.1 m (after the best similarity)
+  to 1.2 m.
+- **Poor fixes do not bend a good model.** The courtyard photos with 5 m of
+  noise (10 m vertical) and two 30 m jumps: 0.07 m from the model without
+  GPS, over a 10 m spread, the same as with 1 m of noise. The model's own
+  scale was 23% off its true value there; `rasters` fits its scale anew.
+
+In the page (headless Chromium, CPU), 45 of these photos matched 519 pairs
+instead of 324 and all were placed, in 152 s.

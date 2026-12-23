@@ -230,16 +230,6 @@ pub struct Rasters {
     pub ortho: Orthophoto,
 }
 
-/// A photo's GPS fix from its EXIF, if it has one with an altitude.
-pub fn exif_fix(bytes: &[u8]) -> Option<Fix> {
-    let fix = visloc_io::gps_prior::exif_gps(bytes)?;
-    Some(Fix {
-        lat: fix.lat_deg,
-        lon: fix.lon_deg,
-        alt: fix.alt_m?,
-    })
-}
-
 /// The rasters of `dense`: on the UTM grid in metres when the photos' GPS
 /// fixes (`fixes[i]` is photo `i`'s) place the model, else over the ground
 /// plane the photos suggest, in the model's units. `log` receives a line

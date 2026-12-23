@@ -16,6 +16,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser SfM: the photos' GPS fixes take part in the reconstruction. Above
+  40 photos each is also matched with its 16 nearest, and the mapper's
+  global bundle adjustments hold the cameras to their fixes: new
+  `colmap_incremental::PipelineOptions::position_priors` (COLMAP's
+  `use_prior_position`), `None` by default and then without effect. See
+  docs/web-wasm-sfm_plan.md §9.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): a dense step after
   the model. **Make the dense point cloud** runs `visloc-mvs`'s PatchMatch
   (ACMMP) on WebGPU in the worker, fuses the maps into a coloured cloud,

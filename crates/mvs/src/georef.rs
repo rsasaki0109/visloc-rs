@@ -80,7 +80,7 @@ pub struct Georeference {
 
 /// The least horizontal spread (standard deviation, metres) of the fixes
 /// that gives scale and north: a few times a consumer receiver's noise.
-const MIN_SPREAD: f64 = 5.0;
+pub const MIN_SPREAD: f64 = 5.0;
 /// The least spread across their main direction that gives up as well.
 const MIN_CROSS_SPREAD: f64 = 10.0;
 
