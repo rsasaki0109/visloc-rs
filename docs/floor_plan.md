@@ -81,9 +81,10 @@ around matters.
 ### Real rooms
 
 18 rooms of [ARKitScenes](https://github.com/apple/ARKitScenes) (walks through
-real homes with an iPad, 30 to 74 s), replayed on a desktop from the video and the motion sensors alone, against ARKit's path and
-its LiDAR mesh. `scripts/floor_plan/arkit_home.py` makes the recordings. How
-far the walked distances were off, as the median over the rooms:
+real homes with an iPad, 30 to 74 s), replayed on a desktop from the video and
+the motion sensors alone, against ARKit's path and its LiDAR mesh.
+`scripts/floor_plan/arkit_home.py` makes the recordings. How far the walked
+distances were off, as the median over the rooms:
 
 | The VIO's IMU noise | 11 rooms used to choose it | 7 rooms kept aside | all 18, motion as a browser gives it |
 |---|---|---|---|
