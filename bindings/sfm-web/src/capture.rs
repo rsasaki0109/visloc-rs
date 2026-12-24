@@ -126,6 +126,9 @@ pub const PREVIEW_RECENT: usize = 6;
 /// The logit of a new gaussian's opacity, 0.5: it has to show at once.
 const PREVIEW_OPACITY: f32 = 0.0;
 
+/// [`Capture::fill`]'s cells across the image for the final training.
+const FINAL_FILL: f32 = 24.0;
+
 /// Landmarks farther than this from the camera (m) stay out of the map: far
 /// monocular points are the least certain.
 const MAP_RANGE: f64 = 12.0;
@@ -236,16 +239,23 @@ impl Capture {
     /// per empty cell of a grid, as deep as the nearest points in the image.
     /// Guesses, but a picture without holes to train from; the next
     /// keyframes count them as there.
-    fn fill(&self, i: usize, view: &CameraView) -> (Vec<Gaussian>, Vec<ColoredPoint>) {
+    /// `across` cells span the image's short side.
+    fn fill(
+        &self,
+        i: usize,
+        view: &CameraView,
+        points: &[ColoredPoint],
+        across: f32,
+    ) -> (Vec<Gaussian>, Vec<ColoredPoint>) {
         let c = view.camera;
-        let cell = (c.width.min(c.height) as f32 / 18.0).max(1.0);
+        let cell = (c.width.min(c.height) as f32 / across).max(1.0);
         let (columns, rows) = (
             (c.width as f32 / cell).ceil() as usize,
             (c.height as f32 / cell).ceil() as usize,
         );
         let mut full = vec![false; columns * rows];
         let mut seen: Vec<[f32; 3]> = Vec::new();
-        for q in &self.points {
+        for q in points {
             let p = view.world_to_camera_point(q.position);
             let (u, v) = (c.fx * p.x / p.z + c.cx, c.fy * p.y / p.z + c.cy);
             if p.z > 0.1 && u >= 0.0 && v >= 0.0 && u < c.width as f32 && v < c.height as f32 {
@@ -409,7 +419,7 @@ impl Capture {
             g.scale_log = g.scale_log.map(|s| s.min(most));
             g.opacity_logit = PREVIEW_OPACITY;
         }
-        let (fill, points) = self.fill(i, &view.camera);
+        let (fill, points) = self.fill(i, &view.camera, &self.points, 18.0);
         seeds.gaussians.extend(fill);
         self.points.extend(points);
         self.sprouted
@@ -512,7 +522,16 @@ impl Capture {
         if points.len() < 8 {
             return self.preview();
         }
-        self.start(seed_scene(&points, self.sh_degree))
+        let mut points = points;
+        let mut init = seed_scene(&points, self.sh_degree);
+        // Few photos or plain surfaces leave holes that so short a training
+        // does not grow into.
+        for (i, view) in cameras.iter().enumerate() {
+            let (fill, added) = self.fill(i, view, &points, FINAL_FILL);
+            init.gaussians.extend(fill);
+            points.extend(added);
+        }
+        self.start(init)
     }
 }
 
@@ -524,6 +543,7 @@ fn centre_of(view: &CameraView) -> Vector3<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::PathPoint;
     use nalgebra::UnitQuaternion;
 
     fn capture(distortion: [f64; 4]) -> Capture {
@@ -585,6 +605,23 @@ mod tests {
         let third = c.add(pose, &rgba, Vec::new(), &landmarks).unwrap();
         assert!(third.seeds.gaussians.is_empty());
         assert_eq!(c.input().unwrap().init.gaussians.len(), seeds);
+        // Once refined: its points, and a finer filling around them.
+        c.refined = Some(RefinedPath {
+            poses: vec![pose; 3],
+            focal_factor: 1.0,
+            points: landmarks
+                .iter()
+                .map(|(_, p)| PathPoint {
+                    position: *p,
+                    keyframe: 0,
+                    pixel: Vector2::zeros(),
+                })
+                .collect(),
+            observations: 60,
+            rms_px: 1.0,
+        });
+        let refined = c.input().unwrap().init.gaussians.len();
+        assert!(refined > seeds, "{refined} {seeds}");
         assert!(c.add(pose, &rgba[4..], Vec::new(), &[]).is_err());
     }
 

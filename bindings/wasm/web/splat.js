@@ -17,6 +17,8 @@ const OPTIONS = {
 // A keyframe every so far or so much turning, whichever is first; of the
 // frames in between, the sharpest. No more than `max` (memory).
 const STEP = { metres: 0.12, degrees: 9, max: 240 };
+// Fewer keyframes than this make a poor splat.
+export const ENOUGH = 20;
 const DEG = Math.PI / 180;
 
 /** Whether this browser and host have what the splat needs. */
@@ -49,7 +51,8 @@ function apart(a, b) {
 
 /** One splat, from the first keyframe to the finished view. `ui` has the
  * elements `panel` (the preview goes in), `full` (the finished splat) and
- * `text`; `onState(state, info)` hears "film", "train", "done" and "error". */
+ * `text`; `onState(state, info)` hears "film", "train", "done", "error"
+ * and "restart" (tracking was lost with few keyframes: begin again). */
 export class SplatSession {
   constructor(rig, ui, onState) {
     this.ui = ui;
@@ -106,9 +109,11 @@ export class SplatSession {
     this.frames.delete(m.t);
     if (this.state !== "film") return;
     if (this.resets !== null && m.resets !== this.resets && this.count) {
-      // A restarted tracker has another world: what is filmed so far is one splat.
+      // A restarted tracker has another world: what is filmed so far is one
+      // splat, or too little for one.
+      if (this.count < ENOUGH) return this.onState("restart", { keyframes: this.count });
       this.lost = true;
-      if (this.count >= 20) this.say("tracking was lost: finish with what there is");
+      this.say(`tracking was lost: tap Finish to train on the ${this.count} photos so far`);
       return;
     }
     this.resets = m.resets;
@@ -169,7 +174,7 @@ export class SplatSession {
     if (m.type === "capture") {
       this.info.keyframes = m.keyframes;
       this.info.mapped = m.mapped;
-      if (this.state === "film" && !this.info.gaussians) this.say(`${m.keyframes} photos, ${m.mapped} points`);
+      if (this.state === "film" && !this.lost && !this.info.gaussians) this.say(`${m.keyframes} photos, ${m.mapped} points`);
     } else if (m.type === "preview") {
       this.info.gaussians = m.gaussians;
       if (this.state === "film" && !this.lost) this.say(`${this.info.keyframes} photos · ${m.gaussians.toLocaleString()} gaussians`);
@@ -181,7 +186,7 @@ export class SplatSession {
       this.state = "done";
       this.files = { ply: m.ply, splat: m.splat };
       Object.assign(this.info, { gaussians: m.gaussians, steps: m.step, ms: Math.round(m.ms) });
-      this.say(`${m.gaussians.toLocaleString()} gaussians after ${m.step} steps in ${(m.ms / 1000).toFixed(1)} s · drag to look round`);
+      this.say(`${m.gaussians.toLocaleString()} gaussians from ${this.info.keyframes} photos after ${m.step} steps in ${(m.ms / 1000).toFixed(1)} s · drag to look round`);
       this.orbit(m.view);
       this.onState("done", this.info);
     } else if (m.type === "error") {

@@ -42,6 +42,8 @@ the keyframes so far. **Finish** stops the camera, refines the path (ORB
 matches between keyframes that see the same place, then a bundle adjustment
 of poses, focal length and points; no SfM) and trains a fresh splat for about
 30 s, which can be looked round in and saved as `.splat`. It needs WebGPU.
+With fewer than 20 keyframes the first tap on **Finish** asks for more, and
+losing the tracking starts the splat over; with more, it can be finished.
 `?splat-size=`, `?splat-max=` and `?splat-seconds=` set the training images'
 long side (480), the most gaussians (60000) and the final training's length.
 Measurements: `docs/web-wasm-sfm_plan.md` §9.
