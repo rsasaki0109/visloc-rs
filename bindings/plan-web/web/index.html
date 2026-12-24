@@ -45,7 +45,7 @@
   #video { object-fit: contain; }
   #scene { position: relative; }
   .done #stage { grid-template: 0 100% / 100%; }
-  .done #stats, .done #b-finish, body:not(.done) :is(#b-back, #b-image, #b-data) { display: none; }
+  .done #stats, .done #b-finish, body:not(.done) :is(#b-back, #b-image, #b-data, #b-measure) { display: none; }
   #note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 85%; padding: 8px 16px; border-radius: 10px; background: #fff; }
   #note.warning { top: 76px; transform: translate(-50%, 0); width: 88%; max-width: none; font-size: 13px; background: #fff1d6; }
   body:not(.done) #note { display: none; }
@@ -60,6 +60,14 @@
   #ticks span { padding: 3px 12px; border-radius: 14px; background: rgba(20, 22, 26, 0.82); color: #ffc46b; font-size: 15px; font-variant-numeric: tabular-nums; }
   #ticks .ok { background: #17803d; color: #fff; }
   #status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 6px 14px; border-radius: 10px; background: rgba(20, 22, 26, 0.82); color: #fff; font-size: 15px; text-align: center; }
+  .done.measuring #plan { cursor: pointer; }
+  #tools button { white-space: nowrap; padding: 8px 12px; }
+  dialog { margin-bottom: max(14px, env(safe-area-inset-bottom)); width: min(92vw, 400px); border: 0; border-radius: 14px; padding: 18px; color: var(--ink); }
+  dialog::backdrop { background: rgba(20, 22, 26, 0.12); }
+  dialog form { display: grid; gap: 12px; }
+  dialog label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  dialog input { font: inherit; font-size: 20px; min-height: 48px; width: 100%; padding: 6px 12px; border: 1px solid #b6b9be; border-radius: 10px; }
+  #m-problem { color: #b3261e; font-size: 14px; }
   @media (orientation: landscape) { #stage { grid-template: 100% / 36% 64%; } .done #stage { grid-template: 100% / 0 100%; } }
 </style>
 </head>
@@ -107,10 +115,24 @@
       <button id="b-finish" data-t="finish"></button>
       <button id="b-back" data-t="back"></button>
       <button id="b-data" data-t="data"></button>
+      <button id="b-measure" data-t="measure"></button>
       <button class="main" id="b-image" data-t="image"></button>
     </div>
   </div>
 </div>
+<dialog id="measure" aria-labelledby="m-title">
+  <form method="dialog" novalidate>
+    <b id="m-title"></b>
+    <small data-t="measureHow"></small>
+    <label><input id="m-length" type="text" inputmode="decimal" autocomplete="off" aria-labelledby="m-title" aria-describedby="m-problem"> m</label>
+    <span id="m-problem" role="alert"></span>
+    <div class="row">
+      <button class="main" id="m-ok" data-t="correct"></button>
+      <button type="button" id="m-undo" data-t="undo"></button>
+      <button type="button" id="m-cancel" data-t="cancel"></button>
+    </div>
+  </form>
+</dialog>
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@
 // phone.
 import { PhoneVio, posed, quatMatrix } from "./phone.js";
 import { drawPlan } from "./draw.js";
+import { DOUBTFUL, corrected, measurable, metres, scales, wallOf } from "./measure.js";
 import { readDepthFile } from "./depth-file.js";
 
 const $ = (id) => document.getElementById(id);
@@ -35,7 +36,11 @@ const TEXT = {
     floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange, dashed: walls that were not seen, guessed.", checking: "Checking the result…", sure: "Slightly other settings gave nearly the same shape.",
     again: "This plan may be wrong: film again.", unsure: "This plan may be wrong: slightly other settings gave another shape. Please film again, slowly, with the edges of walls and ceiling in the picture.",
     lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
-    rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Save image", data: "Save data",
+    rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Image", data: "Data", measure: "Correct sizes",
+    measureTitle: (length) => `The blue wall: ${length} m on the plan. What did you measure?`, measureHow: "Along the wall, from corner to corner. All walls are corrected with it; the ceiling's height is not.",
+    correct: "Correct", undo: "Undo all", cancel: "Cancel", notNear: "That is under half or over twice the plan's length. Check the number, and which wall it is.",
+    tap: "Measured a wall? Tap its blue length to correct all sizes.", tapAcross: "Measure one wall across it too, and both directions are right.",
+    by: (lengths) => `Corrected by measured walls: ${lengths}.`, doubtful: "A measured wall is over 15 % off the plan: it may be another wall, or the plan may be wrong.",
   },
   ja: {
     title: "間取りメーカー", lead: "スマホを持って部屋を見回しながら歩くだけで、寸法と面積の入った間取り図ができます。タップは不要です。処理はすべてスマホの中で行い、映像は送信しません。",
@@ -53,7 +58,11 @@ const TEXT = {
     floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線は、映っていないため推測した壁です。", checking: "結果を検算中…", sure: "条件を少し変えて検算しても、ほぼ同じ形でした。",
     again: "この間取りは間違っているかもしれません。撮り直してください。", unsure: "この間取りは間違っているかもしれません（条件を少し変えると形が変わります）。壁と天井の境目を入れて、ゆっくり撮り直してください。",
     lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
-    rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像を保存", data: "データを保存",
+    rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像保存", data: "データ", measure: "実測で補正",
+    measureTitle: (length) => `青い壁：図では ${length} m。実際に測った長さは？`, measureHow: "壁に沿って、角から角までの長さを入れてください。すべての壁の寸法を直します（天井高は変わりません）。",
+    correct: "補正する", undo: "補正をやめる", cancel: "キャンセル", notNear: "図の長さの半分未満か、2倍を超えています。数字と、どの壁かを確かめてください。",
+    tap: "壁を測ったら、青い長さをタップして入力すると、全体の寸法を直せます。", tapAcross: "直角の向きの壁も1か所測ると、縦と横の両方が合います。",
+    by: (lengths) => `実測した壁（${lengths}）で補正しました。`, doubtful: "実測と図が15%以上違います。別の壁か、間取りが間違っているかもしれません。",
   },
 };
 const japanese = !!navigator.language?.startsWith("ja");
@@ -73,6 +82,9 @@ let lastLook = -Infinity;
 let demo = "room"; // or "home"
 const demoData = {}; // by its name
 let plan = null;
+let measured = []; // walls somebody measured: see measure.js
+let drawn = []; // the walls on the paper, for tapping
+let asked = null; // the wall the dialog asks for
 let path = []; // [x, y] in the VIO's world
 let times = []; // [s, x, y] of every pose of a demo
 let areas = []; // of the room the phone is in, after the last maps
@@ -85,6 +97,8 @@ let resets = 0;
 const timing = { vio: 0, depth: 0, plan: 0 };
 const smooth = (old, now) => (old ? 0.9 * old + 0.1 * now : now);
 const heights = () => Number.isFinite(plan?.floor) && Number.isFinite(plan?.ceiling);
+/** The plan to show: with its walls corrected, if any was measured. */
+const shown = () => (plan && measured.length ? corrected(plan, measured) : plan);
 const turn = (x, y, yaw) => [Math.cos(yaw) * x + Math.sin(yaw) * y, Math.cos(yaw) * y - Math.sin(yaw) * x];
 
 // ---------------------------------------------------------------- workers
@@ -190,6 +204,7 @@ const phone = new PhoneVio(video, {
   onSession(rig) {
     planner.postMessage({ type: "start", rig });
     plan = null;
+    measured = [];
     path = [];
     times = [];
     areas = [];
@@ -453,7 +468,7 @@ function draw() {
     const forward = quatMatrix(now.q).map((row) => row[2]);
     where = { at: turn(now.p[0], now.p[1], yaw), facing: turn(forward[0], forward[1], yaw) };
   }
-  drawPlan(c, w, h, plan, { path: live ? path.map((p) => turn(...p, yaw)) : null, phone: where, areaText, margins: mode === "done" ? [100, 36, 130, 36] : [70, 30, 74, 30] });
+  drawn = drawPlan(c, w, h, shown(), { mark: mode === "done" ? mark : null, path: live ? path.map((p) => turn(...p, yaw)) : null, phone: where, areaText, margins: mode === "done" ? [100, 36, 170, 36] : [70, 30, 74, 30] });
 }
 
 // ---------------------------------------------------------------- page
@@ -465,7 +480,7 @@ function status(text, warning = false) {
 }
 
 function count() {
-  const rooms = plan?.rooms ?? [], total = rooms.reduce((sum, r) => sum + r.area, 0);
+  const rooms = shown()?.rooms ?? [], total = rooms.reduce((sum, r) => sum + r.area, 0);
   $("n-rooms").textContent = rooms.length;
   $("n-total").textContent = rooms.length ? areaText(total)[0] : "–";
   const tick = (id, text, done, rest = "–") => {
@@ -478,8 +493,64 @@ function count() {
   tick("t-walls", T.wall, guide.done, part == null ? "–" : `${Math.min(99, Math.floor(100 * part))}%`);
   $("b-finish").classList.toggle("main", rooms.length > 0 && rooms.every(complete) && guide.done);
   const checked = mode !== "done" || !rooms.length ? "" : plan.agreement == null ? `${T.checking} ` : plan.agreement < TRUSTED ? "" : `${T.sure} `;
-  $("rough").textContent = `${checked}${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${plan?.real ? `${T.real(areaText(size(plan.real))[0])} ` : ""}${T.rough}`;
+  const walls = mode === "done" && rooms.length > 0;
+  $("b-measure").hidden = !walls;
+  document.body.classList.toggle("measuring", walls);
+  const sizes = !walls ? "" : measured.length ? `${measuredText()} ${measured.length < 2 ? `${T.tapAcross} ` : ""}` : `${T.tap} `;
+  $("rough").textContent = `${sizes}${checked}${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${plan?.real ? `${T.real(areaText(size(plan.real))[0])} ` : ""}${T.rough}`;
   $("n-ceiling").textContent = heights() ? `${(plan.ceiling - plan.floor).toFixed(2)} m` : "–";
+}
+
+// ---------------------------------------------------------------- measured walls
+
+const measuredText = () => `${T.by(measured.map((m) => `${m.length.toFixed(2)} m`).join(", "))}${scales(measured).some((k) => Math.abs(k - 1) > DOUBTFUL) ? ` ${T.doubtful}` : ""}`;
+
+function mark(room, wall) {
+  if (asked) return asked.room === room && asked.wall === wall ? "asked" : null;
+  if (measured.some((m) => m.room === room && m.wall === wall)) return "measured";
+  return measurable(plan, room, wall) ? "tap" : null;
+}
+
+/** The longest wall that can be measured, across those already measured. */
+function nextWall() {
+  const walls = plan.rooms.flatMap((r, i) => r.outline.map((_, k) => wallOf(plan, i, k))).filter((w) => measurable(plan, w.room, w.wall));
+  const across = walls.filter((w) => measured.every((m) => m.axis !== w.axis));
+  return (across.length ? across : walls).reduce((a, b) => (b.length > a.length ? b : a), { length: 0 });
+}
+
+function askLength(wall) {
+  if (!wall.length) return;
+  asked = wall;
+  const now = wallOf(shown(), wall.room, wall.wall).length;
+  $("m-title").textContent = T.measureTitle(now.toFixed(2));
+  $("m-length").value = "";
+  $("m-problem").textContent = "";
+  $("m-undo").hidden = !measured.length;
+  $("measure").showModal();
+}
+
+/** The wall nearest to a tap, if it is near and can be measured. */
+function tapped(e) {
+  if (mode !== "done" || !plan?.rooms.length) return;
+  const box = paper.getBoundingClientRect(), [x, y] = [e.clientX - box.left, e.clientY - box.top];
+  const near = drawn.filter((w) => measurable(plan, w.room, w.wall)).map(({ room, wall, a, b }) => {
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const u = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)));
+    return { room, wall, far: Math.hypot(x - a[0] - u * dx, y - a[1] - u * dy) };
+  }).reduce((a, b) => (b.far < a.far ? b : a), { far: 30 });
+  if (near.far < 30) askLength(wallOf(plan, near.room, near.wall));
+}
+
+function useLength(e) {
+  e.preventDefault();
+  const { room, wall, axis, length: was } = asked, length = metres($("m-length").value, was);
+  if (!length) {
+    $("m-problem").textContent = T.notNear;
+    return;
+  }
+  measured = [...measured.filter((m) => m.axis !== axis), { room, wall, axis, was, length }];
+  $("measure").close();
+  count();
 }
 
 async function begin(kind) {
@@ -513,6 +584,7 @@ async function showResult() {
     const kept = await response.json();
     if (mode) return;
     plan = kept;
+    measured = [];
     mode = "done";
     status("");
     count();
@@ -545,28 +617,31 @@ function saveImage() {
   [canvas.width, canvas.height] = [2 * w, 2 * h];
   const c = canvas.getContext("2d");
   c.scale(2, 2);
-  drawPlan(c, w, h, plan, { areaText, margins: [90, 70, 90, 70] });
+  const best = shown();
+  drawPlan(c, w, h, best, { areaText, margins: [90, 70, 110, 70], mark: (room, wall) => (measured.some((m) => m.room === room && m.wall === wall) ? "measured" : null) });
   c.textAlign = "left";
   c.fillStyle = "#22262b";
   c.font = "600 24px system-ui, sans-serif";
-  const total = plan.rooms.reduce((sum, r) => sum + r.area, 0);
+  const total = best.rooms.reduce((sum, r) => sum + r.area, 0);
   c.fillText(`${T.total} ${areaText(total)[0]}   ${T.ceiling} ${$("n-ceiling").textContent}`, 70, 46);
   c.font = "14px system-ui, sans-serif";
   c.fillStyle = "#62666e";
   c.fillText(T.rough, 70, h - 30);
   if (plan.rooms.some((r) => r.unseen?.length)) c.fillText(T.guessed, 70, h - 50);
   if (plan.agreement < TRUSTED) c.fillText(T.again, 70, h - 70);
+  if (measured.length) c.fillText(measuredText(), 70, h - 90);
   canvas.toBlob((blob) => save(blob, "floor_plan.png"));
 }
 
 function saveData() {
-  const round = (v) => Math.round(v * 1000) / 1000;
+  const round = (v) => Math.round(v * 1000) / 1000, best = shown();
   const doc = {
     units: "metres; estimates",
     ceiling: round(plan.ceiling - plan.floor),
     agreement: plan.agreement == null ? null : round(plan.agreement), // under 0.8: probably wrong
-    rooms: plan.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)), guessed: (r.unseen ?? []).map((s) => s.map(round)) })),
-    doors: plan.doors.map(([a, b, x, y]) => ({ from: [round(a), round(b)], to: [round(x), round(y)] })),
+    measured: measured.map((m) => ({ room: m.room, wall: m.wall, length: round(m.length), estimated: round(m.was) })), // walls the rest was corrected by
+    rooms: best.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)), guessed: (r.unseen ?? []).map((s) => s.map(round)) })),
+    doors: best.doors.map(([a, b, x, y]) => ({ from: [round(a), round(b)], to: [round(x), round(y)] })),
   };
   save(new Blob([JSON.stringify(doc)], { type: "application/json" }), "floor_plan.json");
 }
@@ -613,6 +688,16 @@ $("b-finish").onclick = finish;
 $("b-back").onclick = end;
 $("b-image").onclick = saveImage;
 $("b-data").onclick = saveData;
+$("b-measure").onclick = () => askLength(nextWall());
+paper.onclick = tapped;
+$("measure").querySelector("form").onsubmit = useLength;
+$("m-cancel").onclick = () => $("measure").close();
+$("m-undo").onclick = () => {
+  measured = [];
+  $("measure").close();
+  count();
+};
+$("measure").onclose = () => (asked = null);
 $("b-model").onclick = downloadModel;
 $("b-model-file").onclick = () => $("model-file").click();
 $("model-file").onchange = async (e) => e.target.files[0] && useModel(await e.target.files[0].arrayBuffer());
