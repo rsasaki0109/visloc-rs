@@ -12,14 +12,21 @@
 //! `RAYON_NUM_THREADS=1` for the page's single thread. `--raster` (with
 //! `--dense`) writes the page's rasters to a folder: `dem.tif`, `ortho.tif` (GeoTIFF,
 //! georeferenced when the photos have GPS fixes), `dem.asc`, `dem.json`,
-//! `relief.png` (shaded relief) and `ortho.png`.
+//! `relief.png` (shaded relief) and `ortho.png`. `--splat <steps>` trains the
+//! page's Gaussian splat with every 8th photo held out and prints their PSNR
+//! (`--splat-size 480`, `--splat-max 60000`, `--splat-sh 1`, `--splat-out
+//! splat.ply`).
 
 use std::time::Instant;
 
 use visloc_core::types::Camera;
+use visloc_gsplat_render::GpuContext;
+use visloc_gsplat_train::config::TrainConfig;
+use visloc_gsplat_train::metrics::psnr;
+use visloc_gsplat_train::trainer::Trainer;
 use visloc_sfm_web::{
     decode, densify, exif_fix, extract, model_json, photo_pairs, rasters, reconstruct, sift_config,
-    verify_matches, DenseOptions, Rasters,
+    splat_input, verify_matches, DenseOptions, Model, Rasters, SplatOptions,
 };
 use visloc_vision::matching::BruteForceMatcher;
 
@@ -31,6 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out: Option<String> = None;
     let mut dense: Option<DenseOptions> = None;
     let mut dense_out: Option<String> = None;
+    let mut splat: Option<SplatOptions> = None;
+    let mut splat_out: Option<String> = None;
     let mut no_gps = false;
     let mut raster_dir: Option<std::path::PathBuf> = None;
     while let Some(a) = args.next() {
@@ -64,6 +73,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 dense.get_or_insert_with(DenseOptions::default).planar_prior = false
             }
             "--raster" => raster_dir = Some(next()?.into()),
+            "--splat" => splat.get_or_insert_with(SplatOptions::default).steps = next()?.parse()?,
+            "--splat-size" => {
+                splat
+                    .get_or_insert_with(SplatOptions::default)
+                    .max_image_size = next()?.parse()?
+            }
+            "--splat-max" => {
+                splat
+                    .get_or_insert_with(SplatOptions::default)
+                    .max_gaussians = next()?.parse()?
+            }
+            "--splat-sh" => {
+                splat.get_or_insert_with(SplatOptions::default).sh_degree = next()?.parse()?
+            }
+            "--splat-out" => splat_out = Some(next()?),
             "--dense-out" => dense_out = Some(next()?),
             other => return Err(format!("unknown argument {other}").into()),
         }
@@ -91,7 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &img,
             &cfg,
         )?);
-        if dense.is_some() {
+        if dense.is_some() || splat.is_some() {
             images.push(img);
         }
     }
@@ -195,6 +219,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             println!("wrote {}", dir.display());
         }
+    }
+    if let Some(options) = splat {
+        train_splat(&model, &images, &options, splat_out.as_deref())?;
+    }
+    Ok(())
+}
+
+/// The page's splat step, every 8th registered photo (in name order) held
+/// out to score it.
+fn train_splat(
+    model: &Model,
+    images: &[image::RgbImage],
+    options: &SplatOptions,
+    out: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let input = splat_input(model, images, options)?;
+    let mut all: Vec<_> = input.views.into_iter().zip(input.images).collect();
+    all.sort_by_key(|(v, _)| v.name.parse::<usize>().unwrap_or(0));
+    let (mut views, mut packed, mut held_out) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, (view, img)) in all.into_iter().enumerate() {
+        if k % 8 == 0 {
+            held_out.push((view, img));
+        } else {
+            views.push(view);
+            packed.push(img);
+        }
+    }
+    let cam = views.first().ok_or("no training photos")?.camera.camera;
+    println!(
+        "splat: {} photos at {}x{} ({} held out), {} points",
+        views.len(),
+        cam.width,
+        cam.height,
+        held_out.len(),
+        input.init.len()
+    );
+    let cfg = TrainConfig::quick_preset(options.steps, options.max_gaussians);
+    let mut trainer = Trainer::from_images(GpuContext::new()?, views, packed, &input.init, cfg)?;
+    let mut spent = 0.0;
+    for step in 1..=options.steps {
+        let t = Instant::now();
+        trainer.step()?;
+        spent += t.elapsed().as_secs_f64();
+        if step % (options.steps / 4).max(1) == 0 || step == options.steps {
+            let mut db = 0.0;
+            for (view, gt) in &held_out {
+                let gt: Vec<[f32; 3]> = gt
+                    .iter()
+                    .map(|p| [0, 8, 16].map(|s| ((p >> s) & 255) as f32 / 255.0))
+                    .collect();
+                db += psnr(&trainer.render(&view.camera).rgb, &gt) / held_out.len() as f64;
+            }
+            println!(
+                "  step {step}: {} gaussians, loss {:.4}, held-out {db:.2} dB, {spent:.1} s",
+                trainer.num_gaussians(),
+                trainer.take_mean_loss(),
+            );
+        }
+    }
+    if let Some(path) = out {
+        visloc_gsplat_core::ply::save_ply(&trainer.scene(), path)?;
+        println!("wrote {path}");
     }
     Ok(())
 }

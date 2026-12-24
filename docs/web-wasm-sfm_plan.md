@@ -42,6 +42,13 @@ coloured point cloud the page draws and exports (`dense.ply`). From it,
 `Session::rasters` makes a DEM and an orthophoto. Still open there: a GPU
 fusion and colour balancing.
 
+And a Gaussian splat trained in the tab: `Session::splat_start` runs
+`visloc-gsplat-train`'s trainer on WebGPU from the mapper's points, with a
+schedule fitted to a minute (`bindings/sfm-web/README.md`). Still open there:
+its speed on real phones, a readback of two counters every step (indirect
+dispatches would save it), and splatting while the camera is still moving,
+from the browser VIO's poses instead of the SfM's.
+
 ## 0. Product UX (the target)
 
 > No upload, no install, no setup. Drop images or a video, run the pipeline in
@@ -280,7 +287,7 @@ What to take from it, in order:
      the model), `relief.png`, `ortho.png`.
    - *Georeferencing*: from the photos' GPS fixes when they allow it (see
      below), as GeoTIFFs; else units are the model's (arbitrary scale).
-   - *Limits*: colours are not balanced, so exposure changes show as seams.
+   - *Colours* are evened out between photos (below, "Colour balance").
 3. **Its benchmarks.** Run the page (headless, as §1 and the README do) on
    ETH3D and a small drone set and report against native COLMAP, so the
    page's numbers sit next to WebSfM's.
@@ -407,3 +414,101 @@ those 17 cameras from their own fixes after a similarity on the other 70:
 
 In the page (headless Chromium, CPU), 45 of these photos matched 519 pairs
 instead of 324 and all were placed, in 152 s.
+
+### Colour balance
+
+Each orthophoto pixel shows one photo, so a change of exposure between
+photos shows as a seam. `crates/mvs/src/balance.rs` evens them out in two
+steps (`RasterOptions::balance_colours`, on by default):
+
+1. one gain per photo and channel, a robust least-squares fit of the log
+   colours of about 20,000 ground points in every photo that sees them;
+2. the coarse colours (means over a 24th of a photo) are blended over all
+   the photos that see a pixel, for what one gain cannot fix, such as darker
+   corners. The detail stays one photo's, so nothing doubles or blurs.
+
+`Orthophoto::seam_step` measures it: the brightness step (0 to 255) across
+each border between two photos' areas, averaged along the border, RMS over
+the borders. "Shaken" multiplies each photo and channel by a made-up gain
+(within about 0.74 to 1.35) before the rasters are made:
+
+| set | off | on | shaken, off | shaken, on |
+|---|---:|---:|---:|---:|
+| Toledo, 20 photos at 400 px | 10.2 | **3.0** | 23.1 | **2.7** |
+| courtyard, 38 photos at 320 px | 20.6 | **8.3** | 32.7 | **8.4** |
+
+The balanced orthophotos of the shaken and the original photos differ by
+3.9 (Toledo) and 1.5 (courtyard) RMS. On Toledo it is 7.5 where the shaking
+clipped the photo shown (15% of the pixels) and 2.9 elsewhere: a clipped
+colour cannot be recovered, and bright ground keeps a tint. It costs 0.3 s
+on the Toledo set (0.26 to 0.57 s, native). The colours suit looking at the map;
+they are not calibrated reflectances.
+
+### Splats on the live VIO's poses
+
+Could a splat grow while the phone films, on the browser VIO's poses
+(`bindings/wasm`) in place of the SfM's? Measured natively on two ADVIO
+stretches: advio-15, a cafe corner (1.5 to 46 s, 128 frames, the sharpest of
+every 0.35 s), and advio-23, a path past a statue (34 to 53 s, 95 frames, one
+per 0.2 s). The same undistorted frames went through the page's SfM (450x800,
+every pair) and got the VIO's live poses and landmarks
+(`examples/advio.rs --landmarks-out`). Each splat: `gsplat_train --quick
+--steps 1200 --max-gaussians 60000 --align-held-out 40`, 270x480, every 8th
+frame held out. PSNR in dB, before / after fitting the held-out poses to the
+finished splat; one run each.
+
+| Poses | advio-15 | advio-23 |
+| --- | ---: | ---: |
+| SfM | 20.17 / 20.27 | 18.07 / 18.12 (its path jumps) |
+| VIO | 16.85 / 17.25 | 18.01 / 18.10 |
+| VIO, `--pose-lr 1e-3` | 16.10 / 17.85 | 17.44 / 18.02 |
+| VIO, `--pose-lr 3e-3` | 15.22 / 18.48 | not run |
+| VIO, focal x1.07 | 17.74 / 18.19 | |
+| VIO, time offset -317 ms (from -300) | 16.74 / 17.25 | |
+| VIO, focal x1.07 and -317 ms | 18.20 / 18.89 | |
+| the same, `--pose-lr 3e-3` | 17.30 / 19.75 | |
+| VIO, refined by `visloc_sfm_web::live` | **20.15 / 20.28** | 18.36 / 18.38 |
+
+- On advio-15 the VIO's poses as they come cost 3 dB. The right focal length
+  and time offset with pose refinement leave 0.5 dB of it.
+- The focal factor is the SfM's own estimate (on advio-23 it said x1.038,
+  which with -303 ms gave 17.73 / 17.84, no gain). A focal of x1.035 on
+  advio-15 gained nothing (16.76 / 17.12). A live page has to find the focal
+  length itself; the VIO's own estimate (`src/sync.rs`) read x0.86 to x1.09
+  there, too loose for this.
+- Pose refinement moves the scene off the frame of the held-out poses, so
+  only the second number compares those rows.
+- advio-23 decides nothing: the SfM it is compared with failed.
+- Refining one focal factor with the splat (Adam on `log f`, 1e-3 a step,
+  through the means' gradient as in `pose_opt`; tried, not kept) moved it to
+  x1.03 from the calibrated value and gained nothing: 18.53 against 18.64
+  with `--pose-lr 3e-3` alone (offset -317 ms, held-out poses fitted).
+- What the VIO lacks there is the way back round the room. Against the SfM's
+  positions (rms after a similarity), a prototype bundle adjustment of the
+  keyframe poses and the focal length: 9.1 cm as the VIO leaves them; 8.7 cm
+  on the VIO's own tracks (they last a few seconds; x1.04); 2.7 cm with
+  matches of 1000 ORB corners too, 2.2 cm with 2000 SIFT ones, over the 1,277
+  pairs of frames that the VIO's map says overlap (every pair: 8,128). The
+  focal length came to x1.06 and x1.09, with no SfM.
+- That is now `visloc_sfm_web::live` (`examples/live.rs`), at the VIO's
+  360x640: 2.0 cm, focal x1.063, and a splat as good as on the SfM's poses.
+  Natively on one thread, for the 128 keyframes: corners 0.8 s, 1,277 pairs
+  6.1 s, bundle adjustment 1.8 s. Pairs planned as each keyframe arrives
+  (`--online`, as the page does) give 2.0 cm too.
+
+**The page** (`slam/`, **Splat**; `bindings/wasm/README.md`) films with a
+preview and then trains afresh on the refined path. The preview's splat has to
+show a place the camera has only just reached. Played natively on advio-15
+(`examples/live.rs --preview 6`: six steps per keyframe at 180x320, the
+newest keyframe's PSNR at every tenth, mean of twelve; the window's landmarks
+are approximated by those that project onto a tracked point):
+
+| Preview | mean dB | at 10 keyframes |
+| --- | ---: | ---: |
+| gaussians on the VIO's landmarks only | 10.6 | 12.1 |
+| and on corners matched to earlier keyframes, no larger than 4% of their distance; every other step on the 6 newest views | 14.9 | 9.4 |
+| and coarse ones where the image shows none, at the depth of the nearest | 15.5 | 15.7 |
+
+The page itself ran only on Chromium's software WebGPU, at about one step a
+second, with the ADVIO demo slowed to a quarter: filming, preview, refinement,
+final training, looking round. No phone, GPU speed or Safari is measured.

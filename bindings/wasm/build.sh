@@ -4,6 +4,8 @@
 # nightly with atomics and a rebuilt std, used when the page is cross-origin
 # isolated). Both enable wasm SIMD (Safari 16.4+, Chrome 91+).
 #
+# The live splat needs ../sfm-web/build.sh run first.
+#
 # Needs: rustup with the wasm32-unknown-unknown target on the pinned
 # toolchain and on $NIGHTLY (with rust-src), wasm-bindgen-cli matching
 # Cargo.lock's wasm-bindgen, and optionally wasm-opt (binaryen) on PATH or
@@ -51,4 +53,11 @@ optimize web/pkg-mt/visloc_wasm_bg.wasm --enable-threads
 # only a bundler resolves; served as plain files it must name the module.
 sed -i "s#import('../../..')#import('../../../visloc_wasm.js')#" web/pkg-mt/snippets/wasm-bindgen-rayon-*/src/workerHelpers.js
 
-ls -la web/pkg/*.wasm web/pkg-mt/*.wasm
+# The live splat's trainer is the browser SfM's wasm (../sfm-web/build.sh);
+# without it the page has no Splat button.
+if [[ -f ../sfm-web/web/pkg/visloc_sfm_web_bg.wasm ]]; then
+  mkdir -p web/pkg-splat
+  cp ../sfm-web/web/pkg/visloc_sfm_web{.js,_bg.wasm} web/pkg-splat/
+fi
+
+ls -la web/pkg*/*.wasm

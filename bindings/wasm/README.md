@@ -21,7 +21,7 @@ setting). Everything runs on the phone.
 - `src/web.rs`: the wasm-bindgen API (`Vio`), used by `web/worker.js`.
 - `web/`: the page. `app.js` handles the sensors, the AR overlay and the
   map. `profiles.js` is the per-phone calibration table. `worker.js` owns
-  the session.
+  the session. `splat.js` and `splat-worker.js` are the live splat (below).
 - `examples/advio.rs`: replays an [ADVIO](https://github.com/AaltoVision/ADVIO)
   iPhone recording the way a browser feeds it (30 fps, 360 px, IMU resampled
   to 60 Hz) and scores it against ground truth and ARKit.
@@ -30,9 +30,26 @@ setting). Everything runs on the phone.
 - `examples/gpu_check.rs`: compares the GPU frontend with the CPU one on a
   `.vrec`, point by point.
 
+## The live splat
+
+**Splat** turns what the camera films into a Gaussian splat; `?splat` starts
+it with the session, the demo included. `splat.js` takes a keyframe every
+12 cm or 9 degrees (the sharpest frame in between), with the VIO's pose,
+tracks and landmarks, and hands it to `splat-worker.js`: a second worker with
+its own wasm (`../sfm-web`'s `Live`, in `web/pkg-splat`) and GPU device, so
+that tracking does not wait for training. While filming, a preview trains on
+the keyframes so far. **Finish** stops the camera, refines the path (ORB
+matches between keyframes that see the same place, then a bundle adjustment
+of poses, focal length and points; no SfM) and trains a fresh splat for about
+30 s, which can be looked round in and saved as `.splat`. It needs WebGPU.
+`?splat-size=`, `?splat-max=` and `?splat-seconds=` set the training images'
+long side (480), the most gaussians (60000) and the final training's length.
+Measurements: `docs/web-wasm-sfm_plan.md` §9.
+
 ## Build and serve
 
 ```bash
+../sfm-web/build.sh    # the live splat's trainer, copied by the next (optional)
 ./build.sh             # web/pkg (1 thread) and web/pkg-mt (wasm threads, nightly)
 python3 serve.py       # http://127.0.0.1:8787 with COOP/COEP, byte ranges, /upload
 cloudflared tunnel --url http://127.0.0.1:8787   # https for the phone
@@ -367,6 +384,29 @@ asked: their phones never stop. Replaying them in full (four recordings at
 five time offsets), it cut the resets from 15 to 9, and the frames tracking
 from 91% to 75% (the waits count as not tracking); ADVIO stayed within its
 runs' spread (2.97 to 2.65 m).
+
+### Losing the view
+
+When the camera sees nothing for over 2 s (dark, or covered), the watchdog
+starts a new estimate once 20 points are tracked again. It goes on at the
+speed and attitude from 1 s before the reset, carried on by the motion
+sensors (`Watchdog::carry_over`; `advio --no-carry-over`). It used to wait
+for stillness, or solve for the start in motion. At a steady speed neither can
+tell the speed: started in mid-drive, the simulator's car passed for a still
+phone 16 times out of 16, and then kept a speed near zero. With the picture
+black for 3 s:
+
+| Mean ATE | As a first start | Carried over |
+|---|---|---|
+| ADVIO, 21 stretches of 30 s, black from 15 s | 2.15 m | 0.95 m |
+| Simulator, 5 walks of 25 s, black from 8 s | 2.02 m | 0.09 m |
+| Simulator, car at 6 m/s (speed limit raised) | 29.1 m | 1.1 m |
+
+All 21 stretches improved. The other resets follow a divergence and still
+start as if for the first time: by 1 s before the reset the speed was often
+already twice too high, and carrying it over raised the mean ATE of nine such
+runs from 2.6 m to 3.0 m. An error in the speed carried over mostly stays at
+a steady speed.
 
 ### Holding still among people
 

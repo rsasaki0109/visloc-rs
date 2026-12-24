@@ -16,6 +16,39 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser VIO (`bindings/wasm`, the site's `slam/`): **Splat** trains a
+  Gaussian splat of what the camera films, live on the tracker's keyframes
+  and then afresh on their refined path, without an SfM. For it:
+  - `visloc_sfm_web::live` refines a tracked path (ORB matches between
+    keyframes that see the same place, bundle adjustment of poses, one focal
+    factor and points), `visloc_sfm_web::capture` turns keyframes into
+    training views and gaussians; `examples/live.rs` runs both natively.
+  - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
+    while it trains.
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian
+  splat** trains a splat of the photos on the device, on WebGPU, for about a
+  minute, showing it as it trains, and saves `.ply` and `.splat`. For it:
+  - `Trainer::from_images` (images in memory), `step_async`,
+    `render_async`, `scene_async`, `take_mean_loss_async` and
+    `set_total_steps`; the blocking methods drive the same code.
+  - A `trainer` feature of `visloc-gsplat-train`: the wgpu trainer without
+    the rest of `gpu`, which also builds for wasm32.
+  - `TrainConfig::quick_preset`, a schedule for hundreds to a few thousand
+    steps.
+  - A rasterizer backward pass without subgroup operations
+    (`Renderer::set_portable_backward`), used where the device has none and
+    in browsers, so training no longer needs the `SUBGROUP` feature (the
+    geometry losses still do).
+  - `visloc_gsplat_render::Present`, moved from `bindings/splat-web`.
+- `visloc_mvs` orthophotos (and the browser SfM's) even out the photos'
+  exposures and blend their coarse colours across the seams:
+  `RasterOptions::balance_colours`, on by default. `Orthophoto::source` says
+  which photo each pixel shows, and `Orthophoto::seam_step` measures the
+  seams. See docs/web-wasm-sfm_plan.md §9.
+- `basalt_vio_stream_server --match-quality Q`: the weakest corner `M`
+  uses, as a share of the image's strongest, 0.01 by default. At 0.003 with
+  `--match-depth 64`, views of dark paving under a skyline matched that
+  had too few corners before.
 - `basalt_vio_stream_server --match-inliers N`: the inliers `M` needs, 30
   by default. On images of facades with few corners 20 still place the
   camera to 0.3 m.
@@ -379,6 +412,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): after a dark or covered camera, the new
+  estimate goes on at the speed from before (`Watchdog::carry_over`, `carryOver`
+  in `Vio.setWatchdog`) instead of waiting for a still phone. In a smooth ride
+  it took the phone for still and kept a speed near zero. With 3 s of black
+  picture on 21 ADVIO stretches the mean trajectory error falls from 2.15 m to
+  0.95 m.
 - Browser VIO (`bindings/wasm`): when the phone is never still, the estimator
   starts from the velocity and gravity solved from the last 2 s
   (`moving_start`, `BasaltVioEstimator::set_initial_body_velocity`) instead

@@ -41,10 +41,10 @@
   .bar > div { height:100%; width:0; background:var(--accent); transition:width .15s; }
   #result { margin-top:16px; font-size:13px; line-height:1.6; }
   #result b { color:var(--accent); }
-  #downloads { display:flex; gap:8px; margin-top:8px; }
+  #downloads { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
   #downloads button { flex:1; border:1px solid var(--line); background:var(--panel); color:var(--fg); padding:7px; font-size:13px; }
   #downloads[hidden], #downloads button[hidden], button.go[hidden] { display:none; }
-  #dense, #rasters { width:100%; margin-top:10px; }
+  #dense, #rasters, #splat, #splat-stop { width:100%; margin-top:10px; }
   #raster-out[hidden] { display:none; }
   .previews { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
   .previews figure { margin:0; }
@@ -55,6 +55,7 @@
   #log { margin-top:14px; font:11px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--muted); white-space:pre-wrap; max-height:200px; overflow:auto; }
   main { position:relative; min-height:300px; }
   canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #view-splat { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none; background:#000; }
   #hint { position:absolute; left:12px; bottom:12px; font-size:12px; color:var(--muted); pointer-events:none; }
   /* touch screens pick no folders: photos or a video */
   @media (pointer: coarse) {
@@ -66,7 +67,7 @@
 <body>
 <aside>
   <h1><a href="../">visloc-rs</a> — photos to 3D, in your browser</h1>
-  <p>visloc-rs's SfM compiled to WebAssembly: SIFT, matching and two-view verification, then the COLMAP-port incremental mapper, and on request PatchMatch multi-view stereo for a dense point cloud, then a DEM and an orthophoto of it. SIFT, matching and PatchMatch run on the GPU through WebGPU where the browser has it. It all runs on this device; the photos are not uploaded.</p>
+  <p>visloc-rs's SfM compiled to WebAssembly: SIFT, matching and two-view verification, then the COLMAP-port incremental mapper, and on request a 3D Gaussian splat trained on this device, or PatchMatch multi-view stereo for a dense point cloud, then a DEM and an orthophoto of it. SIFT, matching, the splat and PatchMatch run on the GPU through WebGPU where the browser has it. It all runs on this device; the photos are not uploaded.</p>
   <div class="buttons">
     <button class="go" id="sample">Run on the sample photos</button>
     <div class="pick">
@@ -85,13 +86,18 @@
   <div class="stage"><div class="row"><span>Matching and verification</span><b id="s-match"></b></div><div class="bar"><div id="b-match"></div></div></div>
   <div class="stage"><div class="row"><span>Incremental mapper</span><b id="s-map"></b></div><div class="bar"><div id="b-map"></div></div></div>
   <div class="stage"><div class="row"><span>Dense (PatchMatch MVS)</span><b id="s-dense"></b></div><div class="bar"><div id="b-dense"></div></div></div>
+  <div class="stage"><div class="row"><span>Gaussian splat</span><b id="s-splat"></b></div><div class="bar"><div id="b-splat"></div></div></div>
   <div id="result"></div>
+  <button class="go" id="splat" hidden title="Train a 3D Gaussian splat of the photos on this device's GPU, in about a minute">Make the Gaussian splat (1 min)</button>
+  <button class="go" id="splat-stop" hidden>Stop here</button>
   <button class="go" id="dense" hidden title="Depth and normal maps per photo by PatchMatch (ACMMP), fused into a dense point cloud">Make the dense point cloud</button>
   <div id="downloads" hidden>
     <button id="dl-colmap" title="images/ and sparse/0/ (COLMAP text), for 3DGS trainers">COLMAP (.zip)</button>
     <button id="dl-ply">Points (.ply)</button>
     <button id="dl-json">Model (.json)</button>
     <button id="dl-dense" hidden>Dense (.ply)</button>
+    <button id="dl-splat-ply" hidden title="3DGS PLY, for editors and other viewers">Splat (.ply)</button>
+    <button id="dl-splat" hidden title="Smaller, for web viewers">Splat (.splat)</button>
   </div>
   <button class="go" id="rasters" hidden title="A digital elevation model (the top surface over the ground plane) and an orthophoto (the photos seen straight down at it), for aerial and drone sets">Make a DEM and an orthophoto</button>
   <div id="raster-out" hidden>

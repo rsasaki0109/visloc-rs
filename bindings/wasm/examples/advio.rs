@@ -10,13 +10,16 @@
 //! cargo run --release --example advio -- <advio-NN dir> [--fps 30] [--imu-hz 60] \
 //!     [--width 360] [--start 0] [--seconds 60] [--td-ms 0] [--noise-scale 1] \
 //!     [--bias-scale S] [--pinhole] [--print-every N] [--set config.key=json ...] \
-//!     [--out traj.csv] [--no-still-start] [--gpu] [--estimate-every 2] [--loops]
+//!     [--out traj.csv] [--landmarks-out points.csv] [--no-still-start] [--gpu] [--estimate-every 2] [--loops]
 //! ```
 //!
 //! `--loops` turns on loop closure (`visloc_wasm::loops`), prints each loop
 //! it tries, and scores the path the page draws against the ground truth
 //! too: each frame moved by its keyframe's correction, both as it stood
 //! when the frame came in and after the last loop.
+//!
+//! `--landmarks-out` writes the map the page keeps: each landmark where the
+//! window last put it (`x,y,z,snapshots`), within 12 m of the camera.
 //!
 //! ADVIO (Cortés et al., ECCV 2018) is CC BY-NC 4.0. Its frame timestamps
 //! run about 300 ms behind its IMU clock (cross-correlating ARKit's and the
@@ -147,6 +150,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (0.0f64, f64::INFINITY, 0.0f64, 1.0f64);
     let mut overrides: Vec<(String, serde_json::Value)> = Vec::new();
     let mut out: Option<PathBuf> = None;
+    let mut landmarks_out: Option<PathBuf> = None;
+    // (restarts, landmark id) -> its last position and how often it was seen.
+    let mut map = std::collections::BTreeMap::<(u32, u64), ([f32; 3], usize)>::new();
     let mut print_every = 0u64;
     let mut bias_scale: Option<f64> = None;
     let mut pinhole = false;
@@ -155,6 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut focal_scale = 1.0f64;
     let mut still_start = true;
     let mut moving_start = true;
+    let mut carry_over = true;
     let mut gpu = false;
     let mut estimate_every: Option<u32> = None;
     let mut loops = false;
@@ -174,6 +181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 overrides.push((k.to_string(), serde_json::from_str(v)?));
             }
             "--out" => out = Some(PathBuf::from(next()?)),
+            "--landmarks-out" => landmarks_out = Some(PathBuf::from(next()?)),
             "--print-every" => print_every = next()?.parse()?,
             "--bias-scale" => bias_scale = Some(next()?.parse()?),
             // Ignore the lens distortion (a phone browser's frames may have it).
@@ -188,6 +196,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Start (and restart) without waiting for a still phone.
             "--no-still-start" => still_start = false,
             "--no-moving-start" => moving_start = false,
+            // After a reset, start as if for the first time.
+            "--no-carry-over" => carry_over = false,
             "--gpu" => gpu = true,
             "--estimate-every" => estimate_every = Some(next()?.parse()?),
             "--loops" => loops = true,
@@ -298,6 +308,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = Session::new(rig.clone(), overrides)?;
     session.still_start.enabled = still_start;
     session.moving_start.enabled = moving_start;
+    session.watchdog.carry_over = carry_over;
     if let Some(every) = estimate_every {
         session.estimate_every = every;
     }
@@ -425,6 +436,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let p = update.camera_to_world.translation;
+        if landmarks_out.is_some() && update.is_keyframe {
+            for (id, x) in session.landmark_ids().into_iter().zip(session.landmarks()) {
+                if (Vector3::from(x).cast::<f64>() - p).norm() < 12.0 {
+                    let entry = map.entry((update.resets, id)).or_insert((x, 0));
+                    *entry = (x, entry.1 + 1);
+                }
+            }
+        }
         let q = update.camera_to_world.rotation;
         csv.push_str(&format!(
             "{:.6},{},{},{},{},{},{},{},{},{},{}\n",
@@ -508,6 +527,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = child.kill();
     let wall = started.elapsed().as_secs_f64();
+    if let Some(path) = &landmarks_out {
+        let rows: String = map
+            .values()
+            .map(|([x, y, z], n)| format!("{x},{y},{z},{n}\n"))
+            .collect();
+        std::fs::write(path, format!("x,y,z,snapshots\n{rows}"))?;
+    }
     let mut sorted = times_ms.clone();
     sorted.sort_by(f64::total_cmp);
     let processed = times_ms.len();

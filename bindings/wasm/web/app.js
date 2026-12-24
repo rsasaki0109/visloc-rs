@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three";
 import { detectDevice, loadCalibration, saveCalibration, clearCalibration, defaultCalibration, intrinsics, IMU_DEFAULT } from "./profiles.js";
 import { recordingBlob } from "./recording.js";
+import { SplatSession, available as splatAvailable } from "./splat.js";
 import { emit, flush, sessionId, environment, enabled as telemetryOn, hasServer, text } from "./telemetry.js";
 
 const $ = (id) => document.getElementById(id);
@@ -561,6 +562,7 @@ async function startDemo() {
     await video.play();
     await waitFor(() => video.videoWidth > 0, 8000, "the demo video did not load");
     video.onended = () => {
+      if (splat?.state === "film") return finishSplat();
       setStatus("idle", "Demo finished", `${distance.toFixed(1)} m tracked`);
       running = false;
       $("b-stop").textContent = "Back";
@@ -666,6 +668,11 @@ function beginSession(reason) {
   if (videoFrameCallback && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(videoFrameCallback);
   if (frameRequest) cancelAnimationFrame(frameRequest);
   scheduleFrame();
+  // A restarted tracker has a new world (and perhaps another camera).
+  if (splat) {
+    closeSplat();
+    startSplat();
+  } else if (splatWanted) startSplat();
   emit("session", {
     reason, demo: !!demo, rig, light: lightMode(), accelSign, screenAngle, frame: [frameW, frameH], video: [vw, vh],
     settings: stream?.getVideoTracks()[0]?.getSettings?.() ?? null, calib, prefs,
@@ -682,6 +689,7 @@ function stopSensors() {
 }
 
 function stop(reason) {
+  closeSplat();
   stopImuOnly("stop");
   if (running) {
     emit("stop", { reason, ...snapshot() });
@@ -704,12 +712,78 @@ function stop(reason) {
   $("controls").hidden = true;
   $("metrics").hidden = true;
   $("start-info").hidden = true;
+  $("b-stop").textContent = "Stop";
   startTries = startTryMs = 0;
   $("map-wrap").hidden = true;
   $("start-sheet").hidden = false;
   $("b-start").disabled = false;
   setStatus("idle", "Stopped");
   describeDevice($("device"));
+}
+
+// ---------------------------------------------------------------- splat
+
+// A Gaussian splat of what the camera films: from a tap on "Splat" to the
+// next one ("Finish"), then trained and shown full screen (splat.js).
+let splat = null;
+let splatWanted = new URLSearchParams(location.search).has("splat");
+splatAvailable().then((yes) => ($("b-splat").hidden = !yes));
+
+function startSplat() {
+  splatWanted = false;
+  if ($("b-splat").hidden) return;
+  splat = new SplatSession(rig, { panel: $("splat-panel"), full: $("splat-full"), text: $("splat-text") }, onSplat);
+  $("splat-text").hidden = false;
+  $("b-splat").textContent = "Finish";
+  $("b-splat").setAttribute("aria-pressed", "true");
+  emit("splat-start", { demo: !!demo });
+}
+
+/** Trains on what was filmed. The camera and the tracker stop: the GPU is
+ * the splat's now. */
+function finishSplat() {
+  $("video").pause();
+  stopImuOnly("splat");
+  stopSensors();
+  worker.postMessage({ type: "stop" });
+  for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = true;
+  $("map-wrap").hidden = true;
+  $("metrics").hidden = true;
+  $("start-info").hidden = true;
+  $("b-stop").textContent = "Back";
+  $("b-splat").textContent = "Enough";
+  setStatus("init", "Training the splat", "");
+  splat.finish();
+}
+
+function onSplat(state, info) {
+  emit(`splat-${state}`, info);
+  if (state === "done") {
+    setStatus("track", "Splat", "");
+    $("b-splat").textContent = "Save";
+  } else if (state === "error" && !running) {
+    setStatus("error", "No splat", "");
+    $("b-splat").hidden = true;
+  } else if (state === "error") closeSplat();
+}
+
+function saveSplat() {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([splat.files.splat]));
+  a.download = "live.splat";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+function closeSplat() {
+  if (!splat) return;
+  splat.close();
+  splat = null;
+  $("splat-text").hidden = true;
+  $("b-splat").hidden = false;
+  $("b-splat").textContent = "Splat";
+  $("b-splat").setAttribute("aria-pressed", "false");
+  for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = false;
 }
 
 function resetView() {
@@ -850,6 +924,7 @@ function onVideoFrame(now, meta) {
   }
   if (!track || inflight >= 2) return;
   flushImu();
+  splat?.frame(Math.round(t * 1e6), rgba);
   inflight++;
   diag.posted++;
   lastPostedTime = t;
@@ -883,13 +958,15 @@ function onStart(m) {
   });
   if (m.start === "failed") return;
   const cost = startTries ? ` · solved in ${startTryMs.toFixed(0)} ms, ${startTries} ${startTries > 1 ? "tries" : "try"}` : "";
-  const how = { still: "held still", moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
+  const how = { still: "held still", carried: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s, as before the reset`, moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
   $("start-info").textContent = `started ${how}${cost}`;
   $("start-info").hidden = false;
   startTries = startTryMs = 0;
 }
 
 function onResult(m) {
+  if (!running) return; // of a frame sent before the end
+  splat?.result(m);
   latest = m;
   results++;
   if (m.start) onStart(m);
@@ -1603,7 +1680,7 @@ requestAnimationFrame(loop);
 // A tab the phone resumes keeps the code it loaded: after a deploy it would
 // run the old build (an iPhone hit an error already fixed that way). When
 // the page comes back with the files changed, it reloads.
-const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
+const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./splat.js", "./splat-worker.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
 const buildStamp = () =>
   Promise.all(BUILD_FILES.map((f) => fetch(f, { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("last-modified") ?? "")))
     .then((stamps) => stamps.join("|"))
@@ -1965,8 +2042,18 @@ $("b-reset").onclick = () => {
   if (!running) return;
   stopImuOnly("reset");
   worker.postMessage({ type: "reset" });
+  if (splat) {
+    closeSplat();
+    startSplat();
+  }
   resetView();
   setStatus("init", ...startMessage());
+};
+$("b-splat").onclick = () => {
+  if (!splat) running && startSplat();
+  else if (splat.state === "film") splat.count ? finishSplat() : closeSplat();
+  else if (splat.state === "train") splat.enough();
+  else if (splat.state === "done") saveSplat();
 };
 $("b-rec").onclick = () => (recording ? finishRecording() : startRecording());
 $("b-map").onclick = () => {

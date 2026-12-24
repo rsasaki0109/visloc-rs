@@ -4,7 +4,10 @@
 //! screen-space gradients of `L = sum_px dot(d_image[px], C[px])` are computed
 //! per gaussian by `rasterize_backward` (per-tile sums, then one float atomic
 //! add per (tile, splat) into the gaussian's record) and chained to the
-//! parameters by `project_backward`. Needs the `SUBGROUP` device feature.
+//! parameters by `project_backward`. `rasterize_backward` uses subgroup
+//! operations where the device has the `SUBGROUP` feature; without it, and in
+//! a browser, a portable kernel computes the same sums (see
+//! [`Renderer::set_portable_backward`]). The geometry variant needs `SUBGROUP`.
 //!
 //! An earlier version wrote each (tile, splat) sum to its own isect slot and
 //! reduced them deterministically, but that costs 36 bytes per intersection:
@@ -98,10 +101,22 @@ pub(super) fn project_bwd_bindings(
 }
 
 impl Renderer {
+    /// Use the backward kernel that needs no subgroups (see
+    /// `rasterize_backward_portable.wgsl`) instead of the subgroup one. On by
+    /// default without the `SUBGROUP` feature and in a browser (wasm32): there
+    /// a kernel must opt in to subgroups with an `enable` line that native
+    /// wgpu's parser and the browsers' do not agree on. Call it before the
+    /// first backward pass; tests use it to compare the two.
+    pub fn set_portable_backward(&mut self, on: bool) {
+        self.portable_backward = on;
+        self.backward = None;
+    }
+
     /// Build the backward state on first use; afterwards re-point the
     /// rasterize-backward bind group (the forward may have grown its buffers).
     fn ensure_backward(&mut self) -> Result<(), GpuError> {
-        if !self.ctx.features.contains(wgpu::Features::SUBGROUP) {
+        let portable = self.portable_backward;
+        if !portable && !self.ctx.features.contains(wgpu::Features::SUBGROUP) {
             return Err(GpuError::MissingFeature("SUBGROUP"));
         }
         match self.backward.take() {
@@ -122,7 +137,14 @@ impl Renderer {
                     dev,
                     "rasterize_backward",
                     "rasterize_backward",
-                    shaders::rasterize_backward().source,
+                    if portable {
+                        shaders::rasterize_backward_portable(
+                            self.ctx.limits.max_compute_workgroup_storage_size,
+                        )
+                    } else {
+                        shaders::rasterize_backward()
+                    }
+                    .source,
                     &raster_bwd_bindings(self, &d_image, &screen_grads),
                 );
                 let grad_transforms = new_storage(dev, "grad_transforms", n * 10 * 4);
@@ -161,6 +183,9 @@ impl Renderer {
     /// by a loss kernel into [`Renderer::d_image_buffer`]).
     fn run_backward(&mut self, d_image: Option<&[[f32; 3]]>) -> Result<(), GpuError> {
         self.ensure_backward()?;
+        if self.geometry() && !self.ctx.features.contains(wgpu::Features::SUBGROUP) {
+            return Err(GpuError::MissingFeature("SUBGROUP"));
+        }
         let frame = self.last_frame;
         let bufs = {
             let st = self.backward.as_ref().expect("ensured above");
@@ -467,6 +492,22 @@ impl Renderer {
         let t: Vec<f32> =
             bytemuck::cast_slice(&read_bytes(dev, queue, &self.scene.transforms, len)).to_vec();
         Ok((t, g))
+    }
+
+    /// [`Renderer::read_params`] without blocking (for a browser).
+    pub async fn read_params_async(&self) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), GpuError> {
+        let n = self.scene.packed.num_gaussians;
+        let parts = [
+            (&self.scene.transforms, n * 10 * 4),
+            (&self.scene.opacity, n * 4),
+            (&self.scene.sh, self.scene.sh_floats() * 4),
+        ];
+        let read = super::read_many_async(&self.ctx.device, &self.ctx.queue, &parts).await?;
+        let mut it = read
+            .into_iter()
+            .map(|w| bytemuck::pod_collect_to_vec::<u32, f32>(&w));
+        let mut next = || it.next().unwrap_or_default();
+        Ok((next(), next(), next()))
     }
 
     /// Read the current parameters back into a [`crate::packing::PackedScene`]
