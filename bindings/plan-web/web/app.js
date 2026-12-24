@@ -39,7 +39,7 @@ const TEXT = {
     rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Image", data: "Data", measure: "Correct sizes",
     measureTitle: (length) => `The blue wall: ${length} m on the plan. What did you measure?`, measureHow: "Along the wall, from corner to corner. All walls are corrected with it; the ceiling's height is not.",
     correct: "Correct", undo: "Undo all", cancel: "Cancel", notNear: "That is under half or over twice the plan's length. Check the number, and which wall it is.",
-    tap: "Measured a wall? Tap its blue length to correct all sizes.", tapAcross: "Measure one wall across it too, and both directions are right.",
+    tap: "Measure one wall along the room and one across, and tap their blue lengths to type them in: the sizes are corrected.", tapAcross: "Measure one wall across it too, and both directions are right.",
     by: (lengths) => `Corrected by measured walls: ${lengths}.`, doubtful: "A measured wall is over 15 % off the plan: it may be another wall, or the plan may be wrong.",
   },
   ja: {
@@ -61,7 +61,7 @@ const TEXT = {
     rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像保存", data: "データ", measure: "実測で補正",
     measureTitle: (length) => `青い壁：図では ${length} m。実際に測った長さは？`, measureHow: "壁に沿って、角から角までの長さを入れてください。すべての壁の寸法を直します（天井高は変わりません）。",
     correct: "補正する", undo: "補正をやめる", cancel: "キャンセル", notNear: "図の長さの半分未満か、2倍を超えています。数字と、どの壁かを確かめてください。",
-    tap: "壁を測ったら、青い長さをタップして入力すると、全体の寸法を直せます。", tapAcross: "直角の向きの壁も1か所測ると、縦と横の両方が合います。",
+    tap: "縦と横の壁を1か所ずつ測り、青い長さをタップして入力すると、寸法を直せます。", tapAcross: "直角の向きの壁も1か所測ると、縦と横の両方が合います。",
     by: (lengths) => `実測した壁（${lengths}）で補正しました。`, doubtful: "実測と図が15%以上違います。別の壁か、間取りが間違っているかもしれません。",
   },
 };

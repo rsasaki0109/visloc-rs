@@ -67,8 +67,8 @@ All notable changes to `visloc-rs` will be documented here.
   warnings in the 60 others.
 - `bindings/plan-web`: type in the length of a wall you measured, and all walls
   are corrected; a second one across it corrects the two directions apart. In
-  tests with real rooms one wall brought the area's error from 12.5 to 4.3 %
-  (median).
+  tests with real rooms one wall brought length times width from 6.2 to 3.2 %
+  off (median).
 - `bindings/plan-web`: a real living room (ARKitScenes) as a second demo, its
   plan drawn with the walls of a laser scan.
 - `bindings/plan-web`: says while you walk what is still missing (floor,
