@@ -280,7 +280,7 @@ What to take from it, in order:
      the model), `relief.png`, `ortho.png`.
    - *Georeferencing*: from the photos' GPS fixes when they allow it (see
      below), as GeoTIFFs; else units are the model's (arbitrary scale).
-   - *Limits*: colours are not balanced, so exposure changes show as seams.
+   - *Colours* are evened out between photos (below, "Colour balance").
 3. **Its benchmarks.** Run the page (headless, as §1 and the README do) on
    ETH3D and a small drone set and report against native COLMAP, so the
    page's numbers sit next to WebSfM's.
@@ -407,3 +407,32 @@ those 17 cameras from their own fixes after a similarity on the other 70:
 
 In the page (headless Chromium, CPU), 45 of these photos matched 519 pairs
 instead of 324 and all were placed, in 152 s.
+
+### Colour balance
+
+Each orthophoto pixel shows one photo, so a change of exposure between
+photos shows as a seam. `crates/mvs/src/balance.rs` evens them out in two
+steps (`RasterOptions::balance_colours`, on by default):
+
+1. one gain per photo and channel, a robust least-squares fit of the log
+   colours of about 20,000 ground points in every photo that sees them;
+2. the coarse colours (means over a 24th of a photo) are blended over all
+   the photos that see a pixel, for what one gain cannot fix, such as darker
+   corners. The detail stays one photo's, so nothing doubles or blurs.
+
+`Orthophoto::seam_step` measures it: the brightness step (0 to 255) across
+each border between two photos' areas, averaged along the border, RMS over
+the borders. "Shaken" multiplies each photo and channel by a made-up gain
+(within about 0.74 to 1.35) before the rasters are made:
+
+| set | off | on | shaken, off | shaken, on |
+|---|---:|---:|---:|---:|
+| Toledo, 20 photos at 400 px | 10.2 | **3.0** | 23.1 | **2.7** |
+| courtyard, 38 photos at 320 px | 20.6 | **8.3** | 32.7 | **8.4** |
+
+The balanced orthophotos of the shaken and the original photos differ by
+3.9 (Toledo) and 1.5 (courtyard) RMS. On Toledo it is 7.5 where the shaking
+clipped the photo shown (15% of the pixels) and 2.9 elsewhere: a clipped
+colour cannot be recovered, and bright ground keeps a tint. It costs 0.3 s
+on the Toledo set (0.26 to 0.57 s, native). The colours suit looking at the map;
+they are not calibrated reflectances.
