@@ -13,6 +13,7 @@
 
 mod dense;
 mod gps;
+pub mod live;
 mod splat;
 
 #[cfg(target_arch = "wasm32")]

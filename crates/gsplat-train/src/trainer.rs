@@ -32,6 +32,8 @@ pub enum TrainError {
     MixedResolution(u32, u32, u32, u32),
     #[error("the trainer needs {0} images of {1}x{2} pixels, one per view")]
     Images(usize, u32, u32),
+    #[error("views cannot be added to a run with appearance transforms or depth priors")]
+    FixedViews,
 }
 
 struct AdamGroup {
@@ -1705,6 +1707,98 @@ impl Trainer {
         Ok(n_after)
     }
 
+    /// Another training view, in the middle of a run (a camera still
+    /// filming): it is drawn from the next step on. `image` is RGBA8 with R in
+    /// the low byte, at the other views' size.
+    pub fn add_view(&mut self, view: View, image: Vec<u32>) -> Result<(), TrainError> {
+        let (w, h) = (view.camera.camera.width, view.camera.camera.height);
+        if (w, h) != (self.width, self.height) {
+            return Err(TrainError::MixedResolution(self.width, self.height, w, h));
+        }
+        if image.len() != w as usize * h as usize {
+            return Err(TrainError::Images(1, w, h));
+        }
+        if self.appearance.is_some() || !self.depth_host.is_empty() {
+            return Err(TrainError::FixedViews);
+        }
+        self.order.push(self.views.len());
+        self.views.push(view);
+        self.gt_host.push(image);
+        self.pose_adam.push(Default::default());
+        Ok(())
+    }
+
+    /// Replace the cameras of all training views, e.g. by a better estimate
+    /// of their poses, one per view in the order they were added.
+    pub fn set_cameras(&mut self, cameras: &[CameraView]) -> Result<(), TrainError> {
+        if cameras.len() != self.views.len() {
+            return Err(TrainError::Images(
+                self.views.len(),
+                self.width,
+                self.height,
+            ));
+        }
+        for (view, camera) in self.views.iter_mut().zip(cameras) {
+            view.camera = *camera;
+        }
+        self.pose_adam.fill(Default::default());
+        Ok(())
+    }
+
+    /// Append gaussians (of the scene's SH degree or lower) to the scene, in
+    /// the middle of a run: the others keep their Adam state, the new ones
+    /// start from none.
+    pub fn append(&mut self, new: &Scene) -> Result<(), TrainError> {
+        if new.gaussians.is_empty() {
+            return Ok(());
+        }
+        let mut new = new.clone();
+        new.sh_degree = self.sh_degree;
+        let packed = PackedScene::from_scene(&new);
+        let st = self.state.take().expect("trainer state");
+        let n = st.renderer.num_gaussians();
+        let n_after = n + packed.num_gaussians;
+        let params = st.renderer.param_buffers();
+        let old = [
+            params.transforms.clone(),
+            params.opacity.clone(),
+            params.sh.clone(),
+        ];
+        let (dev, queue) = (
+            st.renderer.ctx.device.clone(),
+            st.renderer.ctx.queue.clone(),
+        );
+        let cpc2 = (self.sh_degree as usize + 1).pow(2);
+        let groups = [
+            (10, &packed.transforms),
+            (1, &packed.opacity),
+            (3 * cpc2, &packed.sh),
+        ];
+        let mut enc = dev.create_command_encoder(&Default::default());
+        let mut out = Vec::with_capacity(3);
+        for (kind, (stride, added)) in groups.into_iter().enumerate() {
+            let (len, len_after) = ((n * stride * 4) as u64, (n_after * stride * 4) as u64);
+            // New buffers are zeroed: the new gaussians' moments.
+            let grown = |label: &str| storage(&dev, label, len_after);
+            let (p, m1, m2) = (grown("params"), grown("adam_m1"), grown("adam_m2"));
+            let g = &st.adam[kind];
+            for (from, to) in [(&old[kind], &p), (&g.m1, &m1), (&g.m2, &m2)] {
+                enc.copy_buffer_to_buffer(from, 0, to, 0, len);
+            }
+            queue.write_buffer(&p, len, bytemuck::cast_slice(added));
+            out.push((p, m1, m2));
+        }
+        queue.submit(Some(enc.finish()));
+        let mut it = out.into_iter();
+        let (pt, mt1, mt2) = it.next().expect("transforms");
+        let (po, mo1, mo2) = it.next().expect("opacity");
+        let (ps, ms1, ms2) = it.next().expect("sh");
+        let scene = GpuScene::from_buffers(pt, po, ps, n_after, self.sh_degree);
+        let renderer =
+            Renderer::from_gpu_scene(st.renderer.into_context(), scene, self.width, self.height)?;
+        self.build_state(renderer, Some([(mt1, mt2), (mo1, mo2), (ms1, ms2)]))
+    }
+
     /// The training views with their current poses (refined when
     /// `TrainConfig::pose_lr` is on).
     pub fn train_views(&self) -> &[View] {
@@ -1870,6 +1964,80 @@ mod tests {
             }
         }
         coef * sum
+    }
+
+    /// Views and gaussians added in the middle of a run: the old gaussians
+    /// keep their parameters, the new ones arrive as given, and training goes
+    /// on over all views.
+    #[test]
+    fn a_run_grows_by_views_and_gaussians() {
+        let Some(ctx) = visloc_gsplat_render::try_context() else {
+            eprintln!("skipping: no GPU adapter");
+            return;
+        };
+        let (w, h) = (32u32, 24u32);
+        let points = |x: f32| -> Scene {
+            let points: Vec<_> = (0..40)
+                .map(|i| crate::init::ColoredPoint {
+                    position: Vector3::new(
+                        x + (i % 8) as f32 * 0.1 - 0.4,
+                        (i / 8) as f32 * 0.1 - 0.2,
+                        2.0,
+                    ),
+                    rgb: [200, 100, 50],
+                })
+                .collect();
+            crate::init::seed_scene(&points, 1)
+        };
+        let view = |x: f32| View {
+            name: format!("{x}"),
+            camera: CameraView::new(
+                nalgebra::Matrix3::identity(),
+                Vector3::new(-x, 0.0, 0.0),
+                PinholeCamera::new(w, h, 30.0, 30.0, 16.0, 12.0),
+            ),
+            image_path: Default::default(),
+        };
+        let image = || vec![0xff40_80c0u32; (w * h) as usize];
+        let cfg = TrainConfig {
+            steps: 100,
+            densify: None,
+            ..TrainConfig::default()
+        };
+        let mut t =
+            Trainer::from_images(ctx, vec![view(0.0)], vec![image()], &points(0.0), cfg).unwrap();
+        for _ in 0..5 {
+            t.step().unwrap();
+        }
+        let before = t.scene();
+        let new = points(1.0);
+        t.append(&new).unwrap();
+        t.add_view(view(1.0), image()).unwrap();
+        assert!(t.add_view(view(1.0), vec![0; 5]).is_err());
+        let after = t.scene();
+        assert_eq!(after.gaussians.len(), 80);
+        for (a, b) in after
+            .gaussians
+            .iter()
+            .zip(before.gaussians.iter().chain(&new.gaussians))
+        {
+            assert!((a.mean - b.mean).norm() < 1e-6);
+        }
+        t.take_mean_loss();
+        t.step().unwrap();
+        t.step().unwrap();
+        let first = t.take_mean_loss();
+        for _ in 0..60 {
+            t.step().unwrap();
+        }
+        t.take_mean_loss();
+        t.step().unwrap();
+        t.step().unwrap();
+        let last = t.take_mean_loss();
+        assert!(last < first, "{first} -> {last}");
+        // The new gaussians train too.
+        let moved = (t.scene().gaussians[60].mean - new.gaussians[20].mean).norm();
+        assert!(moved > 0.0);
     }
 
     /// The wgpu depth-normal loss's gradients through a pinhole, a
