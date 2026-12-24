@@ -443,3 +443,38 @@ clipped the photo shown (15% of the pixels) and 2.9 elsewhere: a clipped
 colour cannot be recovered, and bright ground keeps a tint. It costs 0.3 s
 on the Toledo set (0.26 to 0.57 s, native). The colours suit looking at the map;
 they are not calibrated reflectances.
+
+### Splats on the live VIO's poses
+
+Could a splat grow while the phone films, on the browser VIO's poses
+(`bindings/wasm`) in place of the SfM's? Measured natively on two ADVIO
+stretches: advio-15, a cafe corner (1.5 to 46 s, 128 frames, the sharpest of
+every 0.35 s), and advio-23, a path past a statue (34 to 53 s, 95 frames, one
+per 0.2 s). The same undistorted frames went through the page's SfM (450x800,
+every pair) and got the VIO's live poses and landmarks
+(`examples/advio.rs --landmarks-out`). Each splat: `gsplat_train --quick
+--steps 1200 --max-gaussians 60000 --align-held-out 40`, 270x480, every 8th
+frame held out. PSNR in dB, before / after fitting the held-out poses to the
+finished splat; one run each.
+
+| Poses | advio-15 | advio-23 |
+| --- | ---: | ---: |
+| SfM | 20.17 / 20.27 | 18.07 / 18.12 (its path jumps) |
+| VIO | 16.85 / 17.25 | 18.01 / 18.10 |
+| VIO, `--pose-lr 1e-3` | 16.10 / 17.85 | 17.44 / 18.02 |
+| VIO, `--pose-lr 3e-3` | 15.22 / 18.48 | not run |
+| VIO, focal x1.07 | 17.74 / 18.19 | |
+| VIO, time offset -317 ms (from -300) | 16.74 / 17.25 | |
+| VIO, focal x1.07 and -317 ms | 18.20 / 18.89 | |
+| the same, `--pose-lr 3e-3` | 17.30 / 19.75 | |
+
+- On advio-15 the VIO's poses as they come cost 3 dB. The right focal length
+  and time offset with pose refinement leave 0.5 dB of it.
+- The focal factor is the SfM's own estimate (on advio-23 it said x1.038,
+  which with -303 ms gave 17.73 / 17.84, no gain). A focal of x1.035 on
+  advio-15 gained nothing (16.76 / 17.12). A live page has to find the focal
+  length itself; the VIO's own estimate (`src/sync.rs`) read x0.86 to x1.09
+  there, too loose for this.
+- Pose refinement moves the scene off the frame of the held-out poses, so
+  only the second number compares those rows.
+- advio-23 decides nothing: the SfM it is compared with failed.
