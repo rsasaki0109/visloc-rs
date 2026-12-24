@@ -98,6 +98,10 @@ All notable changes to `visloc-rs` will be documented here.
   settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
   with real rooms 10 of 12 badly wrong plans were found that way, with 10
   warnings in the 60 others.
+- `bindings/plan-web`: uses the phone's GPU for depth again. Its test map had
+  moved with the second demo, so every phone fell back to the CPU, about 2 s a
+  picture on an iPhone. The page now says why it is on the CPU, and what to
+  do when only the bare ceiling is in view or the phone stands still.
 - `bindings/plan-web`: type in the length of a wall you measured, and all walls
   are corrected; a second one across it corrects the two directions apart. In
   tests with real rooms one wall brought length times width from 6.2 to 3.2 %

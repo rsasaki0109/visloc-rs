@@ -180,8 +180,9 @@ and the agreement about 5 s more, after the plan is shown.
 
 ## Limits
 
-- **Not tried live on a phone in a real home**, only on recordings of real
-  rooms. The sizes are estimates, not for contracts or
+- **No phone has made a plan live in a real home yet**, only recordings of real
+  rooms were used. A bare ceiling filling the picture cannot be measured: show
+  where it meets a wall, and move while doing so. The sizes are estimates, not for contracts or
   building work.
 - Walls stand at right angles, and the ceiling is level and one height.
 - Windows are not found, nor doors that nobody walked through; rooms not
