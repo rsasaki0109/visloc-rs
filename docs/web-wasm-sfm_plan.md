@@ -478,3 +478,14 @@ finished splat; one run each.
 - Pose refinement moves the scene off the frame of the held-out poses, so
   only the second number compares those rows.
 - advio-23 decides nothing: the SfM it is compared with failed.
+- Refining one focal factor with the splat (Adam on `log f`, 1e-3 a step,
+  through the means' gradient as in `pose_opt`; tried, not kept) moved it to
+  x1.03 from the calibrated value and gained nothing: 18.53 against 18.64
+  with `--pose-lr 3e-3` alone (offset -317 ms, held-out poses fitted).
+- What the VIO lacks there is the way back round the room. Against the SfM's
+  positions (rms after a similarity), a prototype bundle adjustment of the
+  keyframe poses and the focal length: 9.1 cm as the VIO leaves them; 8.7 cm
+  on the VIO's own tracks (they last a few seconds; x1.04); 2.7 cm with
+  matches of 1000 ORB corners too, 2.2 cm with 2000 SIFT ones, over the 1,277
+  pairs of frames that the VIO's map says overlap (every pair: 8,128). The
+  focal length came to x1.06 and x1.09, with no SfM.
