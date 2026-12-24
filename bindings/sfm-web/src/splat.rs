@@ -125,9 +125,11 @@ pub fn splat_input(
 pub use web::SplatRun;
 
 #[cfg(target_arch = "wasm32")]
-mod web {
+pub(crate) mod web {
     use super::*;
-    use nalgebra::Matrix3;
+    use crate::capture::{preview_config, Capture, CaptureCamera, Growth, PREVIEW_RECENT};
+    use crate::live::WorldToCamera;
+    use nalgebra::{Matrix3, Vector2};
     use visloc_gsplat_core::{ply, splat};
     use visloc_gsplat_render::{GpuContext, Present, Renderer};
     use visloc_gsplat_train::config::TrainConfig;
@@ -142,6 +144,174 @@ mod web {
     extern "C" {
         #[wasm_bindgen(js_namespace = console, js_name = error)]
         fn console_error(message: &str);
+    }
+
+    /// `[qw, qx, qy, qz, tx, ty, tz]` of a camera in the world.
+    fn world_to_camera(pose: &[f64]) -> Result<WorldToCamera, JsValue> {
+        let &[qw, qx, qy, qz, tx, ty, tz] = pose else {
+            return Err(err("a pose is 7 numbers"));
+        };
+        Ok(WorldToCamera {
+            rotation: UnitQuaternion::from_quaternion(Quaternion::new(qw, qx, qy, qz)),
+            translation: Vector3::new(tx, ty, tz),
+        }
+        .inverse())
+    }
+
+    /// The rows of `[R | t]`, then the focal length in training pixels.
+    fn flat(view: &CameraView) -> Vec<f32> {
+        let mut out: Vec<f32> = (0..3)
+            .flat_map(|r| {
+                let m = &view.rotation;
+                [m[(r, 0)], m[(r, 1)], m[(r, 2)], view.translation[r]]
+            })
+            .collect();
+        out.push(view.camera.fx);
+        out
+    }
+
+    /// A splat from a live VIO session ([`Capture`]): `add` its keyframes,
+    /// `refine` the path now and then, and train on them: `preview` for a run
+    /// that grows with the capture ([`SplatRun::grow`]), `train` for a fresh
+    /// one on everything.
+    #[wasm_bindgen]
+    pub struct Live {
+        capture: Capture,
+        pending: Vec<Growth>,
+        moved: bool,
+        max_gaussians: usize,
+    }
+
+    #[wasm_bindgen]
+    impl Live {
+        /// The tracker's camera ([`CaptureCamera`]) as `[fx, fy, cx, cy, k1,
+        /// k2, p1, p2]`; training images at a long side of `max_size`.
+        #[wasm_bindgen(constructor)]
+        pub fn new(
+            width: u32,
+            height: u32,
+            camera: &[f64],
+            max_size: u32,
+            max_gaussians: u32,
+        ) -> Result<Live, JsValue> {
+            let &[fx, fy, cx, cy, k1, k2, p1, p2] = camera else {
+                return Err(err("a camera is 8 numbers"));
+            };
+            let camera = CaptureCamera {
+                width,
+                height,
+                focal: [fx, fy],
+                centre: [cx, cy],
+                distortion: [k1, k2, p1, p2],
+            };
+            let options = SplatOptions {
+                max_image_size: max_size,
+                ..SplatOptions::default()
+            };
+            Ok(Self {
+                capture: Capture::new(camera, options),
+                pending: Vec::new(),
+                moved: false,
+                max_gaussians: max_gaussians as usize,
+            })
+        }
+
+        /// A keyframe: `pose` the camera in the tracker's world as `[qw, qx,
+        /// qy, qz, tx, ty, tz]`, `rgba` the frame it tracked, its tracks (ids,
+        /// xy pairs) and the landmarks in its window (ids, xyz triples).
+        /// Returns how many earlier keyframes it was matched to.
+        pub fn add(
+            &mut self,
+            pose: &[f64],
+            rgba: &[u8],
+            track_ids: &[u32],
+            track_xy: &[f32],
+            landmark_ids: &[u32],
+            landmarks: &[f32],
+        ) -> Result<u32, JsValue> {
+            let tracks = track_ids
+                .iter()
+                .zip(track_xy.chunks_exact(2))
+                .map(|(&id, p)| (u64::from(id), Vector2::new(p[0].into(), p[1].into())))
+                .collect();
+            let landmarks: Vec<_> = landmark_ids
+                .iter()
+                .zip(landmarks.chunks_exact(3))
+                .map(|(&id, p)| {
+                    let x = Vector3::new(p[0].into(), p[1].into(), p[2].into());
+                    (u64::from(id), x)
+                })
+                .collect();
+            let growth = self
+                .capture
+                .add(world_to_camera(pose)?, rgba, tracks, &landmarks)
+                .map_err(err)?;
+            let matched = growth.matched as u32;
+            self.pending.push(growth);
+            Ok(matched)
+        }
+
+        /// Keyframes so far.
+        #[wasm_bindgen(getter)]
+        pub fn keyframes(&self) -> u32 {
+            self.capture.len() as u32
+        }
+
+        /// Landmarks mapped so far.
+        #[wasm_bindgen(getter)]
+        pub fn mapped(&self) -> u32 {
+            self.capture.map_size() as u32
+        }
+
+        /// Refine the path on everything so far; returns `[focal factor, rms
+        /// reprojection error in pixels]`.
+        pub fn refine(&mut self) -> Result<Vec<f64>, JsValue> {
+            let report = self.capture.refine().map_err(err)?;
+            self.moved = true;
+            Ok(report.to_vec())
+        }
+
+        /// What the tracker's camera at `pose` (as in `add`) sees of the
+        /// splat, for [`SplatRun::render`]: 12 numbers of the pose, then the
+        /// focal length for a canvas of the training size.
+        pub fn look(&self, pose: &[f64]) -> Result<Vec<f32>, JsValue> {
+            Ok(flat(&self.capture.look(&world_to_camera(pose)?)))
+        }
+
+        /// Keyframe `i` as `look` gives it.
+        pub fn keyframe(&self, i: u32) -> Result<Vec<f32>, JsValue> {
+            let cameras = self.capture.cameras();
+            cameras
+                .get(i as usize)
+                .map(flat)
+                .ok_or_else(|| err("no such keyframe"))
+        }
+
+        /// A run to watch while filming, on what there is so far. It keeps
+        /// growing at a steady rate, up to half the gaussians.
+        pub async fn preview(
+            &mut self,
+            canvas: web_sys::OffscreenCanvas,
+        ) -> Result<SplatRun, JsValue> {
+            let input = self.capture.preview().map_err(err)?;
+            self.pending.clear();
+            self.moved = false;
+            let cfg = preview_config(self.max_gaussians / 2);
+            let mut run = SplatRun::start(input, cfg, canvas).await?;
+            run.trainer()?.set_recent(PREVIEW_RECENT);
+            Ok(run)
+        }
+
+        /// A fresh run on all keyframes, `steps` long.
+        pub async fn train(
+            &self,
+            canvas: web_sys::OffscreenCanvas,
+            steps: u32,
+        ) -> Result<SplatRun, JsValue> {
+            let input = self.capture.input().map_err(err)?;
+            let cfg = TrainConfig::quick_preset(steps as usize, self.max_gaussians);
+            SplatRun::start(input, cfg, canvas).await
+        }
     }
 
     /// A splat being trained, then shown, on a canvas: `step` until `done`
@@ -164,7 +334,7 @@ mod web {
     impl SplatRun {
         pub(crate) async fn start(
             input: SplatInput,
-            options: &SplatOptions,
+            cfg: TrainConfig,
             canvas: web_sys::OffscreenCanvas,
         ) -> Result<Self, JsValue> {
             let camera = input.views[0].camera.camera;
@@ -205,7 +375,6 @@ mod web {
             }
             surface.configure(&ctx.device, &config);
             let present = Present::new(&ctx.device, config.format);
-            let cfg = TrainConfig::quick_preset(options.steps, options.max_gaussians);
             let trainer = Trainer::from_images(ctx, input.views, input.images, &input.init, cfg)
                 .map_err(err)?;
             Ok(Self {
@@ -255,6 +424,20 @@ mod web {
                 t.num_gaussians() as f64,
                 f64::from(loss),
             ])
+        }
+
+        /// Take in what `live` gained since the last call: keyframes, the
+        /// gaussians on new landmarks, and all cameras if it was refined.
+        pub fn grow(&mut self, live: &mut Live) -> Result<(), JsValue> {
+            let t = self.trainer()?;
+            for g in live.pending.drain(..) {
+                t.add_view(g.view, g.image).map_err(err)?;
+                t.append(&g.seeds).map_err(err)?;
+            }
+            if std::mem::take(&mut live.moved) {
+                t.set_cameras(&live.capture.cameras()).map_err(err)?;
+            }
+            Ok(())
         }
 
         /// Make the run `steps` long (see `TrainConfig::stretch`).

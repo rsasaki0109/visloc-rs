@@ -11,8 +11,10 @@
 //! mapper stay on the CPU. The same functions build natively, where the tests
 //! run them on a synthetic scene.
 
+pub mod capture;
 mod dense;
 mod gps;
+pub mod live;
 mod splat;
 
 #[cfg(target_arch = "wasm32")]
@@ -1066,7 +1068,11 @@ mod web {
                 let model = s.model.as_ref().ok_or_else(|| err("no model yet"))?;
                 splat_input(model, &s.images, &options).map_err(err)?
             };
-            SplatRun::start(input, &options, canvas).await
+            let cfg = visloc_gsplat_train::config::TrainConfig::quick_preset(
+                options.steps,
+                options.max_gaussians,
+            );
+            SplatRun::start(input, cfg, canvas).await
         }
 
         /// The model as COLMAP text (see [`colmap_text`]) for the photos
