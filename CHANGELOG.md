@@ -389,10 +389,14 @@ All notable changes to `visloc-rs` will be documented here.
   late, putting every image 17 ms off the IMU. The lens calibration for
   advio-18 and advio-19 no longer has its tangential terms, which bent the
   heading by 28 degrees over 125 s of advio-19 (ATE 4.28 m, now 1.39 m).
-- Browser VIO (`bindings/wasm`): observations more than 2 px from where the
-  solved window puts their landmark are dropped (`vio_filter_outliers`).
-  Crossings of near edges and far lines, which are no points of the scene,
-  made the estimate too fast.
+- Browser VIO (`bindings/wasm`): observations more than 1 px from where the
+  solved window puts their landmark are dropped (`vio_filter_outliers`), or
+  2 px with few landmarks in view or just after a stop, and the robust loss
+  is tighter. Crossings of near edges and far lines, which are no points of
+  the scene, made the estimate too fast. New options for the first case:
+  `config.vio_outlier_sparse_landmarks` and
+  `config.vio_outlier_sparse_threshold` (`OutlierFilter::sparse_landmarks`,
+  `sparse_threshold_px`), off by default.
 - Browser VIO (`bindings/wasm`): the rest between a still start and the
   first move gets zero velocity (`StillHold::start_max_flow_px`). The
   accelerometer's bias passed for motion there, and points triangulated from
