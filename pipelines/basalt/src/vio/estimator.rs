@@ -172,6 +172,14 @@ pub const EARTH_ROTATION_RAD_S: f64 = 7.292_115e-5;
 pub struct OutlierFilter {
     /// Reprojection error in pixels above which an observation is removed.
     pub threshold_px: f64,
+    /// Opt-in (`config.vio_outlier_sparse_landmarks`,
+    /// `config.vio_outlier_sparse_threshold`): while the newest frame sees
+    /// fewer landmarks than this, the threshold is at least
+    /// `sparse_threshold_px`. With few landmarks the window's state is
+    /// itself off by more than a strict threshold, which then removes good
+    /// observations and leaves the state worse. `0` is off.
+    pub sparse_landmarks: usize,
+    pub sparse_threshold_px: f64,
     /// A landmark left with fewer observations than this is removed.
     pub min_num_obs: usize,
     /// LM iterations of the re-solve after a removal.
@@ -632,6 +640,9 @@ pub struct BasaltVioEstimator {
     prior: Option<WindowPrior>,
     anchor_point: Option<DVector<f64>>,
     gravity_world: Option<Vector3<f64>>,
+    /// The first frame's velocity in its IMU axes (zero when unset, as
+    /// upstream): [`Self::set_initial_body_velocity`].
+    initial_body_velocity: Option<Vector3<f64>>,
     /// Visual-only bootstrap and gauge state (`EstimatorConfig::visual_only`).
     vo: VisualOnlyState,
     /// Mirrors upstream `SqrtKeypointVioEstimator::opt_started`: the first
@@ -772,6 +783,7 @@ impl BasaltVioEstimator {
             // option preserves the existing test/configuration seam, while
             // the production default is the upstream constant.
             gravity_world: Some(Vector3::new(0.0, 0.0, -9.81)),
+            initial_body_velocity: None,
             opt_started: false,
             take_kf: true,
             frames_after_kf: 0,
@@ -797,6 +809,13 @@ impl BasaltVioEstimator {
     /// Returns the cumulative internal timing snapshot for the adapter sidecar.
     pub(crate) const fn timing_breakdown(&self) -> &TimingBreakdown {
         &self.timing
+    }
+
+    /// Starts at this velocity (m/s, in the first frame's IMU axes) in place
+    /// of zero, for an IMU already moving at the first frame. Not upstream;
+    /// no effect once a frame has been processed.
+    pub fn set_initial_body_velocity(&mut self, velocity_m_s: Vector3<f64>) {
+        self.initial_body_velocity = Some(velocity_m_s);
     }
 
     /// Enables the compact MargData LM path (byte-identical trajectory and
@@ -1401,6 +1420,9 @@ impl BasaltVioEstimator {
                 initialization_samples,
                 self.config.scalar_mode,
             );
+            if let Some(velocity) = self.initial_body_velocity {
+                previous_nav.velocity_world_m_s = previous_nav.imu_to_world.rotation * velocity;
+            }
             if self.config.init_static_bias {
                 // Only when the IMU really was at rest before the first
                 // frame: a vehicle already moving (AQUALOC's ROVs) would
@@ -3020,13 +3042,6 @@ impl BasaltVioEstimator {
         solution_result.map_err(|error| error.to_string())
     }
 
-    /// Remove the visual observations whose reprojection error at the
-    /// current window estimate exceeds `filter.threshold_px`, and every
-    /// landmark left with fewer than `filter.min_num_obs` observations.
-    /// A projection that fails counts as an outlier, as upstream's
-    /// `computeError` does.  The host observation is never tested.  Returns
-    /// the number of removed observations, including those of removed
-    /// landmarks.
     /// The configured per-camera visual standard deviation.  With
     /// [`EstimatorConfig::adaptive_stddev_max`] on, each camera's value is
     /// scaled by how much larger its running residual scale is than the
@@ -3152,7 +3167,37 @@ impl BasaltVioEstimator {
         }
     }
 
+    /// `filter.threshold_px`, or the looser one while the newest frame sees
+    /// few landmarks ([`OutlierFilter::sparse_landmarks`]).
+    fn outlier_threshold_px(&self, filter: OutlierFilter) -> f64 {
+        if filter.sparse_landmarks == 0 {
+            return filter.threshold_px;
+        }
+        let newest = self.window_states.last().map(|state| state.frame_id);
+        let seen = self
+            .window_observations
+            .iter()
+            .filter(|(track_id, records)| {
+                self.landmarks.landmarks.contains_key(track_id)
+                    && records.iter().any(|o| Some(o.frame_id) == newest)
+            })
+            .count();
+        if seen < filter.sparse_landmarks {
+            filter.threshold_px.max(filter.sparse_threshold_px)
+        } else {
+            filter.threshold_px
+        }
+    }
+
+    /// Remove the visual observations whose reprojection error at the
+    /// current window estimate exceeds the filter's threshold, and every
+    /// landmark left with fewer than `filter.min_num_obs` observations.
+    /// A projection that fails counts as an outlier, as upstream's
+    /// `computeError` does.  The host observation is never tested.  Returns
+    /// the number of removed observations, including those of removed
+    /// landmarks.
     fn filter_outliers(&mut self, filter: OutlierFilter) -> usize {
+        let threshold_px = self.outlier_threshold_px(filter);
         let mut removed = 0;
         let mut removed_landmarks = Vec::new();
         for (track_id, records) in &mut self.window_observations {
@@ -3199,7 +3244,7 @@ impl BasaltVioEstimator {
                         .project(&Point3::from(point))?;
                     Some((projected - observation.pixel).norm())
                 })();
-                error.is_some_and(|error| error <= filter.threshold_px)
+                error.is_some_and(|error| error <= threshold_px)
             };
             let inliers = records
                 .iter()
@@ -7155,10 +7200,30 @@ mod tests {
 
         let filter = OutlierFilter {
             threshold_px: 3.0,
+            sparse_landmarks: 0,
+            sparse_threshold_px: 3.0,
             min_num_obs: 4,
             refine_iterations: 3,
             upstream_schedule: false,
         };
+        // No landmark is seen from a newest state: below any count, the
+        // looser threshold applies, and never a stricter one.
+        for (sparse_landmarks, sparse_threshold_px, expected) in
+            [(0, 20.0, 3.0), (1, 20.0, 20.0), (1, 2.0, 3.0)]
+        {
+            let sparse = OutlierFilter {
+                sparse_landmarks,
+                sparse_threshold_px,
+                ..filter
+            };
+            assert_eq!(estimator.outlier_threshold_px(sparse), expected);
+        }
+        let loose = OutlierFilter {
+            sparse_landmarks: 1,
+            sparse_threshold_px: 20.0,
+            ..filter
+        };
+        assert_eq!(estimator.filter_outliers(loose), 0);
         assert_eq!(estimator.filter_outliers(filter), 1 + 4);
         let frames = |track_id: u64| {
             estimator.window_observations.get(&track_id).map(|records| {

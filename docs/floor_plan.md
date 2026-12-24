@@ -101,16 +101,74 @@ gives up at 2 m/s (the iPads never went over 1.9): that room is then 1 % off,
 and no other got worse. This limit was chosen on all 18 rooms, so it has not
 been checked on others.
 
-On the second virtual home it brought the sizes closer, but joined the
-corridor to the living room.
+`scripts/floor_plan/score_plan.py` lays a plan over the mesh and gives the
+overlap with the real room (common area over that of both, 1 at best). The
+planner used to look for the floor at least 0.8 m below where the walk
+*started*; many of these start with the iPad held low, one of them at 0.5 m,
+which then gave no plan. Now the phone's usual height counts, and until both
+the floor and the ceiling are known a picture of either is used. Over 16 rooms
+(in two small bathrooms the real outline could not be told from the mesh):
 
-Laid over the mesh, most outlines follow the main room's walls. Not all: with
-a browser's motion one room of the 18 gave no plan, and others lost a part of
-the room or gained one that is not there. Slanted walls and bays come out as
-steps. With ARKit's poses instead of the VIO's the large rooms fit almost
-everywhere, so the tracker still makes most of the error.
+| Overlap with the real room | iPad's motion, before | after | browser's motion, before | after |
+|---|---|---|---|---|
+| Mean | 0.753 | 0.779 | 0.696 | 0.724 |
+| Rooms over 0.8 | 7 | 9 | 7 | 9 |
+| Rooms under 0.5 | 3 | 1 | 2 | 2 |
 
-An update takes about 55 ms on a desktop core, the final pass 1.1 s.
+The changes were made looking at these rooms, so expect somewhat less in
+others. With a browser's motion one small bathroom gives no plan (it did
+before): hardly a point is tracked on its ceiling. Notches and small extra
+rooms that are not there remain, and slanted walls and bays come out as steps.
+
+Next, each room was planned from four inputs: the browser's motion with the
+camera taken to be at the sensor (as the page does) and at its real place, the
+iPad's motion, and ARKit's poses. The mean overlap was 0.72, 0.73, 0.78 and 0.77:
+better poses alone do not make better plans.
+
+- **Ceilings came out too low** (median 3.4 % over the 72 plans), floors
+  within a centimetre or two. Against the mesh, the network sees a ceiling at a
+  flat angle too near: by 2 to 4 % where the ray rises 0.3 to 0.45 m per metre
+  of depth, by 5 to 14 % below, and right where it is steeper, in the rooms used
+  for tuning and in those kept aside. Heights now count only pixels steeper than
+  0.45, if there are any: 2.2 %. The rooms' shapes got no better, perhaps a
+  little worse: 0.79 before and 0.77 after, mostly by the small bathroom above,
+  which now gives no usable plan with the iPad's motion either.
+- **A plan can tell when it is probably wrong.** Shapes jump when settings
+  change a little, most where they are wrong. `FloorPlanner::agreement` makes the
+  plan again with four slightly other settings and gives the mean overlap with
+  them. With the tracker as it is now, 12 of the 72 plans were badly wrong
+  (overlap under 0.7). An agreement under 0.8 found 10 of them, and also 10 of
+  the 60 others, 3 of those good ones (over 0.8). Of the 52 plans that pass, 2
+  are badly wrong. The limit was chosen on these plans. The page then asks to
+  film again.
+- **Walls come out too far apart**, by 5 % in the middle, although the
+  distances walked come out 1 to 4 % short. So one wall measured with a tape can
+  correct the rest, and the page asks for one. In the 38 plans that pass the
+  check above and have about the right shape (browser's and iPad's motion),
+  taking the long side as measured:
+
+  | Median error | as estimated | long side measured |
+  |---|---|---|
+  | Long side | 6.3 % | (measured) |
+  | Short side | 7.1 % | 4.3 % |
+  | Area | 12.5 % | 4.3 % |
+
+  A second wall, across the first, sets the other direction too. The ceiling
+  keeps its height: scaled along, its error grew from 3.6 to 8.9 %. This was
+  computed with exact lengths; nobody has measured a room for it yet.
+
+For the shapes in these three points the real outlines of six rooms, which the
+mesh gave wrongly, were drawn again by hand from the mesh's walls, and of
+several rooms in a plan the one that fits best counts. The numbers further up are
+older and without that.
+
+Tried and left out: the true depth instead of the network's (0.78 instead of
+0.76, so a better network would not help much), the ceiling's height that all
+pictures agree with best (often far too low), and an assumed height where no
+ceiling is found (no better).
+
+An update takes about 55 ms on a desktop core, the final pass 1.1 s,
+and the agreement about 5 s more, after the plan is shown.
 
 ## Limits
 

@@ -5,6 +5,7 @@
 // phone.
 import { PhoneVio, posed, quatMatrix } from "./phone.js";
 import { drawPlan } from "./draw.js";
+import { DOUBTFUL, corrected, measurable, metres, scales, wallOf } from "./measure.js";
 import { readDepthFile } from "./depth-file.js";
 
 const $ = (id) => document.getElementById(id);
@@ -24,36 +25,51 @@ const TEXT = {
     model: "Depth network", missing: "Needed for your own home, not for the demo.",
     terms: "50 MB from Hugging Face (Depth Anything V2 Small, Apache-2.0), kept in the browser.",
     download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
-    demoNote: "A virtual furnished home of two rooms.", rough: "Sizes are estimates, and in tests with real rooms some were far off: not for contracts or building work.",
+    demos: "Demo", room: "A real room", home: "A virtual home",
+    roomNote: "A living room filmed with an iPad: Apple's ARKitScenes, public research data. The result is compared with its walls as a laser scanner measured them.", homeNote: "Two furnished rooms, computer-made.",
+    real: (size) => `Green: the real walls, from a laser scan (${size}).`, rough: "Sizes are estimates, and in tests with real rooms some were far off: not for contracts or building work.",
     still: "Hold still for a moment…", first: "Look around slowly…",
     levels: "Show the floor, then the ceiling: tilt slowly, not both at once", floorMissing: "Ceiling done. Now tilt down a little and show the floor", ceilingMissing: "Floor done. Now tilt up a little and show the ceiling",
     walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
     missing_ahead: "Show the orange wall in front of you, up to the ceiling", missing_left: "← Turn left: a wall there is still missing", missing_right: "Turn right: a wall there is still missing →", missing_behind: "Turn around: the wall behind you is still missing",
     settling: "All walls seen. Checking the sizes: look around a little more", roomDone: "✓ This room is done. Go to the next one, or press Finish",
-    floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange, dashed: walls that were not seen, guessed.",
+    floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange, dashed: walls that were not seen, guessed.", checking: "Checking the result…", sure: "Slightly other settings gave nearly the same shape.",
+    again: "This plan may be wrong: film again.", unsure: "This plan may be wrong: slightly other settings gave another shape. Please film again, slowly, with the edges of walls and ceiling in the picture.",
     lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
-    rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Save image", data: "Save data",
+    rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Image", data: "Data", measure: "Correct sizes",
+    measureTitle: (length) => `The blue wall: ${length} m on the plan. What did you measure?`, measureHow: "Along the wall, from corner to corner. All walls are corrected with it; the ceiling's height is not.",
+    correct: "Correct", undo: "Undo all", cancel: "Cancel", notNear: "That is under half or over twice the plan's length. Check the number, and which wall it is.",
+    tap: "Measured a wall? Tap its blue length to correct all sizes.", tapAcross: "Measure one wall across it too, and both directions are right.",
+    by: (lengths) => `Corrected by measured walls: ${lengths}.`, doubtful: "A measured wall is over 15 % off the plan: it may be another wall, or the plan may be wrong.",
   },
   ja: {
     title: "間取りメーカー", lead: "スマホを持って部屋を見回しながら歩くだけで、寸法と面積の入った間取り図ができます。タップは不要です。処理はすべてスマホの中で行い、映像は送信しません。",
     model: "奥行き推定モデル", missing: "自分の部屋で使うときに必要です（デモには不要）。",
     terms: "Hugging Faceから50 MB（Depth Anything V2 Small、Apache-2.0）。ブラウザに保存されます。",
     download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
-    demoNote: "家具を置いた、2部屋の仮想の家です。", rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
+    demos: "デモの種類", room: "本物の居間", home: "仮想の家",
+    roomNote: "iPadで撮った本物の居間です（Appleの公開研究データ ARKitScenes）。結果に、レーザーで測った実際の壁を重ねて見比べられます。", homeNote: "家具を置いた、2部屋の仮想の家です。",
+    real: (size) => `緑の線：レーザーで測った実際の壁（${size}）。`, rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
     still: "そのまま少し静止…", first: "ゆっくり見回してください…",
     levels: "床と天井を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、天井を映してください",
     walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
     missing_ahead: "正面のオレンジの壁を、天井まで映してください", missing_left: "← 左を向いてください。まだの壁があります", missing_right: "右を向いてください。まだの壁があります →", missing_behind: "後ろを向いてください。まだの壁があります",
     settling: "壁は全部映りました。寸法を確認中です。もう少し見回してください", roomDone: "✓ この部屋はOK。次の部屋へ行くか「完成」を押してください",
-    floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線は、映っていないため推測した壁です。",
+    floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線は、映っていないため推測した壁です。", checking: "結果を検算中…", sure: "条件を少し変えて検算しても、ほぼ同じ形でした。",
+    again: "この間取りは間違っているかもしれません。撮り直してください。", unsure: "この間取りは間違っているかもしれません（条件を少し変えると形が変わります）。壁と天井の境目を入れて、ゆっくり撮り直してください。",
     lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
-    rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像を保存", data: "データを保存",
+    rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像保存", data: "データ", measure: "実測で補正",
+    measureTitle: (length) => `青い壁：図では ${length} m。実際に測った長さは？`, measureHow: "壁に沿って、角から角までの長さを入れてください。すべての壁の寸法を直します（天井高は変わりません）。",
+    correct: "補正する", undo: "補正をやめる", cancel: "キャンセル", notNear: "図の長さの半分未満か、2倍を超えています。数字と、どの壁かを確かめてください。",
+    tap: "壁を測ったら、青い長さをタップして入力すると、全体の寸法を直せます。", tapAcross: "直角の向きの壁も1か所測ると、縦と横の両方が合います。",
+    by: (lengths) => `実測した壁（${lengths}）で補正しました。`, doubtful: "実測と図が15%以上違います。別の壁か、間取りが間違っているかもしれません。",
   },
 };
 const japanese = !!navigator.language?.startsWith("ja");
 const T = TEXT[japanese ? "ja" : "en"];
 document.documentElement.lang = japanese ? "ja" : "en";
 for (const el of document.querySelectorAll("[data-t]")) el.textContent = T[el.dataset.t];
+$("demos").setAttribute("aria-label", T.demos);
 document.title = `${T.title} · visloc-rs`;
 const areaText = (m2) => (japanese ? [`${m2.toFixed(1)} ㎡`, `約${(m2 / JO).toFixed(1)}畳`] : [`${m2.toFixed(1)} m²`]);
 
@@ -63,9 +79,14 @@ let network = null; // { backend } once the model is loaded
 let looking = null; // t of the frame at the network
 let planning = false; // a map is at the planner
 let lastLook = -Infinity;
-let demoData = null;
+let demo = "room"; // or "home"
+const demoData = {}; // by its name
 let plan = null;
+let measured = []; // walls somebody measured: see measure.js
+let drawn = []; // the walls on the paper, for tapping
+let asked = null; // the wall the dialog asks for
 let path = []; // [x, y] in the VIO's world
+let times = []; // [s, x, y] of every pose of a demo
 let areas = []; // of the room the phone is in, after the last maps
 let guide = { text: null, done: false }; // what to do next
 let looks = []; // [x, y, direction] of the phone in the VIO's world, whenever it turned or moved
@@ -76,6 +97,8 @@ let resets = 0;
 const timing = { vio: 0, depth: 0, plan: 0 };
 const smooth = (old, now) => (old ? 0.9 * old + 0.1 * now : now);
 const heights = () => Number.isFinite(plan?.floor) && Number.isFinite(plan?.ceiling);
+/** The plan to show: with its walls corrected, if any was measured. */
+const shown = () => (plan && measured.length ? corrected(plan, measured) : plan);
 const turn = (x, y, yaw) => [Math.cos(yaw) * x + Math.sin(yaw) * y, Math.cos(yaw) * y - Math.sin(yaw) * x];
 
 // ---------------------------------------------------------------- workers
@@ -84,13 +107,24 @@ const fail = (message) => {
   console.error(message);
   $("error").textContent = message;
 };
+// Less agreement than this between slightly other settings: in tests with real
+// rooms nearly all such plans were badly wrong (docs/floor_plan.md).
+const TRUSTED = 0.8;
 const planner = new Worker(new URL("./plan-worker.js", import.meta.url), { type: "module" });
 planner.onerror = (e) => fail(`plan: ${e.message}`);
 planner.onmessage = ({ data: m }) => {
   if (m.type === "error") return fail(`plan: ${m.message}`);
+  if (m.type === "agreement") {
+    if (mode !== "done" || !plan) return;
+    plan.agreement = m.value;
+    if (m.value < TRUSTED) status(T.unsure, true);
+    count();
+    return;
+  }
   if (m.final ? mode !== "finishing" : mode !== "camera" && mode !== "demo") return;
   plan = m;
   if (m.final) {
+    plan.real = realWalls();
     mode = "done";
     document.body.classList.add("done");
     status(plan.rooms.length ? "" : T.empty);
@@ -170,7 +204,9 @@ const phone = new PhoneVio(video, {
   onSession(rig) {
     planner.postMessage({ type: "start", rig });
     plan = null;
+    measured = [];
     path = [];
+    times = [];
     areas = [];
     looks = [];
     levels = [];
@@ -187,7 +223,7 @@ const phone = new PhoneVio(video, {
   onFrame(t) {
     if (looking !== null || planning || performance.now() - lastLook < LOOK_EVERY || !posed(phone.latest?.status ?? "wait")) return;
     // Without the network the demo has the maps of some frames only.
-    if (!network && !demoData?.depth.maps.has(phone.demoFrame)) return;
+    if (!network && !demoData[demo]?.depth.maps.has(phone.demoFrame)) return;
     looking = t;
     lastLook = performance.now();
     look(t);
@@ -198,6 +234,7 @@ const phone = new PhoneVio(video, {
     planner.postMessage({ type: "frame", t: m.t, camera: ok ? m.camera : null, trackIds: m.trackIds, trackXY: m.trackXY, resets: m.resets });
     if (ok) {
       const at = [m.camera[4], m.camera[5]], last = path.at(-1);
+      if (mode === "demo") times.push([m.t / 1e9, ...at]);
       if (!last || Math.hypot(at[0] - last[0], at[1] - last[1]) > 0.05) path.push(at);
       const [dx, dy] = quatMatrix(m.camera).map((row) => row[2]), way = Math.atan2(dy, dx), old = looks.at(-1);
       if (!old || Math.abs(angle(way - old[2])) > 0.08 || Math.hypot(at[0] - old[0], at[1] - old[1]) > 0.3) looks.push([...at, way]);
@@ -223,7 +260,7 @@ function plotMap(t, width, map) {
 async function look(t) {
   if (!network) {
     // As late as a phone's network would be.
-    const { width, maps } = demoData.depth, map = maps.get(phone.demoFrame);
+    const { width, maps } = demoData[demo].depth, map = maps.get(phone.demoFrame);
     setTimeout(() => {
       if (looking !== t) return;
       looking = null;
@@ -246,6 +283,36 @@ function finish() {
   phone.stop();
   status(T.finishing);
   planner.postMessage({ type: "finish" });
+}
+
+const size = (outline) => Math.abs(outline.reduce((sum, a, i) => {
+  const b = outline[(i + 1) % outline.length];
+  return sum + (a[0] * b[1] - b[0] * a[1]) / 2;
+}, 0));
+
+/** The real room of the demo, laid on the plan by the two paths: turned and
+ * moved, not scaled. */
+function realWalls() {
+  const real = demoData[demo]?.real;
+  if (!real || times.length < 100) return null;
+  const pairs = [];
+  for (const [t, x, y] of real.path) {
+    const i = times.findIndex((p) => p[0] >= t);
+    if (i > 0 && times[i][0] - times[i - 1][0] < 0.5) pairs.push([x, y, times[i][1], times[i][2]]);
+  }
+  if (pairs.length < 30) return null;
+  const mean = [0, 1, 2, 3].map((k) => pairs.reduce((sum, p) => sum + p[k], 0) / pairs.length);
+  let [along, across] = [0, 0];
+  for (const p of pairs) {
+    const [a, b, c, d] = p.map((v, k) => v - mean[k]);
+    along += a * c + b * d;
+    across += a * d - b * c;
+  }
+  const way = Math.atan2(across, along);
+  return real.outline.map(([x, y]) => {
+    const [a, b] = turn(x - mean[0], y - mean[1], -way);
+    return turn(a + mean[2], b + mean[3], plan.yaw);
+  });
 }
 
 // ---------------------------------------------------------------- what is still missing
@@ -401,18 +468,19 @@ function draw() {
     const forward = quatMatrix(now.q).map((row) => row[2]);
     where = { at: turn(now.p[0], now.p[1], yaw), facing: turn(forward[0], forward[1], yaw) };
   }
-  drawPlan(c, w, h, plan, { path: live ? path.map((p) => turn(...p, yaw)) : null, phone: where, areaText, margins: mode === "done" ? [100, 36, 130, 36] : [70, 30, 74, 30] });
+  drawn = drawPlan(c, w, h, shown(), { mark: mode === "done" ? mark : null, path: live ? path.map((p) => turn(...p, yaw)) : null, phone: where, areaText, margins: mode === "done" ? [100, 36, 170, 36] : [70, 30, 74, 30] });
 }
 
 // ---------------------------------------------------------------- page
 
-function status(text) {
+function status(text, warning = false) {
+  $("note").classList.toggle("warning", warning);
   $("status").textContent = $("note").textContent = text;
   $("status").hidden = $("note").hidden = !text;
 }
 
 function count() {
-  const rooms = plan?.rooms ?? [], total = rooms.reduce((sum, r) => sum + r.area, 0);
+  const rooms = shown()?.rooms ?? [], total = rooms.reduce((sum, r) => sum + r.area, 0);
   $("n-rooms").textContent = rooms.length;
   $("n-total").textContent = rooms.length ? areaText(total)[0] : "–";
   const tick = (id, text, done, rest = "–") => {
@@ -424,8 +492,65 @@ function count() {
   tick("t-ceiling", T.up, steady(1));
   tick("t-walls", T.wall, guide.done, part == null ? "–" : `${Math.min(99, Math.floor(100 * part))}%`);
   $("b-finish").classList.toggle("main", rooms.length > 0 && rooms.every(complete) && guide.done);
-  $("rough").textContent = `${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${T.rough}`;
+  const checked = mode !== "done" || !rooms.length ? "" : plan.agreement == null ? `${T.checking} ` : plan.agreement < TRUSTED ? "" : `${T.sure} `;
+  const walls = mode === "done" && rooms.length > 0;
+  $("b-measure").hidden = !walls;
+  document.body.classList.toggle("measuring", walls);
+  const sizes = !walls ? "" : measured.length ? `${measuredText()} ${measured.length < 2 ? `${T.tapAcross} ` : ""}` : `${T.tap} `;
+  $("rough").textContent = `${sizes}${checked}${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${plan?.real ? `${T.real(areaText(size(plan.real))[0])} ` : ""}${T.rough}`;
   $("n-ceiling").textContent = heights() ? `${(plan.ceiling - plan.floor).toFixed(2)} m` : "–";
+}
+
+// ---------------------------------------------------------------- measured walls
+
+const measuredText = () => `${T.by(measured.map((m) => `${m.length.toFixed(2)} m`).join(", "))}${scales(measured).some((k) => Math.abs(k - 1) > DOUBTFUL) ? ` ${T.doubtful}` : ""}`;
+
+function mark(room, wall) {
+  if (asked) return asked.room === room && asked.wall === wall ? "asked" : null;
+  if (measured.some((m) => m.room === room && m.wall === wall)) return "measured";
+  return measurable(plan, room, wall) ? "tap" : null;
+}
+
+/** The longest wall that can be measured, across those already measured. */
+function nextWall() {
+  const walls = plan.rooms.flatMap((r, i) => r.outline.map((_, k) => wallOf(plan, i, k))).filter((w) => measurable(plan, w.room, w.wall));
+  const across = walls.filter((w) => measured.every((m) => m.axis !== w.axis));
+  return (across.length ? across : walls).reduce((a, b) => (b.length > a.length ? b : a), { length: 0 });
+}
+
+function askLength(wall) {
+  if (!wall.length) return;
+  asked = wall;
+  const now = wallOf(shown(), wall.room, wall.wall).length;
+  $("m-title").textContent = T.measureTitle(now.toFixed(2));
+  $("m-length").value = "";
+  $("m-problem").textContent = "";
+  $("m-undo").hidden = !measured.length;
+  $("measure").showModal();
+}
+
+/** The wall nearest to a tap, if it is near and can be measured. */
+function tapped(e) {
+  if (mode !== "done" || !plan?.rooms.length) return;
+  const box = paper.getBoundingClientRect(), [x, y] = [e.clientX - box.left, e.clientY - box.top];
+  const near = drawn.filter((w) => measurable(plan, w.room, w.wall)).map(({ room, wall, a, b }) => {
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const u = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)));
+    return { room, wall, far: Math.hypot(x - a[0] - u * dx, y - a[1] - u * dy) };
+  }).reduce((a, b) => (b.far < a.far ? b : a), { far: 30 });
+  if (near.far < 30) askLength(wallOf(plan, near.room, near.wall));
+}
+
+function useLength(e) {
+  e.preventDefault();
+  const { room, wall, axis, length: was } = asked, length = metres($("m-length").value, was);
+  if (!length) {
+    $("m-problem").textContent = T.notNear;
+    return;
+  }
+  measured = [...measured.filter((m) => m.axis !== axis), { room, wall, axis, was, length }];
+  $("measure").close();
+  count();
 }
 
 async function begin(kind) {
@@ -436,12 +561,12 @@ async function begin(kind) {
   try {
     if (kind === "camera") await phone.startCamera();
     else {
-      if (!demoData) {
-        const get = (file) => fetch(`demo/${file}`).then((r) => (r.ok ? r : Promise.reject(new Error(`${file}: ${r.status}`))));
-        const [walk, maps] = await Promise.all([get("home.json").then((r) => r.json()), get("depth.bin").then((r) => r.arrayBuffer())]);
-        demoData = { ...walk, depth: readDepthFile(maps) };
+      if (!demoData[demo]) {
+        const get = (file) => fetch(`demo/${demo}/${file}`).then((r) => (r.ok ? r : Promise.reject(new Error(`${file}: ${r.status}`))));
+        const [walk, maps] = await Promise.all([get("walk.json").then((r) => r.json()), get("depth.bin").then((r) => r.arrayBuffer())]);
+        demoData[demo] = { ...walk, depth: readDepthFile(maps) };
       }
-      await phone.startDemo(demoData, "demo/home.mp4");
+      await phone.startDemo(demoData[demo], `demo/${demo}/walk.mp4`);
     }
     document.body.classList.add("running");
   } catch (err) {
@@ -454,11 +579,12 @@ async function begin(kind) {
 async function showResult() {
   $("error").textContent = "";
   try {
-    const response = await fetch("demo/result.json");
+    const response = await fetch(`demo/${demo}/result.json`);
     if (!response.ok) throw new Error(`result.json: ${response.status}`);
     const kept = await response.json();
     if (mode) return;
     plan = kept;
+    measured = [];
     mode = "done";
     status("");
     count();
@@ -491,26 +617,31 @@ function saveImage() {
   [canvas.width, canvas.height] = [2 * w, 2 * h];
   const c = canvas.getContext("2d");
   c.scale(2, 2);
-  drawPlan(c, w, h, plan, { areaText, margins: [90, 70, 90, 70] });
+  const best = shown();
+  drawPlan(c, w, h, best, { areaText, margins: [90, 70, 110, 70], mark: (room, wall) => (measured.some((m) => m.room === room && m.wall === wall) ? "measured" : null) });
   c.textAlign = "left";
   c.fillStyle = "#22262b";
   c.font = "600 24px system-ui, sans-serif";
-  const total = plan.rooms.reduce((sum, r) => sum + r.area, 0);
+  const total = best.rooms.reduce((sum, r) => sum + r.area, 0);
   c.fillText(`${T.total} ${areaText(total)[0]}   ${T.ceiling} ${$("n-ceiling").textContent}`, 70, 46);
   c.font = "14px system-ui, sans-serif";
   c.fillStyle = "#62666e";
   c.fillText(T.rough, 70, h - 30);
   if (plan.rooms.some((r) => r.unseen?.length)) c.fillText(T.guessed, 70, h - 50);
+  if (plan.agreement < TRUSTED) c.fillText(T.again, 70, h - 70);
+  if (measured.length) c.fillText(measuredText(), 70, h - 90);
   canvas.toBlob((blob) => save(blob, "floor_plan.png"));
 }
 
 function saveData() {
-  const round = (v) => Math.round(v * 1000) / 1000;
+  const round = (v) => Math.round(v * 1000) / 1000, best = shown();
   const doc = {
     units: "metres; estimates",
     ceiling: round(plan.ceiling - plan.floor),
-    rooms: plan.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)), guessed: (r.unseen ?? []).map((s) => s.map(round)) })),
-    doors: plan.doors.map(([a, b, x, y]) => ({ from: [round(a), round(b)], to: [round(x), round(y)] })),
+    agreement: plan.agreement == null ? null : round(plan.agreement), // under 0.8: probably wrong
+    measured: measured.map((m) => ({ room: m.room, wall: m.wall, length: round(m.length), estimated: round(m.was) })), // walls the rest was corrected by
+    rooms: best.rooms.map((r) => ({ area: round(r.area), outline: r.outline.map((p) => p.map(round)), guessed: (r.unseen ?? []).map((s) => s.map(round)) })),
+    doors: best.doors.map(([a, b, x, y]) => ({ from: [round(a), round(b)], to: [round(x), round(y)] })),
   };
   save(new Blob([JSON.stringify(doc)], { type: "application/json" }), "floor_plan.json");
 }
@@ -529,15 +660,25 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 
-// ?speed=0.5 limits the demo's speed; ?result opens its result.
+function choose(name) {
+  demo = name;
+  for (const b of document.querySelectorAll("[data-demo]")) b.setAttribute("aria-pressed", b.dataset.demo === name);
+  $("demo-note").textContent = T[`${name}Note`];
+}
+for (const b of document.querySelectorAll("[data-demo]")) b.onclick = () => choose(b.dataset.demo);
+
+// ?demo=home chooses the virtual home; ?speed=0.5 limits a demo's speed;
+// ?result opens its result.
 const query = new URLSearchParams(location.search);
 phone.speed = Number(query.get("speed")) || 1;
+choose(query.get("demo") === "home" ? "home" : "room");
 if (query.has("result")) showResult();
 // For tools/record_result.mjs.
 window.demoResult = () => {
   if (mode !== "done") return null;
-  const { yaw, floor, ceiling, rooms, doors } = plan;
-  return { yaw, floor, ceiling, rooms, doors };
+  const { yaw, floor, ceiling, rooms, doors, real, agreement } = plan;
+  if (rooms.length && agreement == null) return null;
+  return { yaw, floor, ceiling, rooms, doors, agreement, ...(real && { real }) };
 };
 
 $("b-start").onclick = () => begin("camera");
@@ -547,6 +688,16 @@ $("b-finish").onclick = finish;
 $("b-back").onclick = end;
 $("b-image").onclick = saveImage;
 $("b-data").onclick = saveData;
+$("b-measure").onclick = () => askLength(nextWall());
+paper.onclick = tapped;
+$("measure").querySelector("form").onsubmit = useLength;
+$("m-cancel").onclick = () => $("measure").close();
+$("m-undo").onclick = () => {
+  measured = [];
+  $("measure").close();
+  count();
+};
+$("measure").onclose = () => (asked = null);
 $("b-model").onclick = downloadModel;
 $("b-model-file").onclick = () => $("model-file").click();
 $("model-file").onchange = async (e) => e.target.files[0] && useModel(await e.target.files[0].arrayBuffer());

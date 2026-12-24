@@ -13,7 +13,7 @@ use wasm_bindgen::prelude::*;
 
 use crate::gpu_flow::GpuContext;
 use crate::loops::LoopConfig;
-use crate::vio::{FrameUpdate, PhoneRig, Session, Status};
+use crate::vio::{FrameUpdate, PhoneRig, Session, StartEvent, Status};
 
 // Exports `initThreadPool` to JavaScript (the lint cannot see wasm-bindgen
 // exports through this private module).
@@ -307,6 +307,19 @@ fn update_object(u: &FrameUpdate) -> Object {
             set(&obj, "loopKeyframe", id as f64);
         }
         set(&obj, "loopClosed", u.loop_closed);
+        if let Some(start) = &u.start {
+            let (kind, solved) = match start {
+                StartEvent::Still => ("still", None),
+                StartEvent::Moving(m) => ("moving", Some(m)),
+                StartEvent::MovingFailed(m) => ("failed", m.as_ref()),
+                StartEvent::GaveUp => ("gave-up", None),
+            };
+            set(&obj, "start", kind);
+            if let Some(m) = solved {
+                set(&obj, "startSpeed", m.velocity_m_s.norm());
+                set(&obj, "startInliers", m.inliers);
+            }
+        }
         obj
     }
 }

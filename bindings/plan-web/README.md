@@ -24,10 +24,13 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   it has half floats, or on the CPU. On WebGPU it is first tried on
   `web/demo/check.jpg`.
 - `web/plan-worker.js`: the planner. `web/draw.js`: the plan's drawing.
+  `web/measure.js`: corrects the sizes by walls somebody measured.
   `web/app.js`: the page.
-- `tools/make_demo.py`: writes `web/demo`. The demo plays as
+- `tools/make_demo.py`: writes `web/demo`: a real room of ARKitScenes, whose
+  result is drawn with the room's walls from a laser scan, and a virtual home
+  (`?demo=home`). A demo plays as
   fast as the device keeps up with; `?speed=0.5` limits it.
-- `tools/record_result.mjs`: plays the demo to its end and keeps its result in
+- `tools/record_result.mjs`: plays a demo to its end and keeps its result in
   `web/demo`, which the start screen's second button, or `?result`, shows at
   once. Run it again when the demo or the method changes.
 
@@ -48,6 +51,12 @@ with the demo's virtual home:
   a ceiling of 2.37 m (2.40).
 - With the demo's maps made beforehand, at the speed that machine keeps up with
   (about half): both rooms and the door, 27.2 and 29.8 m² in two runs.
+- The real room's demo, at the speed that machine keeps up with: 19.7 m²
+  (true: about 19.5) with its recess and a ceiling of 2.59 m (2.65); earlier
+  versions gave 20.1 to 21.4 m² in five runs. Its shape changes a little from run
+  to run.
+- Typing in measured walls (one, then one across it), tapping a wall, undoing it,
+  the saved image and data, on both demos' results.
 - The camera path with a fake camera and synthetic motion events: starts,
   estimates depth, finishes, goes back.
 

@@ -57,9 +57,10 @@ fn svg(plan: &FloorPlan) -> String {
     let (x0, y1) = (low(0), high(1));
     let at = |x: f64, y: f64| format!("{:.1},{:.1}", 100.0 * (x - x0), 100.0 * (y1 - y));
     let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {:.0} {:.0}\" font-family=\"sans-serif\" font-size=\"26\" text-anchor=\"middle\">\n",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {:.0} {:.0}\" font-family=\"sans-serif\" font-size=\"26\" text-anchor=\"middle\">\n<!-- turned by {:.4} rad; the left and top edges are at {x0:.3},{y1:.3} m -->\n",
         100.0 * (high(0) - x0),
-        100.0 * (y1 - low(1))
+        100.0 * (y1 - low(1)),
+        plan.yaw
     );
     for r in &plan.rooms {
         let points: Vec<_> = r.outline.iter().map(|p| at(p.x, p.y)).collect();
@@ -192,6 +193,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     planner.refine(3);
     let refined = started.elapsed().as_secs_f64() * 1e3;
     report("refined", planner.plan());
+    let started = Instant::now();
+    println!(
+        "agreement {:.2} of slightly other settings, {:.1} s",
+        planner.agreement(3),
+        started.elapsed().as_secs_f64()
+    );
     times.sort_by(f64::total_cmp);
     println!(
         "{} of {} disparity maps fitted; update median {:.0} ms, longest {:.0} ms; refining {refined:.0} ms",

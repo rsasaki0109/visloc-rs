@@ -237,6 +237,40 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   instead of 3 (`vio_max_states`). A monocular window only gets new
   landmarks at keyframes, and a phone that turns loses most of its tracks
   within 5 frames. The smaller window pays for the extra keyframes.
+- **Outlier filter:** on, at 1 px (`vio_filter_outliers`,
+  `vio_outlier_threshold`), with a robust loss that starts at half the EuRoC
+  file's error (`vio_obs_huber_thresh` 0.5). Where a near edge crosses a far
+  line (a tree trunk before a roof), the crossing looks like a corner and
+  tracks well, but is no point of the scene: it moves with the trunk
+  sideways and with the roof up and down. In the browser simulator's street,
+  5 % of such observations made the estimate 12 % too fast. 2 px left it 7 %
+  too fast, as many crossings miss by less; 1 px leaves 4 %.
+
+  A strict threshold also drops good points while the state itself is off,
+  so it is 2 px in two cases: while a frame sees fewer than 40 landmarks
+  (`vio_outlier_sparse_landmarks`, `vio_outlier_sparse_threshold`), and for
+  4 s after a still hold during tracking, where the robust loss is the EuRoC
+  file's too.
+
+  | Mean ATE (resets) | 2 px | 1 px |
+  |---|---|---|
+  | Simulator, street, 3 walks of 25 s | 0.32 m | 0.16 m |
+  | Simulator, orbits, 3 | 0.22 m | 0.15 m |
+  | Simulator, walk after a stop, 2 | 0.29 m | 0.28 m |
+  | ADVIO, 21 stretches of 40 s, 7 walks | 1.03 m (1) | 0.96 m (0) |
+  | advio-01, 5 more starts | 0.91 m (0) | 1.21 m (1) |
+  | advio-16, clock 10 ms off, 6 starts, 20 s | 1.76 m (0) | 1.72 m (0) |
+  | 5 other stretches, clock ±10 ms, 20 s | 0.89 m (0) | 0.91 m (0) |
+
+  Of the 21 stretches 16 improved and 4 got worse. advio-01 is worse from
+  most starts. The 40 landmarks were chosen on the advio-16 row, where 1 px
+  throughout lost track from one start and 60 landmarks went 2.6 m off from
+  another. After a stop the estimated scale reads 0.86 instead of 0.93-1.00,
+  though the trajectory is slightly better. Left out of the 21: advio-23,
+  whose ground truth has a steady walk (1.7 to 1.9 steps/s) take 0.35 to
+  1.7 m a step, and a stretch of advio-01 that starts on a moving escalator,
+  which at constant speed no IMU can tell from standing. The filter itself
+  (2 px against none) costs up to 5 ms on a 30 ms frame (one native thread).
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and
@@ -300,7 +334,33 @@ its median was 0.5–0.7 px a frame below 0.05 m/s, 1 px at 0.1–0.2 m/s and
 2.5 px at 0.3–0.5 m/s. It judges that motion over at least 25 ms (every
 frame at 30 Hz, every other at 60). After 0.18 s under 1.2 px (six frames
 at 30 Hz) it restarts the estimator with its attitude from those motion
-samples alone. After 2 s without stillness it starts anyway, as before.
+samples alone. Points far away hardly move in the image of someone walking,
+so the specific force must also be calm: an RMS about its mean under
+0.8 m/s² over 0.5 s (on seven ADVIO walks 95% of standing still was under it,
+95% of walking over 0.9). After 2 s without stillness it starts in motion.
+
+**Starting in motion** (`src/moving_start.rs`, `MovingStartGate`). Started at
+zero velocity in mid-walk, the estimator triangulates its first points from
+the wrong motion; on ADVIO it took about 5 s to recover, and once ran away to
+the speed limit. So the points tracked during the 2 s wait, with the
+gyroscope's rotations and the accelerometer's double integral, are solved for
+the velocity and gravity: in closed form from random samples of 8 tracks,
+then by minimizing the reprojection errors with the gyroscope's bias. The
+estimator starts from that state, with the velocity as a 0.2 m/s prior. If
+under 60% of the tracks fit within 2 px, it tries again every 0.5 s, and
+after 1.5 s starts at zero velocity as before. The frame that solves
+took 28–40 ms in WebAssembly under Node on a PC, no more than a tracked frame
+(34–52 ms). The page shows how tracking last started, the solve's frame time
+and the tries under the metrics (`started at 1.0 m/s · solved in 61 ms, 1
+try`), as phones have not been measured.
+
+On the 21 ADVIO stretches of 40 s above, the ten that start in motion went
+from a mean ATE of 1.38 m to 1.16 m (ARKit: 0.92 m, but it had been running
+since the recording began) and from 1 reset to none; one of them, on an
+escalator at constant speed, still reads as rest. The eleven that start still
+stayed at 0.9 m, ten of them with the same error. The solve needs the camera and IMU
+clocks aligned: with images one frame (17 ms) off, no tracks fitted and the
+start fell back to zero velocity.
 
 The recordings cannot show what this does for someone who holds still when
 asked: their phones never stop. Replaying them in full (four recordings at
@@ -338,6 +398,15 @@ The hold starts after 0.5 s of stillness and ends at the first judgement
 that is not still. It waits until the window has tracked for 1 s: on a
 synthetic scene, holding through a slow first move right after the first
 landmarks collapsed the scale.
+
+The rest before the first move is held apart, from the still start's first
+frame on. Unheld, the accelerometer's bias passes for motion there: in the
+browser simulator the estimate was 9 cm off at 0.3 m/s before the camera had
+moved 1 mm, and points triangulated from that false baseline kept the scale
+wrong. This hold compares each frame with the first one, so that a slow move
+adds up, and ends for good once the points moved 0.25 px (median). On twelve
+40 s stretches of advio-02, -13 and -16 it changes little (mean ATE 1.07 m
+with and without): a hand's sway soon ends it.
 
 No phone recording with people walking past a still phone is at hand, so it
 was measured on synthetic recordings (360 x 480, 30 fps, IMU at 60 Hz with
@@ -759,7 +828,8 @@ Besides resets and timing, the replay reports how many landmarks stayed in
 view, how often tracking held and why the frontend dropped tracks: with no
 ground truth, those are what to tune a phone recording by. `--skip-s` and
 `--max-s` replay a slice (a fresh start at any point),
-`--no-still-start` starts without waiting for a still phone,
+`--no-still-start` starts without waiting for a still phone (in `advio`,
+`--no-moving-start` starts at zero velocity when it never is),
 `--no-still-hold` replays without the still hold, `--gpu`
 tracks on the GPU, `--every 2` replays every other frame (a 60 fps
 recording at 30 Hz) and `--estimate-every 2` runs the estimator on every

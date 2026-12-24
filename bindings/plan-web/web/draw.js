@@ -1,6 +1,6 @@
 // Draws a floor plan as an estate agent would: rooms, wall lengths, areas and
 // doors, with the way walked.
-const INK = "#22262b", MISSING = "#f08a00", FLOORS = ["#f6ead3", "#e3edf3", "#e8efdc", "#f3e3e1", "#ebe5f2"];
+const INK = "#22262b", MISSING = "#f08a00", REAL = "#17803d", FLOORS = ["#f6ead3", "#e3edf3", "#e8efdc", "#f3e3e1", "#ebe5f2"];
 
 /** The widest upright box around a point inside the outline: for the label. */
 function middle(outline) {
@@ -27,14 +27,18 @@ function middle(outline) {
 /**
  * Fits the plan into w x h (CSS px) of the 2D context `c`. `plan` is
  * plan-worker.js's message; `path` ([x, y]) and `phone` ({ at, facing }) are
- * in its axes, or null. `areaText(m2)` labels rooms; `margins` (px) stay
- * free: top, right, bottom, left.
+ * in its axes, or null. `plan.real`, an outline, is drawn as a thin line. `areaText(m2)` labels rooms; `margins` (px) stay
+ * free: top, right, bottom, left. `mark(room, wall)` tells how to write a wall's
+ * length: "tap" (it can be tapped), "asked" (its wall in
+ * the same colour), "measured", or nothing. Returns the walls on
+ * the paper, for finding the one tapped: [{ room, wall, a, b }].
  */
-export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, margins = [30, 40, 30, 40] }) {
+export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, margins = [30, 40, 30, 40], mark = null }) {
+  const walls = [];
   c.fillStyle = "#fff";
   c.fillRect(0, 0, w, h);
-  const all = [...(plan?.rooms ?? []).flatMap((r) => r.outline), ...(path ?? []), ...(phone ? [phone.at] : [])];
-  if (!all.length) return;
+  const all = [...(plan?.rooms ?? []).flatMap((r) => r.outline), ...(plan?.real ?? []), ...(path ?? []), ...(phone ? [phone.at] : [])];
+  if (!all.length) return walls;
   const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
   let [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
   const [top, right, bottom, left] = margins, free = [w - left - right, h - top - bottom];
@@ -97,6 +101,15 @@ export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, m
     c.arc(...a, l, angle + Math.PI / 2, angle, true);
     c.stroke();
   }
+  if (plan?.real) {
+    trace(plan.real, true);
+    c.strokeStyle = "#fff";
+    c.lineWidth = 4.5;
+    c.stroke();
+    c.strokeStyle = REAL;
+    c.lineWidth = 2.5;
+    c.stroke();
+  }
   if (path?.length > 1) {
     trace(path, false);
     c.strokeStyle = "rgba(31, 102, 229, 0.45)";
@@ -107,25 +120,42 @@ export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, m
   }
   c.textAlign = "center";
   c.textBaseline = "middle";
-  for (const r of rooms) {
+  const write = (text, x, y) => {
+    if (plan.real) c.strokeText(text, x, y);
+    c.fillText(text, x, y);
+  };
+  for (const [n, r] of rooms.entries()) {
+    c.strokeStyle = FLOORS[n % FLOORS.length];
+    c.lineWidth = 5;
+    c.lineJoin = "round";
     // Lengths, just inside the walls (the outline is counter-clockwise).
-    font(11);
-    c.fillStyle = "#565b63";
     r.outline.forEach((p, i) => {
       const q = r.outline[(i + 1) % r.outline.length], length = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const [a, b] = [at(p), at(q)], how = mark?.(n, i);
+      walls.push({ room: n, wall: i, a, b });
+      if (how === "asked") {
+        c.save();
+        trace([p, q], false);
+        c.strokeStyle = "#1f66e5";
+        c.lineWidth = 1.4 * wall;
+        c.stroke();
+        c.restore();
+      }
       if (length * k < 34) return;
-      const [a, b] = [at(p), at(q)], angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+      const angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
       c.save();
       c.translate((a[0] + b[0]) / 2 + (wall / 2 + 9) * Math.sin(angle), (a[1] + b[1]) / 2 - (wall / 2 + 9) * Math.cos(angle));
       c.rotate(Math.abs(angle) > Math.PI / 2 + 0.01 ? angle + Math.PI : angle);
-      c.fillText(`${length.toFixed(2)} m`, 0, 0);
+      font(how ? 13 : 11, how ? 600 : 400);
+      c.fillStyle = how === "measured" ? REAL : how ? "#1f66e5" : "#565b63";
+      write(`${how === "measured" ? "✓ " : ""}${length.toFixed(2)} m`, 0, 0);
       c.restore();
     });
     const [x, y] = at(middle(r.outline)), lines = areaText(r.area);
     lines.forEach((line, i) => {
       font(i ? 13 : 17, i ? 400 : 600);
       c.fillStyle = INK;
-      c.fillText(line, x, y + 20 * (i - (lines.length - 1) / 2));
+      write(line, x, y + 20 * (i - (lines.length - 1) / 2));
     });
   }
   if (phone) {
@@ -143,4 +173,5 @@ export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, m
     c.fill();
     c.stroke();
   }
+  return walls;
 }

@@ -31,6 +31,9 @@ All notable changes to `visloc-rs` will be documented here.
     in browsers, so training no longer needs the `SUBGROUP` feature (the
     geometry losses still do).
   - `visloc_gsplat_render::Present`, moved from `bindings/splat-web`.
+- `basalt_vio_stream_server --match-inliers N`: the inliers `M` needs, 30
+  by default. On images of facades with few corners 20 still place the
+  camera to 0.3 m.
 - Browser SfM: the photos' GPS fixes take part in the reconstruction. Above
   40 photos each is also matched with its 16 nearest, and the mapper's
   global bundle adjustments hold the cameras to their fixes: new
@@ -71,6 +74,18 @@ All notable changes to `visloc-rs` will be documented here.
   others, `bindings/plan-web` now gives the VIO a third of the IMU noise:
   distances are off by half as much. It also starts over at 2 m/s instead
   of 3, so that a lost estimate is noticed sooner.
+- `scripts/floor_plan/score_plan.py`: the overlap of a floor plan with the
+  real room, from ARKitScenes' LiDAR mesh.
+- `visloc_objects::FloorPlanner::agreement`: how much of a plan slightly other
+  settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
+  with real rooms 10 of 12 badly wrong plans were found that way, with 10
+  warnings in the 60 others.
+- `bindings/plan-web`: type in the length of a wall you measured, and all walls
+  are corrected; a second one across it corrects the two directions apart. In
+  tests with real rooms one wall brought the area's error from 12.5 to 4.3 %
+  (median).
+- `bindings/plan-web`: a real living room (ARKitScenes) as a second demo, its
+  plan drawn with the walls of a laser scan.
 - `bindings/plan-web`: says while you walk what is still missing (floor,
   ceiling, walls not seen yet and the way to turn) and when a room is done;
   `visloc_objects::Room` has the stretches nobody looked at (`unseen`, `seen()`).
@@ -373,9 +388,40 @@ All notable changes to `visloc-rs` will be documented here.
   `LocalizeCore::localize` takes `(width, height, pixels in [0, 1], camera)`
   as `localize_unit`; the ROS 2 `LocalizeRos` trait keeps `localize` on a
   `LumaImage`, and `pose_msg`.
+- Browser VIO (`bindings/wasm`): the page shows how tracking last started
+  (held still, in motion with its speed, or with the speed unknown) and how
+  long the frame that solved for a start in motion took (`FrameUpdate::start`).
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): when the phone is never still, the estimator
+  starts from the velocity and gravity solved from the last 2 s
+  (`moving_start`, `BasaltVioEstimator::set_initial_body_velocity`) instead
+  of at zero velocity, which made the speed run away after a start or a reset
+  in mid-walk. Walking past a far scene no longer passes for a still start
+  (`StillStart::max_accel_rms_m_s2`).
+- `bindings/wasm/examples/advio.rs`: `--start` could begin one video frame
+  late, putting every image 17 ms off the IMU. The lens calibration for
+  advio-18 and advio-19 no longer has its tangential terms, which bent the
+  heading by 28 degrees over 125 s of advio-19 (ATE 4.28 m, now 1.39 m).
+- Browser VIO (`bindings/wasm`): observations more than 1 px from where the
+  solved window puts their landmark are dropped (`vio_filter_outliers`), or
+  2 px with few landmarks in view or just after a stop, and the robust loss
+  is tighter. Crossings of near edges and far lines, which are no points of
+  the scene, made the estimate too fast. New options for the first case:
+  `config.vio_outlier_sparse_landmarks` and
+  `config.vio_outlier_sparse_threshold` (`OutlierFilter::sparse_landmarks`,
+  `sparse_threshold_px`), off by default.
+- Browser VIO (`bindings/wasm`): the rest between a still start and the
+  first move gets zero velocity (`StillHold::start_max_flow_px`). The
+  accelerometer's bias passed for motion there, and points triangulated from
+  that false baseline kept the scale of slow starts wrong.
+- `visloc_objects::FloorPlanner` placed ceilings too low: it now measures them
+  only where the camera looks up steeply, as the depth network sees a ceiling at
+  a flat angle too near. In 18 real rooms, 2.2 % too low instead of 3.4 %
+  (median).
+- `visloc_objects::FloorPlanner` found no floor in walks that start with the
+  phone held low (about 0.5 m), and so gave no plan.
 - Browser VIO (`bindings/wasm`): the still hold no longer starts while the
   estimate itself moves faster than 0.3 m/s (`StillHold::max_speed_m_s`).
   Gliding smoothly past far points read as still, and one to three frames of
