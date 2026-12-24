@@ -24,6 +24,7 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   it has half floats, or on the CPU. On WebGPU it is first tried on
   `web/demo/check.jpg`.
 - `web/plan-worker.js`: the planner. `web/draw.js`: the plan's drawing.
+  `web/hints.js`: what to do until floor and ceiling are known.
   `web/measure.js`: corrects the sizes by walls somebody measured.
   `web/app.js`: the page.
 - `tools/make_demo.py`: writes `web/demo`: a real room of ARKitScenes, whose
@@ -62,5 +63,10 @@ with the demo's virtual home:
 The method was also run, outside the page, on recordings of 18 real rooms: see
 "Real rooms" in [docs/floor_plan.md](../../docs/floor_plan.md).
 
-**The page has not been run on a real phone, in a real home, or with the network
-on a GPU yet.**
+On a real phone it has been started once, on an iPhone: the camera, the VIO
+(13 ms a frame) and the floor worked, the ceiling was not found. The network ran
+on the CPU, at 1.9 s a picture, because the page looked for its test map in the
+wrong place and so never used a GPU; and the phone was pointed at the bare
+ceiling. Both are dealt with, but **no real phone has made a plan yet, and the
+network has not been seen running on a GPU.** With a map every 2 s instead of three
+a second, 26 of 54 plans of the real rooms were badly wrong instead of 11.

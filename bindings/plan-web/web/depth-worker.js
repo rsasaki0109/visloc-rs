@@ -3,7 +3,7 @@
 // scripts/floor_plan/estimate_depth.py.
 //
 // Messages in:  load { model: ArrayBuffer }, depth { t, image: ImageBitmap }.
-// Messages out: loaded { backend }, depth { t, width, map: Float32Array, ms },
+// Messages out: loaded { backend, reason: why not the GPU, or null }, depth { t, width, map: Float32Array, ms },
 //               error { message, during }.
 import * as ort from "./vendor/ort/ort.webgpu.min.mjs";
 import { readDepthFile } from "./depth-file.js";
@@ -14,7 +14,7 @@ ort.env.logLevel = "error";
 
 const SHORT = 252; // px, short side of the network's picture
 const MEAN = [0.485, 0.456, 0.406], SPREAD = [0.229, 0.224, 0.225];
-const CHECK_FRAME = 172; // of the demo, which demo/check.jpg shows
+const CHECK_FRAME = 172; // of demo/home, which demo/check.jpg shows
 let session = null, canvas = null, context = null;
 
 async function depth(image) {
@@ -51,33 +51,36 @@ function correlation(a, b) {
 }
 
 async function load(model) {
+  const get = async (file) => {
+    const response = await fetch(new URL(`./demo/${file}`, import.meta.url));
+    if (!response.ok) throw new Error(`demo/${file}: ${response.status}`);
+    return response;
+  };
   const adapter = navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null));
-  let failure;
-  for (const backend of adapter?.features.has("shader-f16") ? ["webgpu", "wasm"] : ["wasm"]) {
+  let reason = null;
+  if (!adapter) reason = "no WebGPU";
+  else if (!adapter.features.has("shader-f16")) reason = "no half floats";
+  else {
     try {
-      session = await ort.InferenceSession.create(model, { executionProviders: [backend] });
+      session = await ort.InferenceSession.create(model, { executionProviders: ["webgpu"] });
       // Some phones' GPUs run a model and give wrong numbers: try a picture.
-      const get = (file) => fetch(new URL(`./demo/${file}`, import.meta.url));
-      const picture = await get("check.jpg").then((r) => r.blob()).then(createImageBitmap);
-      const { map } = await depth(picture);
-      if (backend === "webgpu") {
-        const known = readDepthFile(await get("depth.bin").then((r) => r.arrayBuffer())).maps.get(CHECK_FRAME);
-        const alike = known.length === map.length ? correlation(map, known) : 0;
-        if (!(alike > 0.97)) throw new Error(`the GPU's test map is off (${alike.toFixed(2)})`);
-      }
-      return backend;
+      const { map } = await depth(await createImageBitmap(await (await get("check.jpg")).blob()));
+      const known = readDepthFile(await (await get("home/depth.bin")).arrayBuffer()).maps.get(CHECK_FRAME);
+      const alike = known?.length === map.length ? correlation(map, known) : 0;
+      if (!(alike > 0.97)) throw new Error(`its test map is off (${alike.toFixed(2)})`);
+      return { backend: "webgpu", reason };
     } catch (err) {
-      console.warn(`${backend}: ${err?.message ?? err}`);
-      failure = err;
-      session = null;
+      reason = String(err?.message ?? err).slice(0, 120);
+      console.warn(`webgpu: ${reason}`);
     }
   }
-  throw failure;
+  session = await ort.InferenceSession.create(model, { executionProviders: ["wasm"] });
+  return { backend: "wasm", reason };
 }
 
 onmessage = async ({ data: m }) => {
   try {
-    if (m.type === "load") postMessage({ type: "loaded", backend: await load(m.model) });
+    if (m.type === "load") postMessage({ type: "loaded", ...(await load(m.model)) });
     else if (m.type === "depth") {
       const started = performance.now();
       const { width, map } = await depth(m.image);

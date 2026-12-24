@@ -7,6 +7,7 @@ import { PhoneVio, posed, quatMatrix } from "./phone.js";
 import { drawPlan } from "./draw.js";
 import { DOUBTFUL, corrected, measurable, metres, scales, wallOf } from "./measure.js";
 import { readDepthFile } from "./depth-file.js";
+import { levelHint, spread } from "./hints.js";
 
 const $ = (id) => document.getElementById(id);
 const STEADY = 4; // maps over which a room's area stays the same
@@ -29,7 +30,9 @@ const TEXT = {
     roomNote: "A living room filmed with an iPad: Apple's ARKitScenes, public research data. The result is compared with its walls as a laser scanner measured them.", homeNote: "Two furnished rooms, computer-made.",
     real: (size) => `Green: the real walls, from a laser scan (${size}).`, rough: "Sizes are estimates, and in tests with real rooms some were far off: not for contracts or building work.",
     still: "Hold still for a moment…", first: "Look around slowly…",
-    levels: "Show the floor, then the ceiling: tilt slowly, not both at once", floorMissing: "Ceiling done. Now tilt down a little and show the floor", ceilingMissing: "Floor done. Now tilt up a little and show the ceiling",
+    levels: "Show the floor, then where walls meet the ceiling: tilt slowly, not both at once", floorMissing: "Ceiling done. Now tilt down a little and show the floor", ceilingMissing: "Floor done. Now tilt up a little and show where a wall meets the ceiling",
+    tooHigh: "Too high: a bare ceiling cannot be measured. Tilt down until the edge between wall and ceiling is in the middle", move: "Keep pointing there and take one or two steps sideways: distances show only when you move",
+    slow: "Slow on this phone: about 2 s a picture. Pause 2 s in every direction.",
     walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
     missing_ahead: "Show the orange wall in front of you, up to the ceiling", missing_left: "← Turn left: a wall there is still missing", missing_right: "Turn right: a wall there is still missing →", missing_behind: "Turn around: the wall behind you is still missing",
     settling: "All walls seen. Checking the sizes: look around a little more", roomDone: "✓ This room is done. Go to the next one, or press Finish",
@@ -51,7 +54,9 @@ const TEXT = {
     roomNote: "iPadで撮った本物の居間です（Appleの公開研究データ ARKitScenes）。結果に、レーザーで測った実際の壁を重ねて見比べられます。", homeNote: "家具を置いた、2部屋の仮想の家です。",
     real: (size) => `緑の線：レーザーで測った実際の壁（${size}）。`, rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
     still: "そのまま少し静止…", first: "ゆっくり見回してください…",
-    levels: "床と天井を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、天井を映してください",
+    levels: "床と、壁と天井の境目を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、壁と天井の境目を映してください",
+    tooHigh: "上を向きすぎです。天井だけでは測れません。壁と天井の境目が真ん中に来るまで下げてください", move: "そのまま映しながら、横に1〜2歩動いてください（動くと距離がわかります）",
+    slow: "このスマホでは計算に時間がかかります。向きを変えるたびに2秒ほど止めてください。",
     walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
     missing_ahead: "正面のオレンジの壁を、天井まで映してください", missing_left: "← 左を向いてください。まだの壁があります", missing_right: "右を向いてください。まだの壁があります →", missing_behind: "後ろを向いてください。まだの壁があります",
     settling: "壁は全部映りました。寸法を確認中です。もう少し見回してください", roomDone: "✓ この部屋はOK。次の部屋へ行くか「完成」を押してください",
@@ -139,6 +144,7 @@ depth.onmessage = ({ data: m }) => {
   if (m.type === "loaded") {
     network = m;
     $("model-state").textContent = `${T.loaded} (${m.backend === "webgpu" ? "GPU" : "CPU"})`;
+    $("model-slow").textContent = m.backend === "webgpu" ? "" : `${T.slow} (GPU: ${m.reason})`;
     $("model-get").hidden = true;
     $("b-start").disabled = false;
   } else if (m.type === "depth") {
@@ -358,7 +364,7 @@ function judge() {
   guide = { text: null, done: false, seen: null };
   const say = (text) => (guide.text = text);
   settle();
-  if (!heights() || !plan.rooms.length) say(steady(0) ? (steady(1) ? T.walls : T.ceilingMissing) : steady(1) ? T.floorMissing : T.levels);
+  if (!heights() || !plan.rooms.length) say(steady(0) && steady(1) ? T.walls : now ? T[levelHint({ up: Math.asin(Math.max(-1, Math.min(1, quatMatrix(now.q)[2][2]))), moved: spread(path), floor: steady(0), ceiling: steady(1) })] : (before ?? T.levels));
   else if (!now) say(before ?? T.walls);
   else {
     const [x, y] = turn(now.p[0], now.p[1], plan.yaw), room = plan.rooms.find((r) => inside(r.outline, x, y));
