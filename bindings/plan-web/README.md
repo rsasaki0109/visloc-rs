@@ -53,7 +53,7 @@ with the demo's virtual home:
   (about half): both rooms and the door, 27.2 and 29.8 m² in two runs.
 - The real room's demo, at the speed that machine keeps up with: 20.9 m²
   (true: about 19.5) with its recess and a ceiling of 2.66 m (2.65). It
-  changes from run to run: 18.9 to 21.1 m² in seven others lately.
+  changes from run to run: 18.9 to 21.1 m² in six others lately.
 - Typing in measured walls (one, then one across it), tapping a wall, undoing it,
   the saved image and data, on both demos' results.
 - The camera path with a fake camera and synthetic motion events: starts,
