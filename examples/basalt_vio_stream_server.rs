@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -66,12 +66,14 @@
 //! it (a scale or viewpoint change leaves too few whole-image matches),
 //! and P3P RANSAC gives `T_peer_query`, the
 //! query camera in the peer camera's frame (`OpenCV` axes), from
-//! `--match-inliers` (30) inliers within 2 px. It needs pinhole cameras
-//! (`xi = alpha = 0`). With the peer's estimated pose, that places this
-//! robot; `A` adds it to the pose graph as a prior on the keyframe nearest
-//! that frame (moved there by the VIO's motion in between, and kept for when
-//! that keyframe reaches the mapper), and the graph is solved again as on a
-//! new loop.
+//! `--match-inliers` (30) inliers within 2 px. Corners weaker than
+//! `--match-quality` (0.01) of an image's strongest are not used: a lower
+//! share keeps weak texture, such as paving under a bright skyline. It
+//! needs pinhole cameras (`xi = alpha = 0`). With the peer's estimated
+//! pose, that places this robot; `A` adds it to the pose graph as a prior
+//! on the keyframe nearest that frame (moved there by the VIO's motion in
+//! between, and kept for when that keyframe reaches the mapper), and the
+//! graph is solved again as on a new loop.
 //!
 //! The correction: when a background optimization of the mapper is merged,
 //! the newest keyframe it optimized gives `C = T_mapper(k) * T_vio(k)^-1`,
@@ -189,9 +191,10 @@ const GUIDED_RATIO: f64 = 0.9;
 /// An image's corners and their ORB descriptors.
 type Features = (Vec<nalgebra::Point2<f64>>, Vec<[u8; 32]>);
 
-/// The mapper frontend's ORB corners and descriptors of an image.
-fn orb(image: &RawU16Image) -> Result<Features, String> {
-    let corners = detect_keypoints_mapping_with(image, MATCH_POINTS, MAPPING_QUALITY_LEVEL);
+/// The mapper frontend's ORB corners, down to `quality` of the strongest
+/// one's response, and descriptors of an image.
+fn orb(image: &RawU16Image, quality: f32) -> Result<Features, String> {
+    let corners = detect_keypoints_mapping_with(image, MATCH_POINTS, quality);
     let angles = compute_angles(image, &corners, true);
     let descriptors =
         compute_descriptors(image, &corners, &angles).map_err(|error| error.to_string())?;
@@ -253,22 +256,50 @@ fn guided_matches(
         .collect()
 }
 
+/// What `M` matches with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MatchLimits {
+    /// The farthest a peer corner may be (m).
+    max_depth_m: f64,
+    /// The inliers a match needs.
+    min_inliers: usize,
+    /// The weakest corner used, as a share of the strongest one's response.
+    quality: f32,
+}
+
+impl Default for MatchLimits {
+    fn default() -> Self {
+        Self {
+            max_depth_m: 40.0,
+            min_inliers: MATCH_MIN_INLIERS,
+            quality: MAPPING_QUALITY_LEVEL,
+        }
+    }
+}
+
+/// A `--match-quality`: a share of the strongest corner's response.
+fn match_quality(text: &str) -> Result<f32, &'static str> {
+    text.parse()
+        .ok()
+        .filter(|q| *q > 0.0 && *q < 1.0)
+        .ok_or("--match-quality takes a share between 0 and 1")
+}
+
 /// `M`: `T_peer_query` and its inlier count, or `None` when fewer than
-/// `min_inliers` agree.
+/// `limits.min_inliers` agree.
 fn match_peer(
     camera: &DoubleSphereCamera,
     query: &Path,
     peer: &Path,
     peer_depth: &Path,
-    max_depth_m: f64,
-    min_inliers: usize,
+    limits: MatchLimits,
     prior: Option<&SE3>,
 ) -> Result<Option<(SE3, usize)>, Box<dyn std::error::Error>> {
     if camera.xi != 0.0 || camera.alpha != 0.0 {
         return Err("M needs a pinhole camera (xi = alpha = 0)".into());
     }
-    let (query_corners, query_descriptors) = orb(&read_camera_image(query)?)?;
-    let (peer_corners, peer_descriptors) = orb(&read_camera_image(peer)?)?;
+    let (query_corners, query_descriptors) = orb(&read_camera_image(query)?, limits.quality)?;
+    let (peer_corners, peer_descriptors) = orb(&read_camera_image(peer)?, limits.quality)?;
     let depth = read_camera_image(peer_depth)?;
     let (width, height) = (depth.width(), depth.height());
     // The peer's corners with depth, as points in its camera frame.
@@ -280,7 +311,7 @@ fn match_peer(
             continue;
         }
         let z = f64::from(depth.pixels()[v as usize * width + u as usize]) * 1e-3;
-        if z <= 0.0 || z > max_depth_m {
+        if z <= 0.0 || z > limits.max_depth_m {
             continue;
         }
         points.push(Point3::new(
@@ -339,7 +370,7 @@ fn match_peer(
     };
     let found = ransac
         .estimate(&correspondences, &pinhole)
-        .filter(|report| report.inliers.len() >= min_inliers);
+        .filter(|report| report.inliers.len() >= limits.min_inliers);
     eprintln!(
         "peer match{}: {} corners, {} with depth, {} matches, {} inliers",
         if prior.is_some() { " (guided)" } else { "" },
@@ -377,8 +408,7 @@ struct Args {
     loop_pointwise: Option<f64>,
     moving_tracks: bool,
     moving: visloc_basalt::dynamic_objects::MovingTrackParams,
-    match_depth: f64,
-    match_inliers: usize,
+    match_limits: MatchLimits,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -397,8 +427,7 @@ fn parse_args() -> Result<Args, String> {
     let mut loop_pointwise = None;
     let mut moving_tracks = false;
     let mut moving = visloc_basalt::dynamic_objects::MovingTrackParams::default();
-    let mut match_depth = 40.0;
-    let mut match_inliers = MATCH_MIN_INLIERS;
+    let mut match_limits = MatchLimits::default();
     let mut arguments = env::args().skip(1);
     while let Some(option) = arguments.next() {
         let mut value = || {
@@ -462,13 +491,15 @@ fn parse_args() -> Result<Args, String> {
                 loop_depth = Some(value()?.parse().map_err(|_| "--loop-depth takes metres")?);
             }
             "--match-inliers" => {
-                match_inliers = value()?
+                match_limits.min_inliers = value()?
                     .parse()
                     .map_err(|_| "--match-inliers takes a number")?;
             }
             "--match-depth" => {
-                match_depth = value()?.parse().map_err(|_| "--match-depth takes metres")?;
+                match_limits.max_depth_m =
+                    value()?.parse().map_err(|_| "--match-depth takes metres")?;
             }
+            "--match-quality" => match_limits.quality = match_quality(&value()?)?,
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -488,8 +519,7 @@ fn parse_args() -> Result<Args, String> {
         loop_pointwise,
         moving_tracks,
         moving,
-        match_depth,
-        match_inliers,
+        match_limits,
     })
 }
 
@@ -758,8 +788,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Path::new(fields[1]),
                     Path::new(fields[2]),
                     Path::new(fields[3]),
-                    args.match_depth,
-                    args.match_inliers,
+                    args.match_limits,
                     prior.as_ref(),
                 )? {
                     Some((pose, inliers)) => writeln!(out, "M {inliers} {}", pose_fields(&pose))?,
@@ -852,4 +881,44 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         args.out_dir.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lower_quality_keeps_weak_texture_under_strong_corners() {
+        // A checkerboard of full contrast above, one of a tenth below: the
+        // corner response goes with the contrast (its least eigenvalue).
+        let (width, height) = (160, 160);
+        let mut pixels = Vec::with_capacity(width * height);
+        for y in 0..height {
+            for x in 0..width {
+                let odd = (x / 16 + y / 16) % 2 == 1;
+                let level = match (y < 80, odd) {
+                    (true, true) => 250,
+                    (true, false) => 0,
+                    (false, true) => 60,
+                    (false, false) => 50,
+                };
+                pixels.push(level << 8);
+            }
+        }
+        let image = RawU16Image::new(width, height, pixels).unwrap();
+        let below = |quality| {
+            let (corners, _) = orb(&image, quality).unwrap();
+            corners.iter().filter(|c| c.y > 100.0).count()
+        };
+        assert_eq!(below(MatchLimits::default().quality), 0);
+        assert!(below(0.0005) > 5);
+    }
+
+    #[test]
+    fn a_match_quality_is_a_share() {
+        assert_eq!(match_quality("0.003"), Ok(0.003));
+        for wrong in ["0", "1", "-0.1", "NaN", "low"] {
+            assert!(match_quality(wrong).is_err(), "{wrong}");
+        }
+    }
 }
