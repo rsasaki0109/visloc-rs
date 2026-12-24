@@ -45,6 +45,14 @@
 //! `images.txt` lines, training views only). The held-out views keep their
 //! poses.
 //!
+//! `--quick` trains with the browser page's short schedule
+//! (`TrainConfig::quick_preset`; `--steps` and `--max-gaussians` apply).
+//!
+//! `--align-held-out N` also reports the held-out PSNR after `N` pose-only
+//! steps per held-out view on the finished, frozen splat. It tells a blurred
+//! splat from a sharp one seen through slightly wrong held-out poses; the
+//! held-out images then are used for their poses, so quote it as such.
+//!
 //! Initialises from `sparse/0/points3D.txt` (or `points3D.bin`; the model may
 //! be text or binary), holds out every 8th view (the brush / Inria split),
 //! trains on the rest and reports eval PSNR with the same renderer and
@@ -63,6 +71,7 @@ use std::time::Instant;
 
 use visloc_gsplat_core::ply::save_ply;
 use visloc_gsplat_render::GpuContext;
+use visloc_gsplat_train::config::pack_rgba8;
 use visloc_gsplat_train::dataset::{
     find_model_dir, load_colmap_dataset_with, load_view_rgb, EquirectOptions,
 };
@@ -86,6 +95,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lidar_weight = 10.0f32;
     let mut lidar_every = 4usize;
     let mut brush_strategy = false;
+    let mut quick = false;
+    let mut align_held_out = 0usize;
     let mut mean_noise: Option<f32> = None;
     let mut aux_weights: Option<(f32, f32)> = None;
     let mut max_gaussians: Option<usize> = None;
@@ -97,6 +108,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--out" => out = PathBuf::from(next()?),
             "--steps" => cfg.steps = next()?.parse()?,
             "--eval-every" => eval_every = next()?.parse()?,
+            "--quick" => quick = true,
+            "--align-held-out" => align_held_out = next()?.parse()?,
             "--no-densify" => cfg.densify = None,
             "--ssim-weight" => cfg.ssim_weight = next()?.parse()?,
             "--ssim-every" => cfg.ssim_every = next()?.parse()?,
@@ -178,6 +191,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // --no-densify: no refine either (fixed population).
             cfg.brush_refine = None;
         }
+    }
+    if quick {
+        cfg = TrainConfig {
+            seed: cfg.seed,
+            pose_lr: cfg.pose_lr,
+            pose_start: cfg.pose_start,
+            ..TrainConfig::quick_preset(cfg.steps, max_gaussians.unwrap_or(60_000))
+        };
     }
     if let Some(w) = mean_noise {
         if let Some(b) = cfg.brush_refine.as_mut() {
@@ -337,6 +358,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     save_ply(&trainer.scene(), &out)?;
     println!("wrote {}", out.display());
+    if align_held_out > 0 && !dataset.eval.is_empty() {
+        // The held-out views as the training views of a run that moves
+        // nothing but their poses, coarse then fine (the mean rate is
+        // interpolated in logarithms, so tiny rather than 0).
+        let scene = trainer.scene();
+        let mut held_out = dataset.eval.clone();
+        for (pose_lr, share) in [(1e-3, 0.6), (2e-4, 0.4)] {
+            let steps = (align_held_out as f64 * share).ceil() as usize * held_out.len();
+            let frozen = TrainConfig {
+                steps,
+                lr_mean: 1e-30,
+                lr_mean_final: 1e-30,
+                lr_quat: 0.0,
+                lr_scale: 0.0,
+                lr_scale_final: None,
+                lr_opacity: 0.0,
+                lr_sh_dc: 0.0,
+                lr_sh_rest: 0.0,
+                sh_degree_interval: 0,
+                densify: None,
+                brush_refine: None,
+                pose_lr,
+                pose_start: 0,
+                ..cfg.clone()
+            };
+            let images = eval_gt.iter().map(|gt| pack_rgba8(gt, None)).collect();
+            let mut aligner =
+                Trainer::from_images(GpuContext::new()?, held_out, images, &scene, frozen)?;
+            for _ in 0..steps {
+                aligner.step()?;
+            }
+            held_out = aligner.train_views().to_vec();
+        }
+        let views: Vec<_> = held_out.iter().map(|v| v.camera).collect();
+        let db: f64 = views
+            .iter()
+            .zip(&eval_gt)
+            .map(|(v, gt)| psnr(&trainer.render(v).rgb, gt))
+            .sum::<f64>()
+            / views.len() as f64;
+        println!("held-out PSNR after aligning the held-out poses: {db:.3}");
+    }
     if cfg.pose_lr > 0.0 {
         let path = PathBuf::from(format!("{}.images.txt", out.display()));
         let mut text = String::from(
