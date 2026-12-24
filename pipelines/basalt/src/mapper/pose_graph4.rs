@@ -9,9 +9,11 @@
 //! relative pose `T_il_ir`. The solve is linear in two stages: the yaws
 //! (each edge says `yaw_j - yaw_i = d`), then, with the yaws fixed, the
 //! positions (each edge says `p_j - p_i = Rz(yaw_i) d`). Both are weighted
-//! least squares on the same graph Laplacian, solved by preconditioned
-//! conjugate gradients with the first keyframe held fixed. Loops that
-//! disagree with the solved graph are dropped and the graph solved again.
+//! least squares on the same graph Laplacian, solved by conjugate gradients
+//! with the first keyframe held fixed. The chain of consecutive keyframes
+//! alone, which has a closed-form solution, preconditions them, so they take
+//! about as many iterations as there are loops, however long the chain.
+//! Loops that disagree with the solved graph are dropped and the graph solved again.
 //!
 //! A keyframe can also carry an absolute pose measurement in the VIO world
 //! ([`PosePrior`]: where another robot's map puts it, say). With the first
@@ -19,7 +21,8 @@
 //! prior's own noise, so the same solve takes it, and drops it the same way
 //! when it disagrees by more than three of its sigmas. Its weight can be
 //! raised past that noise ([`PoseGraphConfig::prior_sigma_scale`]) without
-//! tightening the gate.
+//! tightening the gate, and the loops' lowered without widening theirs
+//! ([`PoseGraphConfig::loop_sigma_scale`]).
 
 use std::collections::BTreeMap;
 
@@ -59,6 +62,11 @@ pub struct PoseGraphConfig {
     pub max_loop_yaw_residual: f64,
     /// A loop whose position residual after the solve exceeds this is dropped (m).
     pub max_loop_position_residual: f64,
+    /// A loop is weighted as if its sigmas were this times
+    /// [`Self::loop_yaw_sigma`] and [`Self::loop_position_sigma`], with the
+    /// gates left as they are. Loops of one keyframe share their errors, so
+    /// several of them pull harder than they should; above 1 they pull less.
+    pub loop_sigma_scale: f64,
     /// A prior is weighted as if its sigmas were this times its own, and
     /// still dropped past three of its own. The VIO edges' noise is kept
     /// tight so false loops are dropped, which leaves a prior at its own
@@ -81,6 +89,7 @@ impl Default for PoseGraphConfig {
             loop_position_sigma: 0.2,
             max_loop_yaw_residual: 3.0_f64.to_radians(),
             max_loop_position_residual: 0.6,
+            loop_sigma_scale: 1.0,
             prior_sigma_scale: 1.0,
             rounds: 8,
         }
@@ -124,9 +133,20 @@ struct Edge {
     max_position_residual: f64,
 }
 
+/// Below this squared distance from the solution (in sigmas of the whole
+/// graph, `(x - x*)^T L (x - x*)` as the chain weighs it) the solve is done.
+const SOLVED: f64 = 1e-12;
+
 /// Solves `L x = b` for the graph Laplacian `L` of `edges` (node 0 fixed at
-/// `x0`), by Jacobi-preconditioned conjugate gradients. `values` gives each
-/// edge's measured difference `x_j - x_i`.
+/// `x0`), by conjugate gradients. `values` gives each edge's measured
+/// difference `x_j - x_i`. The first `nodes - 1` edges must be the chain
+/// `k -> k + 1` in order.
+///
+/// The preconditioner is the Laplacian of that chain. Each other edge adds
+/// one direction to it, so the iterations are bounded by their number plus
+/// one but for rounding. (A diagonal preconditioner takes about as many as
+/// there are nodes, and its residual looks small long before the solution is
+/// near: errors along a chain are smooth.)
 fn solve_laplacian(
     nodes: usize,
     edges: &[Edge],
@@ -137,54 +157,53 @@ fn solve_laplacian(
 ) -> Vec<f64> {
     // Unknowns are nodes 1..n; node 0 is fixed.
     let n = nodes;
-    let mut diagonal = vec![0.0; n];
-    let mut b = vec![0.0; n];
-    for (edge, &d) in edges.iter().zip(values) {
-        let w = weight(edge);
-        diagonal[edge.i] += w;
-        diagonal[edge.j] += w;
-        // Residual x_j - x_i - d: normal equations add w*d to j, -w*d to i.
-        b[edge.j] += w * d;
-        b[edge.i] -= w * d;
-    }
+    debug_assert!(edges[..n - 1]
+        .iter()
+        .enumerate()
+        .all(|(k, e)| (e.i, e.j) == (k, k + 1)));
+    let mut x = start.to_vec();
+    x[0] = x0;
     let apply = |x: &[f64]| -> Vec<f64> {
         let mut y = vec![0.0; n];
         for edge in edges {
-            let w = weight(edge);
-            let diff = x[edge.j] - x[edge.i];
-            y[edge.j] += w * diff;
-            y[edge.i] -= w * diff;
+            let flow = weight(edge) * (x[edge.j] - x[edge.i]);
+            y[edge.j] += flow;
+            y[edge.i] -= flow;
         }
+        y[0] = 0.0;
         y
     };
-    let mut x = start.to_vec();
-    x[0] = x0;
-    let mut r: Vec<f64> = {
-        let ax = apply(&x);
-        (0..n).map(|k| b[k] - ax[k]).collect()
-    };
+    // The residual b - L x, edge by edge: w (d - (x_j - x_i)) to j, minus it
+    // to i.
+    let mut r = vec![0.0; n];
+    for (edge, &d) in edges.iter().zip(values) {
+        let flow = weight(edge) * (d - (x[edge.j] - x[edge.i]));
+        r[edge.j] += flow;
+        r[edge.i] -= flow;
+    }
     r[0] = 0.0;
+    // Solves the chain alone for z: the edge into node k carries all of the
+    // residual from k on, and z steps by that over the edge's weight.
     let precondition = |r: &[f64]| -> Vec<f64> {
-        (0..n)
-            .map(|k| {
-                if k == 0 || diagonal[k] <= 0.0 {
-                    0.0
-                } else {
-                    r[k] / diagonal[k]
-                }
-            })
-            .collect()
+        let mut z = vec![0.0; n];
+        let mut flow = 0.0;
+        for k in (1..n).rev() {
+            flow += r[k];
+            z[k] = flow / weight(&edges[k - 1]);
+        }
+        for k in 1..n {
+            z[k] += z[k - 1];
+        }
+        z
     };
     let mut z = precondition(&r);
     let mut p = z.clone();
     let mut rz_old: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
-    let tolerance = 1e-14 * b.iter().map(|v| v * v).sum::<f64>().max(1e-30);
     for _ in 0..(4 * n).max(50) {
-        if rz_old.abs() <= tolerance {
+        if rz_old <= SOLVED {
             break;
         }
-        let mut ap = apply(&p);
-        ap[0] = 0.0;
+        let ap = apply(&p);
         let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
         if pap <= 0.0 {
             break;
@@ -200,7 +219,6 @@ fn solve_laplacian(
         for k in 1..n {
             p[k] = z[k] + beta * p[k];
         }
-        p[0] = 0.0;
         rz_old = rz_new;
     }
     x
@@ -248,8 +266,8 @@ pub fn solve_with_priors(
 
     let odometry_yaw_weight = config.odometry_yaw_sigma.powi(-2);
     let odometry_position_weight = config.odometry_position_sigma.powi(-2);
-    let loop_yaw_weight = config.loop_yaw_sigma.powi(-2);
-    let loop_position_weight = config.loop_position_sigma.powi(-2);
+    let loop_yaw_weight = (config.loop_sigma_scale * config.loop_yaw_sigma).powi(-2);
+    let loop_position_weight = (config.loop_sigma_scale * config.loop_position_sigma).powi(-2);
 
     let mut edges = Vec::with_capacity(n + loops.len());
     for k in 0..n - 1 {
@@ -616,5 +634,94 @@ mod tests {
             &scaled,
         );
         assert_eq!((solution.priors_used, solution.priors_dropped), (1, 1));
+    }
+
+    /// A flight of 1000 keyframes that curves, drifts and comes back twice:
+    /// the solve goes all the way to the least squares solution. (With a
+    /// diagonal preconditioner it stopped short, up to 0.8 m on the graphs
+    /// of a flight with 500 keyframes and more.)
+    #[test]
+    fn a_long_graph_is_solved_fully() {
+        let n = 1000;
+        let node = |k: usize| {
+            let a = k as f64 * std::f64::consts::TAU / 450.0;
+            Vector3::new(40.0 * a.cos(), 25.0 * a.sin(), 0.01 * k as f64)
+        };
+        let mut edges: Vec<Edge> = (0..n - 1)
+            .map(|k| (k, k + 1, 0.01, 0.002))
+            .chain([
+                (20, 470, 0.2, 0.9),
+                (35, 480, 0.2, -0.4),
+                (300, 750, 0.2, 1.1),
+            ])
+            .chain([(0, 600, 0.05, -1.3), (0, 990, 0.05, 0.7)])
+            .map(|(i, j, sigma, error)| Edge {
+                i,
+                j,
+                yaw: 0.0,
+                position: node(j) - node(i) + Vector3::new(error, 0.0, 0.0),
+                yaw_weight: 0.0,
+                position_weight: f64::powi(sigma, -2),
+                max_yaw_residual: f64::INFINITY,
+                max_position_residual: f64::INFINITY,
+            })
+            .collect();
+        // Chain edges of different weights, as a gap in the keyframes would be.
+        edges[500].position_weight *= 0.01;
+        let values: Vec<f64> = edges.iter().map(|e| e.position.x).collect();
+        let solved = |start: Vec<f64>| {
+            solve_laplacian(n, &edges, |e| e.position_weight, &values, 0.0, &start)
+        };
+        // The dense normal equations over nodes 1.. .
+        let mut a = nalgebra::DMatrix::<f64>::zeros(n - 1, n - 1);
+        let mut b = nalgebra::DVector::<f64>::zeros(n - 1);
+        for (e, d) in edges.iter().zip(&values) {
+            let w = e.position_weight;
+            a[(e.j - 1, e.j - 1)] += w;
+            b[e.j - 1] += w * d;
+            if e.i > 0 {
+                a[(e.i - 1, e.i - 1)] += w;
+                a[(e.i - 1, e.j - 1)] -= w;
+                a[(e.j - 1, e.i - 1)] -= w;
+                b[e.i - 1] -= w * d;
+            }
+        }
+        let exact = a.cholesky().expect("positive definite").solve(&b);
+        for start in [vec![0.0; n], (0..n).map(|k| 0.05 * k as f64).collect()] {
+            let x = solved(start);
+            let worst = (1..n)
+                .map(|k| (x[k] - exact[k - 1]).abs())
+                .fold(0.0, f64::max);
+            assert!(worst < 1e-6, "{worst} m from the solution");
+        }
+    }
+
+    /// Loops weighted at twice their noise pull half as hard or so, and the
+    /// gate stays: a loop just inside it is still used, one past it dropped.
+    #[test]
+    fn a_scaled_loop_pulls_less_through_the_same_gate() {
+        let mut vio = BTreeMap::new();
+        for k in 0..400 {
+            vio.insert(k, pose(k as f64 * 0.5, 0.0, 0.0));
+        }
+        let off = |k: u64, y: f64| LoopEdge {
+            left: 0,
+            right: k,
+            relative: pose(k as f64 * 0.5, y, 0.0),
+        };
+        let scaled = PoseGraphConfig {
+            loop_sigma_scale: 2.0,
+            ..PoseGraphConfig::default()
+        };
+        let moved = |config: &PoseGraphConfig| {
+            let solution = solve(&vio, &[off(399, 0.5)], config);
+            assert_eq!(solution.loops_used, 1);
+            solution.poses[&399].translation.y
+        };
+        let (full, less) = (moved(&PoseGraphConfig::default()), moved(&scaled));
+        // Chain variance 399 * 0.01^2, loop variance 0.2^2 and 0.4^2.
+        assert!((full - 0.5 * 0.0399 / 0.0799).abs() < 1e-3, "{full}");
+        assert!((less - 0.5 * 0.0399 / 0.1999).abs() < 1e-3, "{less}");
+        assert_eq!(solve(&vio, &[off(399, 0.9)], &scaled).loops_used, 0);
     }
 }
