@@ -12,6 +12,13 @@ const SETTINGS = { maxSize: 800, maxKeypoints: 2000, window: 8, exhaustiveMax: 4
 // the dense step: PatchMatch on images of this long side (`?dense=480` to
 // change it), with this many source views each
 const DENSE = { maxSize: Number(new URLSearchParams(location.search).get("dense")) || 640, sources: 6 };
+// the Gaussian splat: photos at this long side (`?splat=640` to change it),
+// at most this many gaussians, and as many steps as fit in `seconds` on this
+// device, within `steps` (`?splat-seconds=`; `?splat-steps=600` for exactly
+// that many steps)
+const query = new URLSearchParams(location.search);
+const SPLAT = { maxSize: Number(query.get("splat")) || 480, maxGaussians: Number(query.get("splat-max")) || 60000,
+  seconds: Number(query.get("splat-seconds")) || 60, steps: [400, 3000], fixed: Number(query.get("splat-steps")) || 0, pixels: { ratio: Math.min(2, devicePixelRatio || 1), max: 1e6 } };
 // the DEM and orthophoto: at most this many DEM cells on a side, orthophoto
 // pixels per cell along each side
 const RASTERS = { maxSize: 1024, orthoScale: 2 };
@@ -58,8 +65,52 @@ renderer.setAnimationLoop((now) => {
   }
   last = now;
   controls.update();
-  renderer.render(scene, camera);
+  if (splatCanvas) sendCamera();
+  else renderer.render(scene, camera);
 });
+
+// The splat's canvas, over the 3D view while there is one; the orbit
+// controls stay on the view below it, and the worker draws from `camera`.
+let splatCanvas = null, sentCamera = "";
+
+// three.js's camera (y up, looking along -z) as the splat renderer's (y down,
+// looking along z): the rows of [R | t], and the focal length on the page.
+function splatCamera() {
+  camera.updateMatrixWorld();
+  const m = camera.matrixWorldInverse.elements;
+  const row = (r, s) => [0, 1, 2, 3].map((c) => s * m[4 * c + r]);
+  const size = [Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight)];
+  return { pose: [...row(0, 1), ...row(1, -1), ...row(2, -1)], size,
+    focal: size[1] / 2 / Math.tan((camera.fov * Math.PI) / 360) };
+}
+function sendCamera() {
+  const c = splatCamera();
+  const key = JSON.stringify(c);
+  if (key === sentCamera) return;
+  sentCamera = key;
+  worker.postMessage({ cmd: "splat-camera", ...c });
+}
+// Look from the photo taken nearest the middle of them all: a splat is at its
+// best where the photos were, and falls apart far from them.
+function viewFromPhoto() {
+  const centres = model.cameras.map((c) => new THREE.Vector3(...c.centre));
+  const mid = centres.reduce((a, c) => a.add(c), new THREE.Vector3()).divideScalar(centres.length);
+  let best = 0;
+  for (let i = 1; i < centres.length; i++) if (centres[i].distanceTo(mid) < centres[best].distanceTo(mid)) best = i;
+  const [, down, forward] = model.cameras[best].rotation.map((r) => new THREE.Vector3(...r));
+  // orbit about the scene's centre as deep as it lies ahead
+  const depth = Math.max(0.2 * extent, controls.target.clone().sub(centres[best]).dot(forward));
+  camera.up.copy(down).negate();
+  camera.position.copy(centres[best]);
+  controls.target.copy(centres[best]).add(forward.multiplyScalar(depth));
+  controls.update();
+  spin = false;
+}
+function removeSplat() {
+  splatCanvas?.remove();
+  splatCanvas = null;
+  sentCamera = "";
+}
 
 // Whether the photos look down from the air: mostly one way (`look`, their
 // mean viewing direction), from places spread up and down the picture too
@@ -150,6 +201,7 @@ function showDense(positions, colours) {
   for (let i = 0; i < colours.length; i++) c[i] = colours[i] / 255;
   geo.setAttribute("color", new THREE.Float32BufferAttribute(c, 3));
   if (densePoints) content.remove(densePoints);
+  removeSplat();
   densePoints = new THREE.Points(geo, new THREE.PointsMaterial({ size: extent / 500, vertexColors: true }));
   content.add(densePoints);
   if (sparsePoints) sparsePoints.visible = false;
@@ -165,6 +217,8 @@ let model = null;
 let densePly = null;
 // the rasters, once made: { asc, meta, relief, ortho }
 let rasterFiles = null;
+// the trained splat's files, once made: { ply, splat }
+let splatFiles = null;
 const bar = (id, f) => { $(id).style.width = `${Math.round(100 * f)}%`; };
 const log = (line) => { $("log").textContent += line + "\n"; $("log").scrollTop = 1e9; };
 const busy = (on) => {
@@ -174,11 +228,12 @@ const busy = (on) => {
   $("video").disabled = on;
   $("dense").disabled = on;
   $("rasters").disabled = on;
+  $("splat").disabled = on;
   document.body.classList.toggle("busy", on);
 };
 
 function reset() {
-  for (const id of ["features", "match", "map", "dense"]) {
+  for (const id of ["features", "match", "map", "dense", "splat"]) {
     bar(`b-${id}`, 0);
     $(`s-${id}`).textContent = "";
   }
@@ -188,6 +243,9 @@ function reset() {
   $("dense").hidden = true;
   $("dl-dense").hidden = true;
   densePly = null;
+  removeSplat();
+  splatFiles = null;
+  for (const id of ["splat", "splat-stop", "dl-splat", "dl-splat-ply"]) $(id).hidden = true;
   $("rasters").hidden = true;
   $("raster-out").hidden = true;
   rasterFiles = null;
@@ -239,6 +297,7 @@ function run(list, focal, extra = {}) {
         `focal ${model.intrinsics[0].toFixed(1)} px${from} — ${(m.total_ms / 1000).toFixed(0)} s in all, on this device.`;
       $("downloads").hidden = false;
       $("dense").hidden = model.cameras.length < 2;
+      $("splat").hidden = model.cameras.length < 2;
       showModel(model);
       busy(false);
     } else if (m.type === "dense-log") {
@@ -255,6 +314,22 @@ function run(list, focal, extra = {}) {
       $("rasters").hidden = n === 0;
       showDense(m.positions, m.colours);
       busy(false);
+    } else if (m.type === "splat-start") {
+      log(`splat: photos at ${m.size[0]} x ${m.size[1]}`);
+      $("splat-stop").hidden = false;
+    } else if (m.type === "splat-step") {
+      bar("b-splat", m.step / m.total);
+      $("s-splat").textContent = `${m.step} / ${m.total} steps, ${m.gaussians.toLocaleString()} gaussians, ${(m.ms / 1000).toFixed(0)} s`;
+    } else if (m.type === "splat") {
+      bar("b-splat", 1);
+      $("s-splat").textContent = `${m.gaussians.toLocaleString()} gaussians, ${(m.ms / 1000).toFixed(1)} s`;
+      log(`splat: ${m.gaussians} gaussians after ${m.step} steps in ${(m.ms / 1000).toFixed(1)} s`);
+      splatFiles = m;
+      $("splat").hidden = true;
+      $("splat-stop").hidden = true;
+      $("dl-splat").hidden = false;
+      $("dl-splat-ply").hidden = false;
+      busy(false);
     } else if (m.type === "rasters") {
       for (const line of m.lines) log(`rasters: ${line}`);
       log(`rasters: ${(m.ms / 1000).toFixed(1)} s`);
@@ -270,6 +345,8 @@ function run(list, focal, extra = {}) {
       busy(false);
     } else if (m.type === "error") {
       $("result").textContent = `Stopped: ${m.message}`;
+      $("splat-stop").hidden = true;
+      if (!splatFiles) removeSplat();
       busy(false);
     }
   };
@@ -492,6 +569,27 @@ $("dense").addEventListener("click", () => {
   $("s-dense").textContent = "running…";
   worker.postMessage({ cmd: "dense", ...DENSE });
 });
+
+$("splat").addEventListener("click", () => {
+  if (!worker || !model) return;
+  busy(true);
+  $("s-splat").textContent = "starting…";
+  removeSplat();
+  viewFromPhoto();
+  // on a phone the view is below the panel
+  canvas.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  splatCanvas = document.createElement("canvas");
+  splatCanvas.id = "view-splat";
+  canvas.after(splatCanvas);
+  const offscreen = splatCanvas.transferControlToOffscreen();
+  worker.postMessage({ cmd: "splat", canvas: offscreen, camera: splatCamera(), ...SPLAT }, [offscreen]);
+});
+$("splat-stop").addEventListener("click", () => {
+  $("splat-stop").hidden = true;
+  worker?.postMessage({ cmd: "splat-stop" });
+});
+$("dl-splat-ply").addEventListener("click", () => save("splat.ply", new Blob([splatFiles.ply], { type: "application/octet-stream" })));
+$("dl-splat").addEventListener("click", () => save("splat.splat", new Blob([splatFiles.splat], { type: "application/octet-stream" })));
 
 // A zip of stored (uncompressed) entries: photos do not compress, and the
 // text is small next to them.

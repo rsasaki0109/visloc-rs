@@ -32,6 +32,24 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   - a COLMAP dataset (`colmap.zip`) for 3DGS trainers;
   - PLY (the points);
   - JSON (the cameras, intrinsics and points).
+- After a model, **Make the Gaussian splat** trains a 3D Gaussian splat of
+  the photos on this device: `visloc-gsplat-train`'s trainer on WebGPU, from
+  the mapper's points, at 480 px (`?splat=640`), SH degree 1 and at most
+  60,000 gaussians (`?splat-max=`). The canvas shows it as it trains.
+  - *Length*: as many steps as fit in 60 s on the device (`?splat-seconds=`),
+    from its measured speed, between 400 and 3,000; `?splat-steps=600` for
+    exactly that many. **Stop here** ends it with what there is. A device too
+    slow for 400 steps in the time goes over it.
+  - *Saves* `splat.ply` (3DGS PLY) and `splat.splat`.
+  - *Quality*: on the courtyard sample, every 8th photo held out, the same
+    code natively (`examples/photos.rs --splat 1200`) reaches 23.8 dB with
+    50,165 gaussians at 480 x 320. The schedule
+    (`TrainConfig::quick_preset`) was tuned on this scene, so expect less
+    elsewhere.
+  - *Not measured yet*: the speed on a phone or any real GPU. It was run in
+    headless Chromium on SwiftShader (software) only, desktop and emulated
+    Pixel 7, at 100 to 200 px.
+  - Safari is untried. The trainer needs no subgroups, so none are asked for.
 - After a model, **Make the dense point cloud** runs `visloc-mvs`'s
   PatchMatch multi-view stereo (ACMMP: two scales, a planar prior pass and
   a geometric pass per scale) on 640 px images (`?dense=480` to change it)

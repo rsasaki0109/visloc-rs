@@ -42,6 +42,13 @@ coloured point cloud the page draws and exports (`dense.ply`). From it,
 `Session::rasters` makes a DEM and an orthophoto. Still open there: a GPU
 fusion and colour balancing.
 
+And a Gaussian splat trained in the tab: `Session::splat_start` runs
+`visloc-gsplat-train`'s trainer on WebGPU from the mapper's points, with a
+schedule fitted to a minute (`bindings/sfm-web/README.md`). Still open there:
+its speed on real phones, a readback of two counters every step (indirect
+dispatches would save it), and splatting while the camera is still moving,
+from the browser VIO's poses instead of the SfM's.
+
 ## 0. Product UX (the target)
 
 > No upload, no install, no setup. Drop images or a video, run the pipeline in

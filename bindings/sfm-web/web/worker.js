@@ -21,6 +21,12 @@
 // georeferenced (UTM) when enough photos have GPS fixes:
 //   out: { type: "rasters", asc (ESRI ASCII grid), meta (JSON text), relief (PNG ArrayBuffer),
 //          ortho (PNG ArrayBuffer), demTif, orthoTif (GeoTIFF ArrayBuffers), lines, ms } | { type: "error", message }
+// After a model, { cmd: "splat", canvas (OffscreenCanvas), maxSize, maxGaussians, seconds, steps: [min, max], fixed }
+// trains a Gaussian splat on WebGPU, drawing it into the canvas as it goes; the run's length is fitted to `seconds`
+// on this device (or is `fixed` steps). Meanwhile, and after, { cmd: "splat-camera", pose, focal, size } moves the
+// view, and { cmd: "splat-stop" } ends the training with what there is:
+//   out: { type: "splat-start", size: [w, h] } | { type: "splat-step", step, total, gaussians, loss, ms }
+//        | { type: "splat", ply, splat (ArrayBuffers), step, gaussians, ms } | { type: "error", message }
 import init, { Session, photo_exif, focal_px_from_35mm } from "./pkg/visloc_sfm_web.js";
 
 const ready = init();
@@ -76,11 +82,99 @@ function rasters({ maxSize, orthoScale }) {
     [relief.buffer, ortho.buffer, demTif.buffer, orthoTif.buffer]);
 }
 
+// The splat (a SplatRun), where the page looks from, and whether to stop.
+let splat = null, view = null, stopSplat = false, drawing = false, training = false;
+
+// Draw the splat from the page's camera: `view.focal` is for a canvas shown
+// `view.size` large on the page, filling it (object-fit: cover).
+async function drawSplat() {
+  const { pose, focal, size } = view;
+  const scale = Math.max(size[0] / splat.width, size[1] / splat.height);
+  await splat.render(pose, focal / scale);
+}
+
+// Once trained: a frame per camera change, the last one wins.
+async function redraw() {
+  if (drawing || training || !splat) return;
+  drawing = true;
+  try {
+    for (let drawn = null; drawn !== view;) {
+      drawn = view;
+      await drawSplat();
+    }
+  } catch (err) {
+    // A lost device does not come back: leave the last frame up.
+    console.error(err);
+    splat = null;
+  } finally {
+    drawing = false;
+  }
+}
+
+async function trainSplat({ canvas, maxSize, maxGaussians, seconds, steps, fixed, camera, pixels }) {
+  if (!session) throw new Error("no model yet");
+  if (!self.navigator.gpu) throw new Error("the splat needs WebGPU: a current Chrome, Edge or Safari (26 or later)");
+  view = camera;
+  stopSplat = false;
+  training = true;
+  try {
+    const t0 = performance.now();
+    splat = null;
+    splat = await session.splat_start(canvas, maxSize, fixed || steps[1], maxGaussians);
+    postMessage({ type: "splat-start", size: [splat.width, splat.height] });
+    let done = 0, total = fixed || steps[1], gaussians = 0, batch = 1, drawn = 0;
+    // The first steps compile the shaders: they do not count for the speed.
+    // The length is fitted 1.5 s after that, and again at each quarter of the
+    // run, as steps get slower while the splat grows.
+    let refit = 0, mark = { t: 0, step: 0 };
+    while (done < total && !stopSplat) {
+      const t = performance.now();
+      let loss;
+      [done, total, gaussians, loss] = await splat.step(batch);
+      const now = performance.now();
+      // batches of about a quarter of a second
+      batch = Math.max(1, Math.min(50, Math.round((batch * 250) / Math.max(1, now - t))));
+      if (!mark.t) mark = { t: now, step: done };
+      if (!fixed && done > mark.step && done >= refit * total && (refit > 0 || now - mark.t > 1500)) {
+        const each = (now - mark.t) / (done - mark.step);
+        const left = Math.max(0, seconds * 1000 - (now - t0)) / each;
+        total = Math.round(Math.max(steps[0], done, Math.min(steps[1], done + left)));
+        splat.set_total(total);
+        refit += 0.25;
+        mark = { t: now, step: done };
+      }
+      if (now - drawn > 400) {
+        await drawSplat();
+        drawn = performance.now();
+      }
+      postMessage({ type: "splat-step", step: done, total, gaussians, loss, ms: performance.now() - t0 });
+    }
+    const [w, h] = view.size;
+    const s = Math.min(pixels.ratio, Math.sqrt(pixels.max / (w * h)));
+    const [ply, small] = await splat.finish(Math.round(w * s), Math.round(h * s));
+    postMessage({ type: "splat", ply: ply.buffer, splat: small.buffer, step: done, gaussians, ms: performance.now() - t0 },
+      [ply.buffer, small.buffer]);
+  } finally {
+    training = false;
+  }
+  await redraw();
+}
+
 onmessage = async (e) => {
   await ready;
-  if (e.data.cmd === "dense" || e.data.cmd === "rasters") {
+  if (e.data.cmd === "splat-camera") {
+    view = e.data;
+    redraw();
+    return;
+  }
+  if (e.data.cmd === "splat-stop") {
+    stopSplat = true;
+    return;
+  }
+  if (["dense", "rasters", "splat"].includes(e.data.cmd)) {
     try {
       if (e.data.cmd === "dense") await dense(e.data);
+      else if (e.data.cmd === "splat") await trainSplat(e.data);
       else rasters(e.data);
     } catch (err) {
       postMessage({ type: "error", message: err instanceof Error ? err.message : String(err) });
