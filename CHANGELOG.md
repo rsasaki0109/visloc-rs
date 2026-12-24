@@ -6,6 +6,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `basalt_vio_stream_server --match-quality Q`: the weakest corner `M`
+  uses, as a share of the image's strongest, 0.01 by default. At 0.003 with
+  `--match-depth 64`, views of dark paving under a skyline matched that
+  had too few corners before.
 - `basalt_vio_stream_server --match-inliers N`: the inliers `M` needs, 30
   by default. On images of facades with few corners 20 still place the
   camera to 0.3 m.
