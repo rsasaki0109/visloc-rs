@@ -16,6 +16,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc_mvs` orthophotos (and the browser SfM's) even out the photos'
+  exposures and blend their coarse colours across the seams:
+  `RasterOptions::balance_colours`, on by default. `Orthophoto::source` says
+  which photo each pixel shows, and `Orthophoto::seam_step` measures the
+  seams. See docs/web-wasm-sfm_plan.md §9.
 - `basalt_vio_stream_server --match-inliers N`: the inliers `M` needs, 30
   by default. On images of facades with few corners 20 still place the
   camera to 0.3 m.

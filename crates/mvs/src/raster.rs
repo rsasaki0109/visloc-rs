@@ -10,6 +10,7 @@
 
 use nalgebra::Vector3;
 
+use crate::balance::{self, Coarse};
 use crate::fusion::FusedPoint;
 use crate::geotiff::{geotiff, Samples};
 use crate::workspace::View;
@@ -144,6 +145,9 @@ pub struct RasterOptions {
     /// A view sees a surface point when its fused depth there is within
     /// this fraction of the point's depth.
     pub max_relative_depth_diff: f64,
+    /// Even out the photos' exposures in the orthophoto and blend their
+    /// coarse colours across its seams.
+    pub balance_colours: bool,
 }
 
 impl Default for RasterOptions {
@@ -157,6 +161,7 @@ impl Default for RasterOptions {
             fill_cells: 4,
             ortho_scale: 2,
             max_relative_depth_diff: 0.02,
+            balance_colours: true,
         }
     }
 }
@@ -534,9 +539,58 @@ pub struct Orthophoto {
     /// Ground units per pixel.
     pub pixel_size: f64,
     pub rgba: Vec<[u8; 4]>,
+    /// The view each pixel shows ([`NO_VIEW`] without one).
+    pub source: Vec<u32>,
 }
 
+/// [`Orthophoto::source`] of a pixel no view shows.
+pub const NO_VIEW: u32 = u32::MAX;
+
 impl Orthophoto {
+    /// How visible the seams are: the step in brightness (0 to 255) across
+    /// each border between two views' areas, averaged along the border (so
+    /// the ground's own texture cancels), then its RMS over the borders by
+    /// length. Even ground under perfect balancing gives a little over 0,
+    /// from the texture. `None` without a border of 30 pixels.
+    pub fn seam_step(&self) -> Option<f64> {
+        // A pixel either side of the border is left out: resampling mixes.
+        const OFF: usize = 2;
+        let luma = |i: usize| {
+            let [r, g, b, _] = self.rgba[i].map(f64::from);
+            0.299 * r + 0.587 * g + 0.114 * b
+        };
+        let mut borders = std::collections::BTreeMap::<(u32, u32), (f64, f64)>::new();
+        let mut add = |i: usize, step: usize| {
+            // i - OFF | i || i + 1 | i + 1 + OFF, along either axis.
+            let (a, b) = (self.source[i], self.source[i + step]);
+            let (near, far) = (i - OFF * step, i + (1 + OFF) * step);
+            if a == b || a == NO_VIEW || b == NO_VIEW {
+                return;
+            }
+            if self.source[near] != a || self.source[far] != b {
+                return;
+            }
+            let d = luma(far) - luma(near);
+            let e = borders.entry((a.min(b), a.max(b))).or_default();
+            e.0 += if a < b { d } else { -d };
+            e.1 += 1.0;
+        };
+        let (w, h) = (self.width, self.height);
+        for y in 0..h {
+            for x in 0..w {
+                if (OFF..w.saturating_sub(1 + OFF)).contains(&x) {
+                    add(y * w + x, 1);
+                }
+                if (OFF..h.saturating_sub(1 + OFF)).contains(&y) {
+                    add(y * w + x, w);
+                }
+            }
+        }
+        let long = borders.values().filter(|(_, n)| *n >= 30.0);
+        let (sum, n) = long.fold((0.0, 0.0), |(s, m), (d, n)| (s + d * d / n, m + n));
+        (n > 0.0).then(|| (sum / n).sqrt())
+    }
+
     /// The orthophoto as a GeoTIFF (RGBA), over the extent of `dem`, which
     /// it was made from, in its coordinate system.
     pub fn geotiff(&self, dem: &Dem) -> Vec<u8> {
@@ -552,6 +606,97 @@ impl Orthophoto {
     }
 }
 
+/// A view that sees a ground point, and how.
+struct Sight {
+    view: usize,
+    x: f64,
+    y: f64,
+    /// The view's fused depth there agrees (else it has none).
+    known: bool,
+    /// Cosine between up and the way to the camera.
+    cos: f64,
+}
+
+/// What [`orthophoto`] looks ground points up in.
+struct Sights<'a> {
+    dem: &'a Dem,
+    views: &'a [View],
+    depths: &'a [Vec<f32>],
+    centres: Vec<Vector3<f64>>,
+    tolerance: f64,
+}
+
+impl Sights<'_> {
+    /// The views that see the surface at `(east, north)`, into `out`.
+    fn at(&self, east: f64, north: f64, out: &mut Vec<Sight>) {
+        out.clear();
+        let Some(h) = self.dem.height_at(east, north) else {
+            return;
+        };
+        let point = self.dem.frame.to_model(&Vector3::new(east, north, h));
+        for (v, view) in self.views.iter().enumerate() {
+            let (x, y, z) = view.project(&point);
+            if z <= 0.0 || x < 0.0 || y < 0.0 {
+                continue;
+            }
+            let (px, py) = (x as usize, y as usize);
+            if px >= view.width || py >= view.height {
+                continue;
+            }
+            let d = self
+                .depths
+                .get(v)
+                .and_then(|d| d.get(py * view.width + px))
+                .map_or(0.0, |&d| f64::from(d));
+            let known = d > 0.0;
+            if known && ((z - d) / d).abs() > self.tolerance {
+                continue;
+            }
+            let to_camera = self.centres[v] - point;
+            out.push(Sight {
+                view: v,
+                x,
+                y,
+                known,
+                cos: to_camera.dot(&self.dem.frame.up) / to_camera.norm().max(1e-12),
+            });
+        }
+    }
+
+    /// Each view's colour gains, from about `BALANCE_POINTS` ground points.
+    fn gains(&self) -> Vec<[f32; 3]> {
+        const BALANCE_POINTS: usize = 20_000;
+        let cells = self.dem.width * self.dem.height;
+        let step = ((cells as f64 / BALANCE_POINTS as f64).sqrt() as usize).max(1);
+        let mut sights = Vec::new();
+        let mut sightings = Vec::new();
+        for row in (step / 2..self.dem.height).step_by(step) {
+            for col in (step / 2..self.dem.width).step_by(step) {
+                let (east, north) = self.dem.cell_centre(col, row);
+                self.at(east, north, &mut sights);
+                sightings.push(
+                    sights
+                        .iter()
+                        .filter(|s| s.known || self.depths.is_empty())
+                        .map(|s| (s.view, patch(&self.views[s.view], s.x, s.y)))
+                        .collect(),
+                );
+            }
+        }
+        balance::gains(self.views.len(), &sightings)
+    }
+}
+
+/// How much a view counts in the blend of coarse colours at `(x, y)`: less
+/// the more obliquely it looks, and fading to nothing at its image's edge,
+/// so that it enters and leaves the blend smoothly.
+fn blend_weight(view: &View, s: &Sight) -> f32 {
+    let (w, h) = (view.width as f64, view.height as f64);
+    let edge = (s.x / w).min(1.0 - s.x / w).min(s.y / h).min(1.0 - s.y / h);
+    let inside = (edge / 0.25).clamp(0.0, 1.0);
+    (inside * inside * s.cos.max(0.0).powi(4)) as f32
+}
+
 /// The orthophoto over `dem`: each pixel's surface point (the DEM's
 /// bilinear height) takes its colour from the view that sees it most
 /// directly from above. A view can see the point when it projects inside
@@ -559,8 +704,15 @@ impl Orthophoto {
 /// depths, as [`crate::fuse_with`] hands them over) has a depth there that
 /// disagrees, the point is occluded. Views whose depth agrees come before
 /// those without a depth there (or without `depths`), which may show an
-/// occluder. Colours are not balanced between views, so exposure changes
-/// show as seams.
+/// occluder.
+///
+/// With [`RasterOptions::balance_colours`] each view's colours are scaled by
+/// gains that make the views agree on the ground they share, and the coarse
+/// part of a pixel's colour (averages over a 24th of a photo) is blended
+/// from all the views that see it, so what is left of an exposure step or a
+/// photo's darker corners fades over the overlap. The detail stays one
+/// view's, so nothing doubles or blurs. What a photo
+/// clipped is lost, and may keep a tint.
 pub fn orthophoto(
     dem: &Dem,
     views: &[View],
@@ -570,48 +722,52 @@ pub fn orthophoto(
     let scale = options.ortho_scale.max(1);
     let (width, height) = (dem.width * scale, dem.height * scale);
     let pixel_size = dem.cell_size / scale as f64;
-    let up = dem.frame.up;
-    let centres: Vec<Vector3<f64>> = views.iter().map(View::center).collect();
-    let tolerance = options.max_relative_depth_diff;
+    let sights = Sights {
+        dem,
+        views,
+        depths,
+        centres: views.iter().map(View::center).collect(),
+        tolerance: options.max_relative_depth_diff,
+    };
+    let balance = options
+        .balance_colours
+        .then(|| (sights.gains(), Coarse::of(views)));
     let mut rgba = vec![[0u8; 4]; width * height];
+    let mut source = vec![NO_VIEW; width * height];
+    let mut seen: Vec<Sight> = Vec::new();
     for row in 0..height {
         for col in 0..width {
             let east = dem.west + (col as f64 + 0.5) * pixel_size;
             let north = dem.north - (row as f64 + 0.5) * pixel_size;
-            let Some(h) = dem.height_at(east, north) else {
+            sights.at(east, north, &mut seen);
+            // The first of the best.
+            let Some(best) = seen.iter().reduce(|a, b| {
+                if (b.known, b.cos) > (a.known, a.cos) {
+                    b
+                } else {
+                    a
+                }
+            }) else {
                 continue;
             };
-            let point = dem.frame.to_model(&Vector3::new(east, north, h));
-            // (depth agrees, cosine between up and the way to the camera),
-            // the view, and where it sees the point.
-            let mut best: Option<((bool, f64), usize, f64, f64)> = None;
-            for (v, view) in views.iter().enumerate() {
-                let (x, y, z) = view.project(&point);
-                if z <= 0.0 || x < 0.0 || y < 0.0 {
-                    continue;
+            let mut colour = sample(&views[best.view], best.x, best.y);
+            if let Some((gains, coarse)) = &balance {
+                let gained = |v: usize, c: Vector3<f32>| c.component_mul(&Vector3::from(gains[v]));
+                let (mut sum, mut total) = (Vector3::zeros(), 0.0);
+                for s in seen.iter().filter(|s| s.known == best.known) {
+                    let w = blend_weight(&views[s.view], s);
+                    sum += gained(s.view, coarse[s.view].at(s.x, s.y)) * w;
+                    total += w;
                 }
-                let (px, py) = (x as usize, y as usize);
-                if px >= view.width || py >= view.height {
-                    continue;
-                }
-                let d = depths
-                    .get(v)
-                    .and_then(|d| d.get(py * view.width + px))
-                    .map_or(0.0, |&d| f64::from(d));
-                let known = d > 0.0;
-                if known && ((z - d) / d).abs() > tolerance {
-                    continue;
-                }
-                let to_camera = centres[v] - point;
-                let score = (known, to_camera.dot(&up) / to_camera.norm().max(1e-12));
-                if best.is_none_or(|b| score > b.0) {
-                    best = Some((score, v, x, y));
+                let own = coarse[best.view].at(best.x, best.y);
+                colour = gained(best.view, colour);
+                if total > 1e-6 {
+                    colour += sum / total - gained(best.view, own);
                 }
             }
-            if let Some((_, v, x, y)) = best {
-                let [r, g, b] = sample(&views[v], x, y);
-                rgba[row * width + col] = [r, g, b, 255];
-            }
+            let [r, g, b] = <[f32; 3]>::from(colour).map(|c| c.round().clamp(0.0, 255.0) as u8);
+            rgba[row * width + col] = [r, g, b, 255];
+            source[row * width + col] = best.view as u32;
         }
     }
     Orthophoto {
@@ -619,12 +775,24 @@ pub fn orthophoto(
         height,
         pixel_size,
         rgba,
+        source,
     }
+}
+
+/// The mean colour of `view` around `(x, y)`, over 3 x 3 pixels.
+fn patch(view: &View, x: f64, y: f64) -> [f32; 3] {
+    let mut sum = Vector3::zeros();
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            sum += sample(view, x + f64::from(dx), y + f64::from(dy));
+        }
+    }
+    (sum / 9.0).into()
 }
 
 /// The colour of `view` at pixel coordinates `(x, y)`, bilinear between
 /// pixel centres (at `+0.5`).
-fn sample(view: &View, x: f64, y: f64) -> [u8; 3] {
+fn sample(view: &View, x: f64, y: f64) -> Vector3<f32> {
     let (w, h) = (view.width as i64, view.height as i64);
     let (x, y) = (x - 0.5, y - 0.5);
     let (x0, y0) = (x.floor(), y.floor());
@@ -635,11 +803,11 @@ fn sample(view: &View, x: f64, y: f64) -> [u8; 3] {
     };
     let (c, r) = (x0 as i64, y0 as i64);
     let (a, b, cc, d) = (px(c, r), px(c + 1, r), px(c, r + 1), px(c + 1, r + 1));
-    [0, 1, 2].map(|i| {
+    Vector3::from([0, 1, 2].map(|i| {
         let top = a[i] + fx * (b[i] - a[i]);
         let bottom = cc[i] + fx * (d[i] - cc[i]);
-        (top + fy * (bottom - top)).round().clamp(0.0, 255.0) as u8
-    })
+        top + fy * (bottom - top)
+    }))
 }
 
 /// `pixels` (`width` x `height`, row-major RGBA) as PNG bytes.
@@ -886,6 +1054,7 @@ mod tests {
         };
         let options = RasterOptions {
             ortho_scale: 1,
+            balance_colours: false,
             ..RasterOptions::default()
         };
         let views = [red, blue];
@@ -900,5 +1069,68 @@ mod tests {
         assert_eq!(colour(2.0, 0.0), [0, 0, 255, 255]);
         // Both occluded.
         assert_eq!(colour(2.0, 2.0), [0, 0, 0, 0]);
+    }
+
+    /// Three overlapping photos of one textured ground, exposed differently
+    /// and darker towards their corners.
+    #[test]
+    fn balancing_removes_the_seams_and_keeps_the_detail() {
+        let ground = |x: f64, y: f64| 110.0 + 25.0 * (9.0 * x).sin() * (8.0 * y).cos();
+        let size = 200;
+        let views: Vec<View> = [(-1.5, 1.0), (0.0, 1.35), (1.5, 0.8)]
+            .iter()
+            .map(|&(x, gain)| {
+                let rgb = (0..size * size)
+                    .map(|i| {
+                        let u = ((i % size) as f64 + 0.5) / size as f64 - 0.5;
+                        let v = ((i / size) as f64 + 0.5) / size as f64 - 0.5;
+                        let falloff = 1.0 - 0.3 * (u * u + v * v);
+                        let c = ground(x + 4.0 * u, -4.0 * v) * gain * falloff;
+                        [c.round().clamp(0.0, 255.0) as u8; 3]
+                    })
+                    .collect();
+                nadir(Vector3::new(x, 0.0, 4.0), size, size as f64, rgb)
+            })
+            .collect();
+        let dem = Dem {
+            frame: GroundFrame {
+                origin: Vector3::zeros(),
+                east: Vector3::x(),
+                north: Vector3::y(),
+                up: Vector3::z(),
+                scale: 1.0,
+                crs: None,
+            },
+            cell_size: 0.04,
+            width: 150,
+            height: 80,
+            west: -3.0,
+            north: 1.6,
+            heights: vec![0.0; 150 * 80],
+        };
+        let make = |balance_colours| {
+            let options = RasterOptions {
+                ortho_scale: 1,
+                balance_colours,
+                ..RasterOptions::default()
+            };
+            orthophoto(&dem, &views, &[], &options)
+        };
+        let (raw, even) = (make(false), make(true));
+        assert_eq!(raw.source, even.source);
+        let (before, after) = (raw.seam_step().unwrap(), even.seam_step().unwrap());
+        assert!(before > 25.0, "before {before}");
+        assert!(after < 3.0, "after {after}");
+        // What is left differs from the ground by one smooth factor.
+        let ratio: Vec<f64> = (0..dem.width * dem.height)
+            .map(|i| {
+                let (x, y) = dem.cell_centre(i % dem.width, i / dem.width);
+                f64::from(even.rgba[i][0]) / ground(x, y)
+            })
+            .collect();
+        let mean = ratio.iter().sum::<f64>() / ratio.len() as f64;
+        let var = ratio.iter().map(|r| (r / mean - 1.0).powi(2)).sum::<f64>();
+        let spread = (var / ratio.len() as f64).sqrt();
+        assert!(spread < 0.05, "spread {spread}");
     }
 }
