@@ -161,6 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut focal_scale = 1.0f64;
     let mut still_start = true;
     let mut moving_start = true;
+    let mut carry_over = true;
     let mut gpu = false;
     let mut estimate_every: Option<u32> = None;
     let mut loops = false;
@@ -195,6 +196,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Start (and restart) without waiting for a still phone.
             "--no-still-start" => still_start = false,
             "--no-moving-start" => moving_start = false,
+            // After a reset, start as if for the first time.
+            "--no-carry-over" => carry_over = false,
             "--gpu" => gpu = true,
             "--estimate-every" => estimate_every = Some(next()?.parse()?),
             "--loops" => loops = true,
@@ -305,6 +308,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = Session::new(rig.clone(), overrides)?;
     session.still_start.enabled = still_start;
     session.moving_start.enabled = moving_start;
+    session.watchdog.carry_over = carry_over;
     if let Some(every) = estimate_every {
         session.estimate_every = every;
     }

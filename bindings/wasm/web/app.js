@@ -958,7 +958,7 @@ function onStart(m) {
   });
   if (m.start === "failed") return;
   const cost = startTries ? ` · solved in ${startTryMs.toFixed(0)} ms, ${startTries} ${startTries > 1 ? "tries" : "try"}` : "";
-  const how = { still: "held still", moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
+  const how = { still: "held still", carried: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s, as before the reset`, moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
   $("start-info").textContent = `started ${how}${cost}`;
   $("start-info").hidden = false;
   startTries = startTryMs = 0;

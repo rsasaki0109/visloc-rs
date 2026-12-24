@@ -408,6 +408,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): after a dark or covered camera, the new
+  estimate goes on at the speed from before (`Watchdog::carry_over`, `carryOver`
+  in `Vio.setWatchdog`) instead of waiting for a still phone. In a smooth ride
+  it took the phone for still and kept a speed near zero. With 3 s of black
+  picture on 21 ADVIO stretches the mean trajectory error falls from 2.15 m to
+  0.95 m.
 - Browser VIO (`bindings/wasm`): when the phone is never still, the estimator
   starts from the velocity and gravity solved from the last 2 s
   (`moving_start`, `BasaltVioEstimator::set_initial_body_velocity`) instead
