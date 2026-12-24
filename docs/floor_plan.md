@@ -141,29 +141,37 @@ better poses alone do not make better plans.
   the 60 others, 3 of those good ones (over 0.8). Of the 52 plans that pass, 2
   are badly wrong. The limit was chosen on these plans. The page then asks to
   film again.
-- **Walls come out too far apart**, by 5 % in the middle, although the
-  distances walked come out 1 to 4 % short. So one wall measured with a tape can
-  correct the rest, and the page asks for one. In the 38 plans that pass the
-  check above and have about the right shape (browser's and iPad's motion),
-  taking the long side as measured:
+- **One wall measured with a tape helps, two are better.** Distances between
+  facing walls were compared with the mesh's wall faces themselves, in the plans
+  that pass the check above and lie over 0.8 on the real room (browser's and
+  iPad's motion). In the middle they are 3 % off, 2 of 5 of them over 5 %, and
+  2 % too short. With the longest one taken as measured:
 
-  | Median error | as estimated | long side measured |
+  | Median error | as estimated | longest wall measured |
   |---|---|---|
-  | Long side | 6.3 % | (measured) |
-  | Short side | 7.1 % | 4.3 % |
-  | Area | 12.5 % | 4.3 % |
+  | Distance across it | 4.1 % | 3.2 % |
+  | The two multiplied (area) | 6.2 % | 3.2 % |
 
-  A second wall, across the first, sets the other direction too. The ceiling
-  keeps its height: scaled along, its error grew from 3.6 to 8.9 %. This was
-  computed with exact lengths; nobody has measured a room for it yet.
+  A second wall, across the first, sets the other direction too, but not
+  recesses: the few other distances got no better. The ceiling keeps its
+  height: scaled along, its error grew from 3 to 4 %. This was computed with
+  exact lengths; nobody has measured a room for it yet.
 
-For the shapes in these three points the real outlines of six rooms, which the
+An earlier version of this page said that walls come out 5 % too far apart, and
+gave a larger gain. That was wrong: it was measured against the outlines used
+for the overlap, which are drawn a little inside the real walls. The overlaps
+here are therefore a little low, for all versions alike. With the true
+depth, the distances are right in the middle (0.0 %), and 2 % off either way.
+
+For the overlaps in the points above, the outlines of six rooms, which the
 mesh gave wrongly, were drawn again by hand from the mesh's walls, and of
 several rooms in a plan the one that fits best counts. The numbers further up are
-older and without that.
+older and without that. The numbers for the warning are from before the tracker
+began to drop observations over 1 px: since then, over 54 plans, 11 were badly
+wrong and the warning found 7.
 
-Tried and left out: the true depth instead of the network's (0.78 instead of
-0.76, so a better network would not help much), the ceiling's height that all
+Tried and left out: the true depth instead of the network's (an overlap of
+0.78 instead of 0.76, so a better network would hardly give better shapes), the ceiling's height that all
 pictures agree with best (often far too low), and an assumed height where no
 ceiling is found (no better).
 
