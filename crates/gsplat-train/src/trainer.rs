@@ -236,6 +236,8 @@ pub struct Trainer {
     scanner: Option<(PrefixScanner, usize)>,
     step: usize,
     order: Vec<usize>,
+    /// [`Trainer::set_recent`]; 0 for off.
+    recent: usize,
     rng: u64,
     last_densify: Option<DensifyReport>,
     /// Per-stage wall time (ms) and count, when `GSPLAT_TRAIN_PROFILE` is set.
@@ -695,6 +697,7 @@ impl Trainer {
             scanner: None,
             step: 0,
             order: Vec::new(),
+            recent: 0,
             rng: cfg.seed.max(1),
             cfg,
             last_densify: None,
@@ -937,6 +940,10 @@ impl Trainer {
     }
 
     fn next_view(&mut self) -> usize {
+        if self.recent > 0 && self.step % 2 == 1 {
+            let n = self.views.len();
+            return n - 1 - (self.step / 2) % self.recent.min(n);
+        }
         // Reshuffle every epoch (xorshift, deterministic from the seed).
         let k = self.step % self.order.len();
         if k == 0 {
@@ -1728,6 +1735,12 @@ impl Trainer {
         Ok(())
     }
 
+    /// Train every other step on one of the `n` views added last, in turn
+    /// (0: on none in particular): where a camera still filming looks.
+    pub fn set_recent(&mut self, n: usize) {
+        self.recent = n;
+    }
+
     /// Replace the cameras of all training views, e.g. by a better estimate
     /// of their poses, one per view in the order they were added.
     pub fn set_cameras(&mut self, cameras: &[CameraView]) -> Result<(), TrainError> {
@@ -2027,6 +2040,7 @@ mod tests {
         t.step().unwrap();
         t.step().unwrap();
         let first = t.take_mean_loss();
+        t.set_recent(1);
         for _ in 0..60 {
             t.step().unwrap();
         }

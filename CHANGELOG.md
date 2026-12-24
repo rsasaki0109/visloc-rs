@@ -16,6 +16,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Browser VIO (`bindings/wasm`, the site's `slam/`): **Splat** trains a
+  Gaussian splat of what the camera films, live on the tracker's keyframes
+  and then afresh on their refined path, without an SfM. For it:
+  - `visloc_sfm_web::live` refines a tracked path (ORB matches between
+    keyframes that see the same place, bundle adjustment of poses, one focal
+    factor and points), `visloc_sfm_web::capture` turns keyframes into
+    training views and gaussians; `examples/live.rs` runs both natively.
+  - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
+    while it trains.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian
   splat** trains a splat of the photos on the device, on WebGPU, for about a
   minute, showing it as it trains, and saves `.ply` and `.splat`. For it:

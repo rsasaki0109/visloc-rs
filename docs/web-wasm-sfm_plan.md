@@ -467,6 +467,7 @@ finished splat; one run each.
 | VIO, time offset -317 ms (from -300) | 16.74 / 17.25 | |
 | VIO, focal x1.07 and -317 ms | 18.20 / 18.89 | |
 | the same, `--pose-lr 3e-3` | 17.30 / 19.75 | |
+| VIO, refined by `visloc_sfm_web::live` | **20.15 / 20.28** | 18.36 / 18.38 |
 
 - On advio-15 the VIO's poses as they come cost 3 dB. The right focal length
   and time offset with pose refinement leave 0.5 dB of it.
@@ -489,3 +490,25 @@ finished splat; one run each.
   matches of 1000 ORB corners too, 2.2 cm with 2000 SIFT ones, over the 1,277
   pairs of frames that the VIO's map says overlap (every pair: 8,128). The
   focal length came to x1.06 and x1.09, with no SfM.
+- That is now `visloc_sfm_web::live` (`examples/live.rs`), at the VIO's
+  360x640: 2.0 cm, focal x1.063, and a splat as good as on the SfM's poses.
+  Natively on one thread, for the 128 keyframes: corners 0.8 s, 1,277 pairs
+  6.1 s, bundle adjustment 1.8 s. Pairs planned as each keyframe arrives
+  (`--online`, as the page does) give 2.0 cm too.
+
+**The page** (`slam/`, **Splat**; `bindings/wasm/README.md`) films with a
+preview and then trains afresh on the refined path. The preview's splat has to
+show a place the camera has only just reached. Played natively on advio-15
+(`examples/live.rs --preview 6`: six steps per keyframe at 180x320, the
+newest keyframe's PSNR at every tenth, mean of twelve; the window's landmarks
+are approximated by those that project onto a tracked point):
+
+| Preview | mean dB | at 10 keyframes |
+| --- | ---: | ---: |
+| gaussians on the VIO's landmarks only | 10.6 | 12.1 |
+| and on corners matched to earlier keyframes, no larger than 4% of their distance; every other step on the 6 newest views | 14.9 | 9.4 |
+| and coarse ones where the image shows none, at the depth of the nearest | 15.5 | 15.7 |
+
+The page itself ran only on Chromium's software WebGPU, at about one step a
+second, with the ADVIO demo slowed to a quarter: filming, preview, refinement,
+final training, looking round. No phone, GPU speed or Safari is measured.

@@ -18,7 +18,7 @@
 //!
 //! Pixels are in COLMAP's convention (the first pixel's centre at 0.5).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use nalgebra::{
     DMatrix, DVector, Matrix2x3, Matrix3, Matrix6, Matrix6x3, Point2, SMatrix, UnitQuaternion,
@@ -82,8 +82,28 @@ impl WorldToCamera {
         -(self.rotation.inverse() * self.translation)
     }
 
-    fn apply(&self, p: &Vector3<f64>) -> Vector3<f64> {
+    pub fn apply(&self, p: &Vector3<f64>) -> Vector3<f64> {
         self.rotation * p + self.translation
+    }
+
+    pub fn inverse_apply(&self, p: &Vector3<f64>) -> Vector3<f64> {
+        self.rotation.inverse() * (p - self.translation)
+    }
+
+    pub fn inverse(&self) -> Self {
+        let rotation = self.rotation.inverse();
+        Self {
+            rotation,
+            translation: -(rotation * self.translation),
+        }
+    }
+
+    /// `self` applied after `first`.
+    pub fn after(&self, first: &Self) -> Self {
+        Self {
+            rotation: self.rotation * first.rotation,
+            translation: self.apply(&first.translation),
+        }
     }
 }
 
@@ -93,6 +113,8 @@ struct Keyframe {
     tracks: Vec<(u64, Vector2<f64>)>,
     corners: FeatureSet,
     descriptors: Vec<[u8; 32]>,
+    /// Which corners [`Path::sprout`] has made a point of.
+    mapped: Vec<bool>,
 }
 
 /// The keyframes of a tracked path, and the matches found between them.
@@ -175,6 +197,7 @@ impl Path {
         self.keyframes.push(Keyframe {
             pose,
             tracks,
+            mapped: vec![false; keypoints.len()],
             corners: FeatureSet {
                 descriptors: vec![Vec::new(); keypoints.len()],
                 keypoints,
@@ -184,20 +207,21 @@ impl Path {
         Ok(self.keyframes.len() - 1)
     }
 
+    /// The tracker's pose of keyframe `i`.
+    pub fn tracked(&self, i: usize) -> &WorldToCamera {
+        &self.keyframes[i].pose
+    }
+
     fn intrinsics(&self) -> (f64, f64, f64, f64) {
         self.camera.intrinsics().unwrap_or_default()
     }
 
-    /// The pairs `(i, j)`, `i < j`, worth matching: neighbours along the
-    /// path, and keyframes that see the same of `landmarks` (the tracker's
-    /// map, in its world).
-    pub fn plan(&self, landmarks: &[Vector3<f64>]) -> Vec<(usize, usize)> {
+    /// Which of `landmarks` each keyframe sees, as bits.
+    fn seen(&self, landmarks: &[Vector3<f64>]) -> Vec<Vec<u64>> {
         let (fx, fy, cx, cy) = self.intrinsics();
         let (w, h) = (f64::from(self.camera.width), f64::from(self.camera.height));
-        let n = self.keyframes.len();
         let words = landmarks.len().div_ceil(64);
-        let seen: Vec<Vec<u64>> = self
-            .keyframes
+        self.keyframes
             .iter()
             .map(|k| {
                 let mut bits = vec![0u64; words];
@@ -210,43 +234,75 @@ impl Path {
                 }
                 bits
             })
-            .collect();
+            .collect()
+    }
+
+    /// Adds the pairs of keyframe `i` with those among the first `n` that see
+    /// the same as it, best first, none next to a pair already there.
+    fn plan_revisits(
+        &self,
+        i: usize,
+        n: usize,
+        seen: &[Vec<u64>],
+        pairs: &mut BTreeSet<(usize, usize)>,
+    ) {
         let count = |a: &[u64], b: &[u64]| -> f64 {
             a.iter()
                 .zip(b)
                 .map(|(a, b)| f64::from((a & b).count_ones()))
                 .sum()
         };
-        let own: Vec<f64> = seen.iter().map(|s| count(s, s)).collect();
-        let mut pairs = std::collections::BTreeSet::new();
+        let own = count(&seen[i], &seen[i]);
+        let mut others: Vec<(f64, usize)> = (0..n)
+            .filter(|&j| i.abs_diff(j) > self.options.neighbours)
+            .map(|j| {
+                let shared = count(&seen[i], &seen[j]);
+                let its = count(&seen[j], &seen[j]);
+                (shared / ((own * its).sqrt() + 1.0), j)
+            })
+            .filter(|&(s, _)| s >= 0.25)
+            .collect();
+        others.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut chosen = 0;
+        for (_, j) in others {
+            if chosen == self.options.revisits {
+                break;
+            }
+            let near = (j.saturating_sub(2)..=(j + 2).min(n - 1))
+                .any(|k| pairs.contains(&(i.min(k), i.max(k))));
+            if !near {
+                pairs.insert((i.min(j), i.max(j)));
+                chosen += 1;
+            }
+        }
+    }
+
+    /// The pairs `(i, j)`, `i < j`, worth matching: neighbours along the
+    /// path, and keyframes that see the same of `landmarks` (the tracker's
+    /// map, in its world).
+    pub fn plan(&self, landmarks: &[Vector3<f64>]) -> Vec<(usize, usize)> {
+        let n = self.keyframes.len();
+        let seen = self.seen(landmarks);
+        let mut pairs = BTreeSet::new();
         for i in 0..n {
             for j in i.saturating_sub(self.options.neighbours)..i {
                 pairs.insert((j, i));
             }
         }
         for i in 0..n {
-            let mut others: Vec<(f64, usize)> = (0..n)
-                .filter(|&j| i.abs_diff(j) > self.options.neighbours)
-                .map(|j| {
-                    let shared = count(&seen[i], &seen[j]);
-                    (shared / ((own[i] * own[j]).sqrt() + 1.0), j)
-                })
-                .filter(|&(s, _)| s >= 0.25)
-                .collect();
-            others.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-            let mut chosen = 0;
-            for (_, j) in others {
-                if chosen == self.options.revisits {
-                    break;
-                }
-                // Not next to a pair already taken: spread them.
-                let near = (j.saturating_sub(2)..=(j + 2).min(n - 1))
-                    .any(|k| pairs.contains(&(i.min(k), i.max(k))));
-                if !near {
-                    pairs.insert((i.min(j), i.max(j)));
-                    chosen += 1;
-                }
-            }
+            self.plan_revisits(i, n, &seen, &mut pairs);
+        }
+        pairs.into_iter().collect()
+    }
+
+    /// The pairs worth matching of keyframe `i` with those before it, as it
+    /// arrives.
+    pub fn plan_for(&self, i: usize, landmarks: &[Vector3<f64>]) -> Vec<(usize, usize)> {
+        let mut pairs: BTreeSet<_> = (i.saturating_sub(self.options.neighbours)..i)
+            .map(|j| (j, i))
+            .collect();
+        if i > 0 {
+            self.plan_revisits(i, i, &self.seen(landmarks), &mut pairs);
         }
         pairs.into_iter().collect()
     }
@@ -303,6 +359,73 @@ impl Path {
         n
     }
 
+    /// Points on the newest keyframe's corners that match earlier keyframes
+    /// and are not mapped yet, from the two views each at `poses` (one per
+    /// keyframe) and the focal length `focal_factor` times the tracker's:
+    /// rough, but there while filming. Those seen under less than 1.5 degrees
+    /// or missing either corner by more than 1% of the image width wait for a
+    /// better match.
+    pub fn sprout(&mut self, poses: &[WorldToCamera], focal_factor: f64) -> Vec<PathPoint> {
+        let Some(newest) = self.keyframes.len().checked_sub(1) else {
+            return Vec::new();
+        };
+        let (fx, fy, cx, cy) = self.intrinsics();
+        let (fx, fy) = (fx * focal_factor, fy * focal_factor);
+        let ray = |pose: &WorldToCamera, p: &Vector2<f64>| {
+            let d = Vector3::new((p.x - cx) / fx, (p.y - cy) / fy, 1.0);
+            (pose.rotation.inverse() * d).normalize()
+        };
+        let miss = |pose: &WorldToCamera, x: &Vector3<f64>, p: &Vector2<f64>| {
+            let c = pose.apply(x);
+            if c.z < 0.1 {
+                return f64::INFINITY;
+            }
+            (Vector2::new(fx * c.x / c.z + cx, fy * c.y / c.z + cy) - p).norm()
+        };
+        let gate = 0.01 * f64::from(self.camera.width.min(self.camera.height));
+        let mut out = Vec::new();
+        for (j, i, matches) in self.matches.iter().rev() {
+            if *i != newest {
+                break;
+            }
+            for &(a, b) in matches {
+                let (a, b) = (a as usize, b as usize);
+                if self.keyframes[*j].mapped[a] || self.keyframes[*i].mapped[b] {
+                    self.keyframes[*j].mapped[a] = true;
+                    self.keyframes[*i].mapped[b] = true;
+                    continue;
+                }
+                let (pa, pb) = (
+                    self.keyframes[*j].corners.keypoints[a].coords,
+                    self.keyframes[*i].corners.keypoints[b].coords,
+                );
+                let (da, db) = (ray(&poses[*j], &pa), ray(&poses[*i], &pb));
+                let cos = da.dot(&db);
+                if cos > 1.5_f64.to_radians().cos() {
+                    continue;
+                }
+                // The middle of the rays' closest approach.
+                let (ca, cb) = (poses[*j].centre(), poses[*i].centre());
+                let w = cb - ca;
+                let den = 1.0 - cos * cos;
+                let ta = (w.dot(&da) - cos * w.dot(&db)) / den;
+                let tb = (cos * w.dot(&da) - w.dot(&db)) / den;
+                let x = (ca + da * ta + cb + db * tb) / 2.0;
+                if miss(&poses[*j], &x, &pa).max(miss(&poses[*i], &x, &pb)) > gate {
+                    continue;
+                }
+                self.keyframes[*j].mapped[a] = true;
+                self.keyframes[*i].mapped[b] = true;
+                out.push(PathPoint {
+                    position: x,
+                    keyframe: *i,
+                    pixel: pb,
+                });
+            }
+        }
+        out
+    }
+
     /// The observations `(keyframe, point, pixel)` of the tracker's tracks
     /// and of the matches joined into tracks, and the number of points.
     fn observations(&self) -> (Vec<Observation>, usize) {
@@ -346,7 +469,7 @@ impl Path {
                 parent[a.max(b)] = a.min(b);
             }
         }
-        let mut tracks: std::collections::BTreeMap<usize, Vec<(usize, usize)>> = Default::default();
+        let mut tracks: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
         for (i, k) in self.keyframes.iter().enumerate() {
             for c in 0..k.descriptors.len() {
                 let root = find(&mut parent, start[i] + c);
@@ -784,6 +907,7 @@ mod tests {
                 })
                 .collect();
             path.keyframes.push(Keyframe {
+                mapped: Vec::new(),
                 pose: WorldToCamera {
                     rotation,
                     translation: -(rotation * centre),

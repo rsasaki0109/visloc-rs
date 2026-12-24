@@ -114,7 +114,8 @@
   }
   .map .overview { top: auto; bottom: 6px; }
   .map .follow[aria-pressed="true"] { border-color: var(--accent); }
-  .controls { display: grid; grid-template-columns: 1fr 1fr 1.25fr 1.1fr 0.9fr 0.65fr; gap: 6px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; }
+  .controls button { flex: 1 1 auto; min-width: 21%; }
   .controls button {
     border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
     padding: 12px 4px; font-size: 13.5px; font-weight: 600; cursor: pointer; white-space: nowrap;
@@ -125,6 +126,18 @@
   #b-rec[aria-pressed="true"] { border-color: var(--bad); color: var(--bad); }
   #b-map[aria-pressed="true"] { border-color: var(--accent); }
   #b-imu[aria-pressed="true"] { border-color: var(--imu); color: var(--imu); }
+
+  /* The splat: a preview while filming, then full screen. */
+  .splat-panel {
+    justify-self: end; width: 40vw; max-width: 220px; aspect-ratio: 9 / 16; overflow: hidden;
+    background: #000; border: 1px solid var(--accent); border-radius: 10px; pointer-events: none;
+  }
+  .splat-panel canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .splat-full { position: fixed; inset: 0; background: #000; }
+  .splat-full canvas { display: block; width: 100%; height: 100%; object-fit: cover; touch-action: none; }
+  .splat-text { font-size: 13px; }
+  #b-splat { border-color: var(--accent); }
+  #b-splat[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
 
   /* Sheets: start, settings, recording. */
   .sheet {
@@ -198,6 +211,8 @@
   <canvas id="tracks"></canvas>
 </div>
 
+<div class="splat-full" id="splat-full" hidden></div>
+
 <div class="hud" aria-live="polite">
   <div class="status" id="status" data-state="idle"><span class="dot"></span><span id="status-text">Ready</span><span class="sub" id="status-sub"></span></div>
   <div class="metrics" id="metrics" hidden>
@@ -210,6 +225,8 @@
     <span id="m-rec" class="rec" hidden>● REC <span id="m-rec-t">0</span>s</span>
   </div>
   <div class="metrics" id="start-info" hidden></div>
+  <div class="metrics splat-text" id="splat-text" hidden></div>
+  <div class="splat-panel" id="splat-panel" hidden></div>
 </div>
 
 <div class="dock">
@@ -221,6 +238,7 @@
   </div>
   <div class="controls" id="controls" hidden>
     <button id="b-stop">Stop</button>
+    <button id="b-splat" aria-pressed="false" title="Turn what the camera films into a Gaussian splat" hidden>Splat</button>
     <button id="b-reset">Reset</button>
     <button id="b-imu" aria-pressed="false" title="Ignore the camera: move the frozen map by the motion sensors alone">IMU only</button>
     <button id="b-rec" aria-pressed="false">Record</button>
@@ -237,6 +255,7 @@
     <li>Hold the phone <b>upright, in portrait</b>.</li>
     <li>To start, <b>move it side to side</b> (half a metre or so) while pointing at a textured scene. A static start can't recover scale.</li>
     <li>Then walk around. The cube stays put in the world (tap the view to move it in front of you), and the map shows your path and the points it has mapped: the window's points bright, the ones it has moved on from grey. <b>whole map</b> shows all of it from above.</li>
+    <li><b>Splat</b> turns what you film into a Gaussian splat, trained on the phone while you walk: go slowly around a place, look at it from several sides, then tap <b>Finish</b>. Needs WebGPU (Chrome, or Safari 26 and later).</li>
     <li><b>IMU only</b> ignores the camera: the map freezes and moves by the motion sensors alone. Points that stay on their features while you turn the phone mean the camera and IMU agree.</li>
   </ul>
   <button class="big" id="b-start">Start camera &amp; motion sensors</button>
