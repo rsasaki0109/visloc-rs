@@ -385,6 +385,29 @@ five time offsets), it cut the resets from 15 to 9, and the frames tracking
 from 91% to 75% (the waits count as not tracking); ADVIO stayed within its
 runs' spread (2.97 to 2.65 m).
 
+### Losing the view
+
+When the camera sees nothing for over 2 s (dark, or covered), the watchdog
+starts a new estimate once 20 points are tracked again. It goes on at the
+speed and attitude from 1 s before the reset, carried on by the motion
+sensors (`Watchdog::carry_over`; `advio --no-carry-over`). It used to wait
+for stillness, or solve for the start in motion. At a steady speed neither can
+tell the speed: started in mid-drive, the simulator's car passed for a still
+phone 16 times out of 16, and then kept a speed near zero. With the picture
+black for 3 s:
+
+| Mean ATE | As a first start | Carried over |
+|---|---|---|
+| ADVIO, 21 stretches of 30 s, black from 15 s | 2.15 m | 0.95 m |
+| Simulator, 5 walks of 25 s, black from 8 s | 2.02 m | 0.09 m |
+| Simulator, car at 6 m/s (speed limit raised) | 29.1 m | 1.1 m |
+
+All 21 stretches improved. The other resets follow a divergence and still
+start as if for the first time: by 1 s before the reset the speed was often
+already twice too high, and carrying it over raised the mean ATE of nine such
+runs from 2.6 m to 3.0 m. An error in the speed carried over mostly stays at
+a steady speed.
+
 ### Holding still among people
 
 With the phone held still, a monocular-inertial window barely observes its

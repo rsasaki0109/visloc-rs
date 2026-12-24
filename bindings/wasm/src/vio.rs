@@ -227,6 +227,10 @@ pub fn config_with(overrides: &[(String, serde_json::Value)]) -> Result<BasaltCo
     BasaltConfig::from_json(&json.to_string()).map_err(|e| format!("config: {e}"))
 }
 
+/// Least time between two starts from a carried state, seconds
+/// ([`Watchdog::carry_over`]).
+const CARRY_AGAIN_S: f64 = 5.0;
+
 /// When the estimate of a hand-held phone is considered lost.
 #[derive(Debug, Clone)]
 pub struct Watchdog {
@@ -242,6 +246,15 @@ pub struct Watchdog {
     /// before the reset (a divergence builds up over about a second before
     /// it is noticed).
     pub anchor_back_s: f64,
+    /// After losing the landmarks (a dark or covered camera), start the new
+    /// estimate at the speed and attitude of that older pose, carried to the
+    /// next frame by the IMU, rather than waiting for stillness: at a steady
+    /// speed neither the still start nor the start in motion can tell the
+    /// speed. The other resets follow a divergence, which is under way for
+    /// longer than `anchor_back_s`: on nine of them on ADVIO, carrying over
+    /// raised the mean trajectory error from 2.6 m to 3.0 m. Nor when the
+    /// last carried start is under 5 s old.
+    pub carry_over: bool,
 }
 
 impl Default for Watchdog {
@@ -254,6 +267,7 @@ impl Default for Watchdog {
             max_unconnected_s: 2.0,
             min_tracks: 20,
             anchor_back_s: 1.0,
+            carry_over: true,
         }
     }
 }
@@ -537,6 +551,43 @@ fn residual_flow(
         .collect()
 }
 
+/// `state` at `since`, carried to `until` by the samples between (biases
+/// held).
+fn integrate<'a>(
+    mut state: BasaltNavState,
+    mut since: i64,
+    imu: impl Iterator<Item = &'a ImuSample>,
+    until: i64,
+) -> BasaltNavState {
+    let gravity = Vector3::new(0.0, 0.0, -9.81);
+    let mut step = |gyro: Vector3<f64>, accel: Vector3<f64>, ns: i64| {
+        let dt = ns as f64 * 1e-9;
+        let rotation = state.imu_to_world.rotation;
+        let a = rotation * (accel - state.accel_bias_m_s2) + gravity;
+        state.imu_to_world.translation += state.velocity_world_m_s * dt + 0.5 * a * dt * dt;
+        state.velocity_world_m_s += a * dt;
+        state.imu_to_world.rotation =
+            rotation * UnitQuaternion::from_scaled_axis((gyro - state.gyro_bias_rad_s) * dt);
+    };
+    let mut last = None;
+    for sample in imu {
+        if since >= until {
+            break;
+        }
+        if sample.timestamp_ns <= since {
+            continue;
+        }
+        let end = sample.timestamp_ns.min(until);
+        step(sample.gyro_rad_s, sample.accel_m_s2, end - since);
+        since = end;
+        last = Some((sample.gyro_rad_s, sample.accel_m_s2));
+    }
+    if let (Some((gyro, accel)), true) = (last, since < until) {
+        step(gyro, accel, until - since);
+    }
+    state
+}
+
 /// The median of `values` (the upper one of an even count).
 fn median(mut values: Vec<f32>) -> Option<f64> {
     if values.is_empty() {
@@ -580,6 +631,9 @@ pub enum StartEvent {
     /// The state in motion was solved for, but did not fit (none: nothing to
     /// solve); it is tried again.
     MovingFailed(Option<MovingStart>),
+    /// After a reset: the estimator started on this frame in the state from
+    /// before it ([`Watchdog::carry_over`]), whose `inliers` were not judged.
+    Carried(MovingStart),
     /// It started at zero velocity, neither still nor solved for.
     GaveUp,
 }
@@ -724,9 +778,13 @@ pub struct Session {
     pub watchdog: Watchdog,
     /// Maps the current estimator's world into the caller's.
     world_from_estimator: SE3,
-    /// Recent IMU poses in the caller's world with their times, newest
+    /// Recent IMU states in the caller's world with their times, newest
     /// last; the oldest is the newest one `anchor_back_s` old.
-    recent: VecDeque<(i64, SE3)>,
+    recent: VecDeque<(i64, BasaltNavState)>,
+    /// After a reset, the state the next estimator goes on from
+    /// ([`Watchdog::carry_over`]), and when that last happened.
+    carry: Option<(i64, BasaltNavState)>,
+    carried_ns: Option<i64>,
     /// Pose the next estimator's first frame is anchored to.
     anchor: Option<SE3>,
     /// Since when no landmark has been connected.
@@ -816,6 +874,8 @@ impl Session {
             watchdog: Watchdog::default(),
             world_from_estimator: SE3::identity(),
             recent: VecDeque::new(),
+            carry: None,
+            carried_ns: None,
             anchor: None,
             unconnected_since_ns: None,
             estimate_every: 1,
@@ -949,6 +1009,8 @@ impl Session {
         self.anchor = None;
         self.world_from_estimator = SE3::identity();
         self.recent.clear();
+        self.carry = None;
+        self.carried_ns = None;
         if let Some(loops) = self.loops.take() {
             self.loops = Some(LoopCloser::new(loops.camera, loops.config));
         }
@@ -1098,6 +1160,45 @@ impl Session {
         self.gravity_since_ns = None;
         self.start_hold = None;
         self.hold = HoldState::default();
+    }
+
+    /// The state for the next estimator to go on from after this reset
+    /// ([`Watchdog::carry_over`]), if it can be trusted.
+    fn state_to_carry(
+        &self,
+        reason: ResetReason,
+        timestamp_ns: i64,
+    ) -> Option<(i64, BasaltNavState)> {
+        let seconds_since = |ns: i64| (timestamp_ns - ns) as f64 * 1e-9;
+        let first = self
+            .carried_ns
+            .is_none_or(|carried| seconds_since(carried) >= CARRY_AGAIN_S);
+        let trusted = self.watchdog.carry_over && reason == ResetReason::NoLandmarks && first;
+        let state = self.recent.front().filter(|_| trusted)?;
+        (seconds_since(state.0) >= self.watchdog.anchor_back_s).then(|| state.clone())
+    }
+
+    /// On the first frame after a reset, the state from before it
+    /// ([`Watchdog::carry_over`]) for the estimator to begin in.
+    fn carried_start(&mut self, timestamp_ns: i64) -> Option<MovingStart> {
+        let (since, state) = self.carry.take()?;
+        let state = integrate(state, since, self.recent_imu.iter(), timestamp_ns);
+        let speed = state.velocity_world_m_s.norm();
+        if !speed.is_finite() || speed > self.watchdog.max_speed_m_s {
+            return None;
+        }
+        let world_to_imu = state.imu_to_world.rotation.inverse();
+        self.anchor = Some(state.imu_to_world);
+        self.committed = true;
+        self.waiting_since_ns = None;
+        self.carried_ns = Some(timestamp_ns);
+        let start = MovingStart {
+            velocity_m_s: world_to_imu * state.velocity_world_m_s,
+            gravity_m_s2: world_to_imu * Vector3::new(0.0, 0.0, -9.81),
+            inliers: 1.0,
+        };
+        self.start_event = Some(StartEvent::Carried(start));
+        Some(start)
     }
 
     /// While waiting for stillness, keeps the frames' points; when the wait
@@ -1552,7 +1653,10 @@ impl Session {
         if skip {
             return Ok(self.propagated(timestamp_ns, &tracks));
         }
-        let start = self.start_in_motion(timestamp_ns, &tracks)?;
+        let start = match self.carried_start(timestamp_ns) {
+            Some(start) => Some(start),
+            None => self.start_in_motion(timestamp_ns, &tracks)?,
+        };
         let mut p = self.prepare(timestamp_ns)?;
         if let Some(start) = start {
             self.apply_moving_start(&mut p, &start);
@@ -1607,44 +1711,12 @@ impl Session {
     /// (gravity-aligned world, biases held), with this frame's tracks.
     fn propagated(&self, timestamp_ns: i64, tracks: &TrackFrameOutput) -> FrameUpdate {
         let last = self.last_update.as_ref().expect("checked by the caller");
-        let gravity = Vector3::new(0.0, 0.0, -9.81);
-        let mut state = last.state.clone();
-        let mut since = last.timestamp_ns;
-        let mut rate = None;
-        let step =
-            |state: &mut BasaltNavState, gyro: Vector3<f64>, accel: Vector3<f64>, dt: f64| {
-                let rotation = state.imu_to_world.rotation;
-                let a = rotation * (accel - state.accel_bias_m_s2) + gravity;
-                state.imu_to_world.translation += state.velocity_world_m_s * dt + 0.5 * a * dt * dt;
-                state.velocity_world_m_s += a * dt;
-                state.imu_to_world.rotation = rotation
-                    * UnitQuaternion::from_scaled_axis((gyro - state.gyro_bias_rad_s) * dt);
-            };
-        for sample in &self.imu {
-            if sample.timestamp_ns <= since {
-                continue;
-            }
-            let end = sample.timestamp_ns.min(timestamp_ns);
-            step(
-                &mut state,
-                sample.gyro_rad_s,
-                sample.accel_m_s2,
-                (end - since) as f64 * 1e-9,
-            );
-            since = end;
-            rate = Some((sample.gyro_rad_s, sample.accel_m_s2));
-            if since >= timestamp_ns {
-                break;
-            }
-        }
-        if let (Some((gyro, accel)), true) = (rate, since < timestamp_ns) {
-            step(
-                &mut state,
-                gyro,
-                accel,
-                (timestamp_ns - since) as f64 * 1e-9,
-            );
-        }
+        let state = integrate(
+            last.state.clone(),
+            last.timestamp_ns,
+            self.imu.iter(),
+            timestamp_ns,
+        );
         FrameUpdate {
             frame_id: last.frame_id,
             timestamp_ns,
@@ -1952,15 +2024,15 @@ impl Session {
                 self.anchor = self
                     .recent
                     .front()
-                    .map(|(_, pose)| pose.clone())
+                    .map(|(_, state)| state.imu_to_world.clone())
                     .or_else(|| self.anchor.clone());
+                self.carry = self.state_to_carry(reason, timestamp_ns);
                 self.recent.clear();
                 self.restart()?;
                 Status::Reset(reason)
             }
             None => {
-                self.recent
-                    .push_back((timestamp_ns, state.imu_to_world.clone()));
+                self.recent.push_back((timestamp_ns, state.clone()));
                 let back_ns = (self.watchdog.anchor_back_s * 1e9) as i64;
                 while self
                     .recent
@@ -2287,6 +2359,59 @@ mod tests {
         );
         let session = Session::new(rig(), vec![off]).expect("session");
         assert!(session.adapter.estimator.config.outlier_filter.is_none());
+    }
+
+    #[test]
+    fn losing_the_landmarks_carries_the_speed_over() {
+        // Portrait (gravity along the device's y), walking at 1.2 m/s.
+        let upright = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), 90f64.to_radians());
+        let walking = |velocity: f64| BasaltNavState {
+            imu_to_world: SE3::new(upright, Vector3::new(5.0, 0.0, 1.5)),
+            velocity_world_m_s: Vector3::new(velocity, 0.0, 0.0),
+            ..BasaltNavState::default()
+        };
+        let second = 1_000_000_000;
+        let lost = |velocity: f64| {
+            let mut session = session_with_imu(2.5, 0.0);
+            session.recent.push_back((second, walking(velocity)));
+            session
+        };
+        let mut session = lost(1.2);
+        session.carry = session.state_to_carry(ResetReason::NoLandmarks, 2 * second);
+        let start = session.carried_start(2 * second).expect("carried");
+        assert!((start.velocity_m_s - Vector3::new(1.2, 0.0, 0.0)).norm() < 1e-6);
+        assert!((start.gravity_m_s2 - Vector3::new(0.0, -9.81, 0.0)).norm() < 1e-6);
+        assert_eq!(session.start_event, Some(StartEvent::Carried(start)));
+        assert!(session.committed);
+        // The new estimate goes on where the walk got to.
+        let anchor = session.anchor.clone().expect("anchor").translation;
+        assert!((anchor - Vector3::new(6.2, 0.0, 1.5)).norm() < 1e-6);
+        // Once per reset, and not again soon after.
+        assert!(session.carried_start(2 * second).is_none());
+        session.recent.push_back((2 * second, walking(1.2)));
+        session.recent.pop_front();
+        let again = |session: &Session, t| session.state_to_carry(ResetReason::NoLandmarks, t);
+        assert!(again(&session, 4 * second).is_none());
+        assert!(again(&session, 8 * second).is_some());
+
+        // Not after a divergence, from too young a state, when off, or at a
+        // speed that would reset at once.
+        for reason in [
+            ResetReason::NonFinite,
+            ResetReason::Speed,
+            ResetReason::GyroBias,
+            ResetReason::AccelBias,
+        ] {
+            assert!(lost(1.2).state_to_carry(reason, 2 * second).is_none());
+        }
+        assert!(again(&lost(1.2), second * 3 / 2).is_none());
+        let mut off = lost(1.2);
+        off.watchdog.carry_over = false;
+        assert!(again(&off, 2 * second).is_none());
+        let mut fast = lost(4.0);
+        fast.carry = again(&fast, 2 * second);
+        assert!(fast.carried_start(2 * second).is_none());
+        assert!(!fast.committed);
     }
 
     #[test]

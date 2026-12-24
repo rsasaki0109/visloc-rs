@@ -312,6 +312,7 @@ fn update_object(u: &FrameUpdate) -> Object {
                 StartEvent::Still => ("still", None),
                 StartEvent::Moving(m) => ("moving", Some(m)),
                 StartEvent::MovingFailed(m) => ("failed", m.as_ref()),
+                StartEvent::Carried(m) => ("carried", Some(m)),
                 StartEvent::GaveUp => ("gave-up", None),
             };
             set(&obj, "start", kind);
@@ -381,8 +382,10 @@ impl Vio {
     }
 
     /// Watchdog settings, any of `{ enabled, maxSpeed, maxGyroBias,
-    /// maxAccelBias, maxUnconnectedSeconds, stillStart, stillHold }`
-    /// (`stillStart`: wait for the phone to be held still before each
+    /// maxAccelBias, maxUnconnectedSeconds, carryOver, stillStart, stillHold }`
+    /// (`carryOver`: after a reset for lost landmarks, go on at the speed
+    /// from before it;
+    /// `stillStart`: wait for the phone to be held still before each
     /// (re)start, while the status reads `"wait"`; `stillHold`: zero velocity
     /// while the phone is held still, so things moving in the view cannot
     /// drag the pose).
@@ -403,6 +406,9 @@ impl Vio {
         }
         if let Some(v) = get(&options, "maxUnconnectedSeconds").as_f64() {
             w.max_unconnected_s = v;
+        }
+        if let Some(v) = get(&options, "carryOver").as_bool() {
+            w.carry_over = v;
         }
         if let Some(v) = get(&options, "stillStart").as_bool() {
             self.session.still_start.enabled = v;
