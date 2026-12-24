@@ -15,6 +15,9 @@
 //! `--preview N` plays the live page's filming instead: each keyframe as it
 //! comes into a growing run, `N` training steps after each, and what the
 //! camera then sees of the splat (left the photo, right the splat) in `<out>`.
+//! `--final N` follows it with the page's final training, `N` steps, and
+//! scores it on every eighth keyframe, left out of it; `--keyframes N` stops
+//! filming after so many.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -22,6 +25,7 @@ use std::time::Instant;
 
 use nalgebra::{Quaternion, UnitQuaternion, Vector2, Vector3};
 use visloc_core::types::Camera;
+use visloc_gsplat_train::config::TrainConfig;
 use visloc_gsplat_train::trainer::Trainer;
 use visloc_sfm_web::capture::{preview_config, Capture, CaptureCamera, PREVIEW_RECENT};
 use visloc_sfm_web::live::{Path, PathOptions, WorldToCamera};
@@ -35,6 +39,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = PathOptions::default();
     let mut online = false;
     let mut preview = None;
+    let mut last = 0;
+    let mut keyframes = usize::MAX;
     while let Some(a) = args.next() {
         if a == "--online" {
             online = true;
@@ -44,6 +50,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match a.as_str() {
             "--corners" => options.corners = next()?.parse()?,
             "--preview" => preview = Some(next()?.parse::<usize>()?),
+            "--final" => last = next()?.parse()?,
+            "--keyframes" => keyframes = next()?.parse()?,
             "--revisits" => options.revisits = next()?.parse()?,
             other => return Err(format!("unknown argument {other}").into()),
         }
@@ -81,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Result<_, std::num::ParseFloatError>>()?;
 
     if let Some(steps) = preview {
-        return film(&dir, &out, &c, &landmarks, tracks, steps);
+        return film(&dir, &out, &c, &landmarks, tracks, steps, last, keyframes);
     }
     let mut path = Path::new(camera, options);
     let mut images = Vec::new();
@@ -199,6 +207,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// The live page's worker, natively: see `--preview`.
+#[allow(clippy::too_many_arguments)]
 fn film(
     dir: &std::path::Path,
     out: &std::path::Path,
@@ -206,6 +215,8 @@ fn film(
     landmarks: &[Vector3<f64>],
     mut tracks: HashMap<String, Vec<(u64, Vector2<f64>)>>,
     steps: usize,
+    last: usize,
+    keyframes: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let camera = CaptureCamera {
         width: c[0] as u32,
@@ -226,6 +237,9 @@ fn film(
         let r: Vec<&str> = line.split_whitespace().collect();
         if r.len() != 10 {
             continue;
+        }
+        if capture.len() == keyframes {
+            break;
         }
         let v: Vec<f64> = r[1..8]
             .iter()
@@ -276,6 +290,9 @@ fn film(
             None => {}
         }
         let Some(t) = &mut trainer else { continue };
+        if steps == 0 {
+            continue;
+        }
         for _ in 0..steps {
             t.step()?;
         }
@@ -306,5 +323,69 @@ fn film(
             );
         }
     }
+    if last > 0 {
+        finish(&mut capture, out, last)?;
+    }
+    Ok(())
+}
+
+/// The final training, `steps` long, without every eighth keyframe: its PSNR
+/// on those, and a sheet of them (photo above splat).
+fn finish(
+    capture: &mut Capture,
+    out: &std::path::Path,
+    steps: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match capture.refine() {
+        Ok(r) => println!("refined: {r:?}"),
+        Err(e) => println!("not refined: {e}"),
+    }
+    let input = capture.input()?;
+    let (mut views, mut images, mut held) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, (v, image)) in input.views.into_iter().zip(input.images).enumerate() {
+        if i % 8 == 4 {
+            held.push((v, image));
+        } else {
+            views.push(v);
+            images.push(image);
+        }
+    }
+    let ctx = visloc_gsplat_render::try_context().ok_or("no GPU")?;
+    let cfg = TrainConfig::quick_preset(steps, 60_000);
+    let seeds = input.init.len();
+    let mut t = Trainer::from_images(ctx, views, images, &input.init, cfg)?;
+    for _ in 0..steps {
+        t.step()?;
+    }
+    let mut psnr = 0.0;
+    let mut sheet: Option<image::RgbImage> = None;
+    for (k, (view, photo)) in held.iter().enumerate() {
+        let (w, h) = (view.camera.camera.width, view.camera.camera.height);
+        let splat = t.render(&view.camera).rgb;
+        let sheet = sheet.get_or_insert_with(|| image::RgbImage::new(w * held.len() as u32, 2 * h));
+        let (mut error, mut n) = (0.0_f64, 0.0);
+        for (i, (s, p)) in splat.iter().zip(photo).enumerate() {
+            let [r, g, b, shown] = p.to_le_bytes();
+            let (x, y) = (k as u32 * w + i as u32 % w, i as u32 / w);
+            let s = s.map(|v| v.clamp(0.0, 1.0));
+            sheet.put_pixel(x, y, image::Rgb([r, g, b]));
+            sheet.put_pixel(x, y + h, image::Rgb(s.map(|v| (v * 255.0).round() as u8)));
+            if shown > 0 {
+                for (a, b) in s.iter().zip([r, g, b]) {
+                    error += f64::from(a - f32::from(b) / 255.0).powi(2);
+                    n += 1.0;
+                }
+            }
+        }
+        psnr -= 10.0 * (error / n).log10() / held.len() as f64;
+    }
+    if let Some(sheet) = sheet {
+        sheet.save(out.join("final.png"))?;
+    }
+    println!(
+        "final: {seeds} gaussians, {} after {steps} steps: {psnr:.2} dB on {} held-out keyframes",
+        t.num_gaussians(),
+        held.len()
+    );
     Ok(())
 }

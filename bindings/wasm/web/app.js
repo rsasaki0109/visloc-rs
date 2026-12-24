@@ -5,7 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three";
 import { detectDevice, loadCalibration, saveCalibration, clearCalibration, defaultCalibration, intrinsics, IMU_DEFAULT } from "./profiles.js";
 import { recordingBlob } from "./recording.js";
-import { SplatSession, available as splatAvailable } from "./splat.js";
+import { SplatSession, ENOUGH as SPLAT_ENOUGH, available as splatAvailable } from "./splat.js";
 import { emit, flush, sessionId, environment, enabled as telemetryOn, hasServer, text } from "./telemetry.js";
 
 const $ = (id) => document.getElementById(id);
@@ -758,7 +758,11 @@ function finishSplat() {
 
 function onSplat(state, info) {
   emit(`splat-${state}`, info);
-  if (state === "done") {
+  if (state === "restart") {
+    closeSplat();
+    startSplat();
+    toast("Tracking was lost: the splat starts over. Move slowly.", 4000);
+  } else if (state === "done") {
     setStatus("track", "Splat", "");
     $("b-splat").textContent = "Save";
   } else if (state === "error" && !running) {
@@ -1073,6 +1077,7 @@ function onSync(e) {
   const steady = recentSync.length === 3 && Math.max(...recentSync) - Math.min(...recentSync) < 4;
   const solid = e.correlation > 0.93 && e.intervals >= 250 && e.rateRadS > 0.15 && steady;
   if (!solid || Math.abs(e.offsetMs) < 15 || syncApplied >= 2) return;
+  if (splat) return; // a restart would throw the photos away
   calib.timeOffsetMs = Math.round(calib.timeOffsetMs + e.offsetMs);
   saveCalibration(device, calib);
   syncApplied++;
@@ -2051,8 +2056,13 @@ $("b-reset").onclick = () => {
 };
 $("b-splat").onclick = () => {
   if (!splat) running && startSplat();
-  else if (splat.state === "film") splat.count ? finishSplat() : closeSplat();
-  else if (splat.state === "train") splat.enough();
+  else if (splat.state === "film") {
+    if (!splat.count) closeSplat();
+    else if (splat.count < SPLAT_ENOUGH && !splat.warned && !splat.lost) {
+      splat.warned = true;
+      toast(`Only ${splat.count} photos so far: walk round the place until there are ${SPLAT_ENOUGH} or more, or tap Finish again.`, 5000);
+    } else finishSplat();
+  } else if (splat.state === "train") splat.enough();
   else if (splat.state === "done") saveSplat();
 };
 $("b-rec").onclick = () => (recording ? finishRecording() : startRecording());

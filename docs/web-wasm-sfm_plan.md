@@ -511,4 +511,31 @@ are approximated by those that project onto a tracked point):
 
 The page itself ran only on Chromium's software WebGPU, at about one step a
 second, with the ADVIO demo slowed to a quarter: filming, preview, refinement,
-final training, looking round. No phone, GPU speed or Safari is measured.
+final training, looking round.
+
+On an iPhone SE (3rd generation, A15, Safari) the final training ran 1,237
+steps in 30.4 s, but ended with 309 gaussians and a blurred picture. The
+training had started from the refined path's points alone, and grows by a
+bounded factor (about 6 here), so few photos or plain surfaces leave it with
+hundreds. Cutting advio-15 to its first keyframes gives the same kind of
+result (how many photos the phone had was not shown). The final training now
+also starts with coarse gaussians in the image cells (24 across) that show no
+point, as the preview does. `examples/live.rs --preview 0 --keyframes N
+--final 1200` (800 for all 128), every eighth keyframe held out; "dim" is the
+same video blurred, with less contrast and 12% of the tracks, "plain" more so
+(4%):
+
+| Keyframes | gaussians before | after | dB before | after |
+| --- | ---: | ---: | ---: | ---: |
+| 5 | 731 | 9,621 | 17.12 | 16.90 |
+| 5, dim | 1,998 | 8,065 | 28.90 | 28.65 |
+| 5, plain | 960 | 3,958 | 35.92 | 37.38 |
+| 10 | 5,831 | 19,585 | 21.78 | 22.04 |
+| 10, dim | 4,567 | 17,014 | 30.61 | 31.42 |
+| 128 | 59,785 | 60,000 | 20.15 | 20.23 |
+
+With 5 or 10 keyframes a single one is held out, so those differences are
+noisy; with 5 the picture is visibly sharper but no more accurate from a new
+viewpoint, which takes more photos. The page therefore asks once for at
+least 20 before it finishes, starts over by itself when tracking is lost
+before that, and shows the number of photos with the result.
