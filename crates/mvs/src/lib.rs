@@ -10,6 +10,7 @@
 //! depths into a TSDF mesh; [`mod@raster`] makes a DEM and an orthophoto
 //! of the points.
 
+mod balance;
 #[cfg(feature = "cuda")]
 pub mod cuda;
 pub mod deformable;
