@@ -83,6 +83,12 @@ const OPTIONAL_KEYS: &[&str] = &[
     // Post-solve visual outlier removal with `vio_outlier_threshold`
     // (default false); see `EstimatorConfig::outlier_filter`.
     "config.vio_filter_outliers",
+    // While the newest frame sees fewer landmarks than this (default 0:
+    // off), the outlier threshold is at least
+    // `vio_outlier_sparse_threshold` pixels (default the threshold); see
+    // `OutlierFilter::sparse_landmarks`.
+    "config.vio_outlier_sparse_landmarks",
+    "config.vio_outlier_sparse_threshold",
     // Latitude in degrees for Earth-rotation compensation of the gyro
     // (absent: off); see `EstimatorConfig::earth_rotation_up_rad_s`.
     "config.vio_earth_rotation_latitude_deg",
@@ -291,10 +297,29 @@ impl BasaltConfig {
                 "config.vio_outlier_threshold: {threshold_px} must be positive"
             )));
         }
+        let key = "config.vio_outlier_sparse_landmarks";
+        let sparse_landmarks: usize = if self.values.contains_key(key) {
+            self.value(key)?
+        } else {
+            0
+        };
+        let key = "config.vio_outlier_sparse_threshold";
+        let sparse_threshold_px: f64 = if self.values.contains_key(key) {
+            self.value(key)?
+        } else {
+            threshold_px
+        };
+        if !(sparse_threshold_px.is_finite() && sparse_threshold_px > 0.0) {
+            return Err(ConfigError::Value(format!(
+                "{key}: {sparse_threshold_px} must be positive"
+            )));
+        }
         let max_iterations: usize = self.value("config.vio_max_iterations")?;
         let filter_iteration: usize = self.value("config.vio_filter_iteration")?;
         Ok(Some(OutlierFilter {
             threshold_px,
+            sparse_landmarks,
+            sparse_threshold_px,
             min_num_obs: 4,
             refine_iterations: max_iterations.saturating_sub(filter_iteration).max(1),
             upstream_schedule: self.optional_bool("config.vio_filter_upstream_schedule")?,
@@ -631,6 +656,8 @@ mod tests {
             c.estimator_config().unwrap().outlier_filter,
             Some(OutlierFilter {
                 threshold_px: 3.0,
+                sparse_landmarks: 0,
+                sparse_threshold_px: 3.0,
                 min_num_obs: 4,
                 refine_iterations: 3,
                 upstream_schedule: false,
@@ -646,6 +673,17 @@ mod tests {
                 .unwrap()
                 .upstream_schedule
         );
+
+        v["value0"]["config.vio_outlier_sparse_landmarks"] = serde_json::json!(40);
+        v["value0"]["config.vio_outlier_sparse_threshold"] = serde_json::json!(5.0);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        let filter = c.estimator_config().unwrap().outlier_filter.unwrap();
+        assert_eq!(filter.sparse_landmarks, 40);
+        assert_eq!(filter.sparse_threshold_px, 5.0);
+        let mut bad = v.clone();
+        bad["value0"]["config.vio_outlier_sparse_threshold"] = serde_json::json!(-1.0);
+        let c = BasaltConfig::from_json(&bad.to_string()).unwrap();
+        assert!(matches!(c.estimator_config(), Err(ConfigError::Value(_))));
 
         v["value0"]["config.vio_outlier_threshold"] = serde_json::json!(0.0);
         let c = BasaltConfig::from_json(&v.to_string()).unwrap();

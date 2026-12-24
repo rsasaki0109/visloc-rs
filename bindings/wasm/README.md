@@ -237,24 +237,40 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   instead of 3 (`vio_max_states`). A monocular window only gets new
   landmarks at keyframes, and a phone that turns loses most of its tracks
   within 5 frames. The smaller window pays for the extra keyframes.
-- **Outlier filter:** on, at 2 px (`vio_filter_outliers`,
-  `vio_outlier_threshold`). Where a near edge crosses a far line (a tree
-  trunk before a roof), the crossing looks like a corner and tracks well,
-  but is no point of the scene: it moves with the trunk sideways and with
-  the roof up and down. In the browser simulator's street, 5 % of such
-  observations made the estimate 12 % too fast. On seven ADVIO walks (21
-  stretches of 40 s) the filter took the mean ATE from 1.34 m to 1.14 m
-  (ARKit: 0.92 m), the resets from 4 to 2 and the mean scale error from
-  11 % to 9 %; 14 of the 21 improved, most of the gain coming from the worst
-  ones. 1.5 px did about as well (this and the 1 px below measured before
-  advio-19's lens calibration and a one-frame seek error were corrected).
-  Left out: advio-23, whose ground truth
-  has a steady walk (1.7 to 1.9 steps/s) take 0.35 to 1.7 m a step, and a
-  stretch of advio-01 that starts on a moving escalator, which at constant
-  speed no IMU can tell from standing. 1 px with a tighter robust loss (0.5) was better
-  still in the simulator, but on the 12 stretches it was tried on it was
-  worse than no filter (1.18 m against 1.07 m, one diverged). It costs up
-  to 5 ms on a 30 ms frame (one native thread).
+- **Outlier filter:** on, at 1 px (`vio_filter_outliers`,
+  `vio_outlier_threshold`), with a robust loss that starts at half the EuRoC
+  file's error (`vio_obs_huber_thresh` 0.5). Where a near edge crosses a far
+  line (a tree trunk before a roof), the crossing looks like a corner and
+  tracks well, but is no point of the scene: it moves with the trunk
+  sideways and with the roof up and down. In the browser simulator's street,
+  5 % of such observations made the estimate 12 % too fast. 2 px left it 7 %
+  too fast, as many crossings miss by less; 1 px leaves 4 %.
+
+  A strict threshold also drops good points while the state itself is off,
+  so it is 2 px in two cases: while a frame sees fewer than 40 landmarks
+  (`vio_outlier_sparse_landmarks`, `vio_outlier_sparse_threshold`), and for
+  4 s after a still hold during tracking, where the robust loss is the EuRoC
+  file's too.
+
+  | Mean ATE (resets) | 2 px | 1 px |
+  |---|---|---|
+  | Simulator, street, 3 walks of 25 s | 0.32 m | 0.16 m |
+  | Simulator, orbits, 3 | 0.22 m | 0.15 m |
+  | Simulator, walk after a stop, 2 | 0.29 m | 0.28 m |
+  | ADVIO, 21 stretches of 40 s, 7 walks | 1.03 m (1) | 0.96 m (0) |
+  | advio-01, 5 more starts | 0.91 m (0) | 1.21 m (1) |
+  | advio-16, clock 10 ms off, 6 starts, 20 s | 1.76 m (0) | 1.72 m (0) |
+  | 5 other stretches, clock ±10 ms, 20 s | 0.89 m (0) | 0.91 m (0) |
+
+  Of the 21 stretches 16 improved and 4 got worse. advio-01 is worse from
+  most starts. The 40 landmarks were chosen on the advio-16 row, where 1 px
+  throughout lost track from one start and 60 landmarks went 2.6 m off from
+  another. After a stop the estimated scale reads 0.86 instead of 0.93-1.00,
+  though the trajectory is slightly better. Left out of the 21: advio-23,
+  whose ground truth has a steady walk (1.7 to 1.9 steps/s) take 0.35 to
+  1.7 m a step, and a stretch of advio-01 that starts on a moving escalator,
+  which at constant speed no IMU can tell from standing. The filter itself
+  (2 px against none) costs up to 5 ms on a 30 ms frame (one native thread).
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and

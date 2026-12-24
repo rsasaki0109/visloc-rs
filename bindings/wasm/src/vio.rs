@@ -26,7 +26,7 @@ use std::collections::VecDeque;
 
 use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector2, Vector3};
 use visloc_basalt::config::BasaltConfig;
-use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement};
+use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement, OutlierFilter};
 use visloc_basalt::{
     BasaltAdapterOutput, BasaltCalibration, BasaltFrame, BasaltNavState, BasaltVioEstimatorAdapter,
     DoubleSphereCamera, ImuSample, RawU16Image, StereoFrame, TrackFrameOutput,
@@ -65,9 +65,34 @@ const MIN_TRIANGULATION_M: f64 = 0.01;
 /// and tracks well, but is no point of the scene. In the simulator's street
 /// 5 % of such observations made the estimate 12 % too fast. On ADVIO (seven
 /// walks, 21 stretches of 40 s) 2 px took the mean trajectory error from
-/// 1.27 m to 1.12 m and the resets from 5 to 3. 1 px with a tighter robust
-/// loss was better still in the simulator and diverged on ADVIO.
-const OUTLIER_PX: f64 = 2.0;
+/// 1.27 m to 1.12 m and the resets from 5 to 3. Many crossings stay under
+/// 2 px. 1 px with a tighter robust loss ([`HUBER`]) took the simulator's
+/// street from 7 % to 4 % too fast, and ADVIO's mean from 1.03 m to 0.96 m
+/// (as measured since; resets 1 to 0).
+const OUTLIER_PX: f64 = 1.0;
+/// The robust loss' threshold, in standard deviations (0.5 px) of an
+/// observation (`vio_obs_huber_thresh`; 1 in the EuRoC file), against what
+/// stays under [`OUTLIER_PX`].
+const HUBER: f64 = 0.5;
+/// While a frame sees fewer landmarks than this, [`LOOSE_OUTLIER_PX`]
+/// applies (`vio_outlier_sparse_landmarks`): on ADVIO's advio-16, with the
+/// clock 10 ms off, 1 px throughout dropped good points in a stretch with
+/// 5-20 in view and lost track. 40 kept all six starts tried there, 60 went
+/// 2.6 m off from one.
+const SPARSE_LANDMARKS: usize = 40;
+/// The outlier threshold and robust loss for a state that may itself be
+/// off: with few landmarks (the threshold only), and for
+/// [`LOOSE_AFTER_HOLD_S`] after a still hold.
+const LOOSE_OUTLIER_PX: f64 = 2.0;
+const LOOSE_HUBER: f64 = 1.0;
+/// A hold ends some time after the phone starts to move, at an estimated
+/// speed of zero. Until the estimate caught up, good points miss by more
+/// than [`OUTLIER_PX`], and dropping them slows it further: in the
+/// simulator's walk after a stop, the speed was still 20 % low 2 s later.
+/// 2, 4 and 6 s did about the same there. The rest before the first move
+/// ([`StillHold::start_max_flow_px`]) ends at the first motion: loosening after it
+/// too lost what 1 px gains on the simulator's orbits.
+const LOOSE_AFTER_HOLD_S: f64 = 4.0;
 /// The still-start gate judges motion over at least this long (every other
 /// frame at 60 Hz), so its threshold means the same at either rate.
 const MIN_GATE_INTERVAL_NS: i64 = 25_000_000;
@@ -428,6 +453,8 @@ struct HoldState {
     still_since_ns: Option<i64>,
     /// The last judgement held.
     holding: bool,
+    /// The last frame held.
+    held_ns: Option<i64>,
 }
 
 /// The hold from a still start's first frame to the first move
@@ -753,6 +780,10 @@ pub struct Session {
     start_hold: Option<StartHold>,
     pub still_hold: StillHold,
     hold: HoldState,
+    /// The configured outlier filter and robust loss, for the frames
+    /// [`LOOSE_AFTER_HOLD_S`] does not loosen.
+    outlier_filter: Option<OutlierFilter>,
+    huber: f64,
     resets: u32,
     sync: TimeSync,
     /// Loop closure, when enabled, and the last few frames' pixels for it.
@@ -778,7 +809,6 @@ impl Session {
             ),
             rig,
             overrides,
-            adapter,
             imu: VecDeque::new(),
             recent_imu: VecDeque::new(),
             last_frame_ns: None,
@@ -814,10 +844,13 @@ impl Session {
             start_hold: None,
             still_hold: StillHold::default(),
             hold: HoldState::default(),
+            outlier_filter: adapter.estimator.config.outlier_filter,
+            huber: adapter.estimator.config.observation_huber,
             resets: 0,
             loops: None,
             loop_frames: VecDeque::new(),
             loop_log: Vec::new(),
+            adapter,
         })
     }
 
@@ -878,6 +911,18 @@ impl Session {
             (
                 "config.vio_outlier_threshold".to_string(),
                 serde_json::json!(OUTLIER_PX),
+            ),
+            (
+                "config.vio_outlier_sparse_landmarks".to_string(),
+                serde_json::json!(SPARSE_LANDMARKS),
+            ),
+            (
+                "config.vio_outlier_sparse_threshold".to_string(),
+                serde_json::json!(LOOSE_OUTLIER_PX),
+            ),
+            (
+                "config.vio_obs_huber_thresh".to_string(),
+                serde_json::json!(HUBER),
             ),
             // A phone's motion events come at about 60 Hz, one or two per
             // frame: the steps at each frame's edges are shorter than a
@@ -1311,7 +1356,29 @@ impl Session {
             self.hold.still_since_ns = None;
             self.hold.holding = false;
         }
+        if self.hold.holding {
+            self.hold.held_ns = Some(timestamp_ns);
+        }
         self.hold.holding
+    }
+
+    /// Sets the estimator's outlier filter and robust loss for the frame:
+    /// the configured ones, or looser ones just after a still hold
+    /// ([`LOOSE_AFTER_HOLD_S`]).
+    fn set_outlier_limits(&mut self, timestamp_ns: i64) {
+        let loose = self
+            .hold
+            .held_ns
+            .is_some_and(|held| (timestamp_ns - held) as f64 * 1e-9 < LOOSE_AFTER_HOLD_S);
+        let config = &mut self.adapter.estimator.config;
+        config.outlier_filter = self.outlier_filter;
+        config.observation_huber = self.huber;
+        if loose {
+            if let Some(filter) = &mut config.outlier_filter {
+                filter.threshold_px = filter.threshold_px.max(LOOSE_OUTLIER_PX);
+                config.observation_huber = self.huber.max(LOOSE_HUBER);
+            }
+        }
     }
 
     /// The RMS (m/s²) of the specific force about its mean over the
@@ -1524,6 +1591,7 @@ impl Session {
                 });
             }
         }
+        self.set_outlier_limits(timestamp_ns);
         let output = self
             .adapter
             .process_tracks_no_trace(tracks, &p.imu, p.initialization_imu)
@@ -2219,6 +2287,50 @@ mod tests {
         );
         let session = Session::new(rig(), vec![off]).expect("session");
         assert!(session.adapter.estimator.config.outlier_filter.is_none());
+    }
+
+    #[test]
+    fn outlier_limits_loosen_after_a_hold() {
+        let limits = |session: &mut Session, t: i64| {
+            session.set_outlier_limits(t);
+            let config = &session.adapter.estimator.config;
+            (
+                config.outlier_filter.map(|f| f.threshold_px),
+                config.observation_huber,
+            )
+        };
+        let after = (LOOSE_AFTER_HOLD_S * 1e9) as i64;
+        let strict = (Some(OUTLIER_PX), HUBER);
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        assert_eq!(limits(&mut session, 0), strict);
+        let mut imu = Imu {
+            next: 0,
+            swing: 0.0,
+        };
+        let still: Vec<(u64, f32, f32)> = (0..40).map(|k| (k, 5.0 * k as f32, 100.0)).collect();
+        let (held_ns, held) = judge(&mut session, &mut imu, 0..40, &still, 0.0)[39];
+        assert!(held);
+        let loose = (Some(LOOSE_OUTLIER_PX), LOOSE_HUBER);
+        assert_eq!(limits(&mut session, held_ns), loose);
+        assert_eq!(limits(&mut session, held_ns + after - 1), loose);
+        assert_eq!(limits(&mut session, held_ns + after), strict);
+        // Never stricter than the caller's own settings, nor on when off.
+        for (value, expected) in [(3.0, Some(3.0)), (0.0, None)] {
+            let set = if value > 0.0 {
+                (
+                    "config.vio_outlier_threshold".to_string(),
+                    serde_json::json!(value),
+                )
+            } else {
+                (
+                    "config.vio_filter_outliers".to_string(),
+                    serde_json::json!(false),
+                )
+            };
+            let mut session = Session::new(rig(), vec![set]).expect("session");
+            session.hold.held_ns = Some(0);
+            assert_eq!(limits(&mut session, 1).0, expected);
+        }
     }
 
     #[test]
