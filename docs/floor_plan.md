@@ -130,17 +130,42 @@ better poses alone do not make better plans.
   flat angle too near: by 2 to 4 % where the ray rises 0.3 to 0.45 m per metre
   of depth, by 5 to 14 % below, and right where it is steeper, in the rooms used
   for tuning and in those kept aside. Heights now count only pixels steeper than
-  0.45, if there are any: 2.2 %. The overlap did not change (0.75 before,
-  0.74 after). The small bathroom above now gives no usable plan with the
-  iPad's motion either.
+  0.45, if there are any: 2.2 %. The rooms' shapes got no better, perhaps a
+  little worse: 0.79 before and 0.77 after, mostly by the small bathroom above,
+  which now gives no usable plan with the iPad's motion either.
 - **A plan can tell when it is probably wrong.** Shapes jump when settings
   change a little, most where they are wrong. `FloorPlanner::agreement` makes the
   plan again with four slightly other settings and gives the mean overlap with
-  them. Of the 72 plans, 23 were badly wrong (overlap under 0.7; for 8 of them
-  the real outline itself is doubtful). Under an agreement of 0.8 were 16 of
-  those 23, and 2 of the 49 others. Of the plans that pass, 1 in 8 is still
-  badly wrong, instead of 1 in 3. The limit was chosen on these plans. The page
-  then asks to film again.
+  them. With the tracker as it is now, 12 of the 72 plans were badly wrong
+  (overlap under 0.7). An agreement under 0.8 found 10 of them, and also 10 of
+  the 60 others, 3 of those good ones (over 0.8). Of the 52 plans that pass, 2
+  are badly wrong. The limit was chosen on these plans. The page then asks to
+  film again.
+- **Walls come out too far apart**, by 5 % in the middle, although the
+  distances walked come out 1 to 4 % short. So one wall measured with a tape can
+  correct the rest, and the page asks for one. In the 38 plans that pass the
+  check above and have about the right shape (browser's and iPad's motion),
+  taking the long side as measured:
+
+  | Median error | as estimated | long side measured |
+  |---|---|---|
+  | Long side | 6.3 % | (measured) |
+  | Short side | 7.1 % | 4.3 % |
+  | Area | 12.5 % | 4.3 % |
+
+  A second wall, across the first, sets the other direction too. The ceiling
+  keeps its height: scaled along, its error grew from 3.6 to 8.9 %. This was
+  computed with exact lengths; nobody has measured a room for it yet.
+
+For the shapes in these three points the real outlines of six rooms, which the
+mesh gave wrongly, were drawn again by hand from the mesh's walls, and of
+several rooms in a plan the one that fits best counts. The numbers further up are
+older and without that.
+
+Tried and left out: the true depth instead of the network's (0.78 instead of
+0.76, so a better network would not help much), the ceiling's height that all
+pictures agree with best (often far too low), and an assumed height where no
+ceiling is found (no better).
 
 An update takes about 55 ms on a desktop core, the final pass 1.1 s,
 and the agreement about 5 s more, after the plan is shown.

@@ -24,6 +24,7 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   it has half floats, or on the CPU. On WebGPU it is first tried on
   `web/demo/check.jpg`.
 - `web/plan-worker.js`: the planner. `web/draw.js`: the plan's drawing.
+  `web/measure.js`: corrects the sizes by walls somebody measured.
   `web/app.js`: the page.
 - `tools/make_demo.py`: writes `web/demo`: a real room of ARKitScenes, whose
   result is drawn with the room's walls from a laser scan, and a virtual home
@@ -54,6 +55,8 @@ with the demo's virtual home:
   (true: about 19.5) with its recess and a ceiling of 2.59 m (2.65); earlier
   versions gave 20.1 to 21.4 m² in five runs. Its shape changes a little from run
   to run.
+- Typing in measured walls (one, then one across it), tapping a wall, undoing it,
+  the saved image and data, on both demos' results.
 - The camera path with a fake camera and synthetic motion events: starts,
   estimates depth, finishes, goes back.
 

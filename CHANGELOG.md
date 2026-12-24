@@ -63,8 +63,12 @@ All notable changes to `visloc-rs` will be documented here.
   real room, from ARKitScenes' LiDAR mesh.
 - `visloc_objects::FloorPlanner::agreement`: how much of a plan slightly other
   settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
-  with real rooms 16 of 23 badly wrong plans were found that way, with 2 false
-  warnings in 49 others.
+  with real rooms 10 of 12 badly wrong plans were found that way, with 10
+  warnings in the 60 others.
+- `bindings/plan-web`: type in the length of a wall you measured, and all walls
+  are corrected; a second one across it corrects the two directions apart. In
+  tests with real rooms one wall brought the area's error from 12.5 to 4.3 %
+  (median).
 - `bindings/plan-web`: a real living room (ARKitScenes) as a second demo, its
   plan drawn with the walls of a laser scan.
 - `bindings/plan-web`: says while you walk what is still missing (floor,
