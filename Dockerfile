@@ -1,4 +1,5 @@
 # The release's command-line tools as a container image:
+#   visloc                     `visloc doctor`: why a camera + IMU recording fails with SLAM
 #   gsplat_photos              photos -> SfM (COLMAP model), 3D Gaussian splats and a mesh
 #   visloc_mvs                 dense multi-view stereo from a COLMAP model
 #   colmap_incremental_mapper  the COLMAP-port incremental mapper

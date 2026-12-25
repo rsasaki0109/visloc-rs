@@ -233,7 +233,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=${{ env.TAG }}
           labels: |
             org.opencontainers.image.title=visloc-rs
-            org.opencontainers.image.description=gsplat_photos, visloc_mvs, colmap_incremental_mapper and visloc_web from visloc-rs
+            org.opencontainers.image.description=visloc doctor, gsplat_photos, visloc_mvs, colmap_incremental_mapper and visloc_web from visloc-rs
             org.opencontainers.image.licenses=MIT OR Apache-2.0
 
       - name: Build and push
