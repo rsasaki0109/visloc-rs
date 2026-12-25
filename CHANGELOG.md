@@ -25,6 +25,15 @@ All notable changes to `visloc-rs` will be documented here.
   sqlite3) without ROS and EuRoC-layout recordings, with their
   `camera_info`, their `sensor.yaml` or Kalibr results; `--json` for scripts
   ([docs/doctor.md](docs/doctor.md)).
+- `config.vio_double_precision` (off): solve the Basalt VIO window in double
+  precision, and `configs/basalt/variants/accurate_imu/config.json`, which
+  sets it with a lighter damping for an IMU far better than EuRoC's. With the
+  EuRoC config such an IMU's true noise made the VIO worse (0.31 to 6.25 m on
+  three simulated drone flights), because the solver stopped far from the
+  solution; with this one the error is 0.21 m.
+- `basalt_vio_stream_server` honours `config.vio_init_accel_average_s`: it
+  levels the first pose with the mean of the IMU samples sent in that many
+  seconds up to the first frame. It was ignored there.
 - `PoseGraphConfig::loop_sigma_scale` and `basalt_vio_stream_server
   --loop-sigma-scale S`: weight a pose graph loop as if its noise were S
   times its own, with the same outlier gate. Loops of one keyframe share
