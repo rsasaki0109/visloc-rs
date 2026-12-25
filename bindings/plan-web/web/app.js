@@ -7,7 +7,7 @@ import { PhoneVio, posed, quatMatrix } from "./phone.js";
 import { drawPlan } from "./draw.js";
 import { DOUBTFUL, corrected, measurable, metres, scales, wallOf } from "./measure.js";
 import { readDepthFile } from "./depth-file.js";
-import { levelHint, spread } from "./hints.js";
+import { lacking, levelHint, spread } from "./hints.js";
 
 const $ = (id) => document.getElementById(id);
 const STEADY = 4; // maps over which a room's area stays the same
@@ -22,11 +22,16 @@ const MODEL = {
 
 const TEXT = {
   en: {
-    title: "Floor plan", lead: "Walk through your home with your phone, looking around in every room: the floor plan draws itself, with sizes and areas. No tapping. Everything runs on the phone; no picture is sent.",
-    model: "Depth network", missing: "Needed for your own home, not for the demo.",
-    terms: "50 MB from Hugging Face (Depth Anything V2 Small, Apache-2.0), kept in the browser.",
-    download: "Download", file: "Use my own .onnx", loading: "Loading…", loaded: "Ready", start: "Start the camera", demo: "Watch the demo", result: "Show only its result",
-    demos: "Demo", room: "A real room", home: "A virtual home",
+    title: "Floor plan", lead: "Film your room with your phone and get its floor plan, with sizes and areas. No picture leaves the phone.",
+    own: "Film my own room", firstTime: "The first time it loads 50 MB (Wi-Fi is best).", technical: "Technical details", reload: "Load again",
+    howTitle: "How to film", how1: "Take one or two steps sideways", how1why: "Distances show only when you move.", how2: "Show where walls meet the ceiling", how2why: "Not the bare ceiling. Show the floor too, before or after.", how3: "Go around once, slowly", how3why: "The screen tells you what is missing and when a room is done.",
+    preparing: "Getting ready…", begin: "Start filming", permission: "Allow the camera and the motion sensors when asked.",
+    retry: "Film again", caution: "Sizes are estimates: not for contracts or building work.", more: "More", aboutTitle: "About this plan", close: "Close", measuring: "measuring",
+    lackMoved: ["You moved about", "Move more: one or two steps sideways, still filming"], lackFloor: ["The floor was seen", "Show the floor: tilt down a little"], lackCeiling: ["The ceiling was found", "Show where walls meet the ceiling, not the bare ceiling"], lackWalls: ["The walls were seen", "Go around the room once, slowly"],
+    problems: { motion: "The motion sensors were not allowed. Reload the page, start again and press Allow.", camera: "The camera was not allowed. Allow it for this site in the browser's settings, then try again.", none: "No motion sensors here: open this page on a phone.", network: "Loading failed. Check the connection and try again." },
+    terms: "Depth network: Depth Anything V2 Small (Apache-2.0), 50 MB from Hugging Face, kept in the browser.",
+    file: "Use my own .onnx", missing: "Not loaded yet", loading: "Loading…", loaded: "Ready", demo: "Replay it", result: "See the result",
+    demos: "Examples", room: "Real room", home: "Virtual home",
     roomNote: "A living room filmed with an iPad: Apple's ARKitScenes, public research data. The result is compared with its walls as a laser scanner measured them.", homeNote: "Two furnished rooms, computer-made.",
     real: (size) => `Green: the real walls, from a laser scan (${size}).`, rough: "Sizes are estimates, and in tests with real rooms some were far off: not for contracts or building work.",
     still: "Hold still for a moment…", first: "Look around slowly…",
@@ -36,23 +41,29 @@ const TEXT = {
     walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
     missing_ahead: "Show the orange wall in front of you, up to the ceiling", missing_left: "← Turn left: a wall there is still missing", missing_right: "Turn right: a wall there is still missing →", missing_behind: "Turn around: the wall behind you is still missing",
     settling: "All walls seen. Checking the sizes: look around a little more", roomDone: "✓ This room is done. Go to the next one, or press Finish",
-    floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange, dashed: walls that were not seen, guessed.", checking: "Checking the result…", sure: "Slightly other settings gave nearly the same shape.",
+    floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange: guessed walls.", checking: "Checking the result…", sure: "Slightly other settings gave nearly the same shape.",
     again: "This plan may be wrong: film again.", unsure: "This plan may be wrong: slightly other settings gave another shape. Please film again, slowly, with the edges of walls and ceiling in the picture.",
     lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
-    rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Image", data: "Data", measure: "Correct sizes",
+    rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Image", data: "Save the data", measure: "Fix sizes",
     measureTitle: (length) => `The blue wall: ${length} m on the plan. What did you measure?`, measureHow: "Along the wall, from corner to corner. All walls are corrected with it; the ceiling's height is not.",
+    guessedWhy: "Orange walls were not seen; their place is a guess.", measureWhy: "With one wall along the room and one across it measured, both directions are right.",
     correct: "Correct", undo: "Undo all", cancel: "Cancel", notNear: "That is under half or over twice the plan's length. Check the number, and which wall it is.",
-    tap: "Measure one wall along the room and one across, and tap their blue lengths to type them in: the sizes are corrected.", tapAcross: "Measure one wall across it too, and both directions are right.",
+    tap: "Measured a wall? Tap its blue length to fix the sizes.", tapAcross: "Measure one wall across it too, and both directions are right.",
     by: (lengths) => `Corrected by measured walls: ${lengths}.`, doubtful: "A measured wall is over 15 % off the plan: it may be another wall, or the plan may be wrong.",
   },
   ja: {
-    title: "間取りメーカー", lead: "スマホを持って部屋を見回しながら歩くだけで、寸法と面積の入った間取り図ができます。タップは不要です。処理はすべてスマホの中で行い、映像は送信しません。",
-    model: "奥行き推定モデル", missing: "自分の部屋で使うときに必要です（デモには不要）。",
-    terms: "Hugging Faceから50 MB（Depth Anything V2 Small、Apache-2.0）。ブラウザに保存されます。",
-    download: "ダウンロード", file: "手元の .onnx を使う", loading: "読み込み中…", loaded: "準備完了", start: "カメラで始める", demo: "デモを見る", result: "デモの結果だけ見る",
-    demos: "デモの種類", room: "本物の居間", home: "仮想の家",
+    title: "間取りメーカー", lead: "スマホで部屋を映すだけで、寸法と面積の入った間取り図ができます。映像はスマホの外に送りません。",
+    own: "自分の部屋を撮る", firstTime: "初回だけ50 MBを読み込みます（Wi-Fi推奨）。", technical: "技術情報", reload: "もう一度読み込む",
+    howTitle: "撮り方", how1: "横に1〜2歩動く", how1why: "動くと距離がわかります。", how2: "壁と天井の境目を映す", how2why: "天井だけではダメです。床も、前か後に映してください。", how3: "ゆっくりひと回りする", how3why: "足りない所と、終わったことは画面でお知らせします。",
+    preparing: "準備中…", begin: "撮影を始める", permission: "カメラと動きセンサーの使用を聞かれたら「許可」を押してください。",
+    retry: "撮り直す", caution: "寸法は目安です。契約や工事には使えません。", more: "詳しく", aboutTitle: "この間取りについて", close: "閉じる", measuring: "計測中",
+    lackMoved: ["動きは足りています", "もっと動く：映しながら横に1〜2歩"], lackFloor: ["床は映っています", "床を映す：少し下に向ける"], lackCeiling: ["天井は見つかっています", "壁と天井の境目を映す（天井だけではダメです）"], lackWalls: ["壁は映っています", "部屋をゆっくりひと回りする"],
+    problems: { motion: "動きセンサーが許可されませんでした。ページを開き直し、もう一度始めて「許可」を押してください。", camera: "カメラが許可されませんでした。ブラウザの設定でこのサイトのカメラを許可してから、もう一度お試しください。", none: "動きセンサーが見つかりません。スマホでこのページを開いてください。", network: "読み込めませんでした。通信を確かめて、もう一度お試しください。" },
+    terms: "奥行き推定モデル：Depth Anything V2 Small（Apache-2.0）。Hugging Faceから50 MBを読み込み、ブラウザに保存します。",
+    file: "手元の .onnx を使う", missing: "まだ読み込んでいません", loading: "読み込み中…", loaded: "準備完了", demo: "過程を見る", result: "結果を見る",
+    demos: "例を見る", room: "本物の居間", home: "仮想の家",
     roomNote: "iPadで撮った本物の居間です（Appleの公開研究データ ARKitScenes）。結果に、レーザーで測った実際の壁を重ねて見比べられます。", homeNote: "家具を置いた、2部屋の仮想の家です。",
-    real: (size) => `緑の線：レーザーで測った実際の壁（${size}）。`, rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
+    real: (size) => `緑の線：実際の壁（レーザー計測、${size}）。`, rough: "寸法は推定値で、本物の部屋の試験では大きく外れたこともあります。契約や工事には使えません。",
     still: "そのまま少し静止…", first: "ゆっくり見回してください…",
     levels: "床と、壁と天井の境目を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、壁と天井の境目を映してください",
     tooHigh: "上を向きすぎです。天井だけでは測れません。壁と天井の境目が真ん中に来るまで下げてください", move: "そのまま映しながら、横に1〜2歩動いてください（動くと距離がわかります）",
@@ -60,13 +71,14 @@ const TEXT = {
     walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
     missing_ahead: "正面のオレンジの壁を、天井まで映してください", missing_left: "← 左を向いてください。まだの壁があります", missing_right: "右を向いてください。まだの壁があります →", missing_behind: "後ろを向いてください。まだの壁があります",
     settling: "壁は全部映りました。寸法を確認中です。もう少し見回してください", roomDone: "✓ この部屋はOK。次の部屋へ行くか「完成」を押してください",
-    floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線は、映っていないため推測した壁です。", checking: "結果を検算中…", sure: "条件を少し変えて検算しても、ほぼ同じ形でした。",
+    floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線：推測した壁。", checking: "結果を検算中…", sure: "条件を少し変えて検算しても、ほぼ同じ形でした。",
     again: "この間取りは間違っているかもしれません。撮り直してください。", unsure: "この間取りは間違っているかもしれません（条件を少し変えると形が変わります）。壁と天井の境目を入れて、ゆっくり撮り直してください。",
     lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
-    rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像保存", data: "データ", measure: "実測で補正",
+    rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像保存", data: "データ保存", measure: "実測で補正",
     measureTitle: (length) => `青い壁：図では ${length} m。実際に測った長さは？`, measureHow: "壁に沿って、角から角までの長さを入れてください。すべての壁の寸法を直します（天井高は変わりません）。",
+    guessedWhy: "オレンジの点線の壁は映っていないので、位置は推測です。", measureWhy: "縦と横の壁を1か所ずつ測って入力すると、両方の向きの寸法が合います。",
     correct: "補正する", undo: "補正をやめる", cancel: "キャンセル", notNear: "図の長さの半分未満か、2倍を超えています。数字と、どの壁かを確かめてください。",
-    tap: "縦と横の壁を1か所ずつ測り、青い長さをタップして入力すると、寸法を直せます。", tapAcross: "直角の向きの壁も1か所測ると、縦と横の両方が合います。",
+    tap: "壁を実際に測ったら、青い長さをタップして直せます。", tapAcross: "直角の向きの壁も1か所測ると、縦と横の両方が合います。",
     by: (lengths) => `実測した壁（${lengths}）で補正しました。`, doubtful: "実測と図が15%以上違います。別の壁か、間取りが間違っているかもしれません。",
   },
 };
@@ -74,12 +86,13 @@ const japanese = !!navigator.language?.startsWith("ja");
 const T = TEXT[japanese ? "ja" : "en"];
 document.documentElement.lang = japanese ? "ja" : "en";
 for (const el of document.querySelectorAll("[data-t]")) el.textContent = T[el.dataset.t];
-$("demos").setAttribute("aria-label", T.demos);
+for (const el of document.querySelectorAll("[data-label]")) el.setAttribute("aria-label", T[el.dataset.label]);
 document.title = `${T.title} · visloc-rs`;
 const areaText = (m2) => (japanese ? [`${m2.toFixed(1)} ㎡`, `約${(m2 / JO).toFixed(1)}畳`] : [`${m2.toFixed(1)} m²`]);
 
 const video = $("video"), overlay = $("overlay"), paper = $("plan");
 let mode = null; // "camera", "demo", "finishing", "done"
+let getting = false; // the network is being loaded
 let network = null; // { backend } once the model is loaded
 let looking = null; // t of the frame at the network
 let planning = false; // a map is at the planner
@@ -108,10 +121,14 @@ const turn = (x, y, yaw) => [Math.cos(yaw) * x + Math.sin(yaw) * y, Math.cos(yaw
 
 // ---------------------------------------------------------------- workers
 
+/** What went wrong, in words that say what to do; the rest as it came. */
 const fail = (message) => {
   console.error(message);
-  $("error").textContent = message;
+  const known = /motion sensor access/.test(message) ? "motion" : /NotAllowed|Permission denied|not allowed by the user/i.test(message) ? "camera" : /no motion sensor data/.test(message) ? "none" : /Failed to fetch|Load failed|NetworkError|Hugging Face/i.test(message) ? "network" : null;
+  $("error").textContent = known ? T.problems[known] : message;
+  $("error").scrollIntoView({ block: "center" });
 };
+const words = (err) => (err?.name === "NotAllowedError" ? `NotAllowed: ${err.message}` : String(err?.message ?? err));
 // Less agreement than this between slightly other settings: in tests with real
 // rooms nearly all such plans were badly wrong (docs/floor_plan.md).
 const TRUSTED = 0.8;
@@ -132,7 +149,8 @@ planner.onmessage = ({ data: m }) => {
     plan.real = realWalls();
     mode = "done";
     document.body.classList.add("done");
-    status(plan.rooms.length ? "" : T.empty);
+    status("");
+    if (!plan.rooms.length) failed();
   } else timing.plan = smooth(timing.plan, m.ms);
   planning = false;
   if (!m.final) judge();
@@ -145,8 +163,7 @@ depth.onmessage = ({ data: m }) => {
     network = m;
     $("model-state").textContent = `${T.loaded} (${m.backend === "webgpu" ? "GPU" : "CPU"})`;
     $("model-slow").textContent = m.backend === "webgpu" ? "" : `${T.slow} (GPU: ${m.reason})`;
-    $("model-get").hidden = true;
-    $("b-start").disabled = false;
+    ready(1);
   } else if (m.type === "depth") {
     timing.depth = smooth(timing.depth, m.ms);
     if (m.t !== looking) return;
@@ -155,20 +172,35 @@ depth.onmessage = ({ data: m }) => {
   } else if (m.type === "error") {
     looking = null;
     fail(`depth: ${m.message}`);
-    if (m.during === "load") modelMissing();
+    if (m.during === "load") {
+      modelMissing();
+      $("b-model").hidden = false;
+    }
   }
 };
 
 // ---------------------------------------------------------------- the network's file
 
+/** How far the network's loading is, 0 to 1, or null if nobody asked yet or it
+ * failed. Its button starts the camera only from a tap of its own: phones ask
+ * for the motion sensors only then. */
+function ready(part) {
+  $("b-start").disabled = !network;
+  $("b-start").textContent = network ? T.begin : part > 0 && part < 1 ? `${T.preparing} ${Math.floor(100 * part)}%` : T.preparing;
+  $("got").hidden = $("first-time").hidden = !!network;
+  $("got").value = part ?? 0;
+  getting = part !== null;
+}
+
 function modelMissing() {
   $("model-state").textContent = T.missing;
-  $("model-get").hidden = false;
-  for (const id of ["b-model", "b-model-file"]) $(id).disabled = false;
+  ready(null);
 }
 
 function useModel(buffer) {
   $("model-state").textContent = T.loading;
+  $("b-model").hidden = true;
+  ready(1);
   depth.postMessage({ type: "load", model: buffer }, [buffer]);
 }
 
@@ -179,7 +211,8 @@ async function cachedModel() {
 
 async function downloadModel() {
   $("error").textContent = "";
-  for (const id of ["b-model", "b-model-file"]) $(id).disabled = true;
+  $("b-model").hidden = true;
+  ready(0);
   try {
     const response = await fetch(MODEL.url, { referrerPolicy: "no-referrer", credentials: "omit" });
     if (!response.ok) throw new Error(`Hugging Face: ${response.status}`);
@@ -190,7 +223,7 @@ async function downloadModel() {
       if (done) break;
       chunks.push(value);
       got += value.length;
-      $("model-state").textContent = `${Math.min(99, Math.round((100 * got) / MODEL.bytes))} %`;
+      ready(Math.min(0.99, got / MODEL.bytes));
     }
     const buffer = await new Blob(chunks).arrayBuffer();
     const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", buffer))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -198,8 +231,9 @@ async function downloadModel() {
     await (await caches.open("visloc-plan")).put(MODEL.url, new Response(buffer.slice(0))).catch(() => {});
     useModel(buffer);
   } catch (err) {
-    fail(String(err.message ?? err));
+    fail(words(err));
     modelMissing();
+    $("b-model").hidden = false;
   }
 }
 
@@ -375,7 +409,7 @@ function judge() {
     }
     // Done stays done, unless the room became another one.
     finished = finished.filter(([a, b, area]) => !inside(room.outline, ...turn(a, b, plan.yaw)) || (Math.abs(room.area / area - 1) < 0.12 && seen(room) > 0.75));
-    if (finished.some(([a, b]) => inside(room.outline, ...turn(a, b, plan.yaw)))) {
+    if (isDone(room)) {
       guide.done = true;
       say(T.roomDone);
       return;
@@ -402,6 +436,21 @@ function judge() {
       say(T.roomDone);
     }
   }
+}
+
+const isDone = (room) => finished.some(([a, b]) => inside(room.outline, ...turn(a, b, plan.yaw)));
+
+/** No plan came out: what was seen, and what to do otherwise. */
+function failed() {
+  document.body.classList.add("empty");
+  const lacks = lacking({ moved: spread(path, Infinity), floor: steady(0), ceiling: steady(1) });
+  $("lacks").replaceChildren(...["lackMoved", "lackFloor", "lackCeiling", "lackWalls"].map((key) => {
+    const item = document.createElement("li"), missing = lacks.includes(key);
+    item.dataset.sign = missing ? "→" : "✓";
+    item.classList.toggle("ok", !missing);
+    item.textContent = T[key][missing ? 1 : 0];
+    return item;
+  }));
 }
 
 // ---------------------------------------------------------------- drawing
@@ -474,7 +523,8 @@ function draw() {
     const forward = quatMatrix(now.q).map((row) => row[2]);
     where = { at: turn(now.p[0], now.p[1], yaw), facing: turn(forward[0], forward[1], yaw) };
   }
-  drawn = drawPlan(c, w, h, shown(), { mark: mode === "done" ? mark : null, path: live ? path.map((p) => turn(...p, yaw)) : null, phone: where, areaText, margins: mode === "done" ? [100, 36, 170, 36] : [70, 30, 74, 30] });
+  const warned = !$("note").hidden && $("note").classList.contains("warning");
+  drawn = drawPlan(c, w, h, shown(), { mark: mode === "done" ? mark : null, path: live ? path.map((p) => turn(...p, yaw)) : null, phone: where, areaText, pending: live ? (room) => (isDone(room) ? null : T.measuring) : null, margins: mode === "done" ? [warned ? 88 + $("note").offsetHeight : 84, 36, 158, 36] : [22, 30, 66, 30] });
 }
 
 // ---------------------------------------------------------------- page
@@ -498,12 +548,20 @@ function count() {
   tick("t-ceiling", T.up, steady(1));
   tick("t-walls", T.wall, guide.done, part == null ? "–" : `${Math.min(99, Math.floor(100 * part))}%`);
   $("b-finish").classList.toggle("main", rooms.length > 0 && rooms.every(complete) && guide.done);
-  const checked = mode !== "done" || !rooms.length ? "" : plan.agreement == null ? `${T.checking} ` : plan.agreement < TRUSTED ? "" : `${T.sure} `;
   const walls = mode === "done" && rooms.length > 0;
   $("b-measure").hidden = !walls;
   document.body.classList.toggle("measuring", walls);
-  const sizes = !walls ? "" : measured.length ? `${measuredText()} ${measured.length < 2 ? `${T.tapAcross} ` : ""}` : `${T.tap} `;
-  $("rough").textContent = `${sizes}${checked}${rooms.some((r) => r.unseen?.length) ? `${T.guessed} ` : ""}${plan?.real ? `${T.real(areaText(size(plan.real))[0])} ` : ""}${T.rough}`;
+  // A plan that may be wrong is to be filmed again, not kept.
+  const doubted = !walls || (plan.agreement ?? 1) < TRUSTED;
+  $("b-retry").classList.toggle("main", doubted);
+  $("b-image").classList.toggle("main", !doubted || !document.body.classList.contains("own"));
+  if (walls) {
+    const guessed = rooms.some((r) => r.unseen?.length);
+    $("legend").textContent = [guessed && T.guessed, plan.real && T.real(areaText(size(plan.real))[0])].filter(Boolean).join(" ");
+    $("sizes").textContent = measured.length ? `${measuredText()} ${measured.length < 2 ? T.tapAcross : ""}` : T.tap;
+    const checked = plan.agreement == null ? T.checking : plan.agreement < TRUSTED ? T.unsure : T.sure;
+    $("about-text").replaceChildren(...[checked, guessed && T.guessedWhy, T.measureWhy, T.rough].filter(Boolean).map((text) => Object.assign(document.createElement("div"), { textContent: text })));
+  }
   $("n-ceiling").textContent = heights() ? `${(plan.ceiling - plan.floor).toFixed(2)} m` : "–";
 }
 
@@ -563,6 +621,8 @@ async function begin(kind) {
   $("error").textContent = "";
   for (const id of ["b-start", "b-demo"]) $(id).disabled = true;
   mode = kind;
+  document.body.classList.remove("done", "empty");
+  document.body.classList.toggle("own", kind === "camera");
   timing.vio = timing.depth = timing.plan = 0;
   try {
     if (kind === "camera") await phone.startCamera();
@@ -577,7 +637,7 @@ async function begin(kind) {
     document.body.classList.add("running");
   } catch (err) {
     end();
-    fail(String(err.message ?? err));
+    fail(words(err));
   }
 }
 
@@ -596,7 +656,7 @@ async function showResult() {
     count();
     document.body.classList.add("running", "done");
   } catch (err) {
-    fail(String(err.message ?? err));
+    fail(words(err));
   }
 }
 
@@ -604,7 +664,7 @@ function end() {
   mode = null;
   looking = null;
   phone.stop();
-  document.body.classList.remove("running", "done");
+  document.body.classList.remove("running", "done", "empty", "own");
   status("");
   $("b-start").disabled = !network;
   $("b-demo").disabled = false;
@@ -674,10 +734,11 @@ function choose(name) {
 for (const b of document.querySelectorAll("[data-demo]")) b.onclick = () => choose(b.dataset.demo);
 
 // ?demo=home chooses the virtual home; ?speed=0.5 limits a demo's speed;
-// ?result opens its result.
+// ?result opens its result; ?debug shows how long each step takes.
 const query = new URLSearchParams(location.search);
 phone.speed = Number(query.get("speed")) || 1;
 choose(query.get("demo") === "home" ? "home" : "room");
+document.body.classList.toggle("debug", query.has("debug"));
 if (query.has("result")) showResult();
 // For tools/record_result.mjs.
 window.demoResult = () => {
@@ -687,11 +748,31 @@ window.demoResult = () => {
   return { yaw, floor, ceiling, rooms, doors, agreement, ...(real && { real }) };
 };
 
+const how = (open) => {
+  document.body.classList.toggle("how", open);
+  scrollTo(0, 0);
+};
+$("b-own").onclick = () => {
+  how(true);
+  if (!network && !getting) downloadModel();
+};
+$("b-home").onclick = () => {
+  $("error").textContent = "";
+  how(false);
+};
 $("b-start").onclick = () => begin("camera");
+$("b-retry").onclick = () => {
+  end();
+  begin("camera");
+};
+$("b-more").onclick = () => $("about").showModal();
 $("b-demo").onclick = () => begin("demo");
 $("b-result").onclick = showResult;
 $("b-finish").onclick = finish;
-$("b-back").onclick = end;
+$("b-back").onclick = () => {
+  end();
+  how(false);
+};
 $("b-image").onclick = saveImage;
 $("b-data").onclick = saveData;
 $("b-measure").onclick = () => askLength(nextWall());
@@ -710,5 +791,5 @@ $("model-file").onchange = async (e) => e.target.files[0] && useModel(await e.ta
 document.addEventListener("visibilitychange", () => document.hidden && mode === "camera" && finish());
 
 modelMissing();
-phone.load().catch((err) => fail(String(err.message ?? err)));
+phone.load().catch((err) => fail(words(err)));
 cachedModel().then((buffer) => buffer && useModel(buffer), () => {});

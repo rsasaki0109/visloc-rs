@@ -30,10 +30,11 @@ function middle(outline) {
  * in its axes, or null. `plan.real`, an outline, is drawn as a thin line. `areaText(m2)` labels rooms; `margins` (px) stay
  * free: top, right, bottom, left. `mark(room, wall)` tells how to write a wall's
  * length: "tap" (it can be tapped), "asked" (its wall in
- * the same colour), "measured", or nothing. Returns the walls on
+ * the same colour), "measured", or nothing. `pending(room)` gives a text
+ * for a room without sizes yet, or null. Returns the walls on
  * the paper, for finding the one tapped: [{ room, wall, a, b }].
  */
-export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, margins = [30, 40, 30, 40], mark = null }) {
+export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, margins = [30, 40, 30, 40], mark = null, pending = null }) {
   const walls = [];
   c.fillStyle = "#fff";
   c.fillRect(0, 0, w, h);
@@ -125,6 +126,7 @@ export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, m
     c.fillText(text, x, y);
   };
   for (const [n, r] of rooms.entries()) {
+    const wait = pending?.(r);
     c.strokeStyle = FLOORS[n % FLOORS.length];
     c.lineWidth = 5;
     c.lineJoin = "round";
@@ -141,7 +143,7 @@ export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, m
         c.stroke();
         c.restore();
       }
-      if (length * k < 34) return;
+      if (wait || length * k < 34) return;
       const angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
       c.save();
       c.translate((a[0] + b[0]) / 2 + (wall / 2 + 9) * Math.sin(angle), (a[1] + b[1]) / 2 - (wall / 2 + 9) * Math.cos(angle));
@@ -151,7 +153,7 @@ export function drawPlan(c, w, h, plan, { path = null, phone = null, areaText, m
       write(`${how === "measured" ? "✓ " : ""}${length.toFixed(2)} m`, 0, 0);
       c.restore();
     });
-    const [x, y] = at(middle(r.outline)), lines = areaText(r.area);
+    const [x, y] = at(middle(r.outline)), lines = wait ? [wait] : areaText(r.area);
     lines.forEach((line, i) => {
       font(i ? 13 : 17, i ? 400 : 600);
       c.fillStyle = INK;

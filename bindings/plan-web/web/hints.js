@@ -20,3 +20,9 @@ export function levelHint({ up, moved, floor, ceiling }) {
   if (moved < MOVED) return "move";
   return floor ? "ceilingMissing" : ceiling ? "floorMissing" : "levels";
 }
+
+/** The keys of what a recording without a plan lacked: at least one. */
+export function lacking({ moved, floor, ceiling }) {
+  const lacks = [moved < MOVED && "lackMoved", !floor && "lackFloor", !ceiling && "lackCeiling"].filter(Boolean);
+  return lacks.length ? [...lacks, "lackWalls"] : ["lackWalls"];
+}

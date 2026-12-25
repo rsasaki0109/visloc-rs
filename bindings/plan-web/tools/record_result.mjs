@@ -1,5 +1,5 @@
 // Plays a demo (room or home) to its end in headless Chromium and keeps its
-// result for the page's "Show only its result" (web/demo/*/result.json).
+// result for the page's "See the result" (web/demo/*/result.json).
 //
 // python3 ../wasm/serve.py --root web --port 8787 &
 // NODE_PATH=$(npm root -g) node tools/record_result.mjs room [http://127.0.0.1:8787/]

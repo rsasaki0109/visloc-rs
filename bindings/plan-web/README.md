@@ -24,7 +24,8 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   it has half floats, or on the CPU. On WebGPU it is first tried on
   `web/demo/check.jpg`.
 - `web/plan-worker.js`: the planner. `web/draw.js`: the plan's drawing.
-  `web/hints.js`: what to do until floor and ceiling are known.
+  `web/hints.js`: what to do until floor and ceiling are known, and what a
+  recording without a plan lacked. `?debug` shows how long each step takes.
   `web/measure.js`: corrects the sizes by walls somebody measured.
   `web/app.js`: the page.
 - `tools/make_demo.py`: writes `web/demo`: a real room of ARKitScenes, whose
@@ -32,14 +33,16 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
   (`?demo=home`). A demo plays as
   fast as the device keeps up with; `?speed=0.5` limits it.
 - `tools/record_result.mjs`: plays a demo to its end and keeps its result in
-  `web/demo`, which the start screen's second button, or `?result`, shows at
+  `web/demo`, which **See the result**, or `?result`, shows at
   once. Run it again when the demo or the method changes.
 
 ## The network
 
 [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
-(Apache-2.0), 50 MB. The start screen downloads it from Hugging Face when asked
-to, checks its SHA-256 and keeps it in the browser. The demo needs no network;
+(Apache-2.0), 50 MB. **Film my own room** opens the page on how to film, which
+meanwhile downloads it from Hugging Face, checks its SHA-256 and keeps it in the
+browser. The camera needs a second tap there: iPhones ask for the motion sensors
+only right after one. The demo needs no network;
 it plays disparity maps made beforehand.
 
 ## Checked so far
@@ -58,7 +61,9 @@ with the demo's virtual home:
 - Typing in measured walls (one, then one across it), tapping a wall, undoing it,
   the saved image and data, on both demos' results.
 - The camera path with a fake camera and synthetic motion events: starts,
-  estimates depth, finishes, goes back.
+  estimates depth, finishes without a plan, says what was missing, films again,
+  goes back. Also a download that fails and is repeated, and a refused camera or
+  motion sensor.
 
 The method was also run, outside the page, on recordings of 18 real rooms: see
 "Real rooms" in [docs/floor_plan.md](../../docs/floor_plan.md).
