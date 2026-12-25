@@ -104,6 +104,9 @@ const OPTIONAL_KEYS: &[&str] = &[
     // biases); needs vio_init_accel_average_s. See `init_static_bias` in
     // `vio::estimator`.
     "config.vio_init_static_bias",
+    // Solve the window in double precision (absent: false, upstream's
+    // float); see `BasaltConfig::estimator_config`.
+    "config.vio_double_precision",
     // Filter outliers after vio_filter_iteration LM iterations (upstream's
     // schedule) instead of after a full solve (absent: false).
     "config.vio_filter_upstream_schedule",
@@ -190,7 +193,15 @@ impl BasaltConfig {
     }
     pub fn estimator_config(&self) -> Result<EstimatorConfig, ConfigError> {
         Ok(EstimatorConfig {
-            scalar_mode: ScalarMode::UpstreamF32,
+            // Opt-in (`config.vio_double_precision`, not upstream).  An IMU
+            // far better than EuRoC's makes the normal equations too stiff
+            // for `f32`; it also needs smaller `vio_lm_lambda_*`, since the
+            // damping scales with their diagonal.
+            scalar_mode: if self.optional_bool("config.vio_double_precision")? {
+                ScalarMode::ExtendedF64
+            } else {
+                ScalarMode::UpstreamF32
+            },
             window: WindowPolicy {
                 max_states: self.value("config.vio_max_states")?,
                 max_kfs: self.value("config.vio_max_kfs")?,
@@ -473,6 +484,22 @@ mod tests {
             serde_json::to_string(&c).unwrap(),
             serde_json::to_string(&c).unwrap()
         );
+    }
+    #[test]
+    fn the_accurate_imu_variant_solves_in_double_precision() {
+        let pinned = BasaltConfig::from_json(FIX).unwrap();
+        assert_eq!(
+            pinned.estimator_config().unwrap().scalar_mode,
+            ScalarMode::UpstreamF32
+        );
+        let accurate = BasaltConfig::from_json(include_str!(
+            "../../../configs/basalt/variants/accurate_imu/config.json"
+        ))
+        .unwrap();
+        let e = accurate.estimator_config().unwrap();
+        assert_eq!(e.scalar_mode, ScalarMode::ExtendedF64);
+        assert_eq!(e.solver.lambda_initial, 1e-8);
+        assert_eq!(accurate.init_accel_average_s().unwrap(), Some(0.5));
     }
     #[test]
     fn unknown_and_missing_keys_rejected() {

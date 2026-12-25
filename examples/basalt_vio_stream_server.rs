@@ -42,7 +42,10 @@
 //!
 //! - `I t_ns gx gy gz ax ay az`: an IMU sample (rad/s, m/s^2, IMU frame).
 //! - `F t_ns cam0.png cam1.png`: a stereo frame. Every IMU sample up to and
-//!   including `t_ns` must have been sent before it.
+//!   including `t_ns` must have been sent before it. The first one levels the
+//!   pose: with the newest sample, or, if the config sets
+//!   `config.vio_init_accel_average_s`, with the mean over that many seconds
+//!   up to the frame, sent while the robot stands still.
 //! - `M query.png peer.png peer_depth.png [tx ty tz qx qy qz qw]`: where
 //!   the query camera is in the peer camera's frame, for two robots seeing
 //!   one place, optionally from a rough guess of it (below).
@@ -578,6 +581,30 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
+/// The IMU sample that levels the first pose, for a frame at `t_ns`: the
+/// newest one up to it, or with `span_s` the mean of those in that many
+/// seconds up to it, over which the platform must be at rest.
+fn levelling_sample(imu: &[ImuSample], t_ns: i64, span_s: Option<f64>) -> Option<ImuSample> {
+    let newest = *imu.iter().rev().find(|s| s.timestamp_ns <= t_ns)?;
+    let Some(span_s) = span_s else {
+        return Some(newest);
+    };
+    let from_ns = t_ns - (span_s * 1e9).round() as i64;
+    let span: Vec<&ImuSample> = imu
+        .iter()
+        .filter(|s| (from_ns..=t_ns).contains(&s.timestamp_ns))
+        .collect();
+    if span.is_empty() {
+        return Some(newest);
+    }
+    let n = span.len() as f64;
+    Some(ImuSample::new(
+        newest.timestamp_ns,
+        span.iter().map(|s| s.gyro_rad_s).sum::<Vector3<f64>>() / n,
+        span.iter().map(|s| s.accel_m_s2).sum::<Vector3<f64>>() / n,
+    ))
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("basalt_vio_stream_server: {error}");
@@ -614,6 +641,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         config.values.entry(key.to_string()).or_insert(value);
     }
+    let level_over_s = config.init_accel_average_s()?;
     let mut adapter = BasaltVioEstimatorAdapter::from_config(&calibration, &config)?;
     adapter.estimator.set_lean_marg_data(true);
     if args.moving_tracks {
@@ -768,8 +796,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let cam0 = read_camera_image(fields[2])?;
                 let cam1 = read_camera_image(fields[3])?;
                 // As EurocSensorDataset::frame: the samples after the last
-                // frame through this one; frame zero also levels its pose
-                // with the first sample at or after it.
+                // frame through this one; frame zero also levels its pose,
+                // with the newest sample or the mean over
+                // `config.vio_init_accel_average_s`.
                 let interval: Vec<ImuSample> = imu
                     .iter()
                     .filter(|s| last_frame_ns.is_none_or(|p| s.timestamp_ns > p))
@@ -777,7 +806,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .copied()
                     .collect();
                 let initialization_imu = (frame_id == 0)
-                    .then(|| imu.iter().rev().find(|s| s.timestamp_ns <= t_ns).copied())
+                    .then(|| levelling_sample(&imu, t_ns, level_over_s))
                     .flatten();
                 imu.retain(|s| s.timestamp_ns > t_ns);
                 let frame = EurocSensorFrame {
@@ -998,6 +1027,33 @@ mod tests {
         let after = corrected_frame(&solution, &vio, 3, &vio[&3].1);
         assert!((before.translation - Vector3::new(1.0, 0.0, 0.0)).norm() < 1e-9);
         assert!((after.translation - Vector3::new(3.0, 0.5, 0.0)).norm() < 1e-9);
+    }
+
+    #[test]
+    fn the_first_pose_levels_with_the_mean_over_the_rest() {
+        let sample = |k: i64| {
+            let sway = if k % 2 == 0 { 0.2 } else { -0.2 };
+            ImuSample::new(
+                k * 5_000_000,
+                Vector3::zeros(),
+                Vector3::new(sway, 0.0, 9.81),
+            )
+        };
+        // Shaken hard before the span, swaying evenly over it.
+        let mut imu: Vec<ImuSample> = (0..=119).map(sample).collect();
+        for s in &mut imu[..10] {
+            s.accel_m_s2.x = 50.0;
+        }
+        let t_ns = 119 * 5_000_000;
+        let one = levelling_sample(&imu, t_ns, None).unwrap();
+        assert_eq!(one.accel_m_s2.x, -0.2);
+        let mean = levelling_sample(&imu, t_ns, Some(0.495)).unwrap();
+        assert!(mean.accel_m_s2.x.abs() < 1e-12, "{:?}", mean.accel_m_s2);
+        assert_eq!(mean.timestamp_ns, t_ns);
+        // Nothing within the span: the newest sample.
+        let late = levelling_sample(&imu, 10_000_000_000, Some(0.5)).unwrap();
+        assert_eq!(late.accel_m_s2.x, -0.2);
+        assert!(levelling_sample(&imu, -1, Some(0.5)).is_none());
     }
 
     #[test]

@@ -6,6 +6,59 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc doctor` (new crate `visloc-doctor`): finds out why a camera + IMU
+  recording does not work with SLAM, without running any. It checks
+  timestamps, gaps, units, images and noise values, and compares the
+  rotation the images show with the gyroscope's to find an inverted or
+  permuted camera-IMU rotation, a time offset, a left-handed or wrongly
+  scaled gyroscope and a wrong focal length. Reads rosbag2 files (MCAP and
+  sqlite3) without ROS and EuRoC-layout recordings, with their
+  `camera_info`, their `sensor.yaml` or Kalibr results; `--json` for scripts
+  ([docs/doctor.md](docs/doctor.md)).
+- `config.vio_double_precision` (off): solve the Basalt VIO window in double
+  precision, and `configs/basalt/variants/accurate_imu/config.json`, which
+  sets it with a lighter damping for an IMU far better than EuRoC's. With the
+  EuRoC config such an IMU's true noise made the VIO worse (0.31 to 6.25 m on
+  three simulated drone flights), because the solver stopped far from the
+  solution; with this one the error is 0.21 m.
+- `basalt_vio_stream_server` honours `config.vio_init_accel_average_s`: it
+  levels the first pose with the mean of the IMU samples sent in that many
+  seconds up to the first frame. It was ignored there.
+- `PoseGraphConfig::loop_sigma_scale` and `basalt_vio_stream_server
+  --loop-sigma-scale S`: weight a pose graph loop as if its noise were S
+  times its own, with the same outlier gate. Loops of one keyframe share
+  their errors, and a few of them could move the pose by most of a metre.
+- Browser VIO (`bindings/wasm`, the site's `slam/`): **Splat** trains a
+  Gaussian splat of what the camera films, live on the tracker's keyframes
+  and then afresh on their refined path, without an SfM. For it:
+  - `visloc_sfm_web::live` refines a tracked path (ORB matches between
+    keyframes that see the same place, bundle adjustment of poses, one focal
+    factor and points), `visloc_sfm_web::capture` turns keyframes into
+    training views and gaussians; `examples/live.rs` runs both natively.
+  - **Train more** goes on with a finished splat (`SplatRun::pause` and
+    `resume`, `Trainer::context`; `GpuContext` is `Clone`).
+  - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
+    while it trains.
+- Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian
+  splat** trains a splat of the photos on the device, on WebGPU, for about a
+  minute, showing it as it trains, and saves `.ply` and `.splat`. For it:
+  - `Trainer::from_images` (images in memory), `step_async`,
+    `render_async`, `scene_async`, `take_mean_loss_async` and
+    `set_total_steps`; the blocking methods drive the same code.
+  - A `trainer` feature of `visloc-gsplat-train`: the wgpu trainer without
+    the rest of `gpu`, which also builds for wasm32.
+  - `TrainConfig::quick_preset`, a schedule for hundreds to a few thousand
+    steps.
+  - A rasterizer backward pass without subgroup operations
+    (`Renderer::set_portable_backward`), used where the device has none and
+    in browsers, so training no longer needs the `SUBGROUP` feature (the
+    geometry losses still do).
+  - `visloc_gsplat_render::Present`, moved from `bindings/splat-web`.
+- `visloc_mvs` orthophotos (and the browser SfM's) even out the photos'
+  exposures and blend their coarse colours across the seams:
+  `RasterOptions::balance_colours`, on by default. `Orthophoto::source` says
+  which photo each pixel shows, and `Orthophoto::seam_step` measures the
+  seams. See docs/web-wasm-sfm_plan.md §9.
 - `basalt_vio_stream_server --match-quality Q`: the weakest corner `M`
   uses, as a share of the image's strongest, 0.01 by default. At 0.003 with
   `--match-depth 64`, views of dark paving under a skyline matched that
