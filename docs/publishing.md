@@ -5,8 +5,8 @@
 ## Publish Order
 
 `visloc-rs` depends on every crate below (the GPU crates as optional
-dependencies, which crates.io still requires to exist), so all seventeen
-workspace crates must be published. With cargo 1.90 or newer the simplest
+dependencies, which crates.io still requires to exist), and the
+`visloc` command is in `visloc-doctor`, so all workspace crates must be published. With cargo 1.90 or newer the simplest
 route is to let cargo order them:
 
 ```sh
@@ -28,13 +28,14 @@ To publish crate by crate instead, use this order:
 11. `visloc-objects`
 12. `visloc-navigation`
 13. `visloc-map-localize`
-14. `visloc-gsplat-core`
-15. `visloc-gsplat-render`
-16. `visloc-sift-gpu`
-17. `visloc-ba-gpu`
-18. `visloc-mvs`
-19. `visloc-gsplat-train`
-20. `visloc-rs`
+14. `visloc-doctor`
+15. `visloc-gsplat-core`
+16. `visloc-gsplat-render`
+17. `visloc-sift-gpu`
+18. `visloc-ba-gpu`
+19. `visloc-mvs`
+20. `visloc-gsplat-train`
+21. `visloc-rs`
 
 The order follows internal dependencies (optional ones marked `?`):
 
@@ -49,6 +50,7 @@ The order follows internal dependencies (optional ones marked `?`):
 - `visloc-objects` has no internal dependencies.
 - `visloc-navigation` depends on `visloc-core`, `visloc-vision`, and `visloc-localization`.
 - `visloc-map-localize` depends on `visloc-core`, `visloc-vision`, `visloc-localization`, `visloc-io`, and `visloc-basalt`.
+- `visloc-doctor` depends on `visloc-core`, `visloc-vision`, and `visloc-io`.
 - `visloc-gsplat-core` depends on `visloc-core` and `visloc-io?`.
 - `visloc-gsplat-render` depends on `visloc-gsplat-core`.
 - `visloc-sift-gpu` depends on `visloc-vision` and `visloc-gsplat-render`.

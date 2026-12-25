@@ -45,6 +45,7 @@ visloc-basalt
 visloc-objects
 visloc-navigation
 visloc-map-localize
+visloc-doctor
 visloc-gsplat-core
 visloc-gsplat-render
 visloc-sift-gpu
