@@ -962,12 +962,13 @@ function onStart(m) {
     startTryMs = Math.max(startTryMs, ms);
   }
   emit("vio-start", {
-    kind: m.start, ms: Math.round(ms), usualMs: Math.round(usual), tries: startTries, speed: m.startSpeed, inliers: m.startInliers, resets: m.resets,
+    kind: m.start, ms: Math.round(ms), usualMs: Math.round(usual), tries: startTries, speed: m.startSpeed, inliers: m.startInliers, clockOffsetMs: m.clockOffsetMs, resets: m.resets,
   });
   if (m.start === "failed") return;
   const cost = startTries ? ` · solved in ${startTryMs.toFixed(0)} ms, ${startTries} ${startTries > 1 ? "tries" : "try"}` : "";
   const how = { still: "held still", carried: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s, as before the reset`, moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
-  $("start-info").textContent = `started ${how}${cost}`;
+  const clock = m.clockOffsetMs ? ` · camera clock ${Math.abs(m.clockOffsetMs).toFixed(0)} ms ${m.clockOffsetMs > 0 ? "behind" : "ahead"}, corrected` : "";
+  $("start-info").textContent = `started ${how}${cost}${clock}`;
   $("start-info").hidden = false;
   startTries = startTryMs = 0;
 }
