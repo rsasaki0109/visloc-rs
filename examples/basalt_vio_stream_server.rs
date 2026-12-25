@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--static-hold] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--loop-tilt DEG] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--static-hold] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -26,6 +26,10 @@
 //! loops, which lets it drift only about 0.2 m over 500 keyframes: a prior
 //! at its own noise corrects a metre of drift only partly, at 0.25 most of
 //! it.
+//! `--loop-tilt DEG` (off): leave out of the pose graph a loop whose rotation is
+//! off the VIO's by more than this in roll and pitch. Gravity keeps those from
+//! drifting, so the difference is the loop's error, and shows in its yaw and
+//! position too.
 //! `--loop-pointwise DEG`: fit a loop's relative pose for the pose graph to
 //! the angles between stereo points and rays (inliers within DEG) instead of
 //! rigidly to the points; for points tens of metres away.
@@ -415,6 +419,7 @@ struct Args {
     loop_depth: Option<f64>,
     loop_sigma: Option<f64>,
     loop_sigma_scale: Option<f64>,
+    loop_tilt: Option<f64>,
     prior_sigma_scale: Option<f64>,
     loop_pointwise: Option<f64>,
     moving_tracks: bool,
@@ -436,6 +441,7 @@ fn parse_args() -> Result<Args, String> {
     let mut loop_depth = None;
     let mut loop_sigma = None;
     let mut loop_sigma_scale = None;
+    let mut loop_tilt = None;
     let mut prior_sigma_scale = None;
     let mut loop_pointwise = None;
     let mut moving_tracks = false;
@@ -504,6 +510,15 @@ fn parse_args() -> Result<Args, String> {
                 }
                 loop_sigma_scale = Some(scale);
             }
+            "--loop-tilt" => {
+                let degrees: f64 = value()?
+                    .parse()
+                    .map_err(|_| "--loop-tilt takes an angle in degrees")?;
+                if !(degrees.is_finite() && degrees > 0.0) {
+                    return Err("--loop-tilt takes an angle above 0".into());
+                }
+                loop_tilt = Some(degrees);
+            }
             "--prior-sigma-scale" => {
                 prior_sigma_scale = Some(
                     value()?
@@ -540,6 +555,7 @@ fn parse_args() -> Result<Args, String> {
         loop_depth,
         loop_sigma,
         loop_sigma_scale,
+        loop_tilt,
         prior_sigma_scale,
         loop_pointwise,
         moving_tracks,
@@ -650,6 +666,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(scale) = args.loop_sigma_scale {
         pose_graph_config.loop_sigma_scale = scale;
+    }
+    if let Some(degrees) = args.loop_tilt {
+        pose_graph_config.max_loop_tilt = degrees.to_radians();
     }
     if let Some(sigma) = args.loop_sigma {
         pose_graph_config.loop_position_sigma = sigma;

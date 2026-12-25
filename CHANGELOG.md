@@ -44,6 +44,11 @@ All notable changes to `visloc-rs` will be documented here.
   --loop-sigma-scale S`: weight a pose graph loop as if its noise were S
   times its own, with the same outlier gate. Loops of one keyframe share
   their errors, and a few of them could move the pose by most of a metre.
+- `PoseGraphConfig::max_loop_tilt` and `basalt_vio_stream_server --loop-tilt
+  DEG` (off): leave out a loop whose rotation is off the VIO's by more than
+  this in roll and pitch, which gravity keeps from drifting. On three recorded
+  simulated flights 0.2 degrees takes the mean error from 0.44 to 0.42, 0.38
+  to 0.33 and 0.28 to 0.23 m.
 - Browser VIO (`bindings/wasm`, the site's `slam/`): **Splat** trains a
   Gaussian splat of what the camera films, live on the tracker's keyframes
   and then afresh on their refined path, without an SfM. For it:
