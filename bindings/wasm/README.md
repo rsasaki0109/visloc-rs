@@ -292,6 +292,28 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   1.7 m a step, and a stretch of advio-01 that starts on a moving escalator,
   which at constant speed no IMU can tell from standing. The filter itself
   (2 px against none) costs up to 5 ms on a 30 ms frame (one native thread).
+- **Gyroscope noise:** 0.0072 rad/s/√Hz while the phone shakes, less while it
+  turns smoothly. That density is far above the sensor's own: it covers what
+  a small timing error makes of a shaking phone's rotation, which grows with
+  the angular acceleration. When the RMS of that over the last 0.3 s is under
+  4 rad/s², the density shrinks in proportion, down to a tenth. Walking has a
+  median of 4 to 15 rad/s² on ADVIO, a smooth turn 1 to 2. In such a turn on
+  advio-01, blurred and with people crossing, the landmarks fell from about
+  200 to a few, and those outweighed the gyroscope: the estimate tilted by
+  2-4° in a quarter of a second, took gravity for motion and ran away, where
+  the gyroscope alone stayed within about 1° over 2.5 s.
+
+  | | Fixed | By the shaking |
+  |---|---|---|
+  | advio-01, 35 starts (clock 0 or ±10 ms off): ran away | 12 | 1 |
+  | of those, 27 not used to choose it | 6 | 1 |
+  | ADVIO, 16 stretches of 40 s, 7 walks: mean ATE | 0.976 m | 0.989 m |
+  | ADVIO, 8 stretches of 30 s, clock ±30 ms: mean ATE | 0.90 m | 0.91 m |
+  | Simulator, 21 recordings with this density: mean ATE | 0.36 m | 0.29 m |
+
+  Of the 16 stretches 4 got more than 2 % worse and 1 better. A third of the
+  density throughout gave 1.02 m there, and a tenth lost track. The simulator
+  uses its sensor's density, below the tenth, and is not affected.
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and
