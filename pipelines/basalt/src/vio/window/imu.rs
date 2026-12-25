@@ -70,7 +70,15 @@ impl WindowProblem {
             )
             .ok()?
         } else {
-            whitened_preintegration_factor(from, to, &delta, self.gravity_world).ok()?
+            whitened_preintegration_factor_fej(
+                from,
+                to,
+                jac_from,
+                jac_to,
+                &delta,
+                self.gravity_world,
+            )
+            .ok()?
         };
         let diagnostic_lm_iteration = active_diagnostic_lm_iteration();
         emit_imu_factor_input_diagnostic(
@@ -233,7 +241,15 @@ impl WindowProblem {
             )
             .ok()?
         } else {
-            whitened_preintegration_factor(from, to, &delta, base.gravity_world).ok()?
+            whitened_preintegration_factor_fej(
+                from,
+                to,
+                &jac_from_owned,
+                &jac_to_owned,
+                &delta,
+                base.gravity_world,
+            )
+            .ok()?
         };
         let mut jacobian = DMatrix::zeros(factor.residual.len(), base.state_dof());
         jacobian

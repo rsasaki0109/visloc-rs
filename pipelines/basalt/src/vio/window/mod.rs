@@ -7,7 +7,7 @@
 
 use super::aom::{
     active_diagnostic_lm_iteration, anchored_visual_reprojection_factor_f32_with_time_cam_fej_mode,
-    anchored_visual_reprojection_factor_with_time_cam, back_substitute_landmark,
+    anchored_visual_reprojection_factor_with_time_cam_fej, back_substitute_landmark,
     back_substitute_landmark_upstream_f32_with_track, emit_full70_factor_oracle,
     full70_f32_bits_matrix, full70_f32_bits_vector, landmark_nullspace_projection,
     landmark_nullspace_projection_f32, lm_trial_vector_fingerprint, prior_factor,
@@ -28,7 +28,7 @@ use crate::imu::{
     preintegration_f32_expression_trace, preintegration_f32_rotation_producer_trace,
     preintegration_f32_stages_fej_mode, preintegration_residual_f32,
     whitened_bias_random_walk_factor, whitened_bias_random_walk_factor_upstream_f32,
-    whitened_preintegration_factor, whitened_preintegration_factor_upstream_f32_fej_mode,
+    whitened_preintegration_factor_fej, whitened_preintegration_factor_upstream_f32_fej_mode,
     BiasRandomWalkNoise, ImuNoiseModel, ImuPreintegratedDelta,
 };
 use crate::timing::TimingStart;

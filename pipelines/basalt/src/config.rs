@@ -500,6 +500,10 @@ mod tests {
         assert_eq!(e.scalar_mode, ScalarMode::ExtendedF64);
         assert_eq!(e.solver.lambda_initial, 1e-8);
         assert_eq!(accurate.init_accel_average_s().unwrap(), Some(0.5));
+        // The key named after the accelerometer weights the gyro's bias.
+        assert!(e.init_static_bias);
+        assert_eq!(e.initial_accel_bias_weight, 1.0e9);
+        assert_eq!(e.initial_gyro_bias_weight, 1.0e5);
     }
     #[test]
     fn unknown_and_missing_keys_rejected() {

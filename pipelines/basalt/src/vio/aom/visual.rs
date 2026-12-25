@@ -126,6 +126,39 @@ pub(crate) fn anchored_visual_reprojection_factor_with_time_cam(
     same_time_cam_id: bool,
     config: FactorConfig,
 ) -> Option<AnchoredVisualFactor> {
+    anchored_visual_reprojection_factor_with_time_cam_fej(
+        camera,
+        anchor_imu_pose,
+        anchor_imu_pose,
+        anchor_t_imu_cam,
+        target_imu_pose,
+        target_imu_pose,
+        target_t_imu_cam,
+        landmark,
+        observation,
+        same_time_cam_id,
+        config,
+    )
+}
+
+/// [`anchored_visual_reprojection_factor_with_time_cam`] with Basalt's FEJ
+/// split: the residual and the projection are at the current poses, the
+/// relative pose's derivatives at `anchor_fej`/`target_fej`, where the
+/// marginalization prior was taken for a pose it covers.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn anchored_visual_reprojection_factor_with_time_cam_fej(
+    camera: &DoubleSphereCamera,
+    anchor_imu_pose: &SE3,
+    anchor_fej: &SE3,
+    anchor_t_imu_cam: &SE3,
+    target_imu_pose: &SE3,
+    target_fej: &SE3,
+    target_t_imu_cam: &SE3,
+    landmark: &InverseDistanceLandmark,
+    observation: Point2<f64>,
+    same_time_cam_id: bool,
+    config: FactorConfig,
+) -> Option<AnchoredVisualFactor> {
     if !config.observation_stddev.is_finite() || config.observation_stddev <= 0.0 {
         return None;
     }
@@ -183,7 +216,7 @@ pub(crate) fn anchored_visual_reprojection_factor_with_time_cam(
         (Matrix6::zeros(), Matrix6::zeros())
     } else {
         let mut anchor_rotation_blocks = Matrix6::zeros();
-        let r_w_i_anchor_inv = anchor_imu_pose
+        let r_w_i_anchor_inv = anchor_fej
             .rotation
             .inverse()
             .to_rotation_matrix()
@@ -196,7 +229,7 @@ pub(crate) fn anchored_visual_reprojection_factor_with_time_cam(
             .copy_from(&r_w_i_anchor_inv);
 
         let mut target_rotation_blocks = Matrix6::zeros();
-        let r_w_i_target_inv = target_imu_pose
+        let r_w_i_target_inv = target_fej
             .rotation
             .inverse()
             .to_rotation_matrix()
@@ -209,7 +242,10 @@ pub(crate) fn anchored_visual_reprojection_factor_with_time_cam(
             .copy_from(&r_w_i_target_inv);
 
         (
-            target_camera_from_anchor_imu.adjoint() * anchor_rotation_blocks,
+            target_camera_from_imu
+                .compose(&target_fej.inverse().compose(anchor_fej))
+                .adjoint()
+                * anchor_rotation_blocks,
             -(target_camera_from_imu.adjoint() * target_rotation_blocks),
         )
     };
