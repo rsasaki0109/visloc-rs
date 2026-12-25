@@ -1,0 +1,39 @@
+[package]
+name = "visloc-doctor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Finds out why a camera + IMU recording does not work with SLAM: checks timestamps, units, images and calibration, and says what to fix."
+readme.workspace = true
+documentation = "https://docs.rs/visloc-doctor"
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[bin]]
+name = "visloc"
+path = "src/bin/visloc.rs"
+# The library and the binary would both document as `visloc`-something; keep
+# the library's page.
+doc = false
+
+[dependencies]
+lz4_flex = { version = "0.14", default-features = false, features = ["frame", "safe-decode", "safe-encode", "std"] }
+nalgebra = { workspace = true }
+rayon = { workspace = true }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = { workspace = true }
+visloc-core = { path = "../../crates/core", version = "0.6.0" }
+visloc-io = { path = "../../crates/io", version = "0.6.0", features = ["image-io"] }
+visloc-vision = { path = "../../crates/vision", version = "0.6.0" }
+yaml-rust2 = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+rand = { workspace = true }

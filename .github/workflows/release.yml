@@ -1,7 +1,7 @@
 name: release
 
 # A version tag's release: the GitHub release with prebuilt command-line
-# binaries: `gsplat_photos` (photos to SfM, splats and a mesh), `visloc_mvs`
+# binaries: `visloc` (`visloc doctor`, docs/doctor.md), `gsplat_photos` (photos to SfM, splats and a mesh), `visloc_mvs`
 # (dense multi-view stereo), `colmap_incremental_mapper` and `visloc_web`
 # (the browser UI, which runs the `gsplat_photos` next to it), and the same
 # tools as a container image on ghcr.io (`ghcr.io/rsasaki0109/visloc-rs`,
@@ -124,6 +124,7 @@ jobs:
           cargo build --release --locked -p visloc-gsplat-train --features "gpu euroc" --example gsplat_photos
           cargo build --release --locked -p visloc-mvs --features gpu --example mvs
           cargo build --release --locked -p visloc-rs --example colmap_incremental_mapper --example visloc_web
+          cargo build --release --locked -p visloc-doctor --bin visloc
 
       - name: Package
         shell: bash
@@ -134,6 +135,7 @@ jobs:
           mkdir "$name"
           src=target/release/examples
           cp "$src/gsplat_photos$exe" "$src/colmap_incremental_mapper$exe" "$src/visloc_web$exe" "$name/"
+          cp "target/release/visloc$exe" "$name/"
           # `mvs` is the example's name in the repository; ship it under a
           # name that says what it is.
           cp "$src/mvs$exe" "$name/visloc_mvs$exe"
@@ -142,6 +144,8 @@ jobs:
           visloc-rs ${TAG} (${{ matrix.target }})
           https://github.com/rsasaki0109/visloc-rs
 
+          visloc doctor              finds out why a camera + IMU recording does not work with SLAM
+                                     (visloc --help; docs/doctor.md)
           gsplat_photos              photos -> SfM (COLMAP model), 3D Gaussian splats and a mesh
                                      (gsplat_photos --help; docs/photos_to_splat.md)
           visloc_mvs                 dense multi-view stereo from a COLMAP model

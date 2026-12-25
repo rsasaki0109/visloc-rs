@@ -16,6 +16,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc doctor` (new crate `visloc-doctor`): finds out why a camera + IMU
+  recording does not work with SLAM, without running any. It checks
+  timestamps, gaps, units, images and noise values, and compares the
+  rotation the images show with the gyroscope's to find an inverted or
+  permuted camera-IMU rotation, a time offset, a left-handed or wrongly
+  scaled gyroscope and a wrong focal length. Reads rosbag2 files (MCAP and
+  sqlite3) without ROS and EuRoC-layout recordings, with their
+  `camera_info`, their `sensor.yaml` or Kalibr results; `--json` for scripts
+  ([docs/doctor.md](docs/doctor.md)).
 - `PoseGraphConfig::loop_sigma_scale` and `basalt_vio_stream_server
   --loop-sigma-scale S`: weight a pose graph loop as if its noise were S
   times its own, with the same outlier gate. Loops of one keyframe share

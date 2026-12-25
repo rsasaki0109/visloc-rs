@@ -53,9 +53,9 @@ fn decodes_jpeg_as_grayscale_image() {
 
 #[test]
 fn colmap_grayscale_uses_float_rounding_and_ignores_alpha() {
-    // The blue-only pixel exercises the observable difference from the
-    // image crate's integer/floor conversion: 0.0722*7 is below one, but
-    // COLMAP's +0.5f rounds it to one.
+    // The blue-only pixel tells rounding from cutting off: 0.0722*7 is below
+    // one, but COLMAP's +0.5f rounds it to one. The image crate does the same
+    // since 0.25.10.
     let buffer = ImageBuffer::from_fn(3, 1, |x, _| match x {
         0 => Rgba([0, 0, 7, 0]),
         1 => Rgba([10, 20, 30, 255]),
@@ -67,10 +67,10 @@ fn colmap_grayscale_uses_float_rounding_and_ignores_alpha() {
         .unwrap();
 
     let image = decode_common_image_colmap_grayscale(bytes.get_ref()).unwrap();
-    let legacy = decode_common_image(bytes.get_ref()).unwrap();
+    let ordinary = decode_common_image(bytes.get_ref()).unwrap();
 
     assert_eq!(image.pixels(), &[1.0 / 255.0, 19.0 / 255.0, 1.0]);
-    assert_eq!(legacy.pixels()[0], 0.0);
+    assert_eq!(ordinary.pixels()[0], 1.0 / 255.0);
 }
 
 #[test]

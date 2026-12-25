@@ -58,6 +58,31 @@ below are this SLAM on real data, from smart glasses to underwater ROVs.
   <sub>5,822 photos of a city block &rarr; 5,583 camera poses &rarr; 4.7M-gaussian splat &rarr; 5.9M-triangle mesh in 2.5 h, one <code>gsplat_photos</code> command, no COLMAP or Python, orbited from high above where no input photo was taken. <a href="docs/photos_to_splat.md">Details</a>.</sub>
 </p>
 
+## Your own sensor does not work? Ask the doctor
+
+SLAM that drifts off or keeps resetting on your own camera and IMU rarely says
+why. `visloc doctor` does. It checks the recording and its calibration in about
+15 seconds, without running any SLAM, so it helps with ORB-SLAM3, OpenVINS or
+VINS-Fusion as much as with visloc-rs:
+
+```text
+$ visloc doctor V1_01_easy
+✗ cam0: the image timestamps are off  [time-offset]
+    images match the gyroscope best -29.7 ms from their timestamps
+    → Set the time offset to -0.0297 s (t_imu = t_cam + offset, Kalibr's timeshift_cam_imu), ...
+✗ cam0: the camera-IMU transform is the wrong way round  [extrinsics-inverted]
+    178.4° from what the recording shows, 0.2° when inverted
+    → Invert the 4x4 matrix. EuRoC's T_BS takes camera points to the body, Kalibr's T_cam_imu ...
+✓ IMU timestamps: 29120 samples at 200 Hz, 0 missing
+✓ Accelerometer units: 9.781 in the recording's quietest moments, gravity is 9.81 m/s²
+```
+
+<sub>Shortened output for EuRoC V1_01_easy, broken on purpose: images 30 ms late, extrinsics inverted.</sub>
+
+It reads ROS 2 bags (MCAP and sqlite3, no ROS needed), EuRoC-layout recordings
+and Kalibr results: `visloc doctor my_bag/ --calib camchain-imucam.yaml`.
+**[What it checks, how well, and what it cannot see](docs/doctor.md)**.
+
 ## In a nutshell
 
 visloc-rs turns camera images (optionally with an IMU) into camera poses, 3D
@@ -108,6 +133,9 @@ cargo run --release --example basalt_euroc_online_slam_demo --features basalt-lm
   --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
   --out-dir target/basalt_mh01_online
 
+# Why does SLAM fail on my recording?
+cargo run --release -p visloc-doctor -- doctor /path/to/recording --calib camchain-imucam.yaml
+
 # Smallest end-to-end check: localize a synthetic query, no data needed
 cargo run --example localize_dummy
 ```
@@ -118,7 +146,7 @@ cargo run --example localize_dummy
 - **Python:** `pip install visloc` ([bindings](bindings/python/README.md))
 - **ROS 2:** VIO and map-localization nodes, no ROS install needed to build ([ros2/visloc-ros2](ros2/visloc-ros2/README.md)), with Nav2 integration ([navigation](docs/navigation.md))
 - **Copper (copper-rs):** the stereo-inertial VIO, the VIO with the online mapper (loop closure + global BA) and map localization as Copper tasks, including the ROS 2 nodes' wheel odometry fusion and calibration, map priors and recovery requests (fed back through a loop channel), with a EuRoC playback source ([copper/cu-visloc](copper/cu-visloc/README.md))
-- **Prebuilt binaries:** `gsplat_photos`, `visloc_mvs`, `colmap_incremental_mapper` and `visloc_web` for Linux, Windows and macOS on each [release](https://github.com/rsasaki0109/visloc-rs/releases), or the container image `ghcr.io/rsasaki0109/visloc-rs` ([docker](docs/docker.md))
+- **Prebuilt binaries:** `visloc` (from the next release), `gsplat_photos`, `visloc_mvs`, `colmap_incremental_mapper` and `visloc_web` for Linux, Windows and macOS on each [release](https://github.com/rsasaki0109/visloc-rs/releases), or the container image `ghcr.io/rsasaki0109/visloc-rs` ([docker](docs/docker.md))
 
 ## Sensor support
 
@@ -219,6 +247,7 @@ ROS 2 nodes publish `map -> odom` for Nav2. Details:
 - [Results in detail](docs/results.md): every table, figure and run command
 - [Demo index](docs/demo_strategy.md) and [archived README details](docs/readme_details.md)
 - [Feature matrix](docs/feature_matrix.md), [API stability](docs/api_stability.md), [COLMAP compatibility](docs/colmap_compatibility.md), [migration notes](docs/migration.md)
+- [visloc doctor](docs/doctor.md): why SLAM fails on a recording
 - [Store map](docs/store_map.md): shelves and products in 3D from a phone's walk
 - [Reproducibility contract](docs/reproducibility.md)
 - [Roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md)

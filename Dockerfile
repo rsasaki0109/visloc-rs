@@ -18,10 +18,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p visloc-gsplat-train --features "gpu euroc" --example gsplat_photos \
  && cargo build --release --locked -p visloc-mvs --features gpu --example mvs \
  && cargo build --release --locked -p visloc-rs --example colmap_incremental_mapper --example visloc_web \
+ && cargo build --release --locked -p visloc-doctor --bin visloc \
  && mkdir /out \
  && cp target/release/examples/gsplat_photos target/release/examples/colmap_incremental_mapper \
        target/release/examples/visloc_web /out/ \
- && cp target/release/examples/mvs /out/visloc_mvs
+ && cp target/release/examples/mvs /out/visloc_mvs \
+ && cp target/release/visloc /out/
 
 FROM debian:bookworm-slim
 # The GPU paths use wgpu through Vulkan: libvulkan1 is the loader, and Mesa's
