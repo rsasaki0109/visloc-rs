@@ -11,6 +11,13 @@ updates:
       rust-dependencies:
         patterns:
           - "*"
+    # Dependabot reads the root manifest a second time as `../Cargo.toml`, since
+    # it is a package and the workspace root in one, and grouped updates then
+    # stop with "No Cargo.toml!" (dependabot/dependabot-core issue 17352).
+    # GitHub refuses patterns with `..`; this one matches only that second
+    # name. Remove it once the issue is fixed.
+    exclude-paths:
+      - ".?/Cargo.toml"
     ignore:
       # nalgebra 0.34+ requires Rust 1.87; the project MSRV is 1.88 (see the
       # `msrv` CI job and rust-toolchain.toml). Bump deliberately with an MSRV
