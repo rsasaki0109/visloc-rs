@@ -62,6 +62,12 @@ pub struct PoseGraphConfig {
     pub max_loop_yaw_residual: f64,
     /// A loop whose position residual after the solve exceeds this is dropped (m).
     pub max_loop_position_residual: f64,
+    /// A loop whose measured rotation is off the VIO's by more than this in
+    /// roll and pitch is left out (rad). Gravity keeps the VIO's roll and
+    /// pitch from drifting, so what they differ by is the loop's own error,
+    /// and a loop that is off in tilt is off in yaw and position as well.
+    /// Infinite by default; set it to a few times the VIO's own tilt error.
+    pub max_loop_tilt: f64,
     /// A loop is weighted as if its sigmas were this times
     /// [`Self::loop_yaw_sigma`] and [`Self::loop_position_sigma`], with the
     /// gates left as they are. Loops of one keyframe share their errors, so
@@ -89,6 +95,7 @@ impl Default for PoseGraphConfig {
             loop_position_sigma: 0.2,
             max_loop_yaw_residual: 3.0_f64.to_radians(),
             max_loop_position_residual: 0.6,
+            max_loop_tilt: f64::INFINITY,
             loop_sigma_scale: 1.0,
             prior_sigma_scale: 1.0,
             rounds: 8,
@@ -289,6 +296,7 @@ pub fn solve_with_priors(
     for k in 1..n {
         start_yaw[k] = start_yaw[k - 1] + edges[k - 1].yaw;
     }
+    let mut tilted_loops = 0;
     for edge in loops {
         let (Some(&i), Some(&j)) = (index.get(&edge.left), index.get(&edge.right)) else {
             continue;
@@ -300,6 +308,11 @@ pub fn solve_with_priors(
         // R_r = R_l * R_lr, p_r = p_l + R_l * t_lr.
         let left = poses[i];
         let implied_rotation = left.rotation * edge.relative.rotation;
+        let error = (implied_rotation * poses[j].rotation.inverse()).scaled_axis();
+        if error.xy().norm() > config.max_loop_tilt {
+            tilted_loops += 1;
+            continue;
+        }
         // Measured yaw change, unwrapped against the VIO's (which may have
         // turned more than once between the two).
         let vio_change = start_yaw[j] - start_yaw[i];
@@ -444,7 +457,7 @@ pub fn solve_with_priors(
     PoseGraphSolution {
         poses: solved,
         loops_used,
-        loops_dropped: loops_total - loops_used,
+        loops_dropped: loops_total - loops_used + tilted_loops,
         priors_used,
         priors_dropped: priors_total - priors_used,
     }
@@ -723,5 +736,35 @@ mod tests {
         assert!((full - 0.5 * 0.0399 / 0.0799).abs() < 1e-3, "{full}");
         assert!((less - 0.5 * 0.0399 / 0.1999).abs() < 1e-3, "{less}");
         assert_eq!(solve(&vio, &[off(399, 0.9)], &scaled).loops_used, 0);
+    }
+
+    /// A loop is left out for its roll or pitch, not for its yaw, which the
+    /// VIO may well have wrong.
+    #[test]
+    fn a_loop_off_in_tilt_is_left_out() {
+        let vio: BTreeMap<u64, SE3> = (0..50)
+            .map(|k| (k, pose(k as f64 * 0.5, 0.0, 0.0)))
+            .collect();
+        let used = |roll: f64, yaw: f64, max_loop_tilt: f64| {
+            let edge = LoopEdge {
+                left: 0,
+                right: 49,
+                relative: SE3::new(
+                    UnitQuaternion::from_euler_angles(roll, 0.0, yaw),
+                    Vector3::new(24.5, 0.0, 0.0),
+                ),
+            };
+            let config = PoseGraphConfig {
+                max_loop_tilt,
+                ..PoseGraphConfig::default()
+            };
+            let solution = solve(&vio, &[edge], &config);
+            assert_eq!(solution.loops_used + solution.loops_dropped, 1);
+            solution.loops_used
+        };
+        let gate = 0.2_f64.to_radians();
+        assert_eq!(used(0.3_f64.to_radians(), 0.0, gate), 0);
+        assert_eq!(used(0.3_f64.to_radians(), 0.0, f64::INFINITY), 1);
+        assert_eq!(used(0.1_f64.to_radians(), 1.0_f64.to_radians(), gate), 1);
     }
 }
