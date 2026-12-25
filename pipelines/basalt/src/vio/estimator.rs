@@ -606,6 +606,9 @@ pub struct BasaltVioEstimator {
     camera_models: Vec<DoubleSphereCamera>,
     t_imu_cam: Vec<SE3>,
     imu_noise: ImuNoiseModel,
+    /// On the gyroscope's density for the intervals to come
+    /// ([`Self::set_gyro_noise_factor`]).
+    gyro_noise_factor: f64,
     bias_walk_noise: BiasRandomWalkNoise,
     calib_accel_bias: Vec<f64>,
     calib_gyro_bias: Vec<f64>,
@@ -750,6 +753,7 @@ impl BasaltVioEstimator {
             nav: BasaltNavState::default(),
             camera_models: vec![camera],
             t_imu_cam: vec![SE3::identity()],
+            gyro_noise_factor: 1.0,
             imu_noise: ImuNoiseModel {
                 gyro_density: 1.0,
                 accel_density: 1.0,
@@ -816,6 +820,21 @@ impl BasaltVioEstimator {
     /// no effect once a frame has been processed.
     pub fn set_initial_body_velocity(&mut self, velocity_m_s: Vector3<f64>) {
         self.initial_body_velocity = Some(velocity_m_s);
+    }
+
+    /// Scales the gyroscope's measurement noise density for the IMU intervals
+    /// from the next frame on (those in the window keep theirs), for a
+    /// gyroscope whose error depends on how it moves. Not upstream; 1, the
+    /// default, changes nothing. A factor that is not finite and positive is
+    /// refused.
+    pub fn set_gyro_noise_factor(&mut self, factor: f64) -> Result<(), String> {
+        if !(factor.is_finite() && factor > 0.0) {
+            return Err(format!(
+                "the gyro noise factor must be finite and positive, got {factor}"
+            ));
+        }
+        self.gyro_noise_factor = factor;
+        Ok(())
     }
 
     /// Enables the compact MargData LM path (byte-identical trajectory and
@@ -1457,7 +1476,10 @@ impl BasaltVioEstimator {
                     // from the static sensor calibration offsets.
                     previous_nav.gyro_bias_rad_s,
                     previous_nav.accel_bias_m_s2,
-                    self.imu_noise,
+                    ImuNoiseModel {
+                        gyro_density: self.imu_noise.gyro_density * self.gyro_noise_factor,
+                        ..self.imu_noise
+                    },
                     self.config.scalar_mode,
                     self.config.imu_noise_per_step,
                 )
@@ -8288,6 +8310,17 @@ mod tests {
                 .expect("synthetic prediction must have a valid covariance");
 
         assert!(factor.residual.norm() < 1.0e-8);
+    }
+
+    #[test]
+    fn gyro_noise_factor_must_be_finite_and_positive() {
+        let mut estimator = BasaltVioEstimator::new(cam(), EstimatorConfig::default());
+        for factor in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(estimator.set_gyro_noise_factor(factor).is_err());
+            assert_eq!(estimator.gyro_noise_factor, 1.0);
+        }
+        estimator.set_gyro_noise_factor(0.25).unwrap();
+        assert_eq!(estimator.gyro_noise_factor, 0.25);
     }
 
     #[test]

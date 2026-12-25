@@ -107,6 +107,22 @@ const SOLVE_INTERVAL_NS: i64 = 480_000_000;
 /// coasting (two frames at 30 Hz, three at 60).
 const COAST_AFTER_S: f64 = 0.025;
 
+/// The gyroscope's noise ([`PhoneRig::gyro_noise`]) is far above the
+/// sensor's: it covers what a small timing error makes of a shaking phone's
+/// rotation, which grows with the angular acceleration. Below this RMS of it
+/// (rad/s²) over [`GYRO_JITTER_WINDOW_NS`] the noise shrinks in proportion.
+/// On ADVIO, walking has a median of 4-15 and a smooth turn 1-2. In such a
+/// turn, blurred and with people crossing (advio-01), a few bad points
+/// outweighed the gyroscope and tilted the estimate by degrees, and 12 of 35
+/// starts there ran away; with this, 1. A third of the noise throughout
+/// raised the mean error of 16 other stretches from 0.98 m to 1.02 m, a tenth
+/// lost track; this left it at 0.99 m.
+const GYRO_JITTER_RAD_S2: f64 = 4.0;
+const GYRO_JITTER_WINDOW_NS: i64 = 300_000_000;
+/// The noise density (rad/s/√Hz) it does not go below (a rig's own, if that is
+/// lower, stays as it is).
+const GYRO_NOISE_FLOOR: f64 = 7.2e-4;
+
 /// Least frames after a keyframe before the next (`vio_min_frames_after_kf`;
 /// 5 in the EuRoC file) and the non-keyframe states kept in the window
 /// (`vio_max_states`; 3). A monocular window gets new landmarks only at
@@ -1562,6 +1578,33 @@ impl Session {
         }
     }
 
+    /// What the gyroscope's noise is multiplied by for the frame: less than
+    /// one while the phone turns smoothly ([`GYRO_JITTER_RAD_S2`]).
+    fn gyro_noise_factor(&self, timestamp_ns: i64) -> f64 {
+        let floor = GYRO_NOISE_FLOOR / self.rig.gyro_noise;
+        if floor.is_nan() || floor >= 1.0 {
+            return 1.0;
+        }
+        let start = timestamp_ns - GYRO_JITTER_WINDOW_NS;
+        let window: Vec<&ImuSample> = self
+            .recent_imu
+            .iter()
+            .filter(|s| s.timestamp_ns >= start && s.timestamp_ns <= timestamp_ns)
+            .collect();
+        if window.len() < 5 {
+            return 1.0;
+        }
+        let sum: f64 = window
+            .windows(2)
+            .map(|pair| {
+                let dt = (pair[1].timestamp_ns - pair[0].timestamp_ns) as f64 * 1e-9;
+                ((pair[1].gyro_rad_s - pair[0].gyro_rad_s) / dt.max(1e-3)).norm_squared()
+            })
+            .sum();
+        let rms = (sum / (window.len() - 1) as f64).sqrt();
+        (rms / GYRO_JITTER_RAD_S2).clamp(floor, 1.0)
+    }
+
     /// The RMS (m/s²) of the specific force about its mean over the
     /// `window_s` seconds up to `timestamp_ns`, each sample turned into the
     /// first one's frame by the gyroscope. None with fewer than five
@@ -1781,6 +1824,10 @@ impl Session {
             }
         }
         self.set_outlier_limits(timestamp_ns);
+        let gyro_noise_factor = self.gyro_noise_factor(timestamp_ns);
+        self.adapter
+            .estimator
+            .set_gyro_noise_factor(gyro_noise_factor)?;
         let output = self
             .adapter
             .process_tracks_no_trace(tracks, &p.imu, p.initialization_imu)
@@ -2367,6 +2414,37 @@ mod tests {
                 (t, held)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_smooth_turn_trusts_the_gyroscope_more() {
+        // A turn at 1 rad/s whose rate swings by `swing` rad/s at 2 Hz.
+        let session = |swing: f64, gyro_noise: f64| {
+            let mut rig = rig();
+            rig.gyro_noise = gyro_noise;
+            let mut session = Session::new(rig, Vec::new()).unwrap();
+            for k in 0..60_i64 {
+                let t = k as f64 / 60.0;
+                let rate = 1.0 + swing * (std::f64::consts::TAU * 2.0 * t).sin();
+                session.push_imu(ImuSample::new(
+                    k * 16_666_667,
+                    Vector3::new(0.0, rate, 0.0),
+                    Vector3::new(0.0, 9.81, 0.0),
+                ));
+            }
+            session
+        };
+        let factor = |swing, noise| session(swing, noise).gyro_noise_factor(983_333_353);
+        // The floor for a steady turn, in between for a slight swing, and the
+        // rig's noise for the shaking of a walk.
+        assert!((factor(0.0, 7.2e-3) - 0.1).abs() < 1e-9);
+        let slight = factor(0.15, 7.2e-3);
+        assert!(slight > 0.15 && slight < 0.6, "{slight}");
+        assert_eq!(factor(1.0, 7.2e-3), 1.0);
+        // A rig with less noise than the floor keeps its own.
+        assert_eq!(factor(0.0, 1.7e-4), 1.0);
+        // So does one with too few samples to tell.
+        assert_eq!(session(0.0, 7.2e-3).gyro_noise_factor(20_000_000), 1.0);
     }
 
     #[test]
