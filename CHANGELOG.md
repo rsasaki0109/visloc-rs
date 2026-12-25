@@ -16,6 +16,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `PoseGraphConfig::loop_sigma_scale` and `basalt_vio_stream_server
+  --loop-sigma-scale S`: weight a pose graph loop as if its noise were S
+  times its own, with the same outlier gate. Loops of one keyframe share
+  their errors, and a few of them could move the pose by most of a metre.
 - Browser VIO (`bindings/wasm`, the site's `slam/`): **Splat** trains a
   Gaussian splat of what the camera films, live on the tracker's keyframes
   and then afresh on their refined path, without an SfM. For it:
@@ -422,6 +426,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- `mapper_pose_graph`: the solve stopped before it had converged on graphs
+  of about 500 keyframes and more, leaving some keyframes up to 0.8 m and
+  the newest up to 0.6 m from the solution. It now goes all the way, and 1000
+  keyframes take 7 ms instead of 150.
 - Browser VIO (`bindings/wasm`): a start in motion with the camera's clock up
   to 50 ms off the IMU's finds the offset and corrects it
   (`MovingStartGate::find_clock_offset`) instead of starting at zero speed. On

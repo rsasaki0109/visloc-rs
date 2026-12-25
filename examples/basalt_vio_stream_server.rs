@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -16,6 +16,10 @@
 //! `--loop-sigma M` (0.2): a loop's position noise in the pose graph (m);
 //! a loop is dropped past three of it. Fits to points 10-30 m away are
 //! looser than the room-scale default.
+//! `--loop-sigma-scale S` (1): a loop is weighted in the pose graph as if
+//! its position and yaw noise were S times that, and still dropped at the
+//! same residuals. The loops of one keyframe are off in the same direction,
+//! so at S = 1 a few of them can move the pose by most of their error.
 //! `--prior-sigma-scale S` (1): a prior (`A`) is weighted in the pose graph
 //! as if its sigmas were S times its own, and still dropped past three of
 //! its own. The graph's VIO edges are tight (0.01 m) so it drops false
@@ -93,7 +97,7 @@
 //! single thread, so a loop closed at 184 s reached the answers at 235 s.
 //! With `--pose-graph` every accepted loop instead adds the relative pose of
 //! a rigid fit of the two keyframes' stereo points to a 4-DoF pose graph
-//! over the keyframes' VIO poses (`mapper_pose_graph`, about 90 ms for 1000
+//! over the keyframes' VIO poses (`mapper_pose_graph`, about 10 ms for 1000
 //! keyframes), and `C` comes from its newest keyframe. Replaying that
 //! flight, the answers' error fell from 0.23 m mean, 0.85 m max to 0.09 m
 //! mean, 0.30 m max (no alignment).
@@ -404,6 +408,7 @@ struct Args {
     pose_graph: bool,
     loop_depth: Option<f64>,
     loop_sigma: Option<f64>,
+    loop_sigma_scale: Option<f64>,
     prior_sigma_scale: Option<f64>,
     loop_pointwise: Option<f64>,
     moving_tracks: bool,
@@ -423,6 +428,7 @@ fn parse_args() -> Result<Args, String> {
     let mut pose_graph = false;
     let mut loop_depth = None;
     let mut loop_sigma = None;
+    let mut loop_sigma_scale = None;
     let mut prior_sigma_scale = None;
     let mut loop_pointwise = None;
     let mut moving_tracks = false;
@@ -480,6 +486,15 @@ fn parse_args() -> Result<Args, String> {
             "--loop-sigma" => {
                 loop_sigma = Some(value()?.parse().map_err(|_| "--loop-sigma takes metres")?);
             }
+            "--loop-sigma-scale" => {
+                let scale: f64 = value()?
+                    .parse()
+                    .map_err(|_| "--loop-sigma-scale takes a factor")?;
+                if !(scale.is_finite() && scale > 0.0) {
+                    return Err("--loop-sigma-scale takes a factor above 0".into());
+                }
+                loop_sigma_scale = Some(scale);
+            }
             "--prior-sigma-scale" => {
                 prior_sigma_scale = Some(
                     value()?
@@ -515,6 +530,7 @@ fn parse_args() -> Result<Args, String> {
         pose_graph,
         loop_depth,
         loop_sigma,
+        loop_sigma_scale,
         prior_sigma_scale,
         loop_pointwise,
         moving_tracks,
@@ -596,6 +612,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut pose_graph_config = PoseGraphConfig::default();
     if let Some(scale) = args.prior_sigma_scale {
         pose_graph_config.prior_sigma_scale = scale;
+    }
+    if let Some(scale) = args.loop_sigma_scale {
+        pose_graph_config.loop_sigma_scale = scale;
     }
     if let Some(sigma) = args.loop_sigma {
         pose_graph_config.loop_position_sigma = sigma;
