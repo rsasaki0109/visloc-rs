@@ -438,6 +438,10 @@ All notable changes to `visloc-rs` will be documented here.
 - Browser VIO (`bindings/wasm`): a slow walk is no longer taken for a phone held
   still, which held its speed at zero. The points must now also stay in place
   over half a second (`StillHold::max_drift_rad`), not just from frame to frame.
+- Browser VIO (`bindings/wasm`): a swaying hand at the start no longer makes the
+  estimate run away on a street. The session waits for 1 s of stillness, not
+  0.18 s, before it starts, and holds the first roll and pitch to 2°
+  (`StillStart::still_s`, `StillStart::tilt_sigma_deg`).
 - Browser VIO (`bindings/wasm`): the gyroscope is trusted more while the phone
   turns smoothly, so that a few bad points in a blurred turn no longer tilt the
   estimate until it runs away (on ADVIO's advio-01, 1 of 35 starts instead of
