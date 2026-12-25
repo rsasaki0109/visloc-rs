@@ -164,8 +164,9 @@ pub fn read_common_image(path: impl AsRef<Path>) -> Result<GrayscaleImage, Commo
 /// Read an image using the 8-bit RGB-to-gray conversion used by COLMAP's
 /// `Bitmap::CloneAsGrey`.
 ///
-/// The ordinary [`read_common_image`] path intentionally retains the
-/// `image` crate's historical integer/floor conversion.  COLMAP first reads
+/// The ordinary [`read_common_image`] path uses the `image` crate's own
+/// conversion, which has changed between its versions: 0.25.10 rounds, earlier
+/// ones cut off.  COLMAP first reads
 /// RGB bytes and evaluates `.2126f * R + .7152f * G + .0722f * B + .5f`,
 /// truncating the result to `uint8_t`.  Keeping this as a separate opt-in
 /// entry point makes the preprocessing contract explicit without changing
