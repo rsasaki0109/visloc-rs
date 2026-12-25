@@ -477,6 +477,9 @@ Still means, judged as for the still start (at least every 25 ms):
 - the median motion of the tracked points left after the gyroscope's
   rotation is under 0.8 px. A median, so points on people crossing less
   than half of the view do not count;
+- that motion over the last 0.5 s, with or without the gyroscope's rotation,
+  is under 5 mrad (1.3 cm at 2.5 m). Frame by frame a walk at 0.3 m/s past a
+  wall 3 m away stays under 0.8 px too, but it adds up;
 - the angular rate stays under 0.3 rad/s;
 - the specific force, turned to one frame by the gyroscope, varies by at
   most 0.4 m/s² RMS over the last 0.3 s. This catches what the camera
@@ -525,7 +528,26 @@ than the mall in the issue. With an earlier, rougher tremor (2 mm up to
 4 Hz), the window without the hold diverged under 4 people (5 resets,
 4 m off) and held within 1.1 cm with it.
 
-What it costs:
+Before the 0.5 s test, slow walks were taken for rest and held (mean ATE;
+the hand in the crowd sways by 3 cm, six people pass 2–4 m away):
+
+| | Frame by frame | With the 0.5 s test |
+| --- | ---: | ---: |
+| Simulator, slow walk with quick turns, phone's settings, 5 recordings | 0.48 m | 0.09 m |
+| The same walk, ideal sensors, 1 recording | 0.47 m | 0.02 m |
+| Simulator, walk, 7 s stop, walk, 2 recordings | 0.28 m | 0.06 m |
+| Simulator, 7 s stop in a crowd, 4 recordings, 4 replays each | 0.62 m | 0.61 m |
+| ADVIO, 10 stretches of 30 s, 8 walks | 0.987 m | 0.981 m |
+
+On ADVIO 8 stretches did not change, one improved (0.90 to 0.81 m) and one
+got worse (0.85 to 0.88 m). Limits of 4 to 6 mrad did about as well, 7
+worse. A hand's sway passes 5 mrad at times, so a phone held still is held
+for less of the time; standing at the end of five ADVIO walks, the estimate
+moved as much as before or less. The crowd's mean is that high because of a
+city street with the phone's settings, which fails either way.
+
+What it costs (both measured before the 0.5 s test, which ends a hold
+sooner):
 
 - **A slow move after a still stretch is held at first:** when the phone
   slowly starts moving again (0.1–0.3 m/s past a wall 7 m away), the hold
