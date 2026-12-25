@@ -162,6 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut still_start = true;
     let mut moving_start = true;
     let mut carry_over = true;
+    let mut clock_search = true;
     let mut gpu = false;
     let mut estimate_every: Option<u32> = None;
     let mut loops = false;
@@ -196,6 +197,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Start (and restart) without waiting for a still phone.
             "--no-still-start" => still_start = false,
             "--no-moving-start" => moving_start = false,
+            // Take the frames' clock for right in a start in motion.
+            "--no-clock-search" => clock_search = false,
             // After a reset, start as if for the first time.
             "--no-carry-over" => carry_over = false,
             "--gpu" => gpu = true,
@@ -309,6 +312,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     session.still_start.enabled = still_start;
     session.moving_start.enabled = moving_start;
     session.watchdog.carry_over = carry_over;
+    session.moving_start.find_clock_offset = clock_search;
     if let Some(every) = estimate_every {
         session.estimate_every = every;
     }

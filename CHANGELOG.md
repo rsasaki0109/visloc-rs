@@ -422,6 +422,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): a start in motion with the camera's clock up
+  to 50 ms off the IMU's finds the offset and corrects it
+  (`MovingStartGate::find_clock_offset`) instead of starting at zero speed. On
+  ADVIO with the images shifted by 45 ms the mean trajectory error falls from
+  3.34 m to 1.01 m, and the resets from 8 to 0.
 - Browser VIO (`bindings/wasm`): after a dark or covered camera, the new
   estimate goes on at the speed from before (`Watchdog::carry_over`, `carryOver`
   in `Vio.setWatchdog`) instead of waiting for a still phone. In a smooth ride

@@ -35,7 +35,7 @@ use visloc_core::geometry::SE3;
 
 use crate::gpu_flow::{GpuContext, GpuFlow};
 use crate::loops::{LoopCloser, LoopConfig, Pinhole};
-use crate::moving_start::{self, MovingStart, StartFrame};
+use crate::moving_start::{self, ClockedStart, MovingStart, StartFrame};
 use crate::sync::{SyncEstimate, TimeSync};
 
 /// The pinned EuRoC configuration the phone settings start from.
@@ -329,6 +329,11 @@ pub struct MovingStartGate {
     /// Standard deviation of the solved velocity, m/s, as a prior on the
     /// first frame's.
     pub velocity_sigma_m_s: f64,
+    /// When they do not fit, try the frames' clock up to 60 ms off the
+    /// IMU's, and keep the offset at which they do. With the clocks 30 ms
+    /// apart, one first start in 16 fitted on ADVIO, and the others began at
+    /// zero speed, some of them to run away later.
+    pub find_clock_offset: bool,
 }
 
 impl Default for MovingStartGate {
@@ -339,6 +344,7 @@ impl Default for MovingStartGate {
             max_speed_m_s: 2.5,
             retry_s: 1.5,
             velocity_sigma_m_s: 0.2,
+            find_clock_offset: true,
         }
     }
 }
@@ -551,6 +557,15 @@ fn residual_flow(
         .collect()
 }
 
+/// The attitude (IMU in a gravity-aligned world) that this gravity in IMU
+/// axes gives.
+fn gravity_aligned(gravity: &Vector3<f64>) -> UnitQuaternion<f64> {
+    let down = Vector3::new(0.0, 0.0, -1.0);
+    UnitQuaternion::rotation_between(gravity, &down).unwrap_or_else(|| {
+        UnitQuaternion::from_axis_angle(&Vector3::x_axis(), std::f64::consts::PI)
+    })
+}
+
 /// `state` at `since`, carried to `until` by the samples between (biases
 /// held).
 fn integrate<'a>(
@@ -667,6 +682,8 @@ pub struct FrameUpdate {
     pub loop_closed: bool,
     /// The start, on the frames where the wait for it moved on.
     pub start: Option<StartEvent>,
+    /// [`Session::clock_offset_ns`].
+    pub clock_offset_ns: i64,
 }
 
 /// Bilinear remap of distorted frames to the rig's pinhole camera: per
@@ -785,6 +802,10 @@ pub struct Session {
     /// ([`Watchdog::carry_over`]), and when that last happened.
     carry: Option<(i64, BasaltNavState)>,
     carried_ns: Option<i64>,
+    /// What the frames' timestamps lack to the IMU's clock, as a start in
+    /// motion found it ([`MovingStartGate::find_clock_offset`]): taken off
+    /// the IMU's, so that all here is on the frames' clock.
+    clock_offset_ns: i64,
     /// Pose the next estimator's first frame is anchored to.
     anchor: Option<SE3>,
     /// Since when no landmark has been connected.
@@ -876,6 +897,7 @@ impl Session {
             recent: VecDeque::new(),
             carry: None,
             carried_ns: None,
+            clock_offset_ns: 0,
             anchor: None,
             unconnected_since_ns: None,
             estimate_every: 1,
@@ -1011,6 +1033,7 @@ impl Session {
         self.recent.clear();
         self.carry = None;
         self.carried_ns = None;
+        self.shift_imu(-self.clock_offset_ns);
         if let Some(loops) = self.loops.take() {
             self.loops = Some(LoopCloser::new(loops.camera, loops.config));
         }
@@ -1254,11 +1277,23 @@ impl Session {
             &self.rig.imu_from_camera,
             self.rig.fx,
         );
-        let solved = start;
-        let start = start.filter(|s| {
-            s.inliers >= self.moving_start.min_inliers
-                && s.velocity_m_s.norm() <= self.moving_start.max_speed_m_s
-        });
+        let gate = self.moving_start.clone();
+        let fits = |s: &MovingStart| s.inliers >= gate.min_inliers;
+        let slow = |s: &MovingStart| s.velocity_m_s.norm() <= gate.max_speed_m_s;
+        let mut solved = start;
+        if gate.find_clock_offset && !solved.as_ref().is_some_and(fits) {
+            let found = moving_start::solve_with_clock(
+                self.gate_frames.make_contiguous(),
+                &imu,
+                &self.rig.imu_from_camera,
+                self.rig.fx,
+            );
+            if let Some(found) = found.filter(|f| fits(&f.start) && slow(&f.start)) {
+                self.shift_imu(found.offset_ns);
+                solved = Some(self.start_at(&found, timestamp_ns));
+            }
+        }
+        let start = solved.filter(|s| fits(s) && slow(s));
         if start.is_some() {
             self.restart_estimator()?;
             self.committed = true;
@@ -1270,6 +1305,51 @@ impl Session {
             None => StartEvent::MovingFailed(solved),
         });
         Ok(start)
+    }
+
+    /// The state `found` carried to the frame at `timestamp_ns` by the IMU,
+    /// whose clock has been corrected.
+    fn start_at(&self, found: &ClockedStart, timestamp_ns: i64) -> MovingStart {
+        let rotation = gravity_aligned(&found.start.gravity_m_s2);
+        let state = BasaltNavState {
+            imu_to_world: SE3::new(rotation, Vector3::zeros()),
+            velocity_world_m_s: rotation * found.start.velocity_m_s,
+            ..BasaltNavState::default()
+        };
+        let since = found.timestamp_ns - found.offset_ns;
+        let state = integrate(state, since, self.recent_imu.iter(), timestamp_ns);
+        let world_to_imu = state.imu_to_world.rotation.inverse();
+        MovingStart {
+            velocity_m_s: world_to_imu * state.velocity_world_m_s,
+            gravity_m_s2: world_to_imu * Vector3::new(0.0, 0.0, -9.81),
+            inliers: found.start.inliers,
+        }
+    }
+
+    /// Takes `offset_ns` more off the IMU's timestamps
+    /// ([`Self::clock_offset_ns`]). Samples that now fall after the last
+    /// frame are queued for the next one.
+    fn shift_imu(&mut self, offset_ns: i64) {
+        if offset_ns == 0 {
+            return;
+        }
+        self.clock_offset_ns += offset_ns;
+        for sample in &mut self.recent_imu {
+            sample.timestamp_ns -= offset_ns;
+        }
+        self.imu = self.recent_imu.clone();
+        if let Some(last) = self.last_frame_ns {
+            self.imu.retain(|s| s.timestamp_ns > last);
+        }
+    }
+
+    /// What to add to the frames' timestamps for the IMU's clock, beyond
+    /// what the caller did, as found by a start in motion
+    /// ([`MovingStartGate::find_clock_offset`]); [`Self::reset`] forgets it.
+    /// [`Self::time_sync`] still measures from the caller's timestamps, so
+    /// it includes this offset.
+    pub const fn clock_offset_ns(&self) -> i64 {
+        self.clock_offset_ns
     }
 
     /// Makes the estimator's first frame begin in this state.
@@ -1576,6 +1656,11 @@ impl Session {
     /// Queues one IMU sample; samples must come in time order (others are
     /// dropped, returning false).
     pub fn push_imu(&mut self, sample: ImuSample) -> bool {
+        let imu_clock_ns = sample.timestamp_ns;
+        let sample = ImuSample {
+            timestamp_ns: imu_clock_ns - self.clock_offset_ns,
+            ..sample
+        };
         if self
             .imu
             .back()
@@ -1597,7 +1682,7 @@ impl Session {
         {
             self.recent_imu.pop_front();
         }
-        self.sync.push_gyro(sample.timestamp_ns, sample.gyro_rad_s);
+        self.sync.push_gyro(imu_clock_ns, sample.gyro_rad_s);
         if self.last_frame_ns.is_none() {
             // Before the first frame only the latest few matter.
             while self.imu.len() > 4 * MAX_SAMPLES_BEFORE_FIRST_FRAME {
@@ -1744,6 +1829,7 @@ impl Session {
             loop_keyframe: None,
             loop_closed: false,
             start: None,
+            clock_offset_ns: self.clock_offset_ns,
         }
     }
 
@@ -1892,10 +1978,18 @@ impl Session {
 
     /// A frame's IMU bookkeeping, before the estimator runs on it.
     fn prepare(&mut self, timestamp_ns: i64) -> Result<Prepared, String> {
-        if !self.ready(timestamp_ns) {
+        // Just after the IMU's clock was corrected it may be behind a frame
+        // that was ready before (this one, or the next, on the GPU by then):
+        // its last sample then holds to the frame.
+        let late = self.last_frame_ns.is_some_and(|last| timestamp_ns <= last);
+        if late || (self.clock_offset_ns <= 0 && !self.ready(timestamp_ns)) {
             return Err("frame is not ready (IMU behind or timestamp not increasing)".into());
         }
         let first = self.last_frame_ns.is_none();
+        let last_ns = self.last_frame_ns.unwrap_or(i64::MIN);
+        while self.imu.front().is_some_and(|s| s.timestamp_ns <= last_ns) {
+            self.imu.pop_front();
+        }
         let mut imu: Vec<ImuSample> = Vec::new();
         while let Some(sample) = self.imu.front() {
             if sample.timestamp_ns > timestamp_ns {
@@ -2073,6 +2167,7 @@ impl Session {
             loop_keyframe: None,
             loop_closed: false,
             start: None,
+            clock_offset_ns: self.clock_offset_ns,
         })
     }
 
@@ -2362,6 +2457,34 @@ mod tests {
     }
 
     #[test]
+    fn a_found_clock_offset_moves_the_imu_to_the_frames_clock() {
+        let ms = 1_000_000;
+        for offset_ms in [30, -30] {
+            let mut session = session_with_imu(2.5, 0.0);
+            let last = session.recent_imu.back().unwrap().timestamp_ns;
+            session.imu.clear();
+            session.last_frame_ns = Some(last - 100 * ms);
+            session.shift_imu(offset_ms * ms);
+            assert_eq!(session.clock_offset_ns(), offset_ms * ms);
+            // Queued again: what the last frame has not seen on its clock.
+            let queued = session.imu.front().unwrap().timestamp_ns;
+            assert!((last - 100 * ms..last - 80 * ms).contains(&queued));
+            let end = session.imu.back().unwrap().timestamp_ns;
+            assert_eq!(end, last - offset_ms * ms);
+            assert_eq!(session.ready(last), offset_ms < 0);
+            // Later samples too; the caller's clock is unchanged.
+            let sample = ImuSample::new(last + 40 * ms, Vector3::zeros(), Vector3::y() * 9.81);
+            assert!(session.push_imu(sample));
+            assert!(session.ready(last + 10 * ms));
+            assert!(session.prepare(last + 10 * ms).is_ok());
+            session.reset().unwrap();
+            assert_eq!(session.clock_offset_ns(), 0);
+            let end = session.recent_imu.back().unwrap().timestamp_ns;
+            assert_eq!(end, last + 40 * ms);
+        }
+    }
+
+    #[test]
     fn losing_the_landmarks_carries_the_speed_over() {
         // Portrait (gravity along the device's y), walking at 1.2 m/s.
         let upright = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), 90f64.to_radians());
@@ -2508,6 +2631,7 @@ mod tests {
             loop_keyframe: None,
             loop_closed: false,
             start: None,
+            clock_offset_ns: 0,
         };
         let mut session = Session::new(rig(), Vec::new()).expect("session");
         let mut imu = Imu {
