@@ -100,6 +100,10 @@ All notable changes to `visloc-rs` will be documented here.
   settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
   with real rooms 10 of 12 badly wrong plans were found that way, with 10
   warnings in the 60 others.
+- `bindings/plan-web`: screens made anew. One button leads to your own room, by
+  way of a page on how to film while the network loads; sizes show only once a
+  room is done; a recording without a plan says what was missing and can be
+  filmed again at once; errors say what to do. `?debug` shows the timings.
 - `bindings/plan-web`: uses the phone's GPU for depth again. Its test map had
   moved with the second demo, so every phone fell back to the CPU, about 2 s a
   picture on an iPhone. The page now says why it is on the CPU, and what to
