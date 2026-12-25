@@ -32,7 +32,8 @@ not needed) or a directory in the
 
 The exit status is 0 without errors, 1 with errors, 2 when the input cannot be
 read, so it can guard a recording script. A two- to five-minute stereo
-recording takes about 15 seconds on four cores.
+recording takes about 15 seconds on four cores at 752x480, and one to two
+minutes at 960x960.
 
 ### ROS 2 bags
 
@@ -117,8 +118,43 @@ faults, so these are the doctor's findings and not a score:
 | Bag | Findings |
 | --- | --- |
 | [RealSense D435i on a G1 humanoid](https://huggingface.co/datasets/UniflexAI/rosbag2_d435i_g1_indoor) (first 4 GB) | 2.5% of the gyroscope samples lost in 170 gaps, 60% of the `cam0` images without a `cam1` image |
-| [RealSense on a Go2 quadruped](https://huggingface.co/datasets/UniflexAI/rosbag2_go2_exposure_1k) | gravity 6% too small, images 5.8 ms and 5.5 ms off |
+| [RealSense on a Go2 quadruped](https://huggingface.co/datasets/UniflexAI/rosbag2_go2_exposure_1k) | images 5.8 ms and 5.5 ms off |
 | [FAST-LIVO hku2](https://huggingface.co/datasets/DapengFeng/MCAP) (Livox IMU) | accelerometer in g |
+
+**Real time offsets are measured.** The
+[Monado SLAM datasets](https://huggingface.co/datasets/collabora/monado-slam-datasets)
+come from VR headsets and hold both the clocks of the sensors and the offsets
+that their authors calibrated. Neither the headsets nor these recordings were
+used to set the time offset check. "USB arrival" stamps every message when the
+computer got it, as a driver without sensor clocks would. In ms, `cam0` / `cam1`:
+
+| Recording | Timestamps | Published | Doctor |
+| --- | --- | --- | --- |
+| Valve Index, MIO08 | corrected | 0 | -0.1 / +0.4 |
+| | sensor clocks | -22.5 | -22.6 / -22.1 |
+| | USB arrival | -19.6 | -19.6 / -19.1 |
+| Odyssey+, MOO07 | corrected | 0 | -0.2 / -0.1 |
+| | sensor clocks | -2.1 | -2.4 / -2.3 |
+| | USB arrival | -11.4 | -11.6 / -11.5 |
+| Odyssey+, MOO08 | corrected | 0 | +2.4 / +1.3 |
+| | sensor clocks | -4.3 | -1.9 / -3.0 |
+| | USB arrival | -13.5 | -11.1 / -12.2 |
+| Reverb G2, MGO08 | corrected | 0 | -2.2 / not settled |
+| | sensor clocks | +0.3 | -2.1 / not settled |
+| | USB arrival | -8.9 | -11.2 / -11.0 |
+| Reverb G2, MGO07 | corrected | 0 | -2.5 / -2.3 |
+| | sensor clocks | +0.2 | -2.3 / -2.1 |
+| | USB arrival | -9.0 | -11.5 / -11.2 |
+
+So the offset is good to about 2.5 ms on these headsets, and offsets below 5 ms
+are not reported as a problem. Between the versions of one recording the doctor
+finds the published difference within 0.3 ms. The cameras of these headsets
+look too far apart for the stereo check, which says so.
+
+These recordings also brought out a false alarm: hard head turns made a good
+accelerometer read 11% too much, and walking made the Go2's read 6% too little.
+Gravity is now taken from the quietest tenth
+of a recording.
 
 **Broken ones are named.** `examples/fault_injection.rs` breaks a good recording
 in 28 ways and looks for the finding that names the fault:
@@ -145,7 +181,8 @@ that were named, some raised a second finding that follows from the first, such
 as `stereo-mismatch` with a wrong focal length.
 
 The thresholds were set while looking at V1_01 and room1, and one rule was
-corrected after a run on corridor1. slides1 was only run once at the end.
+corrected after a run on corridor1. slides1 was only run once at the end. The faults have been run again on V1_01
+since the gravity check changed, not on TUM-VI.
 
 To repeat this on any good recording:
 

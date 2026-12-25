@@ -179,6 +179,22 @@ fn a_good_recording_has_no_problems() {
 }
 
 #[test]
+fn violent_motion_is_not_a_wrong_accelerometer() {
+    // Swinging pulls outwards for four of every five seconds.
+    let mut s = Simulation::new();
+    let start = s.recording.imu[0].timestamp;
+    for sample in &mut s.recording.imu {
+        let t = (sample.timestamp - start) as f64 * 1e-9;
+        if t % 5.0 < 4.0 {
+            sample.accel *= 1.3 + 0.2 * (20.0 * t).sin();
+        }
+    }
+    let report = s.report();
+    let gravity = report.findings.iter().find(|f| f.id == "gravity");
+    assert!(gravity.is_some(), "{report}");
+}
+
+#[test]
 fn an_inverted_extrinsic_is_named() {
     let mut s = Simulation::new();
     let t = &mut s.calibration.cameras[0].t_cam_imu;

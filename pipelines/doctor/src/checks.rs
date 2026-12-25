@@ -428,24 +428,43 @@ fn imu_values(imu: &[ImuSample], report: &mut Report) {
     }
 }
 
-/// Mean acceleration over about a second: motion averages out, gravity stays.
+/// The size of the acceleration over the quietest tenth of the recording.
+/// Turning quickly pulls the accelerometer the same way however long it is
+/// averaged, so moving parts would read too much.
 fn gravity(imu: &[ImuSample], report: &mut Report) {
+    // Spread and mean of half a second each.
     let mut windows = Vec::new();
     let mut start = 0;
     while start < imu.len() {
         let end = start
             + imu[start..]
                 .iter()
-                .take_while(|s| seconds(imu[start].timestamp, s.timestamp) < 1.0)
+                .take_while(|s| seconds(imu[start].timestamp, s.timestamp) < 0.5)
                 .count()
                 .max(1);
-        let sum: Vector3<f64> = imu[start..end].iter().map(|s| s.accel).sum();
-        windows.push((sum / (end - start) as f64).norm());
+        let count = (end - start) as f64;
+        let mean = imu[start..end]
+            .iter()
+            .map(|s| s.accel)
+            .sum::<Vector3<f64>>()
+            / count;
+        let spread = imu[start..end]
+            .iter()
+            .map(|s| (s.accel - mean).norm_squared())
+            .sum::<f64>()
+            / count;
+        // A single sample after a gap has no spread to judge.
+        if end - start > 2 && spread.is_finite() {
+            windows.push((spread, mean.norm()));
+        }
         start = end;
     }
-    windows.retain(|w| w.is_finite());
-    let size = median(&mut windows);
-    let evidence = format!("the mean acceleration is {size:.3}, gravity is {GRAVITY} m/s²");
+    windows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    windows.truncate((windows.len() / 10).max(3));
+    let mut quiet: Vec<f64> = windows.iter().map(|w| w.1).collect();
+    let size = median(&mut quiet);
+    let evidence =
+        format!("{size:.3} in the recording's quietest moments, gravity is {GRAVITY} m/s²");
     let near = |value: f64| (size / value - 1.0).abs() < 0.1;
     if (size / GRAVITY - 1.0).abs() < 0.05 {
         report.ok("gravity", "Accelerometer units", evidence);

@@ -74,7 +74,7 @@ $ visloc doctor V1_01_easy
     178.4° from what the recording shows, 0.2° when inverted
     → Invert the 4x4 matrix. EuRoC's T_BS takes camera points to the body, Kalibr's T_cam_imu ...
 ✓ IMU timestamps: 29120 samples at 200 Hz, 0 missing
-✓ Accelerometer units: the mean acceleration is 9.768, gravity is 9.81 m/s²
+✓ Accelerometer units: 9.781 in the recording's quietest moments, gravity is 9.81 m/s²
 ```
 
 <sub>Shortened output for EuRoC V1_01_easy, broken on purpose: images 30 ms late, extrinsics inverted.</sub>
