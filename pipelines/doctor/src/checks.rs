@@ -14,6 +14,7 @@ const GRAVITY: f64 = 9.81;
 
 /// Timestamps, rates, gaps, units and noise; reads no images.
 pub fn data_checks(recording: &Recording, calibration: Option<&Calibration>, report: &mut Report) {
+    source(recording, report);
     for camera in &recording.cameras {
         camera_time(&camera.name, &camera.timestamps, report);
     }
@@ -21,10 +22,17 @@ pub fn data_checks(recording: &Recording, calibration: Option<&Calibration>, rep
         stereo_time(&first.timestamps, &second.timestamps, report);
     }
     if recording.imu.is_empty() {
-        report.skipped("imu", "No IMU samples", "no imu0/data.csv, or it is empty");
+        report.skipped("imu", "No IMU samples", "the recording has none");
         return;
     }
-    let usable = imu_time(&recording.imu, report);
+    let times: Vec<i64> = recording.imu.iter().map(|s| s.timestamp).collect();
+    let usable = if recording.accel_timestamps.is_empty() {
+        imu_time("IMU", &times, report)
+    } else {
+        // Both have to be looked at, whatever the first gives.
+        let accel = imu_time("Accelerometer", &recording.accel_timestamps, report);
+        imu_time("Gyroscope", &times, report) && accel
+    };
     overlap(recording, report);
     imu_values(&recording.imu, report);
     if usable {
@@ -33,6 +41,44 @@ pub fn data_checks(recording: &Recording, calibration: Option<&Calibration>, rep
             imu_noise(&recording.imu, &noise, report);
         }
     }
+}
+
+/// What was read from a bag, and what is wrong with the bag itself.
+fn source(recording: &Recording, report: &mut Report) {
+    if recording.truncated {
+        report.warning(
+            "bag-truncated",
+            "The bag is cut short or damaged",
+            "some of its messages cannot be read; the rest is checked",
+            "Stop the recorder with Ctrl-C and let it finish, check the free disk space, and copy \
+             the file again if it was copied.",
+        );
+    }
+    if !recording.unstamped.is_empty() {
+        report.error(
+            "stamps-missing",
+            "Messages carry no capture time",
+            format!(
+                "header.stamp is zero on {}; checked with the recorder's times instead",
+                recording.unstamped.join(", ")
+            ),
+            "Set header.stamp in the driver to the time of capture. Arrival times jitter by \
+             milliseconds.",
+        );
+    }
+    let mut topics: Vec<String> = recording
+        .cameras
+        .iter()
+        .filter(|c| !c.topic.is_empty())
+        .map(|c| format!("{} is {}", c.name, c.topic))
+        .collect();
+    if topics.is_empty() {
+        return;
+    }
+    if !recording.imu_topics.is_empty() {
+        topics.push(format!("IMU is {}", recording.imu_topics.join(" + ")));
+    }
+    report.ok("topics", "Topics", topics.join(", "));
 }
 
 struct Intervals {
@@ -52,7 +98,13 @@ fn intervals(timestamps: &[i64]) -> Option<Intervals> {
     if forward.is_empty() {
         return None;
     }
-    let typical = median(&mut forward);
+    // With every other image lost, the median is already a gap.
+    let (middle, short) = (median(&mut forward), quantile(&mut forward, 0.1));
+    let typical = if short < 0.6 * middle && short > 0.2 * middle {
+        short
+    } else {
+        middle
+    };
     let gaps = || steps.iter().filter(|&&s| s > 1.5 * typical);
     Some(Intervals {
         typical,
@@ -175,6 +227,23 @@ fn stereo_time(first: &[i64], second: &[i64], report: &mut Report) {
                 .unwrap_or(f64::NAN)
         })
         .collect();
+    // An image whose partner was lost says nothing about the timing. Two
+    // cameras that are half an image apart have no pairs either way.
+    let near = 0.4 * intervals(first).map_or(f64::INFINITY, |t| t.typical);
+    let paired: Vec<f64> = offsets.iter().copied().filter(|o| o.abs() < near).collect();
+    let alone = 1.0 - paired.len() as f64 / offsets.len() as f64;
+    if alone < 0.6 {
+        offsets = paired;
+        if alone > 0.05 {
+            report.warning(
+                "stereo-unpaired",
+                "Many cam0 images have no cam1 image",
+                format!("{:.0}% of them", alone * 100.0),
+                "Images were lost while recording, or the cameras run at different rates. Many \
+                 stereo estimators drop such images, and some stop.",
+            );
+        }
+    }
     let typical = median(&mut offsets);
     let mut sizes: Vec<f64> = offsets.iter().map(|o| o.abs()).collect();
     let worst = quantile(&mut sizes, 0.95);
@@ -200,14 +269,13 @@ fn stereo_time(first: &[i64], second: &[i64], report: &mut Report) {
 }
 
 /// Whether the times are good enough to look at the values.
-fn imu_time(imu: &[ImuSample], report: &mut Report) -> bool {
-    let timestamps: Vec<i64> = imu.iter().map(|s| s.timestamp).collect();
-    let Some(t) = intervals(&timestamps) else {
+fn imu_time(name: &str, timestamps: &[i64], report: &mut Report) -> bool {
+    let Some(t) = intervals(timestamps) else {
         report.error(
             "imu-empty",
-            "IMU: no sample sequence",
-            format!("{} samples with usable timestamps", imu.len()),
-            "Check that imu0/data.csv lists every sample with its own time.",
+            format!("{name}: no sample sequence"),
+            format!("{} samples with usable timestamps", timestamps.len()),
+            "Check that every sample is recorded with its own time.",
         );
         return false;
     };
@@ -215,14 +283,14 @@ fn imu_time(imu: &[ImuSample], report: &mut Report) -> bool {
     if let Some((unit, factor)) = real_unit(rate, 20_000.0) {
         report.error(
             "timestamps-unit",
-            "IMU: timestamps are not nanoseconds",
+            format!("{name}: timestamps are not nanoseconds"),
             format!("read as nanoseconds they mean {rate:.0} samples per second"),
             format!("They look like {unit}: multiply them by {factor}."),
         );
         return false;
     }
-    let mut good = order("IMU", imu.len(), &t, report);
-    let lost = t.missing as f64 / (imu.len() + t.missing) as f64;
+    let mut good = order(name, timestamps.len(), &t, report);
+    let lost = t.missing as f64 / (timestamps.len() + t.missing) as f64;
     if t.longest > (5.0 * t.typical).max(0.02) || lost > 0.01 {
         good = false;
         let evidence = format!(
@@ -233,20 +301,21 @@ fn imu_time(imu: &[ImuSample], report: &mut Report) -> bool {
             t.longest * 1e3,
             t.typical * 1e3
         );
+        let title = format!("{name} samples are missing");
         let fix = "Look for a full queue while recording: raise the driver's and the recorder's \
                    queue sizes, and in ROS 2 check that the QoS of both ends fits. The motion \
                    inside a gap is lost.";
         if t.longest > 0.05 || lost > 0.05 {
-            report.error("imu-gaps", "IMU samples are missing", evidence, fix);
+            report.error("imu-gaps", title, evidence, fix);
         } else {
-            report.warning("imu-gaps", "IMU samples are missing", evidence, fix);
+            report.warning("imu-gaps", title, evidence, fix);
         }
     }
     if rate < 90.0 {
         good = false;
         report.warning(
             "imu-rate",
-            "Low IMU rate",
+            format!("{name}: low rate"),
             format!("{rate:.0} samples per second"),
             "Set the IMU to 200 Hz or more if it can.",
         );
@@ -254,10 +323,10 @@ fn imu_time(imu: &[ImuSample], report: &mut Report) -> bool {
     if good {
         report.ok(
             "imu-time",
-            "IMU timestamps",
+            format!("{name} timestamps"),
             format!(
                 "{} samples at {rate:.0} Hz, {} missing",
-                imu.len(),
+                timestamps.len(),
                 t.missing
             ),
         );
@@ -401,6 +470,19 @@ fn gravity(imu: &[ImuSample], report: &mut Report) {
             evidence,
             "Record the raw acceleration. Phones and some drivers offer a \"linear\" or \"user\" \
              acceleration with gravity taken out, which SLAM cannot use.",
+        );
+    } else if (size / GRAVITY - 1.0).abs() < 0.15 {
+        report.warning(
+            "accel-calibration",
+            format!(
+                "The accelerometer reads gravity {:.0}% too {}",
+                (size / GRAVITY - 1.0).abs() * 100.0,
+                if size < GRAVITY { "small" } else { "large" }
+            ),
+            evidence,
+            "Calibrate the IMU at rest in six orientations (RealSense cameras leave the factory \
+             without this: librealsense's rs-imu-calibration.py). Until then the estimator needs \
+             room for a large accelerometer bias.",
         );
     } else {
         report.error(

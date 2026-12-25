@@ -79,7 +79,8 @@ $ visloc doctor V1_01_easy
 
 <sub>Shortened output for EuRoC V1_01_easy, broken on purpose: images 30 ms late, extrinsics inverted.</sub>
 
-It reads EuRoC-layout recordings and Kalibr results.
+It reads ROS 2 bags (MCAP and sqlite3, no ROS needed), EuRoC-layout recordings
+and Kalibr results: `visloc doctor my_bag/ --calib camchain-imucam.yaml`.
 **[What it checks, how well, and what it cannot see](docs/doctor.md)**.
 
 ## In a nutshell

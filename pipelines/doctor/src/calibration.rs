@@ -32,6 +32,8 @@ pub struct CameraCalibration {
     pub t_cam_imu: Option<Matrix4<f64>>,
     /// Kalibr's `timeshift_cam_imu`: `t_imu = t_cam + shift`, seconds.
     pub timeshift: f64,
+    /// The image topic that the file names.
+    pub topic: Option<String>,
 }
 
 /// Continuous-time IMU noise, in SI units.
@@ -51,9 +53,17 @@ pub struct Calibration {
 }
 
 impl Calibration {
-    /// The `sensor.yaml` files inside a recording; `None` when `cam0` has
-    /// none.
+    /// The `sensor.yaml` files inside a recording, or the intrinsics of a
+    /// bag's `CameraInfo` messages; `None` when `cam0` has neither.
     pub fn from_recording(recording: &Recording) -> Result<Option<Self>, CalibrationError> {
+        if recording.cameras.iter().any(|c| c.info.is_some()) {
+            let cameras = recording.cameras.iter().map_while(|c| c.info.clone());
+            let cameras: Vec<_> = cameras.collect();
+            return Ok((!cameras.is_empty()).then_some(Self {
+                cameras,
+                noise: None,
+            }));
+        }
         let imu_path = recording.root.join("imu0/sensor.yaml");
         let (mut noise, mut t_body_imu) = (None, Matrix4::identity());
         if imu_path.is_file() {
@@ -274,6 +284,7 @@ fn read_camera(
         model_name: format!("{model} + {distortion}"),
         t_cam_imu: None,
         timeshift: 0.0,
+        topic: node["rostopic"].as_str().map(str::to_string),
     })
 }
 

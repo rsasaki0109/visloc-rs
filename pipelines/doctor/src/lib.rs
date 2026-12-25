@@ -4,8 +4,9 @@
 //! or resets over and over. Most of those reasons are in the recording or its
 //! calibration, and can be measured without running any SLAM:
 //!
-//! 1. [`Recording::open`] reads a EuRoC-layout recording and
-//!    [`Calibration`] its `sensor.yaml` files or a Kalibr result.
+//! 1. [`Recording::open`] reads a rosbag2 or a EuRoC-layout recording and
+//!    [`Calibration`] its `sensor.yaml` files, its
+//!    `CameraInfo` messages or a Kalibr result.
 //! 2. [`data_checks`] looks at timestamps, rates, gaps and units.
 //! 3. [`Observations::measure`] tracks points through a sample of the images.
 //! 4. [`calibration_checks`] compares the rotation the images show with the
@@ -16,6 +17,7 @@
 //! [`diagnose`] runs all of them. The `visloc doctor` command prints the
 //! [`Report`].
 
+mod bag;
 mod calibration;
 mod checks;
 mod observations;
@@ -23,10 +25,11 @@ mod recording;
 mod report;
 mod rotation;
 
+pub use bag::{BagImage, TopicSelection};
 pub use calibration::{Calibration, CalibrationError, CameraCalibration, ImuNoise};
 pub use checks::{calibration_checks, data_checks};
 pub use observations::{CameraObservations, MeasureOptions, Observations, PointPairs};
-pub use recording::{CameraStream, ImuSample, Recording, RecordingError};
+pub use recording::{CameraStream, ImageSource, ImuSample, Recording, RecordingError};
 pub use report::{Finding, Report, Severity};
 pub use rotation::{
     camera_rotations, RotationComparison, RotationFit, RotationPair, MIN_ROTATION_PAIRS,
@@ -62,7 +65,7 @@ pub fn diagnose_with(
         None => report.skipped(
             "calibration",
             "No calibration to check",
-            "no sensor.yaml with the recording and no --calib",
+            "the recording has no camera_info or sensor.yaml; give one with --calib",
         ),
     }
     // Values in the wrong unit cannot be compared with the noise's.

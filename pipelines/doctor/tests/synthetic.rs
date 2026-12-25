@@ -6,7 +6,7 @@ use rand::{rngs::SmallRng, Rng, SeedableRng};
 use visloc_core::types::Camera;
 use visloc_doctor::{
     data_checks, diagnose_with, Calibration, CameraCalibration, CameraObservations, CameraStream,
-    ImuNoise, ImuSample, Observations, PointPairs, Recording, Report,
+    ImageSource, ImuNoise, ImuSample, Observations, PointPairs, Recording, Report,
 };
 
 const IMU_RATE: f64 = 200.0;
@@ -117,9 +117,11 @@ impl Simulation {
                         .iter()
                         .map(|t| START + (t * 1e9).round() as i64)
                         .collect(),
-                    images: vec![Default::default(); times.len()],
+                    images: vec![ImageSource::File(Default::default()); times.len()],
+                    ..Default::default()
                 }],
                 imu,
+                ..Default::default()
             },
             calibration: Calibration {
                 cameras: vec![CameraCalibration {
@@ -127,6 +129,7 @@ impl Simulation {
                     model_name: "pinhole + none".into(),
                     t_cam_imu: Some(t_cam_imu),
                     timeshift: 0.0,
+                    topic: None,
                 }],
                 noise: Some(ImuNoise {
                     gyro_density: 1e-4,
@@ -314,7 +317,19 @@ fn a_camera_that_turns_about_one_axis_is_not_judged() {
 
 #[test]
 fn sensor_faults_are_named() {
-    let cases: [Fault<Recording>; 11] = [
+    let cases: [Fault<Recording>; 13] = [
+        ("stereo-unpaired", |r| {
+            r.cameras.truncate(1);
+            r.cameras.push(r.cameras[0].clone());
+            let mut i = 0;
+            r.cameras[1].timestamps.retain(|_| {
+                i += 1;
+                i % 7 != 0
+            });
+        }),
+        ("accel-calibration", |r| {
+            r.imu.iter_mut().for_each(|s| s.accel *= 0.92)
+        }),
         ("accel-unit", |r| {
             r.imu.iter_mut().for_each(|s| s.accel /= 9.80665)
         }),

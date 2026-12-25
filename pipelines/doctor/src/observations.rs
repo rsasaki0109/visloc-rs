@@ -1,7 +1,5 @@
 //! What a sample of the images shows: points tracked over short times.
 
-use std::path::Path;
-
 use nalgebra::Point2;
 use rayon::prelude::*;
 use visloc_io::images::read_common_image;
@@ -10,8 +8,9 @@ use visloc_vision::optical_flow::{
     OpticalFlowTracker,
 };
 
+use crate::bag::BagReader;
 use crate::calibration::Calibration;
-use crate::recording::{median, seconds, CameraStream, Recording};
+use crate::recording::{median, seconds, CameraStream, ImageSource, Recording};
 use crate::report::Report;
 
 /// How long the camera moves between the two images of a pair, seconds: long
@@ -240,7 +239,11 @@ fn chunk_frames(stream: &CameraStream, options: &MeasureOptions) -> Vec<Vec<usiz
         .collect()
 }
 
-fn read(path: &Path) -> Result<GrayImage, String> {
+fn read(source: &ImageSource, bags: &mut BagReader) -> Result<GrayImage, String> {
+    let path = match source {
+        ImageSource::File(path) => path,
+        ImageSource::Bag(image) => return bags.read(image),
+    };
     read_common_image(path)
         .map(|image| gray_image_from_features_image(&image))
         .map_err(|error| format!("{}: {error}", path.display()))
@@ -254,13 +257,14 @@ fn measure_chunk(
 ) -> Chunk {
     let mut out = Chunk::default();
     let camera = &mut out.camera;
+    let mut bags = BagReader::default();
     let mut tracker = OpticalFlowTracker::new(BasaltOpticalFlowConfig::default());
     let mut previous: Option<GrayImage> = None;
     // Tracks of every image so far, sorted by ID.
     let mut history: Vec<(usize, Vec<Track>)> = Vec::new();
     let mut first = 0;
     for &frame in frames {
-        let image = match read(&stream.images[frame]) {
+        let image = match read(&stream.images[frame], &mut bags) {
             Ok(image) => image,
             Err(error) => {
                 camera.unreadable += 1;
@@ -335,7 +339,7 @@ fn stereo_pair(
     let time = stream.timestamps[from];
     let to = (0..partner.timestamps.len())
         .min_by_key(|&i| partner.timestamps[i].saturating_sub(time).unsigned_abs())?;
-    let other = read(partner.images.get(to)?).ok()?;
+    let other = read(partner.images.get(to)?, &mut BagReader::default()).ok()?;
     let starts: Vec<(f32, f32)> = tracks
         .iter()
         .map(|(_, p)| (p.x as f32, p.y as f32))
