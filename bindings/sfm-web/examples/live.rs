@@ -15,6 +15,7 @@
 //! `--preview N` plays the live page's filming instead: each keyframe as it
 //! comes into a growing run, `N` training steps after each, and what the
 //! camera then sees of the splat (left the photo, right the splat) in `<out>`.
+//! The camera can then be an OPENCV one, with the images as the lens gave them.
 //! `--final N` follows it with the page's final training, `N` steps, and
 //! scores it on every eighth keyframe, left out of it; `--keyframes N` stops
 //! filming after so many, `--size N` sets the training images' long side (320), and
@@ -232,7 +233,7 @@ fn film(
         height: c[1] as u32,
         focal: [c[2], c[3]],
         centre: [c[4] - 0.5, c[5] - 0.5],
-        distortion: [0.0; 4],
+        distortion: std::array::from_fn(|i| c.get(6 + i).copied().unwrap_or(0.0)),
     };
     let options = SplatOptions {
         max_image_size: size,

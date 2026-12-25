@@ -521,18 +521,14 @@ hundreds. Cutting advio-15 to its first keyframes gives the same kind of
 result (how many photos the phone had was not shown). The final training now
 also starts with coarse gaussians in the image cells (24 across) that show no
 point, as the preview does. `examples/live.rs --preview 0 --keyframes N
---final 1200` (800 for all 128), every eighth keyframe held out; "dim" is the
-same video blurred, with less contrast and 12% of the tracks, "plain" more so
-(4%):
+--final 1200` (800 for all 128) at 180x320, every eighth keyframe held out:
 
 | Keyframes | gaussians before | after | dB before | after |
 | --- | ---: | ---: | ---: | ---: |
-| 5 | 731 | 9,621 | 17.12 | 16.90 |
-| 5, dim | 1,998 | 8,065 | 28.90 | 28.65 |
-| 5, plain | 960 | 3,958 | 35.92 | 37.38 |
-| 10 | 5,831 | 19,585 | 21.78 | 22.04 |
-| 10, dim | 4,567 | 17,014 | 30.61 | 31.42 |
-| 128 | 59,785 | 60,000 | 20.15 | 20.23 |
+| 5 | 2,168 | 9,375 | 24.88 | 24.90 |
+| 10 | 6,860 | 17,985 | 34.91 | 37.70 |
+| 30 | 18,541 | 43,589 | 29.76 | 32.32 |
+| 128 | 59,932 | 59,999 | 23.20 | 23.26 |
 
 With 5 or 10 keyframes a single one is held out, so those differences are
 noisy; with 5 the picture is visibly sharper but no more accurate from a new
@@ -547,15 +543,23 @@ the Laplacian relative to the photo's:
 
 | Images | steps | PSNR | SSIM | sharpness |
 | --- | ---: | ---: | ---: | ---: |
-| 480 px | 600 | 22.18 | 0.863 | 0.19 |
-| 480 px | 1,200 | 22.99 | 0.882 | 0.23 |
-| 480 px | 2,400 | 23.44 | 0.890 | 0.26 |
-| 640 px | 600 | 21.96 | 0.866 | 0.28 |
-| 640 px | 1,200 | 22.84 | 0.888 | 0.39 |
-| 640 px | 2,400 | 23.26 | 0.894 | 0.44 |
+| 480 px | 600 | 29.38 | 0.937 | 0.40 |
+| 480 px | 1,200 | 31.13 | 0.955 | 0.47 |
+| 480 px | 2,400 | 32.28 | 0.963 | 0.50 |
+| 640 px | 600 | 29.19 | 0.942 | 0.61 |
+| 640 px | 1,200 | 30.81 | 0.956 | 0.74 |
+| 640 px | 2,400 | 32.16 | 0.966 | 0.80 |
 
 At equal steps 640 px keeps more fine texture (a printed wall) but is no
-closer to the photo, and a step costs more; twice the steps give about 0.4 dB.
-Raising the limit from 60,000 to 120,000 gaussians changed nothing: these runs
-end below 50,000. The defaults stay at 480 px and 30 s. An iPhone SE (3rd
+closer to the photo, and a step costs more; twice the steps give 1.2 to 1.8 dB.
+Of 60,000 allowed gaussians these runs end with under 50,000. All 128
+keyframes reach the limit: 120,000 give 24.69 dB instead of 24.50 there
+(1,600 steps, 180x320). The defaults stay at 480 px and 30 s.
+
+These two tables give the images as the lens took them, with an OPENCV camera
+as the page has. A first version used images undistorted beforehand, whose
+black borders were trained as if they were things: black streaks on the floor,
+notches in the table's edge, and scores up to 9 dB lower. The page leaves
+those pixels out. The path and preview comparisons above still use such
+images, the same ones for each row. An iPhone SE (3rd
 generation) also completed a run at 640 px and 60 s; its speed was not noted.
