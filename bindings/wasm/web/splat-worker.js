@@ -7,6 +7,7 @@
 //        { cmd: "look", pose }                      where the camera is: the preview is drawn from there
 //        { cmd: "finish", canvas, seconds, steps: [min, max], view: { size, ratio } }   refine the path, train afresh
 //        { cmd: "stop" }                            end the training with what there is
+//        { cmd: "more" }                            once trained: train for as long again
 //        { cmd: "camera", pose, focal, size }       once trained: draw from here
 //   out: { type: "ready" } | { type: "capture", keyframes, matched, mapped, waiting }
 //        { type: "preview", step, gaussians, ms } | { type: "refined", focal, rms, ms }
@@ -20,6 +21,8 @@ ready.then(() => postMessage({ type: "ready" }), (err) => postMessage({ type: "e
 const PREVIEW_MIN = { keyframes: 8, mapped: 60 };
 let live = null, run = null, previewCanvas = null, previewFailed = false;
 let queue = [], look = null, camera = null, finishing = null, stopped = false;
+let wanted = false; // more training, asked for while a picture is drawn
+let trained = null; // what the finished run's training took
 let refineAt = 24, working = false;
 
 const breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -105,6 +108,67 @@ function keyframeView(i) {
   return { pose: Array.from(v.slice(0, 12)), focal: v[12] };
 }
 
+/** Trains `run`, `total` steps long, for about `seconds` since `t0`, the
+ * total fitted to that within `steps` (beyond `from`, where the run is);
+ * `look` draws the splat, given how far the training is. */
+async function train({ t0, seconds, steps, total, look, from = 0, before = 0 }) {
+  let done = from, gaussians = 0, batch = 1, drawn = 0, refit = 0, mark = null;
+  while (done < total && !stopped) {
+    const t = performance.now();
+    [done, total, gaussians] = await run.step(batch);
+    const now = performance.now();
+    batch = Math.max(1, Math.min(50, Math.round((batch * 250) / Math.max(1, now - t))));
+    // The run's length is fitted to `seconds`: once the shaders are
+    // compiled and 1.5 s measured, then at each quarter.
+    mark ??= { t: now, step: done };
+    if (done > mark.step && done - from >= refit * (total - from) && (refit > 0 || now - mark.t > 1500)) {
+      const each = (now - mark.t) / (done - mark.step);
+      const left = Math.max(0, seconds * 1000 - (now - t0)) / each;
+      total = Math.round(Math.max(from + steps[0], done, Math.min(from + steps[1], done + left)));
+      run.set_total(total);
+      refit += 0.25;
+      mark = { t: now, step: done };
+    }
+    if (now - drawn > 400) {
+      await look((done - from) / (total - from));
+      drawn = performance.now();
+    }
+    postMessage({ type: "train", step: done, total, gaussians, ms: before + performance.now() - t0 });
+  }
+  return { done, gaussians };
+}
+
+/** Pauses the run, trained for `ms` more: its files, and the full picture. */
+async function deliver({ done, gaussians }, ms, view) {
+  const { size, ratio } = trained.view;
+  const [ply, splat] = await run.pause(Math.round(size[0] * ratio), Math.round(size[1] * ratio));
+  trained.ms += ms;
+  trained.step = done;
+  postMessage({ type: "done", ply: ply.buffer, splat: splat.buffer, step: done, gaussians, ms: trained.ms, view }, [ply.buffer, splat.buffer]);
+}
+
+/** Trains the finished splat for as long again, seen from the page's camera. */
+async function more() {
+  working = true;
+  wanted = stopped = false;
+  try {
+    if (!run) throw new Error("the GPU is gone: the splat stays as it is");
+    const t0 = performance.now();
+    const { seconds, steps, step: from, ms: before } = trained;
+    // As long as before, until the speed is measured again.
+    const total = from + Math.max(steps[0], Math.min(steps[1], Math.round((from * seconds * 1000) / Math.max(1, before))));
+    run.set_total(total);
+    run.resume();
+    await deliver(await train({ t0, seconds, steps, total, from, before, look: draw }), performance.now() - t0);
+  } catch (err) {
+    run = null;
+    postMessage({ type: "error", message: err?.message ?? String(err) });
+  } finally {
+    working = false;
+  }
+  await view3d();
+}
+
 async function finish() {
   if (working) return;
   working = true;
@@ -123,33 +187,12 @@ async function finish() {
     const middle = keyframeView(Math.floor(n / 2));
     const { width, height } = run;
     postMessage({ type: "train", step: 0, total, gaussians: 0, ms: performance.now() - t0, view: { ...middle, width, height } });
-    let done = 0, gaussians = 0, batch = 1, drawn = 0, refit = 0, mark = null;
-    while (done < total && !stopped) {
-      const t = performance.now();
-      [done, total, gaussians] = await run.step(batch);
-      const now = performance.now();
-      batch = Math.max(1, Math.min(50, Math.round((batch * 250) / Math.max(1, now - t))));
-      // The run's length is fitted to `seconds`: once the shaders are
-      // compiled and 1.5 s measured, then at each quarter.
-      mark ??= { t: now, step: done };
-      if (done > mark.step && done >= refit * total && (refit > 0 || now - mark.t > 1500)) {
-        const each = (now - mark.t) / (done - mark.step);
-        const left = Math.max(0, seconds * 1000 - (now - t0)) / each;
-        total = Math.round(Math.max(steps[0], done, Math.min(steps[1], done + left)));
-        run.set_total(total);
-        refit += 0.25;
-        mark = { t: now, step: done };
-      }
-      if (now - drawn > 400) {
-        const v = keyframeView(Math.min(n - 1, Math.floor((n * done) / total)));
-        await run.render(v.pose, v.focal);
-        drawn = performance.now();
-      }
-      postMessage({ type: "train", step: done, total, gaussians, ms: performance.now() - t0 });
-    }
-    const [ply, splat] = await run.finish(Math.round(view.size[0] * view.ratio), Math.round(view.size[1] * view.ratio));
-    postMessage({ type: "done", ply: ply.buffer, splat: splat.buffer, step: done, gaussians, ms: performance.now() - t0, view: { ...middle, width, height } },
-      [ply.buffer, splat.buffer]);
+    const step = await train({ t0, seconds, steps, total, look: (part) => {
+      const v = keyframeView(Math.min(n - 1, Math.floor(n * part)));
+      return run.render(v.pose, v.focal);
+    } });
+    trained = { seconds, steps, view, ms: 0, step: 0 };
+    await deliver(step, performance.now() - t0, { ...middle, width, height });
     live.free();
     live = null;
   } catch (err) {
@@ -166,7 +209,7 @@ async function view3d() {
   if (working || live || !run || !camera) return;
   working = true;
   try {
-    for (let drawn = null; drawn !== camera;) {
+    for (let drawn = null; drawn !== camera && !wanted;) {
       drawn = camera;
       await draw();
     }
@@ -176,6 +219,7 @@ async function view3d() {
   } finally {
     working = false;
   }
+  if (wanted) more();
 }
 
 onmessage = async ({ data: m }) => {
@@ -195,6 +239,9 @@ onmessage = async ({ data: m }) => {
       if (!live || finishing) return;
       finishing = m;
       finish();
+    } else if (m.cmd === "more") {
+      wanted = true;
+      if (!working) more();
     } else if (m.cmd === "stop") {
       stopped = true;
     } else if (m.cmd === "camera") {
