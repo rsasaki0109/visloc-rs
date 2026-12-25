@@ -1849,6 +1849,11 @@ impl Trainer {
         self.cfg.steps
     }
 
+    /// The device it runs on.
+    pub fn context(&self) -> &GpuContext {
+        &self.st().renderer.ctx
+    }
+
     /// Give the GPU context back, the run over (e.g. to show its scene).
     pub fn into_context(self) -> GpuContext {
         self.state.expect("trainer state").renderer.into_context()

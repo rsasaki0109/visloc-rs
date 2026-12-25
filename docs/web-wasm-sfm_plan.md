@@ -556,7 +556,11 @@ Of 60,000 allowed gaussians these runs end with under 50,000. All 128
 keyframes reach the limit: 120,000 give 24.69 dB instead of 24.50 there
 (1,600 steps, 180x320). The defaults stay at 480 px and 30 s.
 
-These two tables give the images as the lens took them, with an OPENCV camera
+So the page offers **Train more**: the finished run goes on for as long again.
+At 480 px (`--final 1200 --more N`) 1,200 steps give 31.41 dB, one more round
+32.07 and two 32.43; a single run of 2,400 gives 32.75, of 3,600 32.95.
+
+These tables give the images as the lens took them, with an OPENCV camera
 as the page has. A first version used images undistorted beforehand, whose
 black borders were trained as if they were things: black streaks on the floor,
 notches in the table's edge, and scores up to 9 dB lower. The page leaves

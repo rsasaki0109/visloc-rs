@@ -19,7 +19,8 @@
 //! `--final N` follows it with the page's final training, `N` steps, and
 //! scores it on every eighth keyframe, left out of it; `--keyframes N` stops
 //! filming after so many, `--size N` sets the training images' long side (320), and
-//! `--max N` the final training's most gaussians (60000).
+//! `--max N` the final training's most gaussians (60000), `--more N`
+//! goes on `N` times for as long again, as the page's **Train more**.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -44,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut last = 0;
     let mut size = 320;
     let mut most = 60_000;
+    let mut more = 0;
     let mut keyframes = usize::MAX;
     while let Some(a) = args.next() {
         if a == "--online" {
@@ -55,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--corners" => options.corners = next()?.parse()?,
             "--preview" => preview = Some(next()?.parse::<usize>()?),
             "--final" => last = next()?.parse()?,
+            "--more" => more = next()?.parse()?,
             "--max" => most = next()?.parse()?,
             "--size" => size = next()?.parse()?,
             "--keyframes" => keyframes = next()?.parse()?,
@@ -96,7 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if let Some(steps) = preview {
         return film(
-            &dir, &out, &c, &landmarks, tracks, steps, last, keyframes, size, most,
+            &dir, &out, &c, &landmarks, tracks, steps, last, keyframes, size, most, more,
         );
     }
     let mut path = Path::new(camera, options);
@@ -227,6 +230,7 @@ fn film(
     keyframes: usize,
     size: u32,
     most: usize,
+    more: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let camera = CaptureCamera {
         width: c[0] as u32,
@@ -334,7 +338,7 @@ fn film(
         }
     }
     if last > 0 {
-        finish(&mut capture, out, last, most)?;
+        finish(&mut capture, out, last, most, more)?;
     }
     Ok(())
 }
@@ -346,6 +350,7 @@ fn finish(
     out: &std::path::Path,
     steps: usize,
     most: usize,
+    more: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match capture.refine() {
         Ok(r) => println!("refined: {r:?}"),
@@ -368,6 +373,14 @@ fn finish(
     for _ in 0..steps {
         t.step()?;
     }
+    // As the page's "Train more": each time as long again.
+    for k in 0..more {
+        t.set_total_steps((k + 2) * steps);
+        for _ in 0..steps {
+            t.step()?;
+        }
+    }
+    let steps = t.steps_done();
     let mut psnr = 0.0;
     let mut sheet: Option<image::RgbImage> = None;
     for (k, (view, photo)) in held.iter().enumerate() {

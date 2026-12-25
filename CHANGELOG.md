@@ -23,6 +23,8 @@ All notable changes to `visloc-rs` will be documented here.
     keyframes that see the same place, bundle adjustment of poses, one focal
     factor and points), `visloc_sfm_web::capture` turns keyframes into
     training views and gaussians; `examples/live.rs` runs both natively.
+  - **Train more** goes on with a finished splat (`SplatRun::pause` and
+    `resume`, `Trainer::context`; `GpuContext` is `Clone`).
   - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
     while it trains.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian
