@@ -420,6 +420,11 @@ impl Default for StillStart {
 /// faster than `max_speed_m_s`; a phone that really stopped has its speed
 /// near zero by the end of `hold_after_s`.
 ///
+/// Slow motion passes too, frame by frame: 0.8 px a frame at 30 Hz is a walk
+/// at 0.3 m/s past a wall 3 m away. So the points must also stay within
+/// `max_drift_rad` of where they were `hold_after_s` ago, where a walk adds
+/// up and a hand's sway mostly does not.
+///
 /// The rest before the first move is held apart, from the still start's
 /// first frame on and without `settle_s`. Unheld, the accelerometer's bias
 /// passes for motion there: the estimate drifted up to 9 cm off at 0.3 m/s
@@ -435,6 +440,12 @@ pub struct StillHold {
     /// [`StillStart::max_flow_px`]: on iPhone recordings the median was
     /// 0.5-0.7 px below 0.05 m/s and 1 px at 0.1-0.2 m/s.
     pub max_flow_px: f64,
+    /// Median motion of the tracked points over the last `hold_after_s`,
+    /// radians (pixels over the focal length), after the gyroscope's rotation
+    /// or in all, whichever is less. In the simulator a camera that stopped
+    /// dead stayed under 0.002 (0.003 just after the stop), a slow walk was
+    /// 0.004-0.05; phones held still at the end of ADVIO walks 0.002-0.008.
+    pub max_drift_rad: f64,
     /// Largest angular rate, rad/s.
     pub max_gyro_rad_s: f64,
     /// RMS of the specific force about its mean, m/s², over the last
@@ -467,6 +478,7 @@ impl Default for StillHold {
         Self {
             enabled: true,
             max_flow_px: 0.8,
+            max_drift_rad: 0.005,
             max_gyro_rad_s: 0.3,
             max_accel_rms_m_s2: 0.4,
             accel_window_s: 0.3,
@@ -480,12 +492,23 @@ impl Default for StillHold {
     }
 }
 
+/// A frame the [`StillHold`] judgement looks back to.
+struct TrailFrame {
+    timestamp_ns: i64,
+    tracks: std::collections::HashMap<u64, (f32, f32)>,
+    /// Rotation from this frame to the next judged one.
+    turn: UnitQuaternion<f64>,
+}
+
 /// The [`StillHold`] judgement's running state.
 #[derive(Default)]
 struct HoldState {
     /// The reference frame's tracks and time.
     tracks: std::collections::HashMap<u64, (f32, f32)>,
     tracks_ns: Option<i64>,
+    /// The judged frames of the last [`StillHold::hold_after_s`] before the
+    /// reference frame, oldest first.
+    trail: std::collections::VecDeque<TrailFrame>,
     /// Rotation and largest angular rate since the reference frame.
     turn: UnitQuaternion<f64>,
     max_gyro: f64,
@@ -1506,6 +1529,30 @@ impl Session {
         still
     }
 
+    /// How far the points moved over the last [`StillHold::hold_after_s`]
+    /// ([`StillHold::max_drift_rad`]); none when too few lasted that long.
+    fn hold_drift_rad(&mut self, timestamp_ns: i64, tracks: &[(u64, f32, f32)]) -> Option<f64> {
+        let start = timestamp_ns - (self.still_hold.hold_after_s * 1e9) as i64;
+        let trail = &mut self.hold.trail;
+        while trail.get(1).is_some_and(|f| f.timestamp_ns <= start) {
+            trail.pop_front();
+        }
+        let turn = trail
+            .iter()
+            .fold(UnitQuaternion::identity(), |turn, f| turn * f.turn);
+        let oldest = trail.front()?;
+        [turn, UnitQuaternion::identity()]
+            .iter()
+            .filter_map(|turn| {
+                let flow = residual_flow(&self.rig, &oldest.tracks, tracks, turn);
+                (flow.len() >= self.still_hold.min_points)
+                    .then(|| median(flow))
+                    .flatten()
+            })
+            .min_by(f64::total_cmp)
+            .map(|flow| flow / self.rig.fx)
+    }
+
     /// The still hold ([`StillHold`]) for a frame of a running estimator,
     /// from its tracks before the estimator sees them: whether the frame gets
     /// a zero-velocity factor.
@@ -1534,7 +1581,12 @@ impl Session {
         }
         let (turn, max_gyro) = (self.hold.turn, self.hold.max_gyro);
         let flow = residual_flow(&self.rig, &self.hold.tracks, tracks, &turn);
-        self.hold.tracks = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
+        let points = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
+        self.hold.trail.push_back(TrailFrame {
+            timestamp_ns: reference_ns,
+            tracks: std::mem::replace(&mut self.hold.tracks, points),
+            turn,
+        });
         self.hold.tracks_ns = Some(timestamp_ns);
         self.hold.turn = UnitQuaternion::identity();
         self.hold.max_gyro = 0.0;
@@ -1543,7 +1595,11 @@ impl Session {
                 .last_update
                 .as_ref()
                 .is_some_and(|u| u.state.velocity_world_m_s.norm() > hold.max_speed_m_s);
+        let drifted = self
+            .hold_drift_rad(timestamp_ns, tracks)
+            .is_some_and(|drift| drift > hold.max_drift_rad);
         let still = !moving
+            && !drifted
             && flow.len() >= hold.min_points
             && max_gyro <= hold.max_gyro_rad_s
             && median(flow).is_some_and(|m| m <= hold.max_flow_px)
@@ -2428,6 +2484,29 @@ mod tests {
                 (t, held)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_slow_walk_is_not_held() {
+        // Points that move `step` px a frame, far under `max_flow_px`: one way
+        // as on a slow walk, or to and fro as from a hand's sway.
+        let held = |step: f32, sway: bool| {
+            let mut session = Session::new(rig(), Vec::new()).expect("session");
+            let mut imu = Imu {
+                next: 0,
+                swing: 0.0,
+            };
+            (0..60)
+                .filter(|&k| {
+                    let moved = if sway { k % 2 } else { k };
+                    let tracks = grid(moved as f32 * step);
+                    judge(&mut session, &mut imu, k..k + 1, &tracks, 0.0)[0].1
+                })
+                .count()
+        };
+        assert_eq!(held(0.4, false), 0);
+        assert!(held(0.4, true) > 40);
+        assert!(held(0.0, false) > 40);
     }
 
     #[test]
