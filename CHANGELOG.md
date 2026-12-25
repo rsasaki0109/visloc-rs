@@ -27,6 +27,8 @@ All notable changes to `visloc-rs` will be documented here.
     keyframes that see the same place, bundle adjustment of poses, one focal
     factor and points), `visloc_sfm_web::capture` turns keyframes into
     training views and gaussians; `examples/live.rs` runs both natively.
+  - **Train more** goes on with a finished splat (`SplatRun::pause` and
+    `resume`, `Trainer::context`; `GpuContext` is `Clone`).
   - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
     while it trains.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian
@@ -102,6 +104,14 @@ All notable changes to `visloc-rs` will be documented here.
   settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
   with real rooms 10 of 12 badly wrong plans were found that way, with 10
   warnings in the 60 others.
+- `bindings/plan-web`: screens made anew. One button leads to your own room, by
+  way of a page on how to film while the network loads; sizes show only once a
+  room is done; a recording without a plan says what was missing and can be
+  filmed again at once; errors say what to do. `?debug` shows the timings.
+- `bindings/plan-web`: uses the phone's GPU for depth again. Its test map had
+  moved with the second demo, so every phone fell back to the CPU, about 2 s a
+  picture on an iPhone. The page now says why it is on the CPU, and what to
+  do when only the bare ceiling is in view or the phone stands still.
 - `bindings/plan-web`: type in the length of a wall you measured, and all walls
   are corrected; a second one across it corrects the two directions apart. In
   tests with real rooms one wall brought length times width from 6.2 to 3.2 %
@@ -420,6 +430,11 @@ All notable changes to `visloc-rs` will be documented here.
   of about 500 keyframes and more, leaving some keyframes up to 0.8 m and
   the newest up to 0.6 m from the solution. It now goes all the way, and 1000
   keyframes take 7 ms instead of 150.
+- Browser VIO (`bindings/wasm`): a start in motion with the camera's clock up
+  to 50 ms off the IMU's finds the offset and corrects it
+  (`MovingStartGate::find_clock_offset`) instead of starting at zero speed. On
+  ADVIO with the images shifted by 45 ms the mean trajectory error falls from
+  3.34 m to 1.01 m, and the resets from 8 to 0.
 - Browser VIO (`bindings/wasm`): after a dark or covered camera, the new
   estimate goes on at the speed from before (`Watchdog::carry_over`, `carryOver`
   in `Vio.setWatchdog`) instead of waiting for a still phone. In a smooth ride

@@ -751,8 +751,6 @@ function finishSplat() {
   $("metrics").hidden = true;
   $("start-info").hidden = true;
   $("b-stop").textContent = "Back";
-  $("b-splat").textContent = "Enough";
-  setStatus("init", "Training the splat", "");
   splat.finish();
 }
 
@@ -762,9 +760,14 @@ function onSplat(state, info) {
     closeSplat();
     startSplat();
     toast("Tracking was lost: the splat starts over. Move slowly.", 4000);
+  } else if (state === "train") {
+    $("b-splat").textContent = "Enough";
+    $("b-more").hidden = true;
+    setStatus("init", "Training the splat", "");
   } else if (state === "done") {
     setStatus("track", "Splat", "");
     $("b-splat").textContent = "Save";
+    $("b-more").hidden = !splat.canMore;
   } else if (state === "error" && !running) {
     setStatus("error", "No splat", "");
     $("b-splat").hidden = true;
@@ -785,6 +788,7 @@ function closeSplat() {
   splat = null;
   $("splat-text").hidden = true;
   $("b-splat").hidden = false;
+  $("b-more").hidden = true;
   $("b-splat").textContent = "Splat";
   $("b-splat").setAttribute("aria-pressed", "false");
   for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = false;
@@ -958,12 +962,13 @@ function onStart(m) {
     startTryMs = Math.max(startTryMs, ms);
   }
   emit("vio-start", {
-    kind: m.start, ms: Math.round(ms), usualMs: Math.round(usual), tries: startTries, speed: m.startSpeed, inliers: m.startInliers, resets: m.resets,
+    kind: m.start, ms: Math.round(ms), usualMs: Math.round(usual), tries: startTries, speed: m.startSpeed, inliers: m.startInliers, clockOffsetMs: m.clockOffsetMs, resets: m.resets,
   });
   if (m.start === "failed") return;
   const cost = startTries ? ` · solved in ${startTryMs.toFixed(0)} ms, ${startTries} ${startTries > 1 ? "tries" : "try"}` : "";
   const how = { still: "held still", carried: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s, as before the reset`, moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
-  $("start-info").textContent = `started ${how}${cost}`;
+  const clock = m.clockOffsetMs ? ` · camera clock ${Math.abs(m.clockOffsetMs).toFixed(0)} ms ${m.clockOffsetMs > 0 ? "behind" : "ahead"}, corrected` : "";
+  $("start-info").textContent = `started ${how}${cost}${clock}`;
   $("start-info").hidden = false;
   startTries = startTryMs = 0;
 }
@@ -2065,6 +2070,7 @@ $("b-splat").onclick = () => {
   } else if (splat.state === "train") splat.enough();
   else if (splat.state === "done") saveSplat();
 };
+$("b-more").onclick = () => splat?.more();
 $("b-rec").onclick = () => (recording ? finishRecording() : startRecording());
 $("b-map").onclick = () => {
   mapVisible = !mapVisible;

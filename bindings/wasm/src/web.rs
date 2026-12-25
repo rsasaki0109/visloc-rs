@@ -316,6 +316,7 @@ fn update_object(u: &FrameUpdate) -> Object {
                 StartEvent::GaveUp => ("gave-up", None),
             };
             set(&obj, "start", kind);
+            set(&obj, "clockOffsetMs", u.clock_offset_ns as f64 * 1e-6);
             if let Some(m) = solved {
                 set(&obj, "startSpeed", m.velocity_m_s.norm());
                 set(&obj, "startInliers", m.inliers);

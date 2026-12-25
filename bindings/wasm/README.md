@@ -44,6 +44,8 @@ of poses, focal length and points; no SfM) and trains a fresh splat for about
 30 s, which can be looked round in and saved as `.splat`. It needs WebGPU.
 With fewer than 20 keyframes the first tap on **Finish** asks for more, and
 losing the tracking starts the splat over; with more, it can be finished.
+**Train more** goes on with the finished splat for as long again, as often as
+wanted.
 `?splat-size=`, `?splat-max=` and `?splat-seconds=` set the training images'
 long side (480), the most gaussians (60000) and the final training's length.
 Measurements: `docs/web-wasm-sfm_plan.md` §9.
@@ -377,9 +379,32 @@ On the 21 ADVIO stretches of 40 s above, the ten that start in motion went
 from a mean ATE of 1.38 m to 1.16 m (ARKit: 0.92 m, but it had been running
 since the recording began) and from 1 reset to none; one of them, on an
 escalator at constant speed, still reads as rest. The eleven that start still
-stayed at 0.9 m, ten of them with the same error. The solve needs the camera and IMU
-clocks aligned: with images one frame (17 ms) off, no tracks fitted and the
-start fell back to zero velocity.
+stayed at 0.9 m, ten of them with the same error.
+
+The solve needs the camera and IMU clocks aligned: a walk's shaking turns a
+clock 30 ms off into degrees of rotation, and no tracks fit. So when they do
+not, it tries the closed form at offsets of up to ±60 ms in 10 ms steps, and
+starts at the best one if 60% of the tracks fit there
+(`MovingStartGate::find_clock_offset`; `advio --no-clock-search`). The
+session then takes the offset off the IMU's timestamps until `reset`
+(`Session::clock_offset_ns`, `clockOffsetMs` in a frame's result), so its
+poses stay on the camera's clock. `Vio.timeSync` still measures from the
+timestamps as given, so the page still saves the whole offset for the phone.
+On the ADVIO stretches that start in motion, or did not start well, with the
+images shifted on purpose (40 s each; ±30 ms were used to develop it, the
+others were not):
+
+| Shift | Runs | Mean ATE (resets) at zero velocity | Offset searched | Clock right |
+|---|---|---|---|---|
+| +30 ms | 17 | 1.84 m (7) | 1.00 m (1) | 1.00 m |
+| −30 ms | 11 | 1.33 m (2) | 1.00 m (1) | 1.06 m |
+| +45 ms | 9 | 3.34 m (8) | 1.01 m (0) | 1.02 m |
+| −15 ms | 9 | 1.33 m (0) | 1.00 m (0) | 1.02 m |
+
+It was right within 10 ms every time, in 0.09–0.37 s natively with four runs
+at once; that frame alone is late. The 21 stretches with the clock right do not
+change, as the solve fits without a search. The two resets left are both of
+advio-01, after a still start, which this does not touch.
 
 The recordings cannot show what this does for someone who holds still when
 asked: their phones never stop. Replaying them in full (four recordings at

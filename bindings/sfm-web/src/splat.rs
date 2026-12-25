@@ -325,8 +325,10 @@ pub(crate) mod web {
         present: Present,
         /// While training.
         trainer: Option<Trainer>,
-        /// Once finished.
+        /// Once finished, or paused.
         viewer: Option<Renderer>,
+        /// The training images' size.
+        training: (u32, u32),
         width: u32,
         height: u32,
     }
@@ -383,9 +385,16 @@ pub(crate) mod web {
                 present,
                 trainer: Some(trainer),
                 viewer: None,
+                training: (width, height),
                 width,
                 height,
             })
+        }
+
+        fn resize(&mut self, ctx: &GpuContext, width: u32, height: u32) {
+            (self.width, self.height) = (width, height);
+            (self.config.width, self.config.height) = (width, height);
+            self.surface.configure(&ctx.device, &self.config);
         }
 
         fn trainer(&mut self) -> Result<&mut Trainer, JsValue> {
@@ -490,17 +499,17 @@ pub(crate) mod web {
         /// End the run. Resolves to the splat as `[PLY, .splat]` bytes;
         /// `render` then draws at `width` x `height`.
         pub async fn finish(&mut self, width: u32, height: u32) -> Result<js_sys::Array, JsValue> {
-            let scene = self.trainer()?.scene_async().await.map_err(err)?;
-            let ctx = self
-                .trainer
-                .take()
-                .ok_or_else(|| err("the splat is finished"))?
-                .into_context();
-            self.width = width.max(1);
-            self.height = height.max(1);
-            self.config.width = self.width;
-            self.config.height = self.height;
-            self.surface.configure(&ctx.device, &self.config);
+            let out = self.pause(width, height).await?;
+            self.trainer = None;
+            Ok(out)
+        }
+
+        /// As `finish`, but `resume` can go on with the run.
+        pub async fn pause(&mut self, width: u32, height: u32) -> Result<js_sys::Array, JsValue> {
+            let t = self.trainer()?;
+            let scene = t.scene_async().await.map_err(err)?;
+            let ctx = t.context().clone();
+            self.resize(&ctx, width.max(1), height.max(1));
             self.viewer = Some(Renderer::new(ctx, &scene, self.width, self.height).map_err(err)?);
             let out = js_sys::Array::new();
             let ply = ply::encode_ply(&scene).map_err(err)?;
@@ -508,6 +517,16 @@ pub(crate) mod web {
             let small = splat::encode_splat(&scene).map_err(err)?;
             out.push(&js_sys::Uint8Array::from(&small[..]));
             Ok(out)
+        }
+
+        /// Go on with a paused run, once `set_total` has made it longer;
+        /// `render` draws at the training size again.
+        pub fn resume(&mut self) -> Result<(), JsValue> {
+            let ctx = self.trainer()?.context().clone();
+            self.viewer = None;
+            let (width, height) = self.training;
+            self.resize(&ctx, width, height);
+            Ok(())
         }
     }
 }

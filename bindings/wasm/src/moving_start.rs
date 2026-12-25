@@ -31,14 +31,19 @@ const MAX_TRACKS: usize = 120;
 const MIN_TRACKS: usize = 15;
 /// A track fits when its reprojection error (RMS) is under this, pixels.
 const INLIER_PX: f64 = 2.0;
-/// Random samples of the closed form, tracks in each, and the error at which
+/// Random samples of the closed form (fewer for each clock offset), tracks in each, and the error at which
 /// a track counts as not fitting one, pixels.
 const SAMPLES: usize = 60;
+const CLOCK_SAMPLES: usize = 20;
 const SAMPLE_TRACKS: usize = 8;
 const SAMPLE_PX: f64 = 5.0;
 /// The share of [`SAMPLE_PX`] in the mean error above which the best sample is
 /// not worth refining.
 const HOPELESS: f64 = 0.8;
+/// Clock offsets tried by [`solve_with_clock`]: up to this many steps either
+/// way. Coarser ones can miss the right one of a phone that shakes fast.
+const CLOCK_STEPS: i64 = 6;
+const CLOCK_STEP_NS: i64 = 10_000_000;
 /// Prior on the gyroscope's bias, rad/s.
 const GYRO_BIAS_SIGMA: f64 = 0.01;
 
@@ -276,6 +281,81 @@ pub fn solve(
     imu_from_camera: &SE3,
     focal: f64,
 ) -> Option<MovingStart> {
+    let guess = guess(frames, imu, imu_from_camera, focal, SAMPLES)?;
+    refine(guess, imu, imu_from_camera, focal).map(|(start, _)| start)
+}
+
+/// A state whose frames' clock was found to be off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClockedStart {
+    /// The state at `timestamp_ns`.
+    pub start: MovingStart,
+    /// On the IMU's clock; the last frame, or the one before it if the IMU
+    /// has not got there.
+    pub timestamp_ns: i64,
+    /// To add to the frames' timestamps for the IMU's.
+    pub offset_ns: i64,
+}
+
+/// [`solve`] with the frames' clock off by up to 60 ms, for when it fits
+/// nothing: the offset, to 10 ms, that the tracks fit best. A walk's shaking
+/// tells it (30 ms is a degree or two of rotation), a smooth motion does not.
+/// `None` also when the best is the largest offset tried, as it may then lie
+/// beyond.
+pub fn solve_with_clock(
+    frames: &[StartFrame],
+    imu: &[ImuSample],
+    imu_from_camera: &SE3,
+    focal: f64,
+) -> Option<ClockedStart> {
+    let (imu_first, imu_last) = (imu.first()?.timestamp_ns, imu.last()?.timestamp_ns);
+    // The closed form tells the offset, at a fraction of the cost.
+    let (offset_ns, guess) = (-CLOCK_STEPS..=CLOCK_STEPS)
+        .filter_map(|k| {
+            let offset_ns = k * CLOCK_STEP_NS;
+            let shifted: Vec<StartFrame> = frames
+                .iter()
+                .map(|f| StartFrame {
+                    timestamp_ns: f.timestamp_ns + offset_ns,
+                    points: f.points.clone(),
+                })
+                .filter(|f| (imu_first..=imu_last).contains(&f.timestamp_ns))
+                .collect();
+            let guess = guess(&shifted, imu, imu_from_camera, focal, CLOCK_SAMPLES)?;
+            Some((offset_ns, guess))
+        })
+        .min_by(|a, b| a.1.error.total_cmp(&b.1.error))?;
+    if offset_ns.abs() == CLOCK_STEPS * CLOCK_STEP_NS {
+        return None;
+    }
+    let timestamp_ns = *guess.times.last()?;
+    let (start, _) = refine(guess, imu, imu_from_camera, focal)?;
+    Some(ClockedStart {
+        start,
+        timestamp_ns,
+        offset_ns,
+    })
+}
+
+/// The closed form's answer, for [`refine`].
+struct Guess {
+    times: Vec<i64>,
+    tracks: Vec<Track>,
+    velocity: Vector3<f64>,
+    gravity: Vector3<f64>,
+    /// The mean over the tracks of their reprojection errors (RMS, at most
+    /// [`SAMPLE_PX`]), pixels.
+    error: f64,
+}
+
+/// The closed form, from the tracks that agree.
+fn guess(
+    frames: &[StartFrame],
+    imu: &[ImuSample],
+    imu_from_camera: &SE3,
+    focal: f64,
+    samples: usize,
+) -> Option<Guess> {
     let times: Vec<i64> = frames.iter().map(|f| f.timestamp_ns).collect();
     let (first, last) = (*times.first()?, *times.last()?);
     if frames.len() < 5 || imu.first()?.timestamp_ns > first || imu.last()?.timestamp_ns < last {
@@ -300,7 +380,7 @@ pub fn solve(
     // The closed form, from all tracks and from random few (a handful of
     // wrong tracks spoils it), keeping the one most tracks fit.
     let mut errors = Vec::new();
-    let mut motion = integrate(imu, &times, &Vector3::zeros());
+    let motion = integrate(imu, &times, &Vector3::zeros());
     let equations: Vec<_> = tracks
         .iter()
         .filter_map(|t| track_equations(&motion, t, imu_from_camera))
@@ -310,7 +390,7 @@ pub fn solve(
     }
     let mut best: Option<(f64, Vector3<f64>, Vector3<f64>)> = None;
     let mut random = 0x9e37_79b9_7f4a_7c15u64;
-    for round in 0..=SAMPLES {
+    for round in 0..=samples {
         let mut h = Matrix6::zeros();
         let mut r = Vector6::zeros();
         for k in 0..if round == 0 {
@@ -350,12 +430,33 @@ pub fn solve(
             best = Some((score, v, g));
         }
     }
-    let (score, mut velocity, mut gravity) = best?;
-    if score > HOPELESS * SAMPLE_PX * tracks.len() as f64 {
-        return None;
-    }
+    let (score, velocity, gravity) = best?;
+    let error = score / tracks.len() as f64;
+    (error <= HOPELESS * SAMPLE_PX).then_some(Guess {
+        times,
+        tracks,
+        velocity,
+        gravity,
+        error,
+    })
+}
 
-    // Then the reprojection errors, under a Huber loss at 1 px.
+/// The state at the last frame that minimizes the reprojection errors, under
+/// a Huber loss at 1 px, and their mean as in [`Guess::error`].
+fn refine(
+    guess: Guess,
+    imu: &[ImuSample],
+    imu_from_camera: &SE3,
+    focal: f64,
+) -> Option<(MovingStart, f64)> {
+    let Guess {
+        times,
+        tracks,
+        mut velocity,
+        mut gravity,
+        ..
+    } = guess;
+    let mut errors = Vec::new();
     let whiten = |x: &Vector9, out: &mut Vec<f64>| {
         let bias: Vector3<f64> = x.fixed_rows::<3>(6).into_owned();
         let g: Vector3<f64> = x.fixed_rows::<3>(3).into_owned();
@@ -425,7 +526,7 @@ pub fn solve(
 
     velocity = x.fixed_rows::<3>(0).into_owned();
     gravity = x.fixed_rows::<3>(3).normalize() * GRAVITY;
-    motion = integrate(imu, &times, &x.fixed_rows::<3>(6).into_owned());
+    let motion = integrate(imu, &times, &x.fixed_rows::<3>(6).into_owned());
     reproject(
         &motion,
         &tracks,
@@ -449,17 +550,21 @@ pub fn solve(
         .iter()
         .chain(result.gravity_m_s2.iter())
         .all(|v| v.is_finite())
-        .then_some(result)
+        .then(|| {
+            let error = rms.iter().map(|e| e.min(SAMPLE_PX)).sum::<f64>() / rms.len() as f64;
+            (result, error)
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A walk at about 1.2 m/s with 2 Hz steps, turning slowly, past points
-    /// 2 to 10 m away.
+    /// A walk at about 1.2 m/s with 2 Hz steps, turning slowly (and
+    /// `rocking` about it, seconds of that turn), past points 2 to 10 m away.
     fn walk(
         outliers: usize,
+        rocking: f64,
     ) -> (
         Vec<StartFrame>,
         Vec<ImuSample>,
@@ -475,7 +580,9 @@ mod tests {
         // World z up; the phone starts tilted.
         let attitude = |t: f64| {
             UnitQuaternion::from_euler_angles(0.2, 0.3, 0.4)
-                * UnitQuaternion::from_scaled_axis(Vector3::new(0.05, 0.3, -0.1) * t)
+                * UnitQuaternion::from_scaled_axis(
+                    Vector3::new(0.05, 0.3, -0.1) * (t + rocking * (step * t).sin()),
+                )
         };
         let position = |t: f64| {
             Vector3::new(1.2 * t, 0.1 * t, 0.0)
@@ -492,7 +599,7 @@ mod tests {
                 let a = Vector3::new(0.004, 0.006, 0.012) * (-step * step * (step * t).sin());
                 ImuSample::new(
                     (t * 1e9) as i64,
-                    Vector3::new(0.05, 0.3, -0.1),
+                    Vector3::new(0.05, 0.3, -0.1) * (1.0 + rocking * step * (step * t).cos()),
                     attitude(t).inverse() * (a - down),
                 )
             })
@@ -549,7 +656,7 @@ mod tests {
     #[test]
     fn a_walk_gives_its_velocity_and_gravity() {
         for outliers in [0, 12] {
-            let (frames, imu, extrinsic, velocity, gravity) = walk(outliers);
+            let (frames, imu, extrinsic, velocity, gravity) = walk(outliers, 0.0);
             let got = solve(&frames, &imu, &extrinsic, 270.0).expect("solved");
             let error = (got.velocity_m_s - velocity).norm();
             assert!(error < 0.05, "{outliers} outliers: off by {error} m/s");
@@ -560,8 +667,36 @@ mod tests {
     }
 
     #[test]
+    fn a_shaking_walk_tells_the_clock_offset() {
+        let (frames, imu, extrinsic, ..) = walk(12, 0.2);
+        let right = solve(&frames, &imu, &extrinsic, 270.0).expect("solved");
+        for offset_ms in [-40, 30] {
+            let mut late = frames.clone();
+            for frame in &mut late {
+                frame.timestamp_ns -= offset_ms * 1_000_000;
+            }
+            let plain = solve(&late, &imu, &extrinsic, 270.0);
+            assert!(plain.is_none_or(|s| s.inliers < 0.6));
+            let found = solve_with_clock(&late, &imu, &extrinsic, 270.0).expect("found");
+            assert_eq!(found.offset_ns, offset_ms * 1_000_000);
+            // The first or last frames can fall outside the IMU's samples.
+            if found.timestamp_ns == frames.last().unwrap().timestamp_ns {
+                let error = (found.start.velocity_m_s - right.velocity_m_s).norm();
+                assert!(error < 0.05, "{offset_ms} ms: off by {error} m/s");
+            }
+        }
+        // As far off as it looks, or farther: not found.
+        let mut far = frames;
+        for frame in &mut far {
+            frame.timestamp_ns -= 80_000_000;
+        }
+        let found = solve_with_clock(&far, &imu, &extrinsic, 270.0);
+        assert!(found.is_none_or(|f| f.start.inliers < 0.6));
+    }
+
+    #[test]
     fn too_little_to_go_by_gives_nothing() {
-        let (mut frames, imu, extrinsic, ..) = walk(0);
+        let (mut frames, imu, extrinsic, ..) = walk(0, 0.0);
         assert!(solve(&frames[..4], &imu, &extrinsic, 270.0).is_none());
         assert!(solve(&frames, &imu[..100], &extrinsic, 270.0).is_none());
         for frame in &mut frames {

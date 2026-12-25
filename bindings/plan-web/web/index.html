@@ -28,6 +28,25 @@
   button:disabled { opacity: 0.45; }
   button:focus-visible, a:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
   #sheet { max-width: 480px; margin: 0 auto; min-height: 100%; padding: max(28px, env(safe-area-inset-top)) 20px 28px; display: flex; flex-direction: column; gap: 16px; }
+  #home, #how { display: flex; flex-direction: column; gap: 16px; }
+  body:not(.how) #how, .how #home { display: none; }
+  button.big { min-height: 56px; font-size: 18px; }
+  #home > #first-time { margin-top: -8px; text-align: center; }
+  #examples { margin-top: 12px; }
+  .even button { flex: 1; }
+  details { color: var(--muted); font-size: 14px; }
+  summary { padding: 10px 0; }
+  .inner { display: grid; gap: 10px; }
+  #how ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  #how li { display: grid; grid-template-columns: 72px 1fr; gap: 14px; align-items: center; background: var(--paper); border-radius: 14px; padding: 10px 14px; }
+  #how li small { display: block; }
+  #how svg { width: 72px; height: 72px; fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  .phone { stroke: var(--ink); fill: #fff; }
+  .edge { stroke: #8b9099; }
+  .go { stroke: var(--blue); }
+  .mark { stroke: #f08a00; stroke-width: 5; }
+  .dot { fill: var(--blue); }
+  progress { width: 100%; height: 8px; accent-color: var(--blue); }
   h1 { font-size: 30px; line-height: 1.2; margin: 0; }
   p { margin: 0; }
   small, .muted { color: var(--muted); font-size: 14px; }
@@ -37,7 +56,7 @@
   #demos button[aria-pressed="true"] { border: 2px solid var(--blue); color: var(--blue); font-weight: 600; }
   .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   #error { color: #b3261e; font-size: 14px; overflow-wrap: anywhere; }
-  #stage { position: fixed; inset: 0; display: grid; grid-template: 46% 54% / 100%; visibility: hidden; }
+  #stage { position: fixed; inset: 0; display: grid; grid-template: 62% 38% / 100%; visibility: hidden; }
   .running #stage { visibility: visible; }
   .running #sheet { display: none; }
   #camera { position: relative; overflow: hidden; background: #111; }
@@ -45,12 +64,20 @@
   #video { object-fit: contain; }
   #scene { position: relative; }
   .done #stage { grid-template: 0 100% / 100%; }
-  .done #stats, .done #b-finish, body:not(.done) :is(#b-back, #b-image, #b-data, #b-measure) { display: none; }
+  .done #stats, .done #b-finish, body:not(.done) :is(#counts, #rough, #b-back, #b-image, #b-retry, #b-measure), body:not(.own) #b-retry, body:not(.empty) #failed, .empty :is(#counts, #rough, #note, #b-image, #b-measure), body:not(.debug) #stats { display: none; }
+  #failed { position: absolute; left: 24px; right: 24px; top: 50%; transform: translateY(-60%); }
+  #failed b { font-size: 20px; }
+  #failed ul { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+  #failed li { padding-left: 28px; text-indent: -28px; }
+  #failed li::before { content: attr(data-sign); display: inline-block; width: 28px; text-indent: 0; font-weight: 700; color: #b3261e; }
+  #failed li.ok::before { color: #17803d; }
   #note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 85%; padding: 8px 16px; border-radius: 10px; background: #fff; }
   #note.warning { top: 76px; transform: translate(-50%, 0); width: 88%; max-width: none; font-size: 13px; background: #fff1d6; }
   body:not(.done) #note { display: none; }
   #rough { position: absolute; left: 16px; right: 16px; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 54px); font-size: 12px; color: var(--muted); }
-  body:not(.done) #rough { display: none; }
+  #sizes { color: var(--ink); font-size: 13px; }
+  #b-more { min-height: 0; border: 0; padding: 4px 8px; margin: -4px 0; background: none; color: var(--blue); text-decoration: underline; }
+  #about-text { display: grid; gap: 8px; font-size: 14px; max-height: 50vh; overflow: auto; }
   #counts { position: absolute; left: 16px; top: 10px; display: flex; gap: 22px; pointer-events: none; }
   #counts b { display: block; font-size: 22px; line-height: 1.1; font-variant-numeric: tabular-nums; }
   #counts span { font-size: 13px; color: var(--muted); }
@@ -62,6 +89,8 @@
   #status { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: 90%; padding: 6px 14px; border-radius: 10px; background: rgba(20, 22, 26, 0.82); color: #fff; font-size: 15px; text-align: center; }
   .done.measuring #plan { cursor: pointer; }
   #tools button { white-space: nowrap; padding: 8px 12px; }
+  .own.done #tools { left: 12px; gap: 6px; }
+  .own.done #tools button { flex: 1 1 auto; padding: 8px 4px; font-size: 15px; }
   dialog { margin-bottom: max(14px, env(safe-area-inset-bottom)); width: min(92vw, 400px); border: 0; border-radius: 14px; padding: 18px; color: var(--ink); }
   dialog::backdrop { background: rgba(20, 22, 26, 0.12); }
   dialog form { display: grid; gap: 12px; }
@@ -73,30 +102,60 @@
 </head>
 <body>
 <main id="sheet">
-  <h1 data-t="title"></h1>
-  <p data-t="lead"></p>
-  <div class="row" id="demos" role="group" data-label="demos">
-    <button data-demo="room" data-t="room"></button>
-    <button data-demo="home" data-t="home"></button>
-  </div>
-  <small id="demo-note"></small>
-  <button class="main" id="b-demo" data-t="demo"></button>
-  <button id="b-result" data-t="result"></button>
-  <section class="card">
-    <div class="head"><b data-t="model"></b><span class="muted" id="model-state" aria-live="polite"></span></div>
-    <div id="model-get" class="card" style="padding:0">
-      <small data-t="terms"></small>
-      <div class="row">
-        <button id="b-model" data-t="download"></button>
-        <button id="b-model-file" data-t="file"></button>
-        <input type="file" id="model-file" accept=".onnx" hidden>
+  <section id="home">
+    <h1 data-t="title"></h1>
+    <p data-t="lead"></p>
+    <button class="main big" id="b-own" data-t="own"></button>
+    <small id="first-time" data-t="firstTime"></small>
+    <section class="card" id="examples">
+      <b data-t="demos"></b>
+      <div class="row" id="demos" role="group" data-label="demos">
+        <button data-demo="room" data-t="room"></button>
+        <button data-demo="home" data-t="home"></button>
       </div>
-    </div>
-    <button class="main" id="b-start" data-t="start" disabled></button>
-    <small data-t="rough"></small>
+      <small id="demo-note"></small>
+      <div class="row even">
+        <button id="b-result" data-t="result"></button>
+        <button id="b-demo" data-t="demo"></button>
+      </div>
+    </section>
+    <details>
+      <summary data-t="technical"></summary>
+      <div class="inner">
+        <small data-t="terms"></small>
+        <small id="model-state"></small>
+        <div class="row">
+          <button id="b-model-file" data-t="file"></button>
+          <input type="file" id="model-file" accept=".onnx" hidden>
+        </div>
+        <small><a href="https://github.com/rsasaki0109/visloc-rs/blob/main/docs/floor_plan.md">visloc-rs</a></small>
+      </div>
+    </details>
+  </section>
+  <section id="how">
+    <h1 data-t="howTitle"></h1>
+    <ol>
+      <li>
+        <svg viewBox="0 0 84 84" aria-hidden="true"><rect x="31" y="20" width="22" height="42" rx="4" class="phone"/><path d="M24 41H8m6-6-6 6 6 6M60 41h16m-6-6 6 6-6 6" class="go"/></svg>
+        <div><b data-t="how1"></b><small data-t="how1why"></small></div>
+      </li>
+      <li>
+        <svg viewBox="0 0 84 84" aria-hidden="true"><rect x="22" y="8" width="40" height="68" rx="6" class="phone"/><path d="M22 34 42 44 62 34M42 44v32" class="edge"/><path d="M22 34 42 44 62 34" class="mark"/></svg>
+        <div><b data-t="how2"></b><small data-t="how2why"></small></div>
+      </li>
+      <li>
+        <svg viewBox="0 0 84 84" aria-hidden="true"><rect x="10" y="14" width="64" height="56" class="edge"/><path d="M58 42a16 16 0 1 1-6-12.500M53 20v10H43" class="go"/><circle cx="42" cy="42" r="4" class="dot"/></svg>
+        <div><b data-t="how3"></b><small data-t="how3why"></small></div>
+      </li>
+    </ol>
+    <small id="model-slow"></small>
+    <button class="main big" id="b-start" disabled></button>
+    <progress id="got" max="1" value="0" data-label="preparing"></progress>
+    <button id="b-model" data-t="reload" hidden></button>
+    <small data-t="permission"></small>
+    <button id="b-home" data-t="back"></button>
   </section>
   <p id="error" role="alert"></p>
-  <small><a href="https://github.com/rsasaki0109/visloc-rs/blob/main/docs/floor_plan.md">visloc-rs</a></small>
 </main>
 <div id="stage">
   <div id="camera">
@@ -109,12 +168,13 @@
     <canvas id="plan"></canvas>
     <div id="counts"><div><span data-t="rooms"></span><b id="n-rooms">0</b></div><div><span data-t="total"></span><b id="n-total">–</b></div><div><span data-t="ceiling"></span><b id="n-ceiling">–</b></div></div>
     <div id="note" hidden></div>
+    <div id="failed" role="alert"><b data-t="empty"></b><ul id="lacks"></ul></div>
     <div id="stats"></div>
-    <div id="rough" data-t="rough"></div>
+    <div id="rough"><div id="legend"></div><div id="sizes"></div><div><span data-t="caution"></span> <button id="b-more" data-t="more"></button></div></div>
     <div id="tools">
       <button id="b-finish" data-t="finish"></button>
       <button id="b-back" data-t="back"></button>
-      <button id="b-data" data-t="data"></button>
+      <button id="b-retry" data-t="retry"></button>
       <button id="b-measure" data-t="measure"></button>
       <button class="main" id="b-image" data-t="image"></button>
     </div>
@@ -130,6 +190,16 @@
       <button class="main" id="m-ok" data-t="correct"></button>
       <button type="button" id="m-undo" data-t="undo"></button>
       <button type="button" id="m-cancel" data-t="cancel"></button>
+    </div>
+  </form>
+</dialog>
+<dialog id="about" aria-labelledby="about-title">
+  <form method="dialog">
+    <b id="about-title" data-t="aboutTitle"></b>
+    <div id="about-text"></div>
+    <div class="row">
+      <button class="main" data-t="close"></button>
+      <button type="button" id="b-data" data-t="data"></button>
     </div>
   </form>
 </dialog>

@@ -66,6 +66,7 @@ export class SplatSession {
     this.landmarks = null;
     this.resets = null;
     this.files = null;
+    this.canMore = false; // the finished run can go on
     this.info = {};
     this.raf = 0;
     this.worker = new Worker("splat-worker.js", { type: "module" });
@@ -158,6 +159,14 @@ export class SplatSession {
     this.worker.postMessage({ cmd: "stop" });
   }
 
+  /** Train the finished splat for as long again. */
+  more() {
+    if (this.state !== "done" || !this.canMore) return;
+    this.state = "train";
+    this.worker.postMessage({ cmd: "more" });
+    this.onState("train", this.info);
+  }
+
   close() {
     this.state = "closed";
     cancelAnimationFrame(this.raf);
@@ -184,15 +193,21 @@ export class SplatSession {
       this.say(`training ${m.step} / ${m.total} · ${m.gaussians.toLocaleString()} gaussians · ${(m.ms / 1000).toFixed(0)} s`);
     } else if (m.type === "done") {
       this.state = "done";
+      this.canMore = true;
       this.files = { ply: m.ply, splat: m.splat };
       Object.assign(this.info, { gaussians: m.gaussians, steps: m.step, ms: Math.round(m.ms) });
       this.say(`${m.gaussians.toLocaleString()} gaussians from ${this.info.keyframes} photos after ${m.step} steps in ${(m.ms / 1000).toFixed(1)} s · drag to look round`);
-      this.orbit(m.view);
+      if (!this.controls) this.orbit(m.view);
       this.onState("done", this.info);
     } else if (m.type === "error") {
       console.error("splat:", m.message);
       this.say(`splat: ${m.message}`);
-      if (m.fatal || this.state === "train") {
+      if (this.files) {
+        // Training on failed: the splat from before can still be saved.
+        this.state = "done";
+        this.canMore = false;
+        this.onState("done", this.info);
+      } else if (m.fatal || this.state === "train") {
         this.state = "error";
         this.onState("error", { ...this.info, message: m.message });
       }
