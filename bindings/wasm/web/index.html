@@ -239,6 +239,7 @@
   <div class="controls" id="controls" hidden>
     <button id="b-stop">Stop</button>
     <button id="b-splat" aria-pressed="false" title="Turn what the camera films into a Gaussian splat" hidden>Splat</button>
+    <button id="b-more" title="Train the splat for as long again" hidden>Train more</button>
     <button id="b-reset">Reset</button>
     <button id="b-imu" aria-pressed="false" title="Ignore the camera: move the frozen map by the motion sensors alone">IMU only</button>
     <button id="b-rec" aria-pressed="false">Record</button>
@@ -255,7 +256,7 @@
     <li>Hold the phone <b>upright, in portrait</b>.</li>
     <li>To start, <b>move it side to side</b> (half a metre or so) while pointing at a textured scene. A static start can't recover scale.</li>
     <li>Then walk around. The cube stays put in the world (tap the view to move it in front of you), and the map shows your path and the points it has mapped: the window's points bright, the ones it has moved on from grey. <b>whole map</b> shows all of it from above.</li>
-    <li><b>Splat</b> turns what you film into a Gaussian splat, trained on the phone while you walk: go slowly around a place, look at it from several sides, then tap <b>Finish</b>. Needs WebGPU (Chrome, or Safari 26 and later).</li>
+    <li><b>Splat</b> turns what you film into a Gaussian splat, trained on the phone while you walk: go slowly around a place, look at it from several sides, then tap <b>Finish</b>; <b>Train more</b> sharpens the result. Needs WebGPU (Chrome, or Safari 26 and later).</li>
     <li><b>IMU only</b> ignores the camera: the map freezes and moves by the motion sensors alone. Points that stay on their features while you turn the phone mean the camera and IMU agree.</li>
   </ul>
   <button class="big" id="b-start">Start camera &amp; motion sensors</button>

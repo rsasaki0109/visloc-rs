@@ -751,8 +751,6 @@ function finishSplat() {
   $("metrics").hidden = true;
   $("start-info").hidden = true;
   $("b-stop").textContent = "Back";
-  $("b-splat").textContent = "Enough";
-  setStatus("init", "Training the splat", "");
   splat.finish();
 }
 
@@ -762,9 +760,14 @@ function onSplat(state, info) {
     closeSplat();
     startSplat();
     toast("Tracking was lost: the splat starts over. Move slowly.", 4000);
+  } else if (state === "train") {
+    $("b-splat").textContent = "Enough";
+    $("b-more").hidden = true;
+    setStatus("init", "Training the splat", "");
   } else if (state === "done") {
     setStatus("track", "Splat", "");
     $("b-splat").textContent = "Save";
+    $("b-more").hidden = !splat.canMore;
   } else if (state === "error" && !running) {
     setStatus("error", "No splat", "");
     $("b-splat").hidden = true;
@@ -785,6 +788,7 @@ function closeSplat() {
   splat = null;
   $("splat-text").hidden = true;
   $("b-splat").hidden = false;
+  $("b-more").hidden = true;
   $("b-splat").textContent = "Splat";
   $("b-splat").setAttribute("aria-pressed", "false");
   for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = false;
@@ -2065,6 +2069,7 @@ $("b-splat").onclick = () => {
   } else if (splat.state === "train") splat.enough();
   else if (splat.state === "done") saveSplat();
 };
+$("b-more").onclick = () => splat?.more();
 $("b-rec").onclick = () => (recording ? finishRecording() : startRecording());
 $("b-map").onclick = () => {
   mapVisible = !mapVisible;
