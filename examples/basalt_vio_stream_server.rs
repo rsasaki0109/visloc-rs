@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--static-hold] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -34,6 +34,9 @@
 //! `MovingTrackFilter`): traffic in view. `--moving-px`, `--moving-ratio`
 //! and `--moving-strikes` set its `min_residual_px` (3), `reference_ratio`
 //! (4) and `strikes` (2).
+//! `--static-hold`: the robot starts from rest: hold the VIO's velocity at zero
+//! until the IMU first shows motion (`StaticHold`). The first window's velocity
+//! is otherwise free, and the images alone can put it metres per second off.
 //! `--periodic-iterations N`, `--loop-factors` and `--propagate-merge` set the
 //! online mapper's `periodic_iterations`, `loop_closure_factors` and
 //! `propagate_merge_correction`.
@@ -128,7 +131,7 @@ use visloc_basalt::{
     mapper_online::{OnlineMapperConfig, OnlineNfrMapper, SentImageFilter},
     mapper_pose_graph::{PoseGraphConfig, PosePrior},
     pyramid::RawU16Image,
-    vio::MargData,
+    vio::{MargData, StaticHold},
     BasaltCalibration, BasaltVioEstimatorAdapter, DoubleSphereCamera, EurocSensorFrame, ImuSample,
 };
 use visloc_core::geometry::SE3;
@@ -415,6 +418,7 @@ struct Args {
     prior_sigma_scale: Option<f64>,
     loop_pointwise: Option<f64>,
     moving_tracks: bool,
+    static_hold: bool,
     moving: visloc_basalt::dynamic_objects::MovingTrackParams,
     match_limits: MatchLimits,
 }
@@ -435,6 +439,7 @@ fn parse_args() -> Result<Args, String> {
     let mut prior_sigma_scale = None;
     let mut loop_pointwise = None;
     let mut moving_tracks = false;
+    let mut static_hold = false;
     let mut moving = visloc_basalt::dynamic_objects::MovingTrackParams::default();
     let mut match_limits = MatchLimits::default();
     let mut arguments = env::args().skip(1);
@@ -465,6 +470,7 @@ fn parse_args() -> Result<Args, String> {
             "--propagate-merge" => propagate = true,
             "--pose-graph" => pose_graph = true,
             "--moving-tracks" => moving_tracks = true,
+            "--static-hold" => static_hold = true,
             "--moving-px" => {
                 moving.min_residual_px =
                     value()?.parse().map_err(|_| "--moving-px takes pixels")?;
@@ -537,6 +543,7 @@ fn parse_args() -> Result<Args, String> {
         prior_sigma_scale,
         loop_pointwise,
         moving_tracks,
+        static_hold,
         moving,
         match_limits,
     })
@@ -737,6 +744,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
 
+    let mut hold = args.static_hold.then(StaticHold::default);
+
     for line in io::stdin().lock().lines() {
         let line = line?;
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -767,6 +776,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .then(|| levelling_sample(&imu, t_ns, level_over_s))
                     .flatten();
                 imu.retain(|s| s.timestamp_ns > t_ns);
+                if let Some(hold) = hold.as_mut() {
+                    if hold.observe(&interval) {
+                        adapter.estimator.add_external_factor(hold.factor(frame_id));
+                    }
+                }
                 let frame = EurocSensorFrame {
                     frame_id,
                     timestamp_ns: t_ns,
