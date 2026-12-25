@@ -3,13 +3,14 @@
 Each release's command-line tools also come as a container image:
 
 ```sh
-docker pull ghcr.io/rsasaki0109/visloc-rs:latest     # or :0.4, :0.4.0
+docker pull ghcr.io/rsasaki0109/visloc-rs:latest     # or :0.6, :0.6.0
 ```
 
 It holds the same tools as the release archives, on Debian 12 (x86_64):
 
 | Tool | What it does |
 | --- | --- |
+| `visloc` | `visloc doctor` finds out why a camera + IMU recording does not work with SLAM ([doctor.md](doctor.md)); not in 0.6.0 or older |
 | `gsplat_photos` | Photos → SfM (COLMAP model), 3D Gaussian splats and a mesh ([photos_to_splat.md](photos_to_splat.md)) |
 | `visloc_mvs` | Dense multi-view stereo from a COLMAP model ([mvs.md](mvs.md)) |
 | `colmap_incremental_mapper` | The COLMAP-port incremental mapper |
@@ -75,7 +76,7 @@ can reach it can start runs and read their outputs.
 docker build -t visloc-rs .
 ```
 
-The `Dockerfile` builds the four tools in `rust:1.94.0-slim-bookworm` and
+The `Dockerfile` builds the tools in `rust:1.94.0-slim-bookworm` and
 copies them into `debian:bookworm-slim` with the Vulkan loader and Mesa's
 drivers (523 MB). The release workflow builds it for every `v*` tag and
 pushes `ghcr.io/rsasaki0109/visloc-rs:<version>` and `:<major>.<minor>`. It
