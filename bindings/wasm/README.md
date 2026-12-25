@@ -325,8 +325,8 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   that bias ran to 15 mrad/s, where the bundle adjustment above measured at
   most 2.6 mrad/s (iOS corrects the gyroscope's bias itself).
 - **First attitude:** roll and pitch come from the specific force averaged
-  over the last 0.5 s of motion samples, each rotated to the first frame by
-  the gyroscope. Basalt takes the one sample after the first frame, which
+  over the last 0.5 s of motion samples (after a [still start](#still-start),
+  over the still stretch), each rotated to the first frame by the gyroscope. Basalt takes the one sample after the first frame, which
   suits a still drone; a hand-held phone accelerates by 0.5–1 m/s², a tilt
   error of 3–6°. The page hands the session the motion samples it already
   has when tracking starts.
@@ -379,12 +379,41 @@ steady pan from rest, so it judges from the tracked points' motion left
 after the gyroscope's rotation, which only moving through space produces:
 its median was 0.5–0.7 px a frame below 0.05 m/s, 1 px at 0.1–0.2 m/s and
 2.5 px at 0.3–0.5 m/s. It judges that motion over at least 25 ms (every
-frame at 30 Hz, every other at 60). After 0.18 s under 1.2 px (six frames
-at 30 Hz) it restarts the estimator with its attitude from those motion
-samples alone. Points far away hardly move in the image of someone walking,
+frame at 30 Hz, every other at 60). After 1 s under 1.2 px it restarts the
+estimator with its attitude from those motion samples alone. Points far away hardly move in the image of someone walking,
 so the specific force must also be calm: an RMS about its mean under
 0.8 m/s² over 0.5 s (on seven ADVIO walks 95% of standing still was under it,
 95% of walking over 0.9). After 2 s without stillness it starts in motion.
+
+The estimator also gets that roll and pitch as a prior of 2°
+(`StillStart::tilt_sigma_deg`). It used to start after 0.18 s and without the
+prior. A hand's slow sway then left the first tilt 0.7–1.5° off, and the
+estimator turned it further to explain the sway: even started from the true
+attitude it was 1.7° off within 0.4 s. Gravity leaked into the
+velocity, and on a street, where the points are far, nothing contradicted it
+until the watchdog reset at 3 m/s. Before and after (mean ATE; 13–18 s, three
+starts each, the rest at two):
+
+| | 0.18 s | 1 s and prior |
+| --- | ---: | ---: |
+| Simulator, street and crowds with and without a swaying hand, 8 recordings, phone's settings | 1.53 m (12 resets) | 0.14 m (0) |
+| The same, the simulated sensor's own noise | 0.67 m (2 resets) | 0.06 m (0) |
+| Simulator, 14 other walks and turns, phone's settings | 0.065 m | 0.065 m |
+| Simulator, 21 recordings of 7 scenes, phone's settings | 0.116 m | 0.120 m |
+| The same, the simulated sensor's own noise | 0.099 m | 0.129 m |
+| ADVIO, 34 stretches of 16–25 s, 8 walks (one start each) | 0.798 m | 0.794 m |
+
+Neither does it alone: with 1 s but no prior the swaying hand still ran away
+in two starts out of three, and with the prior but 0.18 s in most. A prior of
+1° took one ADVIO start from 0.30 to 0.86 m. Tracking starts about 0.8 s
+later, and a phone not still for 1 s starts in motion after the same 2 s as
+before. The numbers further down were measured with the 0.18 s start.
+
+What it does not cover is setting off just as the second ends. The
+estimator then starts at zero velocity in a phone that already moves, as it did
+with 0.18 s: on one orbit of a room, setting off at 1.2 s, a start at 1.4 s
+at 0.08 m/s ended 0.36 m off (0.59 m with 0.18 s), and a start at rest 0.17 m
+(0.15 m). That is most of the difference in the last row of the simulator.
 
 **Starting in motion** (`src/moving_start.rs`, `MovingStartGate`). Started at
 zero velocity in mid-walk, the estimator triangulates its first points from
@@ -544,7 +573,8 @@ got worse (0.85 to 0.88 m). Limits of 4 to 6 mrad did about as well, 7
 worse. A hand's sway passes 5 mrad at times, so a phone held still is held
 for less of the time; standing at the end of five ADVIO walks, the estimate
 moved as much as before or less. The crowd's mean is that high because of a
-city street with the phone's settings, which fails either way.
+city street with the phone's settings, which failed either way until the
+[still start](#still-start) took 1 s.
 
 What it costs (both measured before the 0.5 s test, which ends a hold
 sooner):

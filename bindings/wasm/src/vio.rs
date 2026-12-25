@@ -24,7 +24,7 @@
 
 use std::collections::VecDeque;
 
-use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector2, Vector3};
+use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector2, Vector3, Vector6};
 use visloc_basalt::config::BasaltConfig;
 use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement, OutlierFilter};
 use visloc_basalt::{
@@ -145,6 +145,7 @@ const MAX_STATES: u64 = 2;
 /// sample after the first frame, which suits a still drone at 200 Hz; a
 /// hand-held phone that is being moved side to side to start accelerates by
 /// 0.5-1 m/s², a tilt error of 3-6° that leaks gravity into the velocity.
+/// After a still start the whole still stretch is averaged instead.
 const GRAVITY_WINDOW_S: f64 = 0.5;
 
 /// Samples before the first frame kept for it (the estimator only needs the
@@ -320,9 +321,16 @@ pub struct StillStart {
     pub max_gyro_rad_s: f64,
     /// Points in both frames needed to judge.
     pub min_points: usize,
-    /// Seconds of stillness before the estimator starts (six frames at 30
-    /// Hz).
+    /// Seconds of stillness before the estimator starts, over which its
+    /// attitude is averaged. Over 0.18 s a hand's slow sway left the tilt
+    /// 0.7-1.5° off in the simulator, over 1 s 0.24°.
     pub still_s: f64,
+    /// Standard deviation of the first roll and pitch, degrees; 0 leaves
+    /// them to the motion samples. The estimator otherwise turns its first
+    /// attitude freely to explain the hand's acceleration, and the gravity
+    /// that leaks runs the speed up; far points do not contradict it. The
+    /// accelerometer's bias alone tilts gravity by 0.6° per 0.1 m/s².
+    pub tilt_sigma_deg: f64,
     /// Seconds to wait for stillness before starting anyway.
     pub max_wait_s: f64,
     /// RMS of the specific force about its mean, m/s², over the last
@@ -376,7 +384,8 @@ impl Default for StillStart {
             max_flow_px: 1.2,
             max_gyro_rad_s: 1.0,
             min_points: 20,
-            still_s: 0.18,
+            still_s: 1.0,
+            tilt_sigma_deg: 2.0,
             max_wait_s: 2.0,
             max_accel_rms_m_s2: 0.8,
             accel_window_s: 0.5,
@@ -785,18 +794,17 @@ impl Undistort {
 }
 
 /// The first frame's initialization sample: `next` (the first sample after
-/// the frame) with its specific force replaced by the mean over the last
-/// [`GRAVITY_WINDOW_S`] of samples, each rotated into `next`'s frame by the
-/// gyroscope, so the tilt is that of gravity rather than of one sample's
-/// gravity plus the hand's acceleration; samples before `since_ns` are left
-/// out. `next` itself with fewer than five samples.
+/// the frame) with its specific force replaced by the mean over the samples
+/// from `since_ns` on, or over the last [`GRAVITY_WINDOW_S`] without it,
+/// each rotated into `next`'s frame by the gyroscope, so the tilt is that of
+/// gravity rather than of one sample's gravity plus the hand's acceleration.
+/// `next` itself with fewer than five samples.
 fn averaged_gravity<'a>(
     before: impl Iterator<Item = &'a ImuSample>,
     next: ImuSample,
     since_ns: Option<i64>,
 ) -> ImuSample {
-    let start =
-        (next.timestamp_ns - (GRAVITY_WINDOW_S * 1e9) as i64).max(since_ns.unwrap_or(i64::MIN));
+    let start = since_ns.unwrap_or(next.timestamp_ns - (GRAVITY_WINDOW_S * 1e9) as i64);
     let window: Vec<ImuSample> = before
         .filter(|s| s.timestamp_ns >= start && s.timestamp_ns < next.timestamp_ns)
         .copied()
@@ -1419,6 +1427,27 @@ impl Session {
         }
     }
 
+    /// The prior on the first frame's roll and pitch after a still start
+    /// ([`StillStart::tilt_sigma_deg`]).
+    fn tilt_prior(&self, p: &Prepared) -> Option<ExternalFactor> {
+        let sigma = self.still_start.tilt_sigma_deg.to_radians();
+        // `gravity_since_ns` is set when stillness started the estimator.
+        if p.frame_id != 0 || self.gravity_since_ns.is_none() || sigma <= 0.0 {
+            return None;
+        }
+        let gravity = -p.initialization_imu?.accel_m_s2;
+        let weight = 1.0 / sigma;
+        Some(ExternalFactor {
+            frame_id: p.frame_id,
+            measurement: ExternalMeasurement::PosePrior {
+                world_from_imu: SE3::new(gravity_aligned(&gravity), Vector3::zeros()),
+                // Neither the position nor the yaw.
+                sqrt_information: Vector6::new(0.0, 0.0, 0.0, weight, weight, 0.0),
+                huber: f64::INFINITY,
+            },
+        })
+    }
+
     /// The still-start gate ([`StillStart`]) after a frame of an estimator
     /// that has not passed it: whether the session is still waiting. Restarts
     /// the estimator while the phone moves, and once more (with the attitude
@@ -1892,6 +1921,9 @@ impl Session {
                     },
                 });
             }
+        }
+        if let Some(prior) = self.tilt_prior(&p) {
+            self.adapter.estimator.add_external_factor(prior);
         }
         self.set_outlier_limits(timestamp_ns);
         let gyro_noise_factor = self.gyro_noise_factor(timestamp_ns);
@@ -2569,11 +2601,11 @@ mod tests {
 
     #[test]
     fn a_walk_past_a_far_scene_is_not_a_still_start() {
-        // Points that do not move in the image, for 1 s at 30 Hz.
+        // Points that do not move in the image, for 1.5 s at 30 Hz.
         let tracks: Vec<(u64, f32, f32)> = (0..40).map(|k| (k, 5.0 * k as f32, 100.0)).collect();
         let commits = |swing: f64| {
-            let mut session = session_with_imu(1.5, swing);
-            for frame in 0..30i64 {
+            let mut session = session_with_imu(2.5, swing);
+            for frame in 0..45i64 {
                 let t = 500_000_000 + frame * 33_333_333;
                 let id = u64::from(!session.last_tracks.is_empty());
                 let turn = UnitQuaternion::identity();
@@ -2588,6 +2620,78 @@ mod tests {
         assert!(commits(0.0), "held still");
         // Steps of 2.5 m/s²: RMS about 1.7.
         assert!(!commits(2.5), "walking");
+    }
+
+    #[test]
+    fn the_first_tilt_averages_the_whole_still_stretch() {
+        // A hand's sway of 0.3 m/s² at 1 Hz.
+        let samples: Vec<ImuSample> = (0..=60)
+            .map(|k| {
+                let t = k as f64 / 60.0;
+                let sway = 0.3 * (2.0 * std::f64::consts::PI * t).sin();
+                ImuSample::new(
+                    k * 1_000_000_000 / 60,
+                    Vector3::zeros(),
+                    Vector3::new(sway, 9.81, 0.0),
+                )
+            })
+            .collect();
+        let (&next, before) = samples.split_last().unwrap();
+        let tilt = |since_ns| {
+            averaged_gravity(before.iter(), next, since_ns)
+                .accel_m_s2
+                .angle(&Vector3::y())
+                .to_degrees()
+        };
+        assert!(tilt(Some(0)) < 0.05, "still stretch {}", tilt(Some(0)));
+        assert!(tilt(None) > 0.8, "last half second {}", tilt(None));
+        assert!(tilt(Some(820_000_000)) > 0.8);
+    }
+
+    #[test]
+    fn a_still_start_pins_the_first_roll_and_pitch() {
+        let tilted = Vector3::new(0.5, 9.8, 0.3);
+        let prepared = |session: &mut Session, frame_id: u64| {
+            session.next_frame_id = frame_id;
+            session.recent_imu.clear();
+            let t = 1_000_000_000;
+            session.imu = [ImuSample::new(t, Vector3::zeros(), tilted)].into();
+            session.prepare(t - 1_000_000).unwrap()
+        };
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        // Not after a start without stillness.
+        let p = prepared(&mut session, 0);
+        assert!(session.tilt_prior(&p).is_none());
+        session.gravity_since_ns = Some(0);
+        let Some(ExternalFactor {
+            measurement:
+                ExternalMeasurement::PosePrior {
+                    world_from_imu,
+                    sqrt_information,
+                    ..
+                },
+            ..
+        }) = session.tilt_prior(&p)
+        else {
+            panic!("no prior")
+        };
+        // The averaged specific force points up in the world.
+        let up = world_from_imu.rotation * tilted.normalize();
+        assert!((up - Vector3::z()).norm() < 1e-9, "up {up:?}");
+        let weight = 1.0 / session.still_start.tilt_sigma_deg.to_radians();
+        assert_eq!(
+            sqrt_information,
+            Vector6::new(0.0, 0.0, 0.0, weight, weight, 0.0)
+        );
+        // Only the first frame, and only when wanted.
+        let later = Prepared { frame_id: 1, ..p };
+        assert!(session.tilt_prior(&later).is_none());
+        session.still_start.tilt_sigma_deg = 0.0;
+        let first = Prepared {
+            frame_id: 0,
+            ..later
+        };
+        assert!(session.tilt_prior(&first).is_none());
     }
 
     #[test]
