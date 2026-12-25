@@ -539,3 +539,23 @@ noisy; with 5 the picture is visibly sharper but no more accurate from a new
 viewpoint, which takes more photos. The page therefore asks once for at
 least 20 before it finishes, starts over by itself when tracking is lost
 before that, and shows the number of photos with the result.
+
+Would larger images or a longer training look better? advio-15's first 30
+keyframes (`--keyframes 30 --final STEPS --size SIZE`), 4 held out, all scored
+at 360x640, the 480 px results enlarged to it. Sharpness is the variance of
+the Laplacian relative to the photo's:
+
+| Images | steps | PSNR | SSIM | sharpness |
+| --- | ---: | ---: | ---: | ---: |
+| 480 px | 600 | 22.18 | 0.863 | 0.19 |
+| 480 px | 1,200 | 22.99 | 0.882 | 0.23 |
+| 480 px | 2,400 | 23.44 | 0.890 | 0.26 |
+| 640 px | 600 | 21.96 | 0.866 | 0.28 |
+| 640 px | 1,200 | 22.84 | 0.888 | 0.39 |
+| 640 px | 2,400 | 23.26 | 0.894 | 0.44 |
+
+At equal steps 640 px keeps more fine texture (a printed wall) but is no
+closer to the photo, and a step costs more; twice the steps give about 0.4 dB.
+Raising the limit from 60,000 to 120,000 gaussians changed nothing: these runs
+end below 50,000. The defaults stay at 480 px and 30 s. An iPhone SE (3rd
+generation) also completed a run at 640 px and 60 s; its speed was not noted.

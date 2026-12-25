@@ -17,7 +17,8 @@
 //! camera then sees of the splat (left the photo, right the splat) in `<out>`.
 //! `--final N` follows it with the page's final training, `N` steps, and
 //! scores it on every eighth keyframe, left out of it; `--keyframes N` stops
-//! filming after so many.
+//! filming after so many, `--size N` sets the training images' long side (320), and
+//! `--max N` the final training's most gaussians (60000).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -40,6 +41,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut online = false;
     let mut preview = None;
     let mut last = 0;
+    let mut size = 320;
+    let mut most = 60_000;
     let mut keyframes = usize::MAX;
     while let Some(a) = args.next() {
         if a == "--online" {
@@ -51,6 +54,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--corners" => options.corners = next()?.parse()?,
             "--preview" => preview = Some(next()?.parse::<usize>()?),
             "--final" => last = next()?.parse()?,
+            "--max" => most = next()?.parse()?,
+            "--size" => size = next()?.parse()?,
             "--keyframes" => keyframes = next()?.parse()?,
             "--revisits" => options.revisits = next()?.parse()?,
             other => return Err(format!("unknown argument {other}").into()),
@@ -89,7 +94,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect::<Result<_, std::num::ParseFloatError>>()?;
 
     if let Some(steps) = preview {
-        return film(&dir, &out, &c, &landmarks, tracks, steps, last, keyframes);
+        return film(
+            &dir, &out, &c, &landmarks, tracks, steps, last, keyframes, size, most,
+        );
     }
     let mut path = Path::new(camera, options);
     let mut images = Vec::new();
@@ -217,6 +224,8 @@ fn film(
     steps: usize,
     last: usize,
     keyframes: usize,
+    size: u32,
+    most: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let camera = CaptureCamera {
         width: c[0] as u32,
@@ -226,7 +235,7 @@ fn film(
         distortion: [0.0; 4],
     };
     let options = SplatOptions {
-        max_image_size: 320,
+        max_image_size: size,
         ..Default::default()
     };
     std::fs::create_dir_all(out)?;
@@ -324,7 +333,7 @@ fn film(
         }
     }
     if last > 0 {
-        finish(&mut capture, out, last)?;
+        finish(&mut capture, out, last, most)?;
     }
     Ok(())
 }
@@ -335,6 +344,7 @@ fn finish(
     capture: &mut Capture,
     out: &std::path::Path,
     steps: usize,
+    most: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     match capture.refine() {
         Ok(r) => println!("refined: {r:?}"),
@@ -351,7 +361,7 @@ fn finish(
         }
     }
     let ctx = visloc_gsplat_render::try_context().ok_or("no GPU")?;
-    let cfg = TrainConfig::quick_preset(steps, 60_000);
+    let cfg = TrainConfig::quick_preset(steps, most);
     let seeds = input.init.len();
     let mut t = Trainer::from_images(ctx, views, images, &input.init, cfg)?;
     for _ in 0..steps {
