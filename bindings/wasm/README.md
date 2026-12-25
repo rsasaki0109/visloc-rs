@@ -295,7 +295,8 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
 - **Gyroscope noise:** 0.0072 rad/s/√Hz while the phone shakes, less while it
   turns smoothly. That density is far above the sensor's own: it covers what
   a small timing error makes of a shaking phone's rotation, which grows with
-  the angular acceleration. When the RMS of that over the last 0.3 s is under
+  the angular acceleration. When the RMS of that over the last 0.3 s (between
+  means over 15 ms, so that a faster sensor's noise does not count) is under
   4 rad/s², the density shrinks in proportion, down to a tenth. Walking has a
   median of 4 to 15 rad/s² on ADVIO, a smooth turn 1 to 2. In such a turn on
   advio-01, blurred and with people crossing, the landmarks fell from about
@@ -309,11 +310,14 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   | of those, 27 not used to choose it | 6 | 1 |
   | ADVIO, 16 stretches of 40 s, 7 walks: mean ATE | 0.976 m | 0.989 m |
   | ADVIO, 8 stretches of 30 s, clock ±30 ms: mean ATE | 0.90 m | 0.91 m |
-  | Simulator, 21 recordings with this density: mean ATE | 0.36 m | 0.29 m |
+  | Simulator, 21 recordings with this density: mean ATE | 0.36 m | 0.25 m |
 
   Of the 16 stretches 4 got more than 2 % worse and 1 better. A third of the
   density throughout gave 1.02 m there, and a tenth lost track. The simulator
   uses its sensor's density, below the tenth, and is not affected.
+  With this density its slow flight high in the warehouse got worse (medians
+  over three starts of 0.73, 0.51 and 0.15 m became 1.06, 0.81 and 0.22 m):
+  the shaking stays under the limit there throughout.
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and

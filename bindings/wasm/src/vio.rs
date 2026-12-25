@@ -119,6 +119,10 @@ const COAST_AFTER_S: f64 = 0.025;
 /// lost track; this left it at 0.99 m.
 const GYRO_JITTER_RAD_S2: f64 = 4.0;
 const GYRO_JITTER_WINDOW_NS: i64 = 300_000_000;
+/// It is taken between the means of stretches at least this long (one sample
+/// at a browser's 60 Hz): from sample to sample, a 240 Hz sensor's white noise
+/// alone reads as 2-3 rad/s².
+const GYRO_JITTER_STEP_NS: i64 = 15_000_000;
 /// The noise density (rad/s/√Hz) it does not go below (a rig's own, if that is
 /// lower, stays as it is).
 const GYRO_NOISE_FLOOR: f64 = 7.2e-4;
@@ -1586,22 +1590,32 @@ impl Session {
             return 1.0;
         }
         let start = timestamp_ns - GYRO_JITTER_WINDOW_NS;
-        let window: Vec<&ImuSample> = self
-            .recent_imu
-            .iter()
-            .filter(|s| s.timestamp_ns >= start && s.timestamp_ns <= timestamp_ns)
-            .collect();
-        if window.len() < 5 {
+        // The mean rate of each stretch and its mean time, s since `start`.
+        let mut means: Vec<(f64, Vector3<f64>)> = Vec::new();
+        let (mut since, mut count) = (i64::MIN, 0.0);
+        for sample in &self.recent_imu {
+            if sample.timestamp_ns < start || sample.timestamp_ns > timestamp_ns {
+                continue;
+            }
+            if means.is_empty() || sample.timestamp_ns - since >= GYRO_JITTER_STEP_NS {
+                means.push((0.0, Vector3::zeros()));
+                (since, count) = (sample.timestamp_ns, 0.0);
+            }
+            count += 1.0;
+            let (time, rate) = means.last_mut().expect("pushed");
+            *time += ((sample.timestamp_ns - start) as f64 * 1e-9 - *time) / count;
+            *rate += (sample.gyro_rad_s - *rate) / count;
+        }
+        if means.len() < 5 {
             return 1.0;
         }
-        let sum: f64 = window
+        let sum: f64 = means
             .windows(2)
             .map(|pair| {
-                let dt = (pair[1].timestamp_ns - pair[0].timestamp_ns) as f64 * 1e-9;
-                ((pair[1].gyro_rad_s - pair[0].gyro_rad_s) / dt.max(1e-3)).norm_squared()
+                ((pair[1].1 - pair[0].1) / (pair[1].0 - pair[0].0).max(1e-3)).norm_squared()
             })
             .sum();
-        let rms = (sum / (window.len() - 1) as f64).sqrt();
+        let rms = (sum / (means.len() - 1) as f64).sqrt();
         (rms / GYRO_JITTER_RAD_S2).clamp(floor, 1.0)
     }
 
@@ -2445,6 +2459,20 @@ mod tests {
         assert_eq!(factor(0.0, 1.7e-4), 1.0);
         // So does one with too few samples to tell.
         assert_eq!(session(0.0, 7.2e-3).gyro_noise_factor(20_000_000), 1.0);
+
+        // At 240 Hz the sensor's own noise (here ±5 mrad/s, turn about) does
+        // not pass for shaking.
+        let mut fast = session(0.0, 7.2e-3);
+        fast.recent_imu.clear();
+        for k in 0..240_i64 {
+            let noise = if k % 2 == 0 { 0.005 } else { -0.005 };
+            fast.push_imu(ImuSample::new(
+                1_000_000_000 + k * 4_166_667,
+                Vector3::new(0.0, 1.0 + noise, 0.0),
+                Vector3::new(0.0, 9.81, 0.0),
+            ));
+        }
+        assert!((fast.gyro_noise_factor(1_995_000_000) - 0.1).abs() < 1e-9);
     }
 
     #[test]

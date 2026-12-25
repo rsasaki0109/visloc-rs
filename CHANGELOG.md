@@ -439,6 +439,8 @@ All notable changes to `visloc-rs` will be documented here.
   turns smoothly, so that a few bad points in a blurred turn no longer tilt the
   estimate until it runs away (on ADVIO's advio-01, 1 of 35 starts instead of
   12). `BasaltVioEstimator::set_gyro_noise_factor` scales the noise per frame.
+  The shaking is measured between means over 15 ms: a 240 Hz sensor's own noise
+  no longer passes for it.
 - `mapper_pose_graph`: the solve stopped before it had converged on graphs
   of about 500 keyframes and more, leaving some keyframes up to 0.8 m and
   the newest up to 0.6 m from the solution. It now goes all the way, and 1000
