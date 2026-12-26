@@ -47,8 +47,8 @@ PARAMETERS (--name value  or  -p name:=value):
                          defaults measured with people about
                          (docs/dynamic_obstacle_localization.md): init_warmup_s 3,
                          map_pose_needs_full true, reset_speed_m_s 1 (speed_reset_after 1)
-                         and, with fusion, fusion_source_check_s 1, fusion_seed_s 3,
-                         fusion_max_speed_m_s 1.5 and fusion_drop_vio_after_gap_s 2.
+                         and, with fusion, fusion_source_check_s 1, fusion_seed_s 3
+                         and fusion_max_speed_m_s 1.5.
                          mono_no_wheels: for a monocular VIO
                          without wheels (visloc_vio_node profile mono_no_wheels):
                          recover_after 3, weak_reset_after 3, settle_gate_per_m 0.15
@@ -298,7 +298,6 @@ fn run() -> Result<(), String> {
             fusion.source_check_window_s = 1.0;
             fusion.seed_s = 3.0;
             fusion.max_speed_m_s = 1.5;
-            fusion.drop_first_after_gap_s = 2.0;
         }
         if let Some(name) = args.string("odom_noise") {
             fusion.noise = odometry_noise_by_name(&name).map_err(|e| format!("odom_noise: {e}"))?;
