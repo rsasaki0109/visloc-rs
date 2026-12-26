@@ -13,6 +13,19 @@ All notable changes to `visloc-rs` will be documented here.
 - wgpu 31 (from 30) for the GPU renderer, SIFT, MVS and bundle adjustment
   crates and the browser bindings: code passing `wgpu` types to them must
   use wgpu 31.
+- New public fields: code that writes out every field of these structs must
+  add them, or end with `..Default::default()` where the type has it.
+  - Settings: `StereoVoFrontendConfig` (`motion_prior_pnp*`),
+    `VoLoopClosureConfig` (`sequential_edge_sigmas`),
+    `colmap_incremental::PipelineOptions` (`position_priors`),
+    `PoseGraphConfig` (`max_loop_tilt`, `loop_sigma_scale`,
+    `prior_sigma_scale`) and `OutlierFilter` (`sparse_landmarks`,
+    `sparse_threshold_px`).
+  - Results: `StereoVoPairDiagnostics` (`motion_prior_rescued`),
+    `VoLoopClosureResult` (`loop_edge_informations`) and
+    `PoseGraphSolution` (`priors_used`, `priors_dropped`).
+- `visloc_mvs`'s `WorkspaceError` has a new variant, `ImageCount`: a `match`
+  over all of them needs an arm for it.
 
 ### Added
 
