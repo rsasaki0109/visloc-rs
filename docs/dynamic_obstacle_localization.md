@@ -22,6 +22,13 @@ pose stays within 7.4 cm (1.4 cm RMSE), with the wheels fused (blue)
 within 3.4 cm (1.1 cm RMSE), and the camera-only map fixes are used
 throughout, with people's boxes over most of the image.*
 
+> **The RNE numbers on this page were measured with a faulty IMU**, except
+> those under [Measured again](#measured-again-with-a-correct-imu). RNE's
+> example 113 wrote an accelerometer that felt gravity alone, never the
+> robot's own acceleration (up to 0.7 m/s² in its turns). That makes the VIO
+> look worse than it is, and the levers against a dragged VIO look better.
+> The public datasets (TUM, OpenLORIS, InCrowd-VI) are not affected.
+
 Results page of [dynamic_obstacle_localization_plan.md](dynamic_obstacle_localization_plan.md).
 This is Phase 0: today's localization, measured indoors with people walking
 in front of the camera, before any lever. Nothing in the localization has
@@ -1226,6 +1233,76 @@ Map pose RMSE (max):
 - Each run was made once.
 
 ## Denser crowds: where it breaks, and what holds
+
+### Measured again, with a correct IMU
+
+Example 113 sampled its IMU without the previous velocity, so the
+accelerometer held gravity alone. With the robot's own acceleration in it
+(images, truth, wheels and gyroscope unchanged), the indoor crowds of 32, 48
+and 64 were measured again. This replaces the conclusions of the rest of this
+section, which is kept as it was measured.
+
+Each query was started at several moments (32 and 48 people: 0, 1 and 2 s
+into the episode; 64: 0, 0.5, 1, 1.5 and 2 s), since what the camera sees
+first decides a lot. Map pose RMSE (max), the worst over the starts; "lost":
+no map pose in the whole run, with the number of starts. The map is built
+with `--mapper-deterministic`: without it the same recording gave 2,680 to
+4,864 landmarks, depending on the machine's load.
+
+| Setting (L0 wheels) | 32 people | 48 | 64 |
+| --- | --- | --- | --- |
+| camera only | 0.5 (1.1) cm | 1.1 (3.8) cm | **lost 1 of 5**, else 4.5 (29) cm |
+| camera only, silhouettes masked | 0.5 (1.8) cm | 0.5 (1.2) cm | 1.2 (6.3) cm |
+| + wheels, source check | 0.8 (1.4) cm | 0.8 (1.9) cm | **lost 1 of 5**, else 1.9 (8.3) cm |
+| + wheels, silhouettes masked | 0.8 (1.8) cm | 0.9 (2.4) cm | 1.7 (4.2) cm |
+| + wheels, `--fusion-drop-vio-after-gap-s 2` | 0.8 (1.4) cm | 1.0 (2.9) cm | **lost 1 of 5**, else 2.0 (5.0) cm |
+| + wheels, `--vio-wheel-velocity` | 0.8 (1.6) cm | 0.9 (1.9) cm | **1.8 (4.6) cm** |
+
+With worse wheels (levels as [below](#worse-wheels)):
+
+| Setting | 32, L3 | 48, L3 | 64, L2 | 64, L3 | 64, L4 |
+| --- | --- | --- | --- | --- | --- |
+| + wheels, source check | 2.4 (5.6) cm | 4.4 (15) cm | lost 1 of 5, else 5.3 (14) cm | lost 1 of 5, else 6.6 (26) cm | lost 1 of 5, else 16 (48) cm |
+| + the 2 s gate | 2.4 (5.6) cm | 5.3 (21) cm | lost 1 of 5, else 6.2 (20) cm | lost 1 of 5, else 7.8 (30) cm | lost 1 of 5, else 20 (57) cm |
+| + `--vio-wheel-velocity` | 3.6 (13) cm | 5.5 (17) cm | 5.0 (14) cm | 5.4 (13) cm | 17 (44) cm |
+
+- **What breaks at 64 is the start.** From the first frame, with people over
+  80% of the image, the VIO sets itself up on them and runs off within a
+  second, kilometres by the end; no fix ever agrees with it. From 0.5 s in
+  it survives but wanders (32 cm RMSE). The true initial velocity does not
+  help. Masking the people for the first 2 s alone does.
+- **Wheel speed inside the VIO prevents it** (`--vio-wheel-velocity`, ROS
+  `visloc_vio_node`'s `wheel_velocity`): no start and no wheel level was
+  lost. It is not free with bad wheels where the VIO was fine anyway: at 32
+  people with L3 the worst goes from 5.6 to 13 cm.
+- **The fix-gap gate no longer earns its place.** With good wheels it takes
+  the worst from 8 to 5 cm at 64, and at 48 from 1.9 to 2.9 cm. With bad
+  ones it makes things worse (L2 14 → 20 cm, L4 48 → 57 cm), and it does
+  nothing for the start. The 67 cm it used to save was mostly the faulty
+  IMU's doing. It is still on in `profile:=dynamic_indoor`.
+- **Masking people does help the VIO**, contrary to what is said below:
+  with a sound IMU to carry it through the blind seconds, the camera alone
+  holds 1.2 (6.3) cm at 64 from every start.
+- **A noisy IMU changes none of this.** With white noise and slowly
+  walking biases of a consumer MEMS part added (0.05 m/s², 0.004 rad/s;
+  64 people, L0 and L2, three starts), the same start is lost and the others
+  stay within 0.2 cm RMSE of the table with wheels.
+
+```sh
+# the map, the same every time
+target/release/examples/basalt_euroc_online_slam_demo --euroc-dir WORK/map \
+  --calibration WORK/map/visloc_calib.json \
+  --config configs/basalt/variants/official_euroc_ds/euroc_config.json \
+  --out-dir WORK/map_slam --save-map WORK/map_map --mapper-deterministic
+# localization: the command at the end of this section, without the gate, plus
+#   --fusion-source-check-s 1 --fusion-seed-s 3 --vio-wheel-velocity
+# the video of a start among 64 people, with and without the wheel speed
+python3 scripts/make_crowd_start_video.py --query WORK/in64 \
+  --map-slam WORK/map_slam/trajectory_online.tum --map-gt WORK/map/gt_s.tum \
+  --without WORK/runs/fused --with WORK/runs/wheel_velocity --out crowd64.mp4
+```
+
+### As first measured (faulty IMU)
 
 The Dr Johnson party packed further: 32 (`drjohnson_crowd`), 48 and 64
 people (`drjohnson_crowd48`, `drjohnson_crowd64`: the floor holds 30-36
