@@ -21,8 +21,11 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
 - `web/phone.js`: copied from `../store-web/web`: camera and motion sensors, or
   the demo, into the browser VIO.
 - `web/depth-worker.js`: the depth network, with ONNX Runtime Web on WebGPU if
-  it has half floats, or on the CPU. On WebGPU it is first tried on
-  `web/demo/check.jpg`.
+  it has half floats, or on the CPU; first tried on `web/demo/check.jpg`.
+- `web/attempts.js`: which of the two, and a note while something heavy runs. A
+  phone that runs out of memory kills the page without an error and opens it
+  again; a note found then says so on the start screen, and rules out the GPU if
+  that was in use. iPhones and iPads always use the CPU (`?gpu` tries the GPU).
 - `web/plan-worker.js`: the planner. `web/draw.js`: the plan's drawing.
   `web/hints.js`: what to do until floor and ceiling are known, and what a
   recording without a plan lacked. `?debug` shows how long each step takes.
@@ -39,7 +42,8 @@ A phone needs https, for example through a tunnel (see `../wasm/README.md`).
 ## The network
 
 [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small)
-(Apache-2.0), 50 MB. **Film my own room** opens the page on how to film, which
+(Apache-2.0): with half floats on the GPU (50 MB), with 8 bits on the CPU
+(27 MB). **Film my own room** opens the page on how to film, which
 meanwhile downloads it from Hugging Face, checks its SHA-256 and keeps it in the
 browser. The camera needs a second tap there: iPhones ask for the motion sensors
 only right after one. The demo needs no network;

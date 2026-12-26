@@ -7,6 +7,7 @@ import { PhoneVio, posed, quatMatrix } from "./phone.js";
 import { drawPlan } from "./draw.js";
 import { DOUBTFUL, corrected, measurable, metres, scales, wallOf } from "./measure.js";
 import { readDepthFile } from "./depth-file.js";
+import { attempts, gpuProblem } from "./attempts.js";
 import { lacking, levelHint, spread } from "./hints.js";
 
 const $ = (id) => document.getElementById(id);
@@ -14,22 +15,23 @@ const STEADY = 4; // maps over which a room's area stays the same
 const LOOK_EVERY = 330; // ms, at least, between depth maps
 const LOOK_SIDE = 504; // px, short side of the picture the network gets
 const JO = 1.62; // m² of a tatami mat, as estate agents count
-const MODEL = {
-  url: "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model_fp16.onnx",
-  sha256: "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04",
-  bytes: 49642442,
+const HUB = "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/";
+const MODELS = {
+  gpu: { url: `${HUB}model_fp16.onnx`, sha256: "2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04", bytes: 49642442 },
+  cpu: { url: `${HUB}model_quantized.onnx`, sha256: "fcf51f1b230362b28690bb9d1809bf0431f29cad20534e3f589bd7285547f20d", bytes: 27258801 }, // 8 bits
 };
+const SLOW = 1000; // ms a picture, beyond which one has to pause
 
 const TEXT = {
   en: {
     title: "Floor plan", lead: "Film your room with your phone and get its floor plan, with sizes and areas. No picture leaves the phone.",
-    own: "Film my own room", firstTime: "The first time it loads 50 MB (Wi-Fi is best).", technical: "Technical details", reload: "Load again",
+    own: "Film my own room", firstTime: (mb) => `The first time it loads ${mb} MB (Wi-Fi is best).`, technical: "Technical details", reload: "Load again",
     howTitle: "How to film", how1: "Take one or two steps sideways", how1why: "Distances show only when you move.", how2: "Show where walls meet the ceiling", how2why: "Not the bare ceiling. Show the floor too, before or after.", how3: "Go around once, slowly", how3why: "The screen tells you what is missing and when a room is done.",
     preparing: "Getting ready…", begin: "Start filming", permission: "Allow the camera and the motion sensors when asked.",
     retry: "Film again", caution: "Sizes are estimates: not for contracts or building work.", more: "More", aboutTitle: "About this plan", close: "Close", measuring: "measuring",
     lackMoved: ["You moved about", "Move more: one or two steps sideways, still filming"], lackFloor: ["The floor was seen", "Show the floor: tilt down a little"], lackCeiling: ["The ceiling was found", "Show where walls meet the ceiling, not the bare ceiling"], lackWalls: ["The walls were seen", "Go around the room once, slowly"],
     problems: { motion: "The motion sensors were not allowed. Reload the page, start again and press Allow.", camera: "The camera was not allowed. Allow it for this site in the browser's settings, then try again.", none: "No motion sensors here: open this page on a phone.", network: "Loading failed. Check the connection and try again." },
-    terms: "Depth network: Depth Anything V2 Small (Apache-2.0), 50 MB from Hugging Face, kept in the browser.",
+    terms: "Depth network: Depth Anything V2 Small (Apache-2.0), from Hugging Face, kept in the browser.",
     file: "Use my own .onnx", missing: "Not loaded yet", loading: "Loading…", loaded: "Ready", demo: "Replay it", result: "See the result",
     demos: "Examples", room: "Real room", home: "Virtual home",
     roomNote: "A living room filmed with an iPad: Apple's ARKitScenes, public research data. The result is compared with its walls as a laser scanner measured them.", homeNote: "Two furnished rooms, computer-made.",
@@ -37,7 +39,8 @@ const TEXT = {
     still: "Hold still for a moment…", first: "Look around slowly…",
     levels: "Show the floor, then where walls meet the ceiling: tilt slowly, not both at once", floorMissing: "Ceiling done. Now tilt down a little and show the floor", ceilingMissing: "Floor done. Now tilt up a little and show where a wall meets the ceiling",
     tooHigh: "Too high: a bare ceiling cannot be measured. Tilt down until the edge between wall and ceiling is in the middle", move: "Keep pointing there and take one or two steps sideways: distances show only when you move",
-    slow: "Slow on this phone: about 2 s a picture. Pause 2 s in every direction.",
+    slow: (s) => `Slow on this phone: ${s} s a picture. Pause 2 s in every direction.`,
+    killedGpu: "The page stopped last time: it probably needed too much memory. It now works in a lighter way. Please try again.", killed: "The page stopped last time: it probably needed too much memory. Close other tabs and apps, then try again.",
     walls: "Go around once, showing where walls meet the ceiling", toRoom: "Look around slowly in this room",
     missing_ahead: "Show the orange wall in front of you, up to the ceiling", missing_left: "← Turn left: a wall there is still missing", missing_right: "Turn right: a wall there is still missing →", missing_behind: "Turn around: the wall behind you is still missing",
     settling: "All walls seen. Checking the sizes: look around a little more", roomDone: "✓ This room is done. Go to the next one, or press Finish",
@@ -53,13 +56,13 @@ const TEXT = {
   },
   ja: {
     title: "間取りメーカー", lead: "スマホで部屋を映すだけで、寸法と面積の入った間取り図ができます。映像はスマホの外に送りません。",
-    own: "自分の部屋を撮る", firstTime: "初回だけ50 MBを読み込みます（Wi-Fi推奨）。", technical: "技術情報", reload: "もう一度読み込む",
+    own: "自分の部屋を撮る", firstTime: (mb) => `初回だけ${mb} MBを読み込みます（Wi-Fi推奨）。`, technical: "技術情報", reload: "もう一度読み込む",
     howTitle: "撮り方", how1: "横に1〜2歩動く", how1why: "動くと距離がわかります。", how2: "壁と天井の境目を映す", how2why: "天井だけではダメです。床も、前か後に映してください。", how3: "ゆっくりひと回りする", how3why: "足りない所と、終わったことは画面でお知らせします。",
     preparing: "準備中…", begin: "撮影を始める", permission: "カメラと動きセンサーの使用を聞かれたら「許可」を押してください。",
     retry: "撮り直す", caution: "寸法は目安です。契約や工事には使えません。", more: "詳しく", aboutTitle: "この間取りについて", close: "閉じる", measuring: "計測中",
     lackMoved: ["動きは足りています", "もっと動く：映しながら横に1〜2歩"], lackFloor: ["床は映っています", "床を映す：少し下に向ける"], lackCeiling: ["天井は見つかっています", "壁と天井の境目を映す（天井だけではダメです）"], lackWalls: ["壁は映っています", "部屋をゆっくりひと回りする"],
     problems: { motion: "動きセンサーが許可されませんでした。ページを開き直し、もう一度始めて「許可」を押してください。", camera: "カメラが許可されませんでした。ブラウザの設定でこのサイトのカメラを許可してから、もう一度お試しください。", none: "動きセンサーが見つかりません。スマホでこのページを開いてください。", network: "読み込めませんでした。通信を確かめて、もう一度お試しください。" },
-    terms: "奥行き推定モデル：Depth Anything V2 Small（Apache-2.0）。Hugging Faceから50 MBを読み込み、ブラウザに保存します。",
+    terms: "奥行き推定モデル：Depth Anything V2 Small（Apache-2.0）。Hugging Faceから読み込み、ブラウザに保存します。",
     file: "手元の .onnx を使う", missing: "まだ読み込んでいません", loading: "読み込み中…", loaded: "準備完了", demo: "過程を見る", result: "結果を見る",
     demos: "例を見る", room: "本物の居間", home: "仮想の家",
     roomNote: "iPadで撮った本物の居間です（Appleの公開研究データ ARKitScenes）。結果に、レーザーで測った実際の壁を重ねて見比べられます。", homeNote: "家具を置いた、2部屋の仮想の家です。",
@@ -67,7 +70,8 @@ const TEXT = {
     still: "そのまま少し静止…", first: "ゆっくり見回してください…",
     levels: "床と、壁と天井の境目を、順番にゆっくり映してください（同時でなくてOK）", floorMissing: "天井はOK。次は少し下に向けて、床を映してください", ceilingMissing: "床はOK。次は少し上に向けて、壁と天井の境目を映してください",
     tooHigh: "上を向きすぎです。天井だけでは測れません。壁と天井の境目が真ん中に来るまで下げてください", move: "そのまま映しながら、横に1〜2歩動いてください（動くと距離がわかります）",
-    slow: "このスマホでは計算に時間がかかります。向きを変えるたびに2秒ほど止めてください。",
+    slow: (s) => `このスマホでは計算に時間がかかります（1枚${s}秒）。向きを変えるたびに2秒ほど止めてください。`,
+    killedGpu: "前回は途中で止まりました。メモリ不足と思われるので、軽い方法に切り替えました。もう一度お試しください。", killed: "前回は途中で止まりました。メモリ不足と思われます。ほかのタブやアプリを閉じて、もう一度お試しください。",
     walls: "壁と天井の境目を映しながら、ゆっくり一周してください", toRoom: "この部屋をゆっくり見回してください",
     missing_ahead: "正面のオレンジの壁を、天井まで映してください", missing_left: "← 左を向いてください。まだの壁があります", missing_right: "右を向いてください。まだの壁があります →", missing_behind: "後ろを向いてください。まだの壁があります",
     settling: "壁は全部映りました。寸法を確認中です。もう少し見回してください", roomDone: "✓ この部屋はOK。次の部屋へ行くか「完成」を押してください",
@@ -89,6 +93,10 @@ for (const el of document.querySelectorAll("[data-t]")) el.textContent = T[el.da
 for (const el of document.querySelectorAll("[data-label]")) el.setAttribute("aria-label", T[el.dataset.label]);
 document.title = `${T.title} · visloc-rs`;
 const areaText = (m2) => (japanese ? [`${m2.toFixed(1)} ㎡`, `約${(m2 / JO).toFixed(1)}畳`] : [`${m2.toFixed(1)} m²`]);
+
+// ?gpu tries the GPU where it is known to be too much, ?cpu does without it.
+const query = new URLSearchParams(location.search);
+const tries = attempts();
 
 const video = $("video"), overlay = $("overlay"), paper = $("plan");
 let mode = null; // "camera", "demo", "finishing", "done"
@@ -156,28 +164,48 @@ planner.onmessage = ({ data: m }) => {
   if (!m.final) judge();
   count();
 };
-const depth = new Worker(new URL("./depth-worker.js", import.meta.url), { type: "module" });
-depth.onerror = (e) => fail(`depth: ${e.message}`);
-depth.onmessage = ({ data: m }) => {
-  if (m.type === "loaded") {
-    network = m;
-    $("model-state").textContent = `${T.loaded} (${m.backend === "webgpu" ? "GPU" : "CPU"})`;
-    $("model-slow").textContent = m.backend === "webgpu" ? "" : `${T.slow} (GPU: ${m.reason})`;
-    ready(1);
-  } else if (m.type === "depth") {
-    timing.depth = smooth(timing.depth, m.ms);
-    if (m.t !== looking) return;
-    looking = null;
-    if (mode === "camera" || mode === "demo") plotMap(m.t, m.width, m.map);
-  } else if (m.type === "error") {
-    looking = null;
-    fail(`depth: ${m.message}`);
-    if (m.during === "load") {
-      modelMissing();
-      $("b-model").hidden = false;
+let depth = null; // depth-worker.js, once the network is wanted
+let wanted = null; // { backend, reason: why not the GPU }
+
+function depthWorker() {
+  depth?.terminate(); // gives back its memory
+  depth = new Worker(new URL("./depth-worker.js", import.meta.url), { type: "module" });
+  depth.onerror = (e) => lost(e.message || "the worker did not load");
+  depth.onmessage = ({ data: m }) => {
+    if (m.type === "loaded") {
+      tries.over();
+      network = { ...wanted, ms: m.ms };
+      $("model-state").textContent = `${T.loaded} (${network.backend.toUpperCase()}, ${Math.round(m.ms)} ms${network.reason ? `, GPU: ${network.reason}` : ""})`;
+      $("model-slow").textContent = m.ms > SLOW ? T.slow((m.ms / 1000).toFixed(1)) : "";
+      ready(1);
+    } else if (m.type === "depth") {
+      timing.depth = smooth(timing.depth, m.ms);
+      if (m.t !== looking) return;
+      looking = null;
+      if (mode === "camera" || mode === "demo") plotMap(m.t, m.width, m.map);
+    } else if (m.type === "error") {
+      looking = null;
+      if (m.during === "load") lost(m.message);
+      else fail(`depth: ${m.message}`);
     }
+  };
+}
+
+/** The network did not load: on the CPU instead, if that was the GPU. */
+function lost(message) {
+  tries.over();
+  depth?.terminate();
+  depth = null;
+  if (wanted?.backend === "gpu") {
+    console.warn(`gpu: ${message}`);
+    wanted = { backend: "cpu", reason: message.slice(0, 120) };
+    getModel();
+    return;
   }
-};
+  fail(`depth: ${message}`);
+  modelMissing();
+  $("b-model").hidden = false;
+}
 
 // ---------------------------------------------------------------- the network's file
 
@@ -197,44 +225,64 @@ function modelMissing() {
   ready(null);
 }
 
-function useModel(buffer) {
+async function useModel(buffer) {
   $("model-state").textContent = T.loading;
   $("b-model").hidden = true;
   ready(1);
-  depth.postMessage({ type: "load", model: buffer }, [buffer]);
+  wanted ??= await backend();
+  tries.begin(wanted.backend, "load");
+  depthWorker();
+  depth.postMessage({ type: "load", model: buffer, backend: wanted.backend }, [buffer]);
 }
 
-async function cachedModel() {
-  const hit = await (await caches.open("visloc-plan")).match(MODEL.url).catch(() => null);
-  return hit ? hit.arrayBuffer() : null;
+async function backend() {
+  if (query.has("gpu")) tries.gpuAllowed();
+  const reason = query.has("cpu") ? "not wanted" : await gpuProblem(navigator, tries, query.has("gpu"));
+  return { backend: reason ? "cpu" : "gpu", reason };
 }
 
-async function downloadModel() {
+/** Loads the network, from the browser's cache or else from Hugging Face. */
+async function getModel() {
   $("error").textContent = "";
   $("b-model").hidden = true;
   ready(0);
   try {
-    const response = await fetch(MODEL.url, { referrerPolicy: "no-referrer", credentials: "omit" });
+    wanted ??= await backend();
+    const model = MODELS[wanted.backend], cache = await caches.open("visloc-plan").catch(() => null);
+    const hit = await cache?.match(model.url).catch(() => null);
+    if (hit) return await useModel(await hit.arrayBuffer());
+    // Only the one in use is kept.
+    for (const other of Object.values(MODELS)) if (other !== model) await cache?.delete(other.url).catch(() => {});
+    const response = await fetch(model.url, { referrerPolicy: "no-referrer", credentials: "omit" });
     if (!response.ok) throw new Error(`Hugging Face: ${response.status}`);
-    const chunks = [];
+    // Written straight to its place: several copies at once are too much for a phone.
+    const bytes = new Uint8Array(model.bytes);
     let got = 0;
     for (const reader = response.body.getReader(); ; ) {
       const { done, value } = await reader.read();
       if (done) break;
-      chunks.push(value);
+      if (got + value.length > bytes.length) throw new Error("the model file is not the expected one");
+      bytes.set(value, got);
       got += value.length;
-      ready(Math.min(0.99, got / MODEL.bytes));
+      ready(Math.min(0.99, got / model.bytes));
     }
-    const buffer = await new Blob(chunks).arrayBuffer();
-    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", buffer))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    if (hash !== MODEL.sha256) throw new Error("the model file is not the expected one");
-    await (await caches.open("visloc-plan")).put(MODEL.url, new Response(buffer.slice(0))).catch(() => {});
-    useModel(buffer);
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    if (hash !== model.sha256) throw new Error("the model file is not the expected one");
+    await cache?.put(model.url, new Response(bytes)).catch(() => {});
+    await useModel(bytes.buffer);
   } catch (err) {
     fail(words(err));
     modelMissing();
     $("b-model").hidden = false;
   }
+}
+
+/** Whether the next film needs no download: then nothing is said about one. */
+async function haveModel() {
+  wanted = await backend();
+  $("first-time").textContent = T.firstTime(Math.round(MODELS[wanted.backend].bytes / 1e6));
+  const cache = await caches.open("visloc-plan");
+  if (await cache.match(MODELS[wanted.backend].url)) $("first-time").hidden = true;
 }
 
 // ---------------------------------------------------------------- tracking and planning
@@ -321,6 +369,7 @@ function finish() {
   mode = "finishing";
   looking = null;
   phone.stop();
+  tries.over();
   status(T.finishing);
   planner.postMessage({ type: "finish" });
 }
@@ -625,6 +674,7 @@ async function begin(kind) {
   document.body.classList.toggle("own", kind === "camera");
   timing.vio = timing.depth = timing.plan = 0;
   try {
+    if (network) tries.begin(network.backend, "film");
     if (kind === "camera") await phone.startCamera();
     else {
       if (!demoData[demo]) {
@@ -635,6 +685,7 @@ async function begin(kind) {
       await phone.startDemo(demoData[demo], `demo/${demo}/walk.mp4`);
     }
     document.body.classList.add("running");
+    $("killed").textContent = "";
   } catch (err) {
     end();
     fail(words(err));
@@ -664,6 +715,7 @@ function end() {
   mode = null;
   looking = null;
   phone.stop();
+  tries.over();
   document.body.classList.remove("running", "done", "empty", "own");
   status("");
   $("b-start").disabled = !network;
@@ -721,7 +773,7 @@ function loop(now) {
   if (now > nextStats) {
     nextStats = now + 500;
     const ms = (v) => (v ? v.toFixed(0) : "–");
-    $("stats").textContent = `VIO ${ms(timing.vio)} ms · ${network ? `${network.backend === "webgpu" ? "GPU" : "CPU"} ${ms(timing.depth)} ms · ` : ""}plan ${ms(timing.plan)} ms`;
+    $("stats").textContent = `VIO ${ms(timing.vio)} ms · ${network ? `${network.backend.toUpperCase()} ${ms(timing.depth)} ms · ` : ""}plan ${ms(timing.plan)} ms`;
   }
 }
 requestAnimationFrame(loop);
@@ -735,7 +787,6 @@ for (const b of document.querySelectorAll("[data-demo]")) b.onclick = () => choo
 
 // ?demo=home chooses the virtual home; ?speed=0.5 limits a demo's speed;
 // ?result opens its result; ?debug shows how long each step takes.
-const query = new URLSearchParams(location.search);
 phone.speed = Number(query.get("speed")) || 1;
 choose(query.get("demo") === "home" ? "home" : "room");
 document.body.classList.toggle("debug", query.has("debug"));
@@ -754,7 +805,7 @@ const how = (open) => {
 };
 $("b-own").onclick = () => {
   how(true);
-  if (!network && !getting) downloadModel();
+  if (!network && !getting) getModel();
 };
 $("b-home").onclick = () => {
   $("error").textContent = "";
@@ -785,11 +836,19 @@ $("m-undo").onclick = () => {
   count();
 };
 $("measure").onclose = () => (asked = null);
-$("b-model").onclick = downloadModel;
+$("b-model").onclick = getModel;
 $("b-model-file").onclick = () => $("model-file").click();
 $("model-file").onchange = async (e) => e.target.files[0] && useModel(await e.target.files[0].arrayBuffer());
 document.addEventListener("visibilitychange", () => document.hidden && mode === "camera" && finish());
 
 modelMissing();
 phone.load().catch((err) => fail(words(err)));
-cachedModel().then((buffer) => buffer && useModel(buffer), () => {});
+const killed = tries.died();
+if (killed) $("killed").textContent = `${killed.backend === "gpu" ? T.killedGpu : T.killed} (${killed.backend.toUpperCase()}, ${killed.stage})`;
+haveModel().catch(() => {});
+// A page closed or put aside was not killed by its work.
+addEventListener("pagehide", tries.over);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) tries.over();
+  else if (getting && !network && depth) tries.begin(wanted.backend, "load");
+});
