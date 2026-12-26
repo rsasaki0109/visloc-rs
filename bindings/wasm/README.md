@@ -579,8 +579,10 @@ than 3 mrad during the wait (`StillHold::sway_rad`; at rest they stayed under
 |---|---:|---:|
 | Street with people, 32 starts: over 0.3 m off within 9 s | 13 | 2 |
 | Room, corridor and warehouse, 24 starts: mean ATE | 0.087 m | 0.089 m |
+| ADVIO, 42 stretches of 40 s: mean ATE | 0.865 m | 0.877 m |
 
-At 0.1 m/s none ran away, but the second row went to 0.15 m. Without the
+On ADVIO it changes few starts; the mean rises mostly by one of advio-16,
+from 0.34 m to 0.70 m. At 0.1 m/s none ran away, but the second row went to 0.15 m. Without the
 condition on the sway it slowed the first move of a camera at rest.
 
 No phone recording with people walking past a still phone is at hand, so it
