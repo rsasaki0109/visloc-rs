@@ -2078,7 +2078,7 @@ dependencies = [
 
 [[package]]
 name = "cu-visloc"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cu-sensor-payloads",
  "cu29",
@@ -12933,7 +12933,7 @@ checksum = "e2063ed945650e9080bcfa2b56cbde318efe1347a3cf06882e23e2f124183e88"
 
 [[package]]
 name = "visloc-basalt"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "image",
@@ -12947,14 +12947,14 @@ dependencies = [
 
 [[package]]
 name = "visloc-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
 ]
 
 [[package]]
 name = "visloc-fusion"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
  "visloc-core",
@@ -12963,7 +12963,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-io"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
  "thiserror 2.0.21",
@@ -12975,7 +12975,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-localization"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
  "visloc-core",
@@ -12984,7 +12984,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-map-localize"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
  "serde",
@@ -12999,7 +12999,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-objects"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
  "ort",
@@ -13007,7 +13007,7 @@ dependencies = [
 
 [[package]]
 name = "visloc-vision"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
  "rand 0.8.8",

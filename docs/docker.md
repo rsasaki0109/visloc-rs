@@ -3,7 +3,7 @@
 Each release's command-line tools also come as a container image:
 
 ```sh
-docker pull ghcr.io/rsasaki0109/visloc-rs:latest     # or :0.6, :0.6.0
+docker pull ghcr.io/rsasaki0109/visloc-rs:latest     # or :0.7, :0.7.0
 ```
 
 It holds the same tools as the release archives, on Debian 12 (x86_64):
