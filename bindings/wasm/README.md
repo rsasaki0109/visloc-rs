@@ -409,11 +409,28 @@ in two starts out of three, and with the prior but 0.18 s in most. A prior of
 later, and a phone not still for 1 s starts in motion after the same 2 s as
 before. The numbers further down were measured with the 0.18 s start.
 
-What it does not cover is setting off just as the second ends. The
-estimator then starts at zero velocity in a phone that already moves, as it did
-with 0.18 s: on one orbit of a room, setting off at 1.2 s, a start at 1.4 s
-at 0.08 m/s ended 0.36 m off (0.59 m with 0.18 s), and a start at rest 0.17 m
-(0.15 m). That is most of the difference in the last row of the simulator.
+The phone may set off before that second is over. Its first tenths of a
+second pass for stillness frame by frame, and the estimator then started at
+zero velocity in a phone already moving at up to 0.3 m/s. So from 0.4 s of
+stillness on (`StillStart::early_still_s`), each judgement starts an
+estimator from the still stretch so far, until the points have moved 0.001 rad
+since it began (`StillStart::max_drift_rad`). The last of these estimators, which
+started at rest, then goes on. Before and after (mean ATE):
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Simulator, 15 recordings, the simulated sensor's own noise, 0.8 s of rest left | 0.076 m | 0.076 m |
+| The same, 0.6 s left | 0.109 m | 0.078 m |
+| The same, 0.3 s left | 0.178 m | 0.079 m |
+| Simulator, 13 recordings, phone's settings, the same three starts | 0.071 m | 0.072 m |
+| ADVIO, the 34 stretches above | 0.794 m | 0.794 m |
+| ADVIO, 7 set-offs, from 0.5, 0.7 and 0.9 s before | 0.849 m | 0.848 m |
+
+The recordings show no gain on a real phone: held in a hand it was hardly ever
+at rest there, 19 of the 21 starts before a set-off began in motion, and none
+of the 34 stretches changed. Treating a phone that set off as not still, for it
+to start in motion, was worse (0.071 to 0.15-0.21 m with the phone's settings),
+as was starting after 0.25 s (0.32 m).
 
 **Starting in motion** (`src/moving_start.rs`, `MovingStartGate`). Started at
 zero velocity in mid-walk, the estimator triangulates its first points from

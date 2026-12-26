@@ -310,6 +310,15 @@ impl Default for Watchdog {
 /// the phone moves, each judgement starts a new estimator; after `still_s`
 /// of stillness the estimator restarts once more with its attitude from the
 /// still stretch alone.
+///
+/// The phone may set off before that. The first tenths of a second of it pass
+/// for stillness frame by frame, and an estimator started then believes in
+/// zero velocity at up to 0.3 m/s. So from `early_still_s` of stillness on,
+/// each judgement starts an estimator from the still stretch so far, until the
+/// points have moved `max_drift_rad` since it began: the last estimator then
+/// goes on, as it started at rest. In the simulator, with 0.6 and 0.3 s of
+/// rest left when the wait began, this took the mean trajectory error from
+/// 0.11 and 0.18 m to 0.08 m.
 #[derive(Debug, Clone)]
 pub struct StillStart {
     pub enabled: bool,
@@ -325,6 +334,16 @@ pub struct StillStart {
     /// attitude is averaged. Over 0.18 s a hand's slow sway left the tilt
     /// 0.7-1.5° off in the simulator, over 1 s 0.24°.
     pub still_s: f64,
+    /// Seconds of stillness after which a phone that sets off keeps the
+    /// estimator started in it; 0 always waits for `still_s`. After 0.25 s
+    /// the simulator's swaying hand made the estimate run away again, and
+    /// 0.6 s came too late with 0.3 s of rest left before a slow first move.
+    pub early_still_s: f64,
+    /// Median motion of the tracked points since the still stretch began,
+    /// radians (pixels over the focal length), after the gyroscope's rotation
+    /// or in all, whichever is less, above which the phone has set off. In
+    /// the simulator a camera at rest stayed under 0.0006.
+    pub max_drift_rad: f64,
     /// Standard deviation of the first roll and pitch, degrees; 0 leaves
     /// them to the motion samples. The estimator otherwise turns its first
     /// attitude freely to explain the hand's acceleration, and the gravity
@@ -385,6 +404,8 @@ impl Default for StillStart {
             max_gyro_rad_s: 1.0,
             min_points: 20,
             still_s: 1.0,
+            early_still_s: 0.4,
+            max_drift_rad: 0.001,
             tilt_sigma_deg: 2.0,
             max_wait_s: 2.0,
             max_accel_rms_m_s2: 0.8,
@@ -529,12 +550,32 @@ struct HoldState {
     held_ns: Option<i64>,
 }
 
-/// The hold from a still start's first frame to the first move
-/// ([`StillHold::start_max_flow_px`]): that frame's tracks and the rotation
-/// since.
-struct StartHold {
+/// The first frame of a rest, to tell when it ends: its tracks and the
+/// rotation since.
+struct RestFrame {
     tracks: std::collections::HashMap<u64, (f32, f32)>,
     turn: UnitQuaternion<f64>,
+}
+
+impl RestFrame {
+    /// Median motion of the points to `tracks`, pixels: beyond the
+    /// gyroscope's rotation, or all of it if that is less (over a second its
+    /// bias alone turns the points by a pixel). None with fewer than
+    /// `min_points` in both frames.
+    fn moved_px(
+        &self,
+        rig: &PhoneRig,
+        tracks: &[(u64, f32, f32)],
+        min_points: usize,
+    ) -> Option<f64> {
+        [self.turn, UnitQuaternion::identity()]
+            .iter()
+            .filter_map(|turn| {
+                let flow = residual_flow(rig, &self.tracks, tracks, turn);
+                (flow.len() >= min_points).then(|| median(flow)).flatten()
+            })
+            .min_by(f64::total_cmp)
+    }
 }
 
 /// Where the session stands after a frame.
@@ -890,6 +931,14 @@ pub struct Session {
     /// been still.
     waiting_since_ns: Option<i64>,
     still_since_ns: Option<i64>,
+    /// The first frame of that stillness.
+    still_from: Option<RestFrame>,
+    /// The current estimator started in it
+    /// ([`StillStart::early_still_s`]).
+    started_early: bool,
+    /// The frame before the current estimator's first, when the gate goes on
+    /// measuring the rotation across the restart.
+    turn_since_ns: Option<i64>,
     /// The rotation (IMU at the newest frame in IMU at the gate's reference
     /// frame) and largest angular rate since the reference frame.
     gate_turn: UnitQuaternion<f64>,
@@ -907,7 +956,7 @@ pub struct Session {
     /// This frame's [`FrameUpdate::start`].
     start_event: Option<StartEvent>,
     /// Set while the rest before the first move is held.
-    start_hold: Option<StartHold>,
+    start_hold: Option<RestFrame>,
     pub still_hold: StillHold,
     hold: HoldState,
     /// The configured outlier filter and robust loss, for the frames
@@ -965,6 +1014,9 @@ impl Session {
             committed: false,
             waiting_since_ns: None,
             still_since_ns: None,
+            still_from: None,
+            started_early: false,
+            turn_since_ns: None,
             gate_turn: UnitQuaternion::identity(),
             gate_max_gyro: 0.0,
             last_tracks: std::collections::HashMap::new(),
@@ -1228,6 +1280,9 @@ impl Session {
         self.connected_since_ns = None;
         self.committed = false;
         self.still_since_ns = None;
+        self.still_from = None;
+        self.started_early = false;
+        self.turn_since_ns = None;
         self.gate_turn = UnitQuaternion::identity();
         self.gate_max_gyro = 0.0;
         self.last_tracks.clear();
@@ -1462,7 +1517,7 @@ impl Session {
     ) -> Result<bool, String> {
         let gate = self.still_start.clone();
         let waiting_since = *self.waiting_since_ns.get_or_insert(timestamp_ns);
-        if frame_id == 0 {
+        if frame_id == 0 && !self.started_early {
             self.last_tracks = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
             self.last_tracks_ns = timestamp_ns;
             self.gate_turn = UnitQuaternion::identity();
@@ -1479,7 +1534,8 @@ impl Session {
         self.gate_max_gyro = 0.0;
         let flow = residual_flow(&self.rig, &self.last_tracks, tracks, &turn);
         let previous_ns = self.last_tracks_ns;
-        self.last_tracks = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
+        let points = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
+        let previous = std::mem::replace(&mut self.last_tracks, points);
         self.last_tracks_ns = timestamp_ns;
         let still = flow.len() >= gate.min_points
             && max_gyro <= gate.max_gyro_rad_s
@@ -1487,15 +1543,33 @@ impl Session {
             && self
                 .accel_rms(timestamp_ns, gate.accel_window_s)
                 .is_none_or(|rms| rms <= gate.max_accel_rms_m_s2);
+        let rest = self.still_from.get_or_insert_with(|| RestFrame {
+            tracks: previous,
+            turn: UnitQuaternion::identity(),
+        });
+        rest.turn *= turn;
+        let set_off = rest
+            .moved_px(&self.rig, tracks, gate.min_points)
+            .is_some_and(|moved| moved / self.rig.fx > gate.max_drift_rad);
+        if self.started_early && (set_off || !still) {
+            // This estimator began in the rest that just ended.
+            self.started_early = false;
+            self.committed = true;
+            self.start_event = Some(StartEvent::Still);
+            self.waiting_since_ns = None;
+            return Ok(false);
+        }
         if still {
             let since_ns = *self.still_since_ns.get_or_insert(previous_ns);
-            if (timestamp_ns - since_ns) as f64 * 1e-9 >= gate.still_s {
-                let since = self.still_since_ns;
+            let still_s = (timestamp_ns - since_ns) as f64 * 1e-9;
+            if still_s >= gate.still_s {
                 self.restart()?;
                 self.committed = true;
                 self.start_event = Some(StartEvent::Still);
-                self.gravity_since_ns = since;
+                self.gravity_since_ns = Some(since_ns);
                 self.waiting_since_ns = None;
+            } else if gate.early_still_s > 0.0 && still_s >= gate.early_still_s && !set_off {
+                self.start_early(timestamp_ns, since_ns)?;
             }
             return Ok(true);
         }
@@ -1515,6 +1589,21 @@ impl Session {
         Ok(true)
     }
 
+    /// Starts an estimator from the stillness since `since_ns`, which the
+    /// gate goes on judging ([`StillStart::early_still_s`]).
+    fn start_early(&mut self, timestamp_ns: i64, since_ns: i64) -> Result<(), String> {
+        let still_from = self.still_from.take();
+        let last_tracks = std::mem::take(&mut self.last_tracks);
+        self.restart_estimator()?;
+        self.still_from = still_from;
+        self.last_tracks = last_tracks;
+        self.still_since_ns = Some(since_ns);
+        self.gravity_since_ns = Some(since_ns);
+        self.turn_since_ns = Some(timestamp_ns);
+        self.started_early = true;
+        Ok(())
+    }
+
     /// Whether the frame still belongs to the rest a still start began in
     /// ([`StillHold::start_max_flow_px`]), and so gets a zero-velocity
     /// factor.
@@ -1528,8 +1617,10 @@ impl Session {
         let max_flow_px = self.still_hold.start_max_flow_px;
         if frame_id == 0 {
             // `gravity_since_ns` is set when stillness started the estimator.
-            let still = self.committed && self.gravity_since_ns.is_some() && max_flow_px > 0.0;
-            self.start_hold = still.then(|| StartHold {
+            let still = (self.committed || self.started_early)
+                && self.gravity_since_ns.is_some()
+                && max_flow_px > 0.0;
+            self.start_hold = still.then(|| RestFrame {
                 tracks: tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect(),
                 turn: UnitQuaternion::identity(),
             });
@@ -1539,19 +1630,10 @@ impl Session {
             return false;
         };
         start.turn *= turn;
-        // The motion beyond the gyroscope's rotation, or all of it if that is
-        // less: over a second its bias alone turns the points by a pixel.
-        let moved = |turn: &UnitQuaternion<f64>| {
-            let flow = residual_flow(&self.rig, &start.tracks, tracks, turn);
-            (flow.len() >= self.still_hold.min_points)
-                .then(|| median(flow))
-                .flatten()
-        };
         let still = max_gyro <= self.still_hold.max_gyro_rad_s
-            && [start.turn, UnitQuaternion::identity()]
-                .iter()
-                .filter_map(moved)
-                .any(|flow| flow <= max_flow_px);
+            && start
+                .moved_px(&self.rig, tracks, self.still_hold.min_points)
+                .is_some_and(|flow| flow <= max_flow_px);
         if !still {
             self.start_hold = None;
         }
@@ -2183,7 +2265,10 @@ impl Session {
         // The interval's rotation (IMU at this frame in IMU at the last),
         // each sample's rate covering the time since the one before.
         let mut turn = UnitQuaternion::identity();
-        let mut since = self.last_frame_ns.unwrap_or(timestamp_ns);
+        let mut since = self
+            .last_frame_ns
+            .or(self.turn_since_ns)
+            .unwrap_or(timestamp_ns);
         for sample in &imu {
             if sample.timestamp_ns > since {
                 turn *= UnitQuaternion::from_scaled_axis(
@@ -2620,6 +2705,37 @@ mod tests {
         assert!(commits(0.0), "held still");
         // Steps of 2.5 m/s²: RMS about 1.7.
         assert!(!commits(2.5), "walking");
+    }
+
+    #[test]
+    fn setting_off_keeps_the_estimator_started_at_rest() {
+        // Still for `rest` frames at 30 Hz, then off at 0.5 px a frame, which
+        // passes for stillness frame by frame. The frame that ends the wait
+        // and the start of its still stretch.
+        let start = |rest: i64, early_still_s: f64| {
+            let mut session = session_with_imu(2.5, 0.0);
+            session.still_start.early_still_s = early_still_s;
+            for frame in 0..45i64 {
+                let t = 500_000_000 + frame * 33_333_333;
+                let id = u64::from(!session.last_tracks.is_empty() && !session.started_early);
+                let tracks = grid(0.5 * (frame - rest).max(0) as f32);
+                let turn = UnitQuaternion::identity();
+                session.still_gate(t, id, &tracks, 0.0, &turn).unwrap();
+                if session.committed {
+                    assert_eq!(session.start_event, Some(StartEvent::Still));
+                    let since = session.gravity_since_ns.expect("from the rest");
+                    return (frame, (since - 500_000_000) / 33_333_333);
+                }
+            }
+            panic!("never started");
+        };
+        // 0.6 s of rest: one frame after the phone set off.
+        assert_eq!(start(18, 0.4), (19, 0));
+        // The full second at rest: as without it.
+        assert_eq!(start(45, 0.4), start(45, 0.0));
+        // 0.2 s of rest is too short to start from, and so is any without it.
+        assert_eq!(start(6, 0.4), start(6, 0.0));
+        assert!(start(18, 0.0).0 > 28);
     }
 
     #[test]
