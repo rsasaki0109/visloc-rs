@@ -11155,3 +11155,60 @@ fn m11_frame4_visual_stack_compact_matches_legacy_each_iteration() {
         }
     }
 }
+
+/// Turning both cameras about the vertical and moving them together changes
+/// no image. At the frozen poses the derivatives say so; taken at one current
+/// and one frozen pose they would not, and the window would gain a heading.
+#[test]
+fn fej_visual_factor_keeps_the_heading_unobservable() {
+    use nalgebra::Vector3;
+    let camera = DoubleSphereCamera::new(350.0, 350.0, 320.0, 240.0, 0.0, 0.0, 640, 480).unwrap();
+    let pose = |yaw: f64, x: f64| {
+        SE3::new(
+            UnitQuaternion::from_euler_angles(0.05, -0.04, yaw),
+            Vector3::new(x, 0.1, 0.0),
+        )
+    };
+    let landmark = InverseDistanceLandmark {
+        anchor_pose: 0,
+        anchor_camera_id: 0,
+        direction: StereographicDirection {
+            xy: Point2::new(0.05, -0.02),
+        },
+        inverse_distance: 0.2,
+    };
+    let (anchor, target) = (pose(0.10, 0.0), pose(0.12, 0.3));
+    let (anchor_fej, target_fej) = (pose(0.13, 0.05), pose(0.11, 0.24));
+    let factor = |a: &SE3, a_fej: &SE3, t: &SE3, t_fej: &SE3| {
+        anchored_visual_reprojection_factor_with_time_cam_fej(
+            &camera,
+            a,
+            a_fej,
+            &SE3::identity(),
+            t,
+            t_fej,
+            &SE3::identity(),
+            &landmark,
+            Point2::new(330.0, 236.0),
+            false,
+            FactorConfig::default(),
+        )
+        .unwrap()
+    };
+    // World-frame tangents of one pose: translation, then rotation.
+    let gauge = |pose: &SE3| {
+        let up = Vector3::z();
+        let shift = up.cross(&pose.translation);
+        nalgebra::Vector6::new(shift.x, shift.y, shift.z, up.x, up.y, up.z)
+    };
+    let fej = factor(&anchor, &anchor_fej, &target, &target_fej);
+    let current = factor(&anchor, &anchor, &target, &target);
+    assert_eq!(fej.residual, current.residual);
+    assert_eq!(fej.landmark_jacobian, current.landmark_jacobian);
+    let moved = fej.anchor_pose_jacobian * gauge(&anchor_fej)
+        + fej.target_pose_jacobian * gauge(&target_fej);
+    assert!(moved.norm() < 1e-9, "{moved}");
+    let stale = current.anchor_pose_jacobian * gauge(&anchor_fej)
+        + current.target_pose_jacobian * gauge(&target_fej);
+    assert!(stale.norm() > 1e-3, "{stale}");
+}

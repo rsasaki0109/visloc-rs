@@ -25,10 +25,30 @@ All notable changes to `visloc-rs` will be documented here.
   sqlite3) without ROS and EuRoC-layout recordings, with their
   `camera_info`, their `sensor.yaml` or Kalibr results; `--json` for scripts
   ([docs/doctor.md](docs/doctor.md)).
+- `config.vio_double_precision` (off): solve the Basalt VIO window in double
+  precision, and `configs/basalt/variants/accurate_imu/config.json`, which
+  sets it with a lighter damping for an IMU far better than EuRoC's. With the
+  EuRoC config such an IMU's true noise made the VIO worse (0.31 to 6.25 m on
+  three simulated drone flights), because the solver stopped far from the
+  solution; with this one the error is 0.21 m. The config also starts the
+  biases at their mean at rest and holds them to its precision.
+- `basalt_vio_stream_server` honours `config.vio_init_accel_average_s`: it
+  levels the first pose with the mean of the IMU samples sent in that many
+  seconds up to the first frame. It was ignored there.
+- `basalt_vio_stream_server --static-hold`: hold the VIO still until the IMU
+  first shows motion. Without it the first window's velocity is free, and over
+  a plain ground next to the camera the VIO was up to 0.5 m and 13 degrees off
+  for its first half second; a loop to one of those keyframes later turned a
+  flight's whole trajectory by 0.66 degrees.
 - `PoseGraphConfig::loop_sigma_scale` and `basalt_vio_stream_server
   --loop-sigma-scale S`: weight a pose graph loop as if its noise were S
   times its own, with the same outlier gate. Loops of one keyframe share
   their errors, and a few of them could move the pose by most of a metre.
+- `PoseGraphConfig::max_loop_tilt` and `basalt_vio_stream_server --loop-tilt
+  DEG` (off): leave out a loop whose rotation is off the VIO's by more than
+  this in roll and pitch, which gravity keeps from drifting. On three recorded
+  simulated flights 0.2 degrees takes the mean error from 0.44 to 0.42, 0.38
+  to 0.33 and 0.28 to 0.23 m.
 - Browser VIO (`bindings/wasm`, the site's `slam/`): **Splat** trains a
   Gaussian splat of what the camera films, live on the tracker's keyframes
   and then afresh on their refined path, without an SfM. For it:
@@ -435,6 +455,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Basalt VIO, `ScalarMode::ExtendedF64` only: the visual and IMU factors took
+  their derivatives at the current estimate also for poses the
+  marginalization prior had frozen, which gives the window a heading nothing
+  measures. They are now taken at the frozen poses, as the default single
+  precision already did.
 - Browser VIO (`bindings/wasm`): a slow walk is no longer taken for a phone held
   still, which held its speed at zero. The points must now also stay in place
   over half a second (`StillHold::max_drift_rad`), not just from frame to frame.

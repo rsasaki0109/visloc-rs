@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--loop-tilt DEG] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--static-hold] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -26,6 +26,10 @@
 //! loops, which lets it drift only about 0.2 m over 500 keyframes: a prior
 //! at its own noise corrects a metre of drift only partly, at 0.25 most of
 //! it.
+//! `--loop-tilt DEG` (off): leave out of the pose graph a loop whose rotation is
+//! off the VIO's by more than this in roll and pitch. Gravity keeps those from
+//! drifting, so the difference is the loop's error, and shows in its yaw and
+//! position too.
 //! `--loop-pointwise DEG`: fit a loop's relative pose for the pose graph to
 //! the angles between stereo points and rays (inliers within DEG) instead of
 //! rigidly to the points; for points tens of metres away.
@@ -34,6 +38,9 @@
 //! `MovingTrackFilter`): traffic in view. `--moving-px`, `--moving-ratio`
 //! and `--moving-strikes` set its `min_residual_px` (3), `reference_ratio`
 //! (4) and `strikes` (2).
+//! `--static-hold`: the robot starts from rest: hold the VIO's velocity at zero
+//! until the IMU first shows motion (`StaticHold`). The first window's velocity
+//! is otherwise free, and the images alone can put it metres per second off.
 //! `--periodic-iterations N`, `--loop-factors` and `--propagate-merge` set the
 //! online mapper's `periodic_iterations`, `loop_closure_factors` and
 //! `propagate_merge_correction`.
@@ -42,7 +49,10 @@
 //!
 //! - `I t_ns gx gy gz ax ay az`: an IMU sample (rad/s, m/s^2, IMU frame).
 //! - `F t_ns cam0.png cam1.png`: a stereo frame. Every IMU sample up to and
-//!   including `t_ns` must have been sent before it.
+//!   including `t_ns` must have been sent before it. The first one levels the
+//!   pose: with the newest sample, or, if the config sets
+//!   `config.vio_init_accel_average_s`, with the mean over that many seconds
+//!   up to the frame, sent while the robot stands still.
 //! - `M query.png peer.png peer_depth.png [tx ty tz qx qy qz qw]`: where
 //!   the query camera is in the peer camera's frame, for two robots seeing
 //!   one place, optionally from a rough guess of it (below).
@@ -125,7 +135,7 @@ use visloc_basalt::{
     mapper_online::{OnlineMapperConfig, OnlineNfrMapper, SentImageFilter},
     mapper_pose_graph::{PoseGraphConfig, PosePrior},
     pyramid::RawU16Image,
-    vio::MargData,
+    vio::{MargData, StaticHold},
     BasaltCalibration, BasaltVioEstimatorAdapter, DoubleSphereCamera, EurocSensorFrame, ImuSample,
 };
 use visloc_core::geometry::SE3;
@@ -409,9 +419,11 @@ struct Args {
     loop_depth: Option<f64>,
     loop_sigma: Option<f64>,
     loop_sigma_scale: Option<f64>,
+    loop_tilt: Option<f64>,
     prior_sigma_scale: Option<f64>,
     loop_pointwise: Option<f64>,
     moving_tracks: bool,
+    static_hold: bool,
     moving: visloc_basalt::dynamic_objects::MovingTrackParams,
     match_limits: MatchLimits,
 }
@@ -429,9 +441,11 @@ fn parse_args() -> Result<Args, String> {
     let mut loop_depth = None;
     let mut loop_sigma = None;
     let mut loop_sigma_scale = None;
+    let mut loop_tilt = None;
     let mut prior_sigma_scale = None;
     let mut loop_pointwise = None;
     let mut moving_tracks = false;
+    let mut static_hold = false;
     let mut moving = visloc_basalt::dynamic_objects::MovingTrackParams::default();
     let mut match_limits = MatchLimits::default();
     let mut arguments = env::args().skip(1);
@@ -462,6 +476,7 @@ fn parse_args() -> Result<Args, String> {
             "--propagate-merge" => propagate = true,
             "--pose-graph" => pose_graph = true,
             "--moving-tracks" => moving_tracks = true,
+            "--static-hold" => static_hold = true,
             "--moving-px" => {
                 moving.min_residual_px =
                     value()?.parse().map_err(|_| "--moving-px takes pixels")?;
@@ -494,6 +509,15 @@ fn parse_args() -> Result<Args, String> {
                     return Err("--loop-sigma-scale takes a factor above 0".into());
                 }
                 loop_sigma_scale = Some(scale);
+            }
+            "--loop-tilt" => {
+                let degrees: f64 = value()?
+                    .parse()
+                    .map_err(|_| "--loop-tilt takes an angle in degrees")?;
+                if !(degrees.is_finite() && degrees > 0.0) {
+                    return Err("--loop-tilt takes an angle above 0".into());
+                }
+                loop_tilt = Some(degrees);
             }
             "--prior-sigma-scale" => {
                 prior_sigma_scale = Some(
@@ -531,12 +555,38 @@ fn parse_args() -> Result<Args, String> {
         loop_depth,
         loop_sigma,
         loop_sigma_scale,
+        loop_tilt,
         prior_sigma_scale,
         loop_pointwise,
         moving_tracks,
+        static_hold,
         moving,
         match_limits,
     })
+}
+
+/// The IMU sample that levels the first pose, for a frame at `t_ns`: the
+/// newest one up to it, or with `span_s` the mean of those in that many
+/// seconds up to it, over which the platform must be at rest.
+fn levelling_sample(imu: &[ImuSample], t_ns: i64, span_s: Option<f64>) -> Option<ImuSample> {
+    let newest = *imu.iter().rev().find(|s| s.timestamp_ns <= t_ns)?;
+    let Some(span_s) = span_s else {
+        return Some(newest);
+    };
+    let from_ns = t_ns - (span_s * 1e9).round() as i64;
+    let span: Vec<&ImuSample> = imu
+        .iter()
+        .filter(|s| (from_ns..=t_ns).contains(&s.timestamp_ns))
+        .collect();
+    if span.is_empty() {
+        return Some(newest);
+    }
+    let n = span.len() as f64;
+    Some(ImuSample::new(
+        newest.timestamp_ns,
+        span.iter().map(|s| s.gyro_rad_s).sum::<Vector3<f64>>() / n,
+        span.iter().map(|s| s.accel_m_s2).sum::<Vector3<f64>>() / n,
+    ))
 }
 
 fn main() {
@@ -575,6 +625,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         config.values.entry(key.to_string()).or_insert(value);
     }
+    let level_over_s = config.init_accel_average_s()?;
     let mut adapter = BasaltVioEstimatorAdapter::from_config(&calibration, &config)?;
     adapter.estimator.set_lean_marg_data(true);
     if args.moving_tracks {
@@ -615,6 +666,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(scale) = args.loop_sigma_scale {
         pose_graph_config.loop_sigma_scale = scale;
+    }
+    if let Some(degrees) = args.loop_tilt {
+        pose_graph_config.max_loop_tilt = degrees.to_radians();
     }
     if let Some(sigma) = args.loop_sigma {
         pose_graph_config.loop_position_sigma = sigma;
@@ -709,6 +763,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
 
+    let mut hold = args.static_hold.then(StaticHold::default);
+
     for line in io::stdin().lock().lines() {
         let line = line?;
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -726,8 +782,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let cam0 = read_camera_image(fields[2])?;
                 let cam1 = read_camera_image(fields[3])?;
                 // As EurocSensorDataset::frame: the samples after the last
-                // frame through this one; frame zero also levels its pose
-                // with the first sample at or after it.
+                // frame through this one; frame zero also levels its pose,
+                // with the newest sample or the mean over
+                // `config.vio_init_accel_average_s`.
                 let interval: Vec<ImuSample> = imu
                     .iter()
                     .filter(|s| last_frame_ns.is_none_or(|p| s.timestamp_ns > p))
@@ -735,9 +792,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .copied()
                     .collect();
                 let initialization_imu = (frame_id == 0)
-                    .then(|| imu.iter().rev().find(|s| s.timestamp_ns <= t_ns).copied())
+                    .then(|| levelling_sample(&imu, t_ns, level_over_s))
                     .flatten();
                 imu.retain(|s| s.timestamp_ns > t_ns);
+                if let Some(hold) = hold.as_mut() {
+                    if hold.observe(&interval) {
+                        adapter.estimator.add_external_factor(hold.factor(frame_id));
+                    }
+                }
                 let frame = EurocSensorFrame {
                     frame_id,
                     timestamp_ns: t_ns,
@@ -905,6 +967,33 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_pose_levels_with_the_mean_over_the_rest() {
+        let sample = |k: i64| {
+            let sway = if k % 2 == 0 { 0.2 } else { -0.2 };
+            ImuSample::new(
+                k * 5_000_000,
+                Vector3::zeros(),
+                Vector3::new(sway, 0.0, 9.81),
+            )
+        };
+        // Shaken hard before the span, swaying evenly over it.
+        let mut imu: Vec<ImuSample> = (0..=119).map(sample).collect();
+        for s in &mut imu[..10] {
+            s.accel_m_s2.x = 50.0;
+        }
+        let t_ns = 119 * 5_000_000;
+        let one = levelling_sample(&imu, t_ns, None).unwrap();
+        assert_eq!(one.accel_m_s2.x, -0.2);
+        let mean = levelling_sample(&imu, t_ns, Some(0.495)).unwrap();
+        assert!(mean.accel_m_s2.x.abs() < 1e-12, "{:?}", mean.accel_m_s2);
+        assert_eq!(mean.timestamp_ns, t_ns);
+        // Nothing within the span: the newest sample.
+        let late = levelling_sample(&imu, 10_000_000_000, Some(0.5)).unwrap();
+        assert_eq!(late.accel_m_s2.x, -0.2);
+        assert!(levelling_sample(&imu, -1, Some(0.5)).is_none());
+    }
 
     #[test]
     fn a_lower_quality_keeps_weak_texture_under_strong_corners() {
