@@ -13,11 +13,11 @@ to the first frame. Run it with --static-hold.
   first roll, pitch and biases from the mean over 10 s at rest, not the
   first two from one sample and the biases zero.
 - "config.vio_init_ba_weight" 2.5e10 (from 1e1) and "vio_init_bg_weight" 1e5
-  (from 1e2): that mean's precision for the
-  gyroscope, 6e-6 rad/s, and 0.003 m/s^2. With 0.5 s at rest the gyroscope's
-  bias is off by 3e-5 rad/s, which turns the heading by 0.4 degrees in 240 s. Upstream
-  applies "ba" to the gyroscope's bias and "bg" to the accelerometer's, and
-  so does this port. A robot that moves before the first frame must not use
+  (from 1e2): that mean's precision for the gyroscope, 6e-6 rad/s, and
+  0.003 m/s^2. With 0.5 s at rest the gyroscope's bias is off by 3e-5 rad/s,
+  which turns the heading by 0.4 degrees in 240 s. Upstream applies "ba" to
+  the gyroscope's bias and "bg" to the accelerometer's, and so does this
+  port. A robot that moves before the first frame must not use
   these: its biases start at zero and are then held there.
 
 Measured on three simulated drone flights over a city (RobotNativeEngine
