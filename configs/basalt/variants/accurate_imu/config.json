@@ -31,7 +31,7 @@
         "config.vio_lm_pose_damping_variant": 1,
         "config.vio_scale_jacobian": false,
         "config.vio_init_pose_weight": 1e8,
-        "config.vio_init_ba_weight": 1e9,
+        "config.vio_init_ba_weight": 2.5e10,
         "config.vio_init_bg_weight": 1e5,
         "config.vio_marg_lost_landmarks": true,
         "config.vio_kf_marg_feature_ratio": 0.1,
@@ -53,7 +53,7 @@
         "config.mapper_lm_lambda_min": 1e-32,
         "config.mapper_lm_lambda_max": 1e3,
         "config.vio_double_precision": true,
-        "config.vio_init_accel_average_s": 0.5,
+        "config.vio_init_accel_average_s": 10.0,
         "config.vio_init_static_bias": true
     }
 }
