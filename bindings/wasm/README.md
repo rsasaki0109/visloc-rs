@@ -295,7 +295,8 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
 - **Gyroscope noise:** 0.0072 rad/s/√Hz while the phone shakes, less while it
   turns smoothly. That density is far above the sensor's own: it covers what
   a small timing error makes of a shaking phone's rotation, which grows with
-  the angular acceleration. When the RMS of that over the last 0.3 s is under
+  the angular acceleration. When the RMS of that over the last 0.3 s (between
+  means over 15 ms, so that a faster sensor's noise does not count) is under
   4 rad/s², the density shrinks in proportion, down to a tenth. Walking has a
   median of 4 to 15 rad/s² on ADVIO, a smooth turn 1 to 2. In such a turn on
   advio-01, blurred and with people crossing, the landmarks fell from about
@@ -309,11 +310,14 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   | of those, 27 not used to choose it | 6 | 1 |
   | ADVIO, 16 stretches of 40 s, 7 walks: mean ATE | 0.976 m | 0.989 m |
   | ADVIO, 8 stretches of 30 s, clock ±30 ms: mean ATE | 0.90 m | 0.91 m |
-  | Simulator, 21 recordings with this density: mean ATE | 0.36 m | 0.29 m |
+  | Simulator, 21 recordings with this density: mean ATE | 0.36 m | 0.25 m |
 
   Of the 16 stretches 4 got more than 2 % worse and 1 better. A third of the
   density throughout gave 1.02 m there, and a tenth lost track. The simulator
   uses its sensor's density, below the tenth, and is not affected.
+  With this density its slow flight high in the warehouse got worse (medians
+  over three starts of 0.73, 0.51 and 0.15 m became 1.06, 0.81 and 0.22 m):
+  the shaking stays under the limit there throughout.
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and
@@ -321,8 +325,8 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   that bias ran to 15 mrad/s, where the bundle adjustment above measured at
   most 2.6 mrad/s (iOS corrects the gyroscope's bias itself).
 - **First attitude:** roll and pitch come from the specific force averaged
-  over the last 0.5 s of motion samples, each rotated to the first frame by
-  the gyroscope. Basalt takes the one sample after the first frame, which
+  over the last 0.5 s of motion samples (after a [still start](#still-start),
+  over the still stretch), each rotated to the first frame by the gyroscope. Basalt takes the one sample after the first frame, which
   suits a still drone; a hand-held phone accelerates by 0.5–1 m/s², a tilt
   error of 3–6°. The page hands the session the motion samples it already
   has when tracking starts.
@@ -375,12 +379,41 @@ steady pan from rest, so it judges from the tracked points' motion left
 after the gyroscope's rotation, which only moving through space produces:
 its median was 0.5–0.7 px a frame below 0.05 m/s, 1 px at 0.1–0.2 m/s and
 2.5 px at 0.3–0.5 m/s. It judges that motion over at least 25 ms (every
-frame at 30 Hz, every other at 60). After 0.18 s under 1.2 px (six frames
-at 30 Hz) it restarts the estimator with its attitude from those motion
-samples alone. Points far away hardly move in the image of someone walking,
+frame at 30 Hz, every other at 60). After 1 s under 1.2 px it restarts the
+estimator with its attitude from those motion samples alone. Points far away hardly move in the image of someone walking,
 so the specific force must also be calm: an RMS about its mean under
 0.8 m/s² over 0.5 s (on seven ADVIO walks 95% of standing still was under it,
 95% of walking over 0.9). After 2 s without stillness it starts in motion.
+
+The estimator also gets that roll and pitch as a prior of 2°
+(`StillStart::tilt_sigma_deg`). It used to start after 0.18 s and without the
+prior. A hand's slow sway then left the first tilt 0.7–1.5° off, and the
+estimator turned it further to explain the sway: even started from the true
+attitude it was 1.7° off within 0.4 s. Gravity leaked into the
+velocity, and on a street, where the points are far, nothing contradicted it
+until the watchdog reset at 3 m/s. Before and after (mean ATE; 13–18 s, three
+starts each, the rest at two):
+
+| | 0.18 s | 1 s and prior |
+| --- | ---: | ---: |
+| Simulator, street and crowds with and without a swaying hand, 8 recordings, phone's settings | 1.53 m (12 resets) | 0.14 m (0) |
+| The same, the simulated sensor's own noise | 0.67 m (2 resets) | 0.06 m (0) |
+| Simulator, 14 other walks and turns, phone's settings | 0.065 m | 0.065 m |
+| Simulator, 21 recordings of 7 scenes, phone's settings | 0.116 m | 0.120 m |
+| The same, the simulated sensor's own noise | 0.099 m | 0.129 m |
+| ADVIO, 34 stretches of 16–25 s, 8 walks (one start each) | 0.798 m | 0.794 m |
+
+Neither does it alone: with 1 s but no prior the swaying hand still ran away
+in two starts out of three, and with the prior but 0.18 s in most. A prior of
+1° took one ADVIO start from 0.30 to 0.86 m. Tracking starts about 0.8 s
+later, and a phone not still for 1 s starts in motion after the same 2 s as
+before. The numbers further down were measured with the 0.18 s start.
+
+What it does not cover is setting off just as the second ends. The
+estimator then starts at zero velocity in a phone that already moves, as it did
+with 0.18 s: on one orbit of a room, setting off at 1.2 s, a start at 1.4 s
+at 0.08 m/s ended 0.36 m off (0.59 m with 0.18 s), and a start at rest 0.17 m
+(0.15 m). That is most of the difference in the last row of the simulator.
 
 **Starting in motion** (`src/moving_start.rs`, `MovingStartGate`). Started at
 zero velocity in mid-walk, the estimator triangulates its first points from
@@ -473,6 +506,9 @@ Still means, judged as for the still start (at least every 25 ms):
 - the median motion of the tracked points left after the gyroscope's
   rotation is under 0.8 px. A median, so points on people crossing less
   than half of the view do not count;
+- that motion over the last 0.5 s, with or without the gyroscope's rotation,
+  is under 5 mrad (1.3 cm at 2.5 m). Frame by frame a walk at 0.3 m/s past a
+  wall 3 m away stays under 0.8 px too, but it adds up;
 - the angular rate stays under 0.3 rad/s;
 - the specific force, turned to one frame by the gyroscope, varies by at
   most 0.4 m/s² RMS over the last 0.3 s. This catches what the camera
@@ -521,7 +557,27 @@ than the mall in the issue. With an earlier, rougher tremor (2 mm up to
 4 Hz), the window without the hold diverged under 4 people (5 resets,
 4 m off) and held within 1.1 cm with it.
 
-What it costs:
+Before the 0.5 s test, slow walks were taken for rest and held (mean ATE;
+the hand in the crowd sways by 3 cm, six people pass 2–4 m away):
+
+| | Frame by frame | With the 0.5 s test |
+| --- | ---: | ---: |
+| Simulator, slow walk with quick turns, phone's settings, 5 recordings | 0.48 m | 0.09 m |
+| The same walk, ideal sensors, 1 recording | 0.47 m | 0.02 m |
+| Simulator, walk, 7 s stop, walk, 2 recordings | 0.28 m | 0.06 m |
+| Simulator, 7 s stop in a crowd, 4 recordings, 4 replays each | 0.62 m | 0.61 m |
+| ADVIO, 10 stretches of 30 s, 8 walks | 0.987 m | 0.981 m |
+
+On ADVIO 8 stretches did not change, one improved (0.90 to 0.81 m) and one
+got worse (0.85 to 0.88 m). Limits of 4 to 6 mrad did about as well, 7
+worse. A hand's sway passes 5 mrad at times, so a phone held still is held
+for less of the time; standing at the end of five ADVIO walks, the estimate
+moved as much as before or less. The crowd's mean is that high because of a
+city street with the phone's settings, which failed either way until the
+[still start](#still-start) took 1 s.
+
+What it costs (both measured before the 0.5 s test, which ends a hold
+sooner):
 
 - **A slow move after a still stretch is held at first:** when the phone
   slowly starts moving again (0.1–0.3 m/s past a wall 7 m away), the hold

@@ -460,10 +460,19 @@ All notable changes to `visloc-rs` will be documented here.
   marginalization prior had frozen, which gives the window a heading nothing
   measures. They are now taken at the frozen poses, as the default single
   precision already did.
+- Browser VIO (`bindings/wasm`): a slow walk is no longer taken for a phone held
+  still, which held its speed at zero. The points must now also stay in place
+  over half a second (`StillHold::max_drift_rad`), not just from frame to frame.
+- Browser VIO (`bindings/wasm`): a swaying hand at the start no longer makes the
+  estimate run away on a street. The session waits for 1 s of stillness, not
+  0.18 s, before it starts, and holds the first roll and pitch to 2°
+  (`StillStart::still_s`, `StillStart::tilt_sigma_deg`).
 - Browser VIO (`bindings/wasm`): the gyroscope is trusted more while the phone
   turns smoothly, so that a few bad points in a blurred turn no longer tilt the
   estimate until it runs away (on ADVIO's advio-01, 1 of 35 starts instead of
   12). `BasaltVioEstimator::set_gyro_noise_factor` scales the noise per frame.
+  The shaking is measured between means over 15 ms: a 240 Hz sensor's own noise
+  no longer passes for it.
 - `mapper_pose_graph`: the solve stopped before it had converged on graphs
   of about 500 keyframes and more, leaving some keyframes up to 0.8 m and
   the newest up to 0.6 m from the solution. It now goes all the way, and 1000

@@ -24,7 +24,7 @@
 
 use std::collections::VecDeque;
 
-use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector2, Vector3};
+use nalgebra::{Matrix3, Rotation3, UnitQuaternion, Vector2, Vector3, Vector6};
 use visloc_basalt::config::BasaltConfig;
 use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement, OutlierFilter};
 use visloc_basalt::{
@@ -119,6 +119,10 @@ const COAST_AFTER_S: f64 = 0.025;
 /// lost track; this left it at 0.99 m.
 const GYRO_JITTER_RAD_S2: f64 = 4.0;
 const GYRO_JITTER_WINDOW_NS: i64 = 300_000_000;
+/// It is taken between the means of stretches at least this long (one sample
+/// at a browser's 60 Hz): from sample to sample, a 240 Hz sensor's white noise
+/// alone reads as 2-3 rad/s².
+const GYRO_JITTER_STEP_NS: i64 = 15_000_000;
 /// The noise density (rad/s/√Hz) it does not go below (a rig's own, if that is
 /// lower, stays as it is).
 const GYRO_NOISE_FLOOR: f64 = 7.2e-4;
@@ -141,6 +145,7 @@ const MAX_STATES: u64 = 2;
 /// sample after the first frame, which suits a still drone at 200 Hz; a
 /// hand-held phone that is being moved side to side to start accelerates by
 /// 0.5-1 m/s², a tilt error of 3-6° that leaks gravity into the velocity.
+/// After a still start the whole still stretch is averaged instead.
 const GRAVITY_WINDOW_S: f64 = 0.5;
 
 /// Samples before the first frame kept for it (the estimator only needs the
@@ -316,9 +321,16 @@ pub struct StillStart {
     pub max_gyro_rad_s: f64,
     /// Points in both frames needed to judge.
     pub min_points: usize,
-    /// Seconds of stillness before the estimator starts (six frames at 30
-    /// Hz).
+    /// Seconds of stillness before the estimator starts, over which its
+    /// attitude is averaged. Over 0.18 s a hand's slow sway left the tilt
+    /// 0.7-1.5° off in the simulator, over 1 s 0.24°.
     pub still_s: f64,
+    /// Standard deviation of the first roll and pitch, degrees; 0 leaves
+    /// them to the motion samples. The estimator otherwise turns its first
+    /// attitude freely to explain the hand's acceleration, and the gravity
+    /// that leaks runs the speed up; far points do not contradict it. The
+    /// accelerometer's bias alone tilts gravity by 0.6° per 0.1 m/s².
+    pub tilt_sigma_deg: f64,
     /// Seconds to wait for stillness before starting anyway.
     pub max_wait_s: f64,
     /// RMS of the specific force about its mean, m/s², over the last
@@ -372,7 +384,8 @@ impl Default for StillStart {
             max_flow_px: 1.2,
             max_gyro_rad_s: 1.0,
             min_points: 20,
-            still_s: 0.18,
+            still_s: 1.0,
+            tilt_sigma_deg: 2.0,
             max_wait_s: 2.0,
             max_accel_rms_m_s2: 0.8,
             accel_window_s: 0.5,
@@ -416,6 +429,11 @@ impl Default for StillStart {
 /// faster than `max_speed_m_s`; a phone that really stopped has its speed
 /// near zero by the end of `hold_after_s`.
 ///
+/// Slow motion passes too, frame by frame: 0.8 px a frame at 30 Hz is a walk
+/// at 0.3 m/s past a wall 3 m away. So the points must also stay within
+/// `max_drift_rad` of where they were `hold_after_s` ago, where a walk adds
+/// up and a hand's sway mostly does not.
+///
 /// The rest before the first move is held apart, from the still start's
 /// first frame on and without `settle_s`. Unheld, the accelerometer's bias
 /// passes for motion there: the estimate drifted up to 9 cm off at 0.3 m/s
@@ -431,6 +449,12 @@ pub struct StillHold {
     /// [`StillStart::max_flow_px`]: on iPhone recordings the median was
     /// 0.5-0.7 px below 0.05 m/s and 1 px at 0.1-0.2 m/s.
     pub max_flow_px: f64,
+    /// Median motion of the tracked points over the last `hold_after_s`,
+    /// radians (pixels over the focal length), after the gyroscope's rotation
+    /// or in all, whichever is less. In the simulator a camera that stopped
+    /// dead stayed under 0.002 (0.003 just after the stop), a slow walk was
+    /// 0.004-0.05; phones held still at the end of ADVIO walks 0.002-0.008.
+    pub max_drift_rad: f64,
     /// Largest angular rate, rad/s.
     pub max_gyro_rad_s: f64,
     /// RMS of the specific force about its mean, m/s², over the last
@@ -463,6 +487,7 @@ impl Default for StillHold {
         Self {
             enabled: true,
             max_flow_px: 0.8,
+            max_drift_rad: 0.005,
             max_gyro_rad_s: 0.3,
             max_accel_rms_m_s2: 0.4,
             accel_window_s: 0.3,
@@ -476,12 +501,23 @@ impl Default for StillHold {
     }
 }
 
+/// A frame the [`StillHold`] judgement looks back to.
+struct TrailFrame {
+    timestamp_ns: i64,
+    tracks: std::collections::HashMap<u64, (f32, f32)>,
+    /// Rotation from this frame to the next judged one.
+    turn: UnitQuaternion<f64>,
+}
+
 /// The [`StillHold`] judgement's running state.
 #[derive(Default)]
 struct HoldState {
     /// The reference frame's tracks and time.
     tracks: std::collections::HashMap<u64, (f32, f32)>,
     tracks_ns: Option<i64>,
+    /// The judged frames of the last [`StillHold::hold_after_s`] before the
+    /// reference frame, oldest first.
+    trail: std::collections::VecDeque<TrailFrame>,
     /// Rotation and largest angular rate since the reference frame.
     turn: UnitQuaternion<f64>,
     max_gyro: f64,
@@ -758,18 +794,17 @@ impl Undistort {
 }
 
 /// The first frame's initialization sample: `next` (the first sample after
-/// the frame) with its specific force replaced by the mean over the last
-/// [`GRAVITY_WINDOW_S`] of samples, each rotated into `next`'s frame by the
-/// gyroscope, so the tilt is that of gravity rather than of one sample's
-/// gravity plus the hand's acceleration; samples before `since_ns` are left
-/// out. `next` itself with fewer than five samples.
+/// the frame) with its specific force replaced by the mean over the samples
+/// from `since_ns` on, or over the last [`GRAVITY_WINDOW_S`] without it,
+/// each rotated into `next`'s frame by the gyroscope, so the tilt is that of
+/// gravity rather than of one sample's gravity plus the hand's acceleration.
+/// `next` itself with fewer than five samples.
 fn averaged_gravity<'a>(
     before: impl Iterator<Item = &'a ImuSample>,
     next: ImuSample,
     since_ns: Option<i64>,
 ) -> ImuSample {
-    let start =
-        (next.timestamp_ns - (GRAVITY_WINDOW_S * 1e9) as i64).max(since_ns.unwrap_or(i64::MIN));
+    let start = since_ns.unwrap_or(next.timestamp_ns - (GRAVITY_WINDOW_S * 1e9) as i64);
     let window: Vec<ImuSample> = before
         .filter(|s| s.timestamp_ns >= start && s.timestamp_ns < next.timestamp_ns)
         .copied()
@@ -1392,6 +1427,27 @@ impl Session {
         }
     }
 
+    /// The prior on the first frame's roll and pitch after a still start
+    /// ([`StillStart::tilt_sigma_deg`]).
+    fn tilt_prior(&self, p: &Prepared) -> Option<ExternalFactor> {
+        let sigma = self.still_start.tilt_sigma_deg.to_radians();
+        // `gravity_since_ns` is set when stillness started the estimator.
+        if p.frame_id != 0 || self.gravity_since_ns.is_none() || sigma <= 0.0 {
+            return None;
+        }
+        let gravity = -p.initialization_imu?.accel_m_s2;
+        let weight = 1.0 / sigma;
+        Some(ExternalFactor {
+            frame_id: p.frame_id,
+            measurement: ExternalMeasurement::PosePrior {
+                world_from_imu: SE3::new(gravity_aligned(&gravity), Vector3::zeros()),
+                // Neither the position nor the yaw.
+                sqrt_information: Vector6::new(0.0, 0.0, 0.0, weight, weight, 0.0),
+                huber: f64::INFINITY,
+            },
+        })
+    }
+
     /// The still-start gate ([`StillStart`]) after a frame of an estimator
     /// that has not passed it: whether the session is still waiting. Restarts
     /// the estimator while the phone moves, and once more (with the attitude
@@ -1502,6 +1558,30 @@ impl Session {
         still
     }
 
+    /// How far the points moved over the last [`StillHold::hold_after_s`]
+    /// ([`StillHold::max_drift_rad`]); none when too few lasted that long.
+    fn hold_drift_rad(&mut self, timestamp_ns: i64, tracks: &[(u64, f32, f32)]) -> Option<f64> {
+        let start = timestamp_ns - (self.still_hold.hold_after_s * 1e9) as i64;
+        let trail = &mut self.hold.trail;
+        while trail.get(1).is_some_and(|f| f.timestamp_ns <= start) {
+            trail.pop_front();
+        }
+        let turn = trail
+            .iter()
+            .fold(UnitQuaternion::identity(), |turn, f| turn * f.turn);
+        let oldest = trail.front()?;
+        [turn, UnitQuaternion::identity()]
+            .iter()
+            .filter_map(|turn| {
+                let flow = residual_flow(&self.rig, &oldest.tracks, tracks, turn);
+                (flow.len() >= self.still_hold.min_points)
+                    .then(|| median(flow))
+                    .flatten()
+            })
+            .min_by(f64::total_cmp)
+            .map(|flow| flow / self.rig.fx)
+    }
+
     /// The still hold ([`StillHold`]) for a frame of a running estimator,
     /// from its tracks before the estimator sees them: whether the frame gets
     /// a zero-velocity factor.
@@ -1530,7 +1610,12 @@ impl Session {
         }
         let (turn, max_gyro) = (self.hold.turn, self.hold.max_gyro);
         let flow = residual_flow(&self.rig, &self.hold.tracks, tracks, &turn);
-        self.hold.tracks = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
+        let points = tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect();
+        self.hold.trail.push_back(TrailFrame {
+            timestamp_ns: reference_ns,
+            tracks: std::mem::replace(&mut self.hold.tracks, points),
+            turn,
+        });
         self.hold.tracks_ns = Some(timestamp_ns);
         self.hold.turn = UnitQuaternion::identity();
         self.hold.max_gyro = 0.0;
@@ -1539,7 +1624,11 @@ impl Session {
                 .last_update
                 .as_ref()
                 .is_some_and(|u| u.state.velocity_world_m_s.norm() > hold.max_speed_m_s);
+        let drifted = self
+            .hold_drift_rad(timestamp_ns, tracks)
+            .is_some_and(|drift| drift > hold.max_drift_rad);
         let still = !moving
+            && !drifted
             && flow.len() >= hold.min_points
             && max_gyro <= hold.max_gyro_rad_s
             && median(flow).is_some_and(|m| m <= hold.max_flow_px)
@@ -1586,22 +1675,32 @@ impl Session {
             return 1.0;
         }
         let start = timestamp_ns - GYRO_JITTER_WINDOW_NS;
-        let window: Vec<&ImuSample> = self
-            .recent_imu
-            .iter()
-            .filter(|s| s.timestamp_ns >= start && s.timestamp_ns <= timestamp_ns)
-            .collect();
-        if window.len() < 5 {
+        // The mean rate of each stretch and its mean time, s since `start`.
+        let mut means: Vec<(f64, Vector3<f64>)> = Vec::new();
+        let (mut since, mut count) = (i64::MIN, 0.0);
+        for sample in &self.recent_imu {
+            if sample.timestamp_ns < start || sample.timestamp_ns > timestamp_ns {
+                continue;
+            }
+            if means.is_empty() || sample.timestamp_ns - since >= GYRO_JITTER_STEP_NS {
+                means.push((0.0, Vector3::zeros()));
+                (since, count) = (sample.timestamp_ns, 0.0);
+            }
+            count += 1.0;
+            let (time, rate) = means.last_mut().expect("pushed");
+            *time += ((sample.timestamp_ns - start) as f64 * 1e-9 - *time) / count;
+            *rate += (sample.gyro_rad_s - *rate) / count;
+        }
+        if means.len() < 5 {
             return 1.0;
         }
-        let sum: f64 = window
+        let sum: f64 = means
             .windows(2)
             .map(|pair| {
-                let dt = (pair[1].timestamp_ns - pair[0].timestamp_ns) as f64 * 1e-9;
-                ((pair[1].gyro_rad_s - pair[0].gyro_rad_s) / dt.max(1e-3)).norm_squared()
+                ((pair[1].1 - pair[0].1) / (pair[1].0 - pair[0].0).max(1e-3)).norm_squared()
             })
             .sum();
-        let rms = (sum / (window.len() - 1) as f64).sqrt();
+        let rms = (sum / (means.len() - 1) as f64).sqrt();
         (rms / GYRO_JITTER_RAD_S2).clamp(floor, 1.0)
     }
 
@@ -1822,6 +1921,9 @@ impl Session {
                     },
                 });
             }
+        }
+        if let Some(prior) = self.tilt_prior(&p) {
+            self.adapter.estimator.add_external_factor(prior);
         }
         self.set_outlier_limits(timestamp_ns);
         let gyro_noise_factor = self.gyro_noise_factor(timestamp_ns);
@@ -2417,6 +2519,29 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_walk_is_not_held() {
+        // Points that move `step` px a frame, far under `max_flow_px`: one way
+        // as on a slow walk, or to and fro as from a hand's sway.
+        let held = |step: f32, sway: bool| {
+            let mut session = Session::new(rig(), Vec::new()).expect("session");
+            let mut imu = Imu {
+                next: 0,
+                swing: 0.0,
+            };
+            (0..60)
+                .filter(|&k| {
+                    let moved = if sway { k % 2 } else { k };
+                    let tracks = grid(moved as f32 * step);
+                    judge(&mut session, &mut imu, k..k + 1, &tracks, 0.0)[0].1
+                })
+                .count()
+        };
+        assert_eq!(held(0.4, false), 0);
+        assert!(held(0.4, true) > 40);
+        assert!(held(0.0, false) > 40);
+    }
+
+    #[test]
     fn a_smooth_turn_trusts_the_gyroscope_more() {
         // A turn at 1 rad/s whose rate swings by `swing` rad/s at 2 Hz.
         let session = |swing: f64, gyro_noise: f64| {
@@ -2445,6 +2570,20 @@ mod tests {
         assert_eq!(factor(0.0, 1.7e-4), 1.0);
         // So does one with too few samples to tell.
         assert_eq!(session(0.0, 7.2e-3).gyro_noise_factor(20_000_000), 1.0);
+
+        // At 240 Hz the sensor's own noise (here ±5 mrad/s, turn about) does
+        // not pass for shaking.
+        let mut fast = session(0.0, 7.2e-3);
+        fast.recent_imu.clear();
+        for k in 0..240_i64 {
+            let noise = if k % 2 == 0 { 0.005 } else { -0.005 };
+            fast.push_imu(ImuSample::new(
+                1_000_000_000 + k * 4_166_667,
+                Vector3::new(0.0, 1.0 + noise, 0.0),
+                Vector3::new(0.0, 9.81, 0.0),
+            ));
+        }
+        assert!((fast.gyro_noise_factor(1_995_000_000) - 0.1).abs() < 1e-9);
     }
 
     #[test]
@@ -2462,11 +2601,11 @@ mod tests {
 
     #[test]
     fn a_walk_past_a_far_scene_is_not_a_still_start() {
-        // Points that do not move in the image, for 1 s at 30 Hz.
+        // Points that do not move in the image, for 1.5 s at 30 Hz.
         let tracks: Vec<(u64, f32, f32)> = (0..40).map(|k| (k, 5.0 * k as f32, 100.0)).collect();
         let commits = |swing: f64| {
-            let mut session = session_with_imu(1.5, swing);
-            for frame in 0..30i64 {
+            let mut session = session_with_imu(2.5, swing);
+            for frame in 0..45i64 {
                 let t = 500_000_000 + frame * 33_333_333;
                 let id = u64::from(!session.last_tracks.is_empty());
                 let turn = UnitQuaternion::identity();
@@ -2481,6 +2620,78 @@ mod tests {
         assert!(commits(0.0), "held still");
         // Steps of 2.5 m/s²: RMS about 1.7.
         assert!(!commits(2.5), "walking");
+    }
+
+    #[test]
+    fn the_first_tilt_averages_the_whole_still_stretch() {
+        // A hand's sway of 0.3 m/s² at 1 Hz.
+        let samples: Vec<ImuSample> = (0..=60)
+            .map(|k| {
+                let t = k as f64 / 60.0;
+                let sway = 0.3 * (2.0 * std::f64::consts::PI * t).sin();
+                ImuSample::new(
+                    k * 1_000_000_000 / 60,
+                    Vector3::zeros(),
+                    Vector3::new(sway, 9.81, 0.0),
+                )
+            })
+            .collect();
+        let (&next, before) = samples.split_last().unwrap();
+        let tilt = |since_ns| {
+            averaged_gravity(before.iter(), next, since_ns)
+                .accel_m_s2
+                .angle(&Vector3::y())
+                .to_degrees()
+        };
+        assert!(tilt(Some(0)) < 0.05, "still stretch {}", tilt(Some(0)));
+        assert!(tilt(None) > 0.8, "last half second {}", tilt(None));
+        assert!(tilt(Some(820_000_000)) > 0.8);
+    }
+
+    #[test]
+    fn a_still_start_pins_the_first_roll_and_pitch() {
+        let tilted = Vector3::new(0.5, 9.8, 0.3);
+        let prepared = |session: &mut Session, frame_id: u64| {
+            session.next_frame_id = frame_id;
+            session.recent_imu.clear();
+            let t = 1_000_000_000;
+            session.imu = [ImuSample::new(t, Vector3::zeros(), tilted)].into();
+            session.prepare(t - 1_000_000).unwrap()
+        };
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        // Not after a start without stillness.
+        let p = prepared(&mut session, 0);
+        assert!(session.tilt_prior(&p).is_none());
+        session.gravity_since_ns = Some(0);
+        let Some(ExternalFactor {
+            measurement:
+                ExternalMeasurement::PosePrior {
+                    world_from_imu,
+                    sqrt_information,
+                    ..
+                },
+            ..
+        }) = session.tilt_prior(&p)
+        else {
+            panic!("no prior")
+        };
+        // The averaged specific force points up in the world.
+        let up = world_from_imu.rotation * tilted.normalize();
+        assert!((up - Vector3::z()).norm() < 1e-9, "up {up:?}");
+        let weight = 1.0 / session.still_start.tilt_sigma_deg.to_radians();
+        assert_eq!(
+            sqrt_information,
+            Vector6::new(0.0, 0.0, 0.0, weight, weight, 0.0)
+        );
+        // Only the first frame, and only when wanted.
+        let later = Prepared { frame_id: 1, ..p };
+        assert!(session.tilt_prior(&later).is_none());
+        session.still_start.tilt_sigma_deg = 0.0;
+        let first = Prepared {
+            frame_id: 0,
+            ..later
+        };
+        assert!(session.tilt_prior(&first).is_none());
     }
 
     #[test]
