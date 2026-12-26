@@ -1279,7 +1279,7 @@ With worse wheels (levels as [below](#worse-wheels)):
   the worst from 8 to 5 cm at 64, and at 48 from 1.9 to 2.9 cm. With bad
   ones it makes things worse (L2 14 → 20 cm, L4 48 → 57 cm), and it does
   nothing for the start. The 67 cm it used to save was mostly the faulty
-  IMU's doing. It is still on in `profile:=dynamic_indoor`.
+  IMU's doing. `profile:=dynamic_indoor` no longer sets it (below).
 - **Masking people does help the VIO**, contrary to what is said below:
   with a sound IMU to carry it through the blind seconds, the camera alone
   holds 1.2 (6.3) cm at 64 from every start.
@@ -1301,6 +1301,37 @@ python3 scripts/make_crowd_start_video.py --query WORK/in64 \
   --map-slam WORK/map_slam/trajectory_online.tum --map-gt WORK/map/gt_s.tum \
   --without WORK/runs/fused --with WORK/runs/wheel_velocity --out crowd64.mp4
 ```
+
+### Through the ROS 2 nodes, with the correct IMU
+
+The same queries replayed over DDS in real time (`euroc_dds_replay --rate 1`,
+one at a time on 4 cores, starts at 0, 1 and 2 s) into `visloc_vio_node -p
+map_prior:=true` and `visloc_map_localize_node -p profile:=dynamic_indoor -p
+fusion:=true -p localize_every:=2`. Map pose RMSE (max), the worst of the
+three starts:
+
+| Wheels, people | gate 2 s (the profile until now) | no gate (the profile now) | no gate, `wheel_velocity` | gate, `wheel_velocity` |
+| --- | --- | --- | --- | --- |
+| L0, 64 | 1.9 (4.4) cm * | 1.8 (5.4) cm | 1.7 (4.4) cm | 1.9 (4.4) cm |
+| L3, 64 | 7.1 (30) cm * | 5.6 (14) cm * | 5.3 (14) cm | 7.4 (23) cm |
+| L0, 48 | 1.0 (2.9) cm | 0.8 (1.7) cm | 0.9 (1.8) cm | 1.1 (3.1) cm |
+| L3, 48 | 5.1 (20) cm | 4.1 (14) cm | 5.1 (16) cm | 6.0 (22) cm |
+| L0, 32 | 0.8 (1.8) cm | 0.8 (1.8) cm | 0.8 (1.6) cm | 0.8 (1.6) cm |
+| L3, 32 | 2.4 (6.7) cm | 2.4 (6.7) cm | 3.3 (12) cm | 3.3 (12) cm |
+
+\* one of the three got its first map pose at 14.6 s instead of 6.8 s, so
+that run is not scored on the blind stretch before it.
+
+- **The gate is off in the profile.** It gave 1 cm of maximum error at L0
+  with 64 people and cost 6 to 16 cm at L3 with 48 and 64.
+- **No run was lost**, unlike offline, where the start from the first frame
+  among 64 people was. Nor was it with the config's 5 LM iterations
+  (`max_iterations:=0`, two runs) or two repeats with the node's 3. Why the
+  nodes escape it was not found, so it may still happen.
+- **`wheel_velocity` stays a choice.** Among 64 people, counting nine more
+  runs without it and three with it (other starts, repeats), the first map
+  pose came late in 5 of 21 runs without it and in none of 15 with it. With
+  bad wheels it costs accuracy at 32 and 48 people.
 
 ### As first measured (faulty IMU)
 
@@ -1361,7 +1392,7 @@ The wheels here are the simulator's (2% distance, 3% turn error on a level
 floor): better than a real base's. Worse wheels are below.
 
 The ROS 2 node does the same (`visloc_map_localize_node -p
-fusion_drop_vio_after_gap_s:=2`, on in `profile:=dynamic_indoor` with
+fusion_drop_vio_after_gap_s:=2`, then on in `profile:=dynamic_indoor` with
 `fusion:=true`). The queries were replayed over DDS in real time
 (`euroc_dds_replay`, with `visloc_vio_node -p map_prior:=true`, wheels on
 `odom2`), and each run twice; the two runs agreed:

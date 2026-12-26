@@ -434,6 +434,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- `visloc_map_localize_node`'s `profile:=dynamic_indoor` no longer sets
+  `fusion_drop_vio_after_gap_s` (it was 2). Measured again through the nodes
+  with a correct simulated IMU, the gate cost 6 to 16 cm of maximum error
+  with bad wheels among 48 and 64 people and gained 1 cm at best. Set
+  `fusion_drop_vio_after_gap_s:=2` to have it back.
 - The browser SLAM simulator moves to Robot Native Engine
   (<https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>, source in
   RNE's `web/vio_sim/`), where the scenes and sensor models belong. It
