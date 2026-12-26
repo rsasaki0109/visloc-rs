@@ -460,6 +460,14 @@ All notable changes to `visloc-rs` will be documented here.
   marginalization prior had frozen, which gives the window a heading nothing
   measures. They are now taken at the frozen poses, as the default single
   precision already did.
+- Browser VIO (`bindings/wasm`): a hand's sway before the first step no longer
+  passes for travel, which put the first points far too deep and let the speed
+  run away. While the hand sways, the velocity is held loosely to zero
+  (`StillHold::sway_rad`, `sway_max_drift_rad`, `sway_velocity_sigma_m_s`).
+- Browser VIO (`bindings/wasm`): observations are dropped from 0.7 px, not 1 px,
+  off where the solved window puts their landmark, and the robust loss is
+  tighter alike. Smaller misses at the crossings of near and far edges still
+  made the estimate too fast on a street.
 - Browser VIO (`bindings/wasm`): a slow walk is no longer taken for a phone held
   still, which held its speed at zero. The points must now also stay in place
   over half a second (`StillHold::max_drift_rad`), not just from frame to frame.

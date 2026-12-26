@@ -68,12 +68,17 @@ const MIN_TRIANGULATION_M: f64 = 0.01;
 /// 1.27 m to 1.12 m and the resets from 5 to 3. Many crossings stay under
 /// 2 px. 1 px with a tighter robust loss ([`HUBER`]) took the simulator's
 /// street from 7 % to 4 % too fast, and ADVIO's mean from 1.03 m to 0.96 m
-/// (as measured since; resets 1 to 0).
-const OUTLIER_PX: f64 = 1.0;
+/// (as measured since; resets 1 to 0). Points under 1 px off still stretched
+/// the street, by a third where a near trunk hid much of the view: 0.7 px,
+/// with the loss tightened alike, took the median error of 28 swaying walks
+/// there from 0.61 m to 0.32 m, and ADVIO's mean (42 stretches of 40 s) from
+/// 0.91 m to 0.87 m. 0.5 px did better in the street (0.17 m), but dropped
+/// good points on ADVIO (0.93 m, one stretch from 0.39 m to 1.64 m).
+const OUTLIER_PX: f64 = 0.7;
 /// The robust loss' threshold, in standard deviations (0.5 px) of an
 /// observation (`vio_obs_huber_thresh`; 1 in the EuRoC file), against what
 /// stays under [`OUTLIER_PX`].
-const HUBER: f64 = 0.5;
+const HUBER: f64 = 0.35;
 /// While a frame sees fewer landmarks than this, [`LOOSE_OUTLIER_PX`]
 /// applies (`vio_outlier_sparse_landmarks`): on ADVIO's advio-16, with the
 /// clock 10 ms off, 1 px throughout dropped good points in a stretch with
@@ -462,6 +467,17 @@ impl Default for StillStart {
 /// that false baseline at 100 m and more, and kept the wrong scale. That
 /// hold compares each frame with the first one, so that a slow move adds up,
 /// and ends for good once the points moved `start_max_flow_px`.
+///
+/// A hand's sway ends it within a few frames, though the phone has not set
+/// off: over the next second it moves a centimetre or two, less than the
+/// accelerometer's error adds up to. Points triangulated from that false
+/// motion lay at 30-100 m instead of 11 m in the simulator's street, too far
+/// to hold the velocity, and 13 of 32 starts ran away. So when the points
+/// moved more than `sway_rad` while the session waited for stillness, each
+/// frame after the hold gets a loose zero velocity
+/// (`sway_velocity_sigma_m_s`) until they moved `sway_max_drift_rad`: 2 of 32.
+/// A camera at rest gets none: there it only slowed the first move, and took
+/// the simulator's mean error from 0.10 m to 0.25 m (at 0.1 m/s).
 #[derive(Debug, Clone)]
 pub struct StillHold {
     pub enabled: bool,
@@ -501,6 +517,21 @@ pub struct StillHold {
     /// 1-sigma of the zero velocity, m/s per axis: loose enough for a hand's
     /// sway of a few cm/s.
     pub velocity_sigma_m_s: f64,
+    /// Median motion of the tracked points during the still start's wait,
+    /// radians (pixels over the focal length), above which a hand sways the
+    /// phone. In the simulator a camera at rest stayed under 0.001, a
+    /// swaying one was over 0.007.
+    pub sway_rad: f64,
+    /// Median motion of the tracked points since the still start's first
+    /// frame, radians, that ends the loose hold. The sway alone moved them
+    /// by 0.007-0.009 in a second: at 0.008 too many holds ended before the
+    /// phone set off, and more starts ran away.
+    pub sway_max_drift_rad: f64,
+    /// 1-sigma of the loose hold's zero velocity, m/s per axis; 0 holds
+    /// nothing. 0.1 stopped every runaway but slowed the first steps: the
+    /// mean error of a swaying phone's walks in a room, a corridor and a
+    /// warehouse went from 0.09 m to 0.15 m, and stayed with 0.2.
+    pub sway_velocity_sigma_m_s: f64,
 }
 
 impl Default for StillHold {
@@ -518,6 +549,9 @@ impl Default for StillHold {
             settle_s: 1.0,
             start_max_flow_px: 0.25,
             velocity_sigma_m_s: 0.02,
+            sway_rad: 0.003,
+            sway_max_drift_rad: 0.016,
+            sway_velocity_sigma_m_s: 0.2,
         }
     }
 }
@@ -933,6 +967,9 @@ pub struct Session {
     still_since_ns: Option<i64>,
     /// The first frame of that stillness.
     still_from: Option<RestFrame>,
+    /// The most the points moved from it, pixels ([`StillHold::sway_rad`]).
+    /// Kept across the restart that ends the wait.
+    rest_moved_px: f64,
     /// The current estimator started in it
     /// ([`StillStart::early_still_s`]).
     started_early: bool,
@@ -957,6 +994,9 @@ pub struct Session {
     start_event: Option<StartEvent>,
     /// Set while the rest before the first move is held.
     start_hold: Option<RestFrame>,
+    /// Set while a hand's sway before the first move is held loosely
+    /// ([`StillHold::sway_rad`]).
+    sway_hold: Option<RestFrame>,
     pub still_hold: StillHold,
     hold: HoldState,
     /// The configured outlier filter and robust loss, for the frames
@@ -1015,6 +1055,7 @@ impl Session {
             waiting_since_ns: None,
             still_since_ns: None,
             still_from: None,
+            rest_moved_px: 0.0,
             started_early: false,
             turn_since_ns: None,
             gate_turn: UnitQuaternion::identity(),
@@ -1027,6 +1068,7 @@ impl Session {
             moving_start: MovingStartGate::default(),
             start_event: None,
             start_hold: None,
+            sway_hold: None,
             still_hold: StillHold::default(),
             hold: HoldState::default(),
             outlier_filter: adapter.estimator.config.outlier_filter,
@@ -1543,14 +1585,17 @@ impl Session {
             && self
                 .accel_rms(timestamp_ns, gate.accel_window_s)
                 .is_none_or(|rms| rms <= gate.max_accel_rms_m_s2);
+        if self.still_from.is_none() {
+            self.rest_moved_px = 0.0;
+        }
         let rest = self.still_from.get_or_insert_with(|| RestFrame {
             tracks: previous,
             turn: UnitQuaternion::identity(),
         });
         rest.turn *= turn;
-        let set_off = rest
-            .moved_px(&self.rig, tracks, gate.min_points)
-            .is_some_and(|moved| moved / self.rig.fx > gate.max_drift_rad);
+        let moved_px = rest.moved_px(&self.rig, tracks, gate.min_points);
+        self.rest_moved_px = self.rest_moved_px.max(moved_px.unwrap_or(0.0));
+        let set_off = moved_px.is_some_and(|moved| moved / self.rig.fx > gate.max_drift_rad);
         if self.started_early && (set_off || !still) {
             // This estimator began in the rest that just ended.
             self.started_early = false;
@@ -1638,6 +1683,41 @@ impl Session {
             self.start_hold = None;
         }
         still
+    }
+
+    /// Whether a hand still sways the phone about where a still start began
+    /// ([`StillHold::sway_rad`]), and the frame so gets a loose zero-velocity
+    /// factor.
+    fn judge_sway(
+        &mut self,
+        frame_id: u64,
+        tracks: &[(u64, f32, f32)],
+        turn: &UnitQuaternion<f64>,
+    ) -> bool {
+        let hold = &self.still_hold;
+        if frame_id == 0 {
+            // As for `judge_start_hold`.
+            let sways = (self.committed || self.started_early)
+                && self.gravity_since_ns.is_some()
+                && hold.sway_velocity_sigma_m_s > 0.0
+                && self.rest_moved_px / self.rig.fx > hold.sway_rad;
+            self.sway_hold = sways.then(|| RestFrame {
+                tracks: tracks.iter().map(|&(id, x, y)| (id, (x, y))).collect(),
+                turn: UnitQuaternion::identity(),
+            });
+            return sways;
+        }
+        let Some(start) = self.sway_hold.as_mut() else {
+            return false;
+        };
+        start.turn *= turn;
+        let sways = start
+            .moved_px(&self.rig, tracks, hold.min_points)
+            .is_some_and(|moved| moved / self.rig.fx <= hold.sway_max_drift_rad);
+        if !sways {
+            self.sway_hold = None;
+        }
+        sways
     }
 
     /// How far the points moved over the last [`StillHold::hold_after_s`]
@@ -1991,8 +2071,13 @@ impl Session {
                 || (running
                     && p.frame_id > 0
                     && self.judge_hold(timestamp_ns, &points, p.max_gyro, &p.turn));
-            if p.held {
-                let sigma = self.still_hold.velocity_sigma_m_s;
+            let sways = self.judge_sway(p.frame_id, &points, &p.turn);
+            if p.held || sways {
+                let sigma = if p.held {
+                    self.still_hold.velocity_sigma_m_s
+                } else {
+                    self.still_hold.sway_velocity_sigma_m_s
+                };
                 self.adapter.estimator.add_external_factor(ExternalFactor {
                     frame_id: p.frame_id,
                     measurement: ExternalMeasurement::BodyVelocity {
@@ -3013,6 +3098,44 @@ mod tests {
         let mut session = start(false);
         assert!(!session.judge_start_hold(0, &grid(0.0), 0.0, &still));
         assert!(!session.judge_start_hold(1, &grid(0.0), 0.0, &still));
+    }
+
+    #[test]
+    fn a_hands_sway_before_the_first_move_is_held_loosely() {
+        let still = UnitQuaternion::identity();
+        // The points swing by `sway_px` while the session waits; whether the
+        // estimator started then holds its first frame loosely.
+        let start = |sway_px: f32| {
+            let mut session = session_with_imu(2.5, 0.0);
+            for frame in 0..45i64 {
+                let t = 500_000_000 + frame * 33_333_333;
+                let id = u64::from(!session.last_tracks.is_empty() && !session.started_early);
+                let phase = std::f32::consts::TAU * frame as f32 / 45.0;
+                let tracks = grid(sway_px * phase.sin());
+                session.still_gate(t, id, &tracks, 0.0, &still).unwrap();
+                if session.committed {
+                    break;
+                }
+            }
+            assert!(session.committed);
+            let sways = session.judge_sway(0, &grid(0.0), &still);
+            (session, sways)
+        };
+        let fx = rig().fx as f32;
+        let (mut session, sways) = start(0.007 * fx);
+        assert!(sways);
+        // Within the sway it stays; it ends for good when the phone set off.
+        assert!(session.judge_sway(1, &grid(0.015 * fx), &still));
+        assert!(session.judge_sway(2, &grid(0.0), &still));
+        assert!(!session.judge_sway(3, &grid(0.017 * fx), &still));
+        assert!(!session.judge_sway(4, &grid(0.0), &still));
+        // A camera at rest gets none.
+        let (mut session, sways) = start(0.0005 * fx);
+        assert!(!sways && !session.judge_sway(1, &grid(0.0), &still));
+        // Nor does a start in motion, whatever the points did before.
+        let (mut session, _) = start(0.007 * fx);
+        session.gravity_since_ns = None;
+        assert!(!session.judge_sway(0, &grid(0.0), &still));
     }
 
     #[test]

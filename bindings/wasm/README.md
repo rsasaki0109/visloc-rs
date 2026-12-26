@@ -258,17 +258,33 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   instead of 3 (`vio_max_states`). A monocular window only gets new
   landmarks at keyframes, and a phone that turns loses most of its tracks
   within 5 frames. The smaller window pays for the extra keyframes.
-- **Outlier filter:** on, at 1 px (`vio_filter_outliers`,
-  `vio_outlier_threshold`), with a robust loss that starts at half the EuRoC
-  file's error (`vio_obs_huber_thresh` 0.5). Where a near edge crosses a far
+- **Outlier filter:** on, at 0.7 px (`vio_filter_outliers`,
+  `vio_outlier_threshold`), with a robust loss that starts at a third of the
+  EuRoC file's error (`vio_obs_huber_thresh` 0.35). Where a near edge crosses a far
   line (a tree trunk before a roof), the crossing looks like a corner and
   tracks well, but is no point of the scene: it moves with the trunk
   sideways and with the roof up and down. In the browser simulator's street,
   5 % of such observations made the estimate 12 % too fast. 2 px left it 7 %
-  too fast, as many crossings miss by less; 1 px leaves 4 %.
+  too fast, as many crossings miss by less; 1 px left 4 %.
+
+  Points under 1 px off still did harm. In that street, where a near trunk
+  hides much of the view, the estimate was 10-60 % too fast for 1.5 s, and
+  exact with the tracks replaced by the true projections. The bad ones sat
+  on such crossings, along the road's line and on window frames. Mean ATE at
+  1 px, 0.7 px and 0.5 px, the robust loss tightened alike:
+
+  | | 1 px | 0.7 px | 0.5 px |
+  |---|---:|---:|---:|
+  | Simulator, street with people, swaying hand, 28 starts (median) | 0.61 m | 0.32 m | 0.17 m |
+  | ADVIO, 42 stretches of 40 s, 7 walks | 0.91 m | 0.87 m | 0.93 m |
+  | ADVIO, better / worse by over 3 cm | | 22 / 5 | 22 / 12 |
+
+  0.5 px drops good points too: it took one start of advio-16 from 0.39 m to
+  1.64 m.
 
   A strict threshold also drops good points while the state itself is off,
-  so it is 2 px in two cases: while a frame sees fewer than 40 landmarks
+  so it is 2 px in two cases (chosen when the threshold was 1 px, as in the
+  table): while a frame sees fewer than 40 landmarks
   (`vio_outlier_sparse_landmarks`, `vio_outlier_sparse_threshold`), and for
   4 s after a still hold during tracking, where the robust loss is the EuRoC
   file's too.
@@ -549,6 +565,23 @@ wrong. This hold compares each frame with the first one, so that a slow move
 adds up, and ends for good once the points moved 0.25 px (median). On twelve
 40 s stretches of advio-02, -13 and -16 it changes little (mean ATE 1.07 m
 with and without): a hand's sway soon ends it.
+
+A swaying hand then still has not set off. Over the next second it moves a
+centimetre or two, less than the accelerometer's error adds up to, and points
+triangulated from that false motion lay 30-100 m off instead of 11 m in the
+simulator's street: too far to hold the velocity, which then ran away. How
+long the phone had rested made no difference. So when the points moved more
+than 3 mrad during the wait (`StillHold::sway_rad`; at rest they stayed under
+1, in a swaying hand over 7), each frame gets a zero-velocity factor of
+0.2 m/s until they moved 16 mrad from the start.
+
+| Simulator, phone's settings, swaying hand | Without | With |
+|---|---:|---:|
+| Street with people, 32 starts: over 0.3 m off within 9 s | 13 | 2 |
+| Room, corridor and warehouse, 24 starts: mean ATE | 0.087 m | 0.089 m |
+
+At 0.1 m/s none ran away, but the second row went to 0.15 m. Without the
+condition on the sway it slowed the first move of a camera at rest.
 
 No phone recording with people walking past a still phone is at hand, so it
 was measured on synthetic recordings (360 x 480, 30 fps, IMU at 60 Hz with
