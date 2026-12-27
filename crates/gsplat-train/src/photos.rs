@@ -4447,7 +4447,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("visloc_masks_{tag}_{}", std::process::id()));
         let images = room_photos(&root);
         // Edges in the 240 x 180 working images; the masks are 960 x 720.
-        let edges: Vec<u32> = (0..6).map(|k| 96 + 12 * k).collect();
+        // Further left, no pair with the parallax to start a model from
+        // keeps the matches to.
+        let edges: Vec<u32> = (0..6).map(|k| 132 + 12 * k).collect();
         let native: Vec<u32> = edges.iter().map(|e| 4 * e).collect();
         edge_masks(&root.join("masks"), 960, 720, &native, false);
         let mut cfg = super::PhotoSfmConfig {
