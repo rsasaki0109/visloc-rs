@@ -213,8 +213,10 @@ fn an_overloaded_task_skips_frames_only_when_live() {
             let (batch, frame) = rig.frame(index);
             last_ns = frame.stamp_ns;
             poses.extend(task.feed(Some(&batch), Some(&frame)));
-            // Ten frames ahead of the estimator, however slow it is here.
-            while index >= 10
+            // Ten frames ahead of the estimator, however slow it is here. A
+            // lossless task sees to that itself.
+            while !lossless
+                && index >= 10
                 && poses.last().map_or(0, |p: &VioPose| p.camera_stamp_ns)
                     < last_ns - 10 * CAMERA_PERIOD_NS
             {
@@ -235,6 +237,12 @@ fn an_overloaded_task_skips_frames_only_when_live() {
         // Either way it ends at the newest frame.
         assert_eq!(poses.last().unwrap().camera_stamp_ns, last_ns);
         if lossless {
+            // The feeding waited, rather than frames piling up: at most four
+            // are queued, taken by the worker and finished but not output.
+            assert!(
+                counters.max_pose_age_ns <= 16 * CAMERA_PERIOD_NS,
+                "{counters:?}"
+            );
             assert_static_rig_trajectory(&poses);
             assert_eq!(counters.frames_dropped, 0);
         } else {

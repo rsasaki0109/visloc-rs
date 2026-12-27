@@ -464,7 +464,11 @@ fn worker_loop(mut pipeline: VioPipeline, exchange: &Exchange) {
     loop {
         let newest = pipeline.inputs.newest_ready_ns();
         let mut waited = false;
-        let inputs = {
+        // Lossless: nothing more is taken while a frame is ready, or the
+        // frames would pile up here instead of making the pushes wait.
+        let inputs = if !live && newest.is_some() && solved {
+            VecDeque::new()
+        } else {
             let mut queues = exchange.lock();
             while queues.inputs.is_empty() && !solved {
                 if queues.closed {

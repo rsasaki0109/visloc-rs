@@ -15,6 +15,9 @@ All notable changes to `visloc-rs` will be documented here.
 - `visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames` takes the
   lenses as `VideoLens` instead of `InsvLens`: wrap them in
   `VideoLens::Insta360`, or read them with `read_video_lenses`.
+- `cu-visloc`: `ThreadedVio::spawn` takes what to do when the estimator falls
+  behind (`BasaltVioConfig::overload`), and `BasaltVioConfig` and
+  `VioCounters` have new public fields.
 
 ### Added
 
@@ -49,9 +52,17 @@ All notable changes to `visloc-rs` will be documented here.
 - `gsplat_cpu_train --alpha-mask`, as `gsplat_train`'s: leaves the pixels
   those masks hide out of the loss and the eval PSNR
   (`TrainView::with_mask`).
+- Copper VIO tasks: `lossless: true` estimates every frame of a recording even
+  with `threaded: true`, and the counters have the dropped frames and the age
+  of the pose.
 
 ### Changed
 
+- Copper VIO tasks with `threaded: true` go on with the newest frame when the
+  estimator falls behind, instead of working through up to four old ones, and
+  hand over each pose at once. On three recordings at half the test machine's
+  speed the pose was 0.14 to 0.18 s old (median), not 0.47 to 0.62 s.
+  The queues to and from the estimator's thread are bounded (#701).
 - `configs/basalt/variants/accurate_imu/config.json` trusts slightly wrong
   points less (`vio_obs_huber_thresh` 0.15 px, points over 1.5 px removed),
   sets the two weights above and holds the accelerometer's bias to 3e-4 m/s^2.

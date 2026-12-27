@@ -311,6 +311,22 @@ Behaviour:
   `pose_age_ns` and `max_pose_age_ns`: how far the newest frame was ahead of
   the pose when that came out, on the camera's clock. A task that dropped
   frames says so once on stderr when it stops.
+
+  Age of the pose (median / 99th percentile over all IMU ticks) before and
+  after skipping to the newest frame, on 35 s of EuRoC V1_01 (V1) and TUM VI
+  room1 and room4 (R1, R4), mean of three runs on a 4-core VM. A slower
+  computer is played as faster sensors, ages are in sensor time:
+
+  | computer | before | after | ATE before, V1 / R1 / R4 | ATE after |
+  |---|---|---|---|---|
+  | twice as fast (one run) | 50-55 / 84-100 ms | 50-55 / 82-90 ms | 2.6 / 1.8 / 2.3 cm | 2.6 / 1.8 / 2.3 cm |
+  | this VM | 79-342 / 503-575 ms | 72-98 / 154-183 ms | 2.7 / 2.1 / 2.5 cm | 2.6 / 2.0 / 2.7 cm |
+  | half as fast | 474-620 / 841-975 ms | 144-175 / 286-362 ms | 2.5 / 4.1 / 5.1 cm | 2.6 / 4.0 / 4.2 cm |
+  | a quarter as fast | 979-1193 / 1602-1859 ms | 243-280 / 511-575 ms | 4.6 / 5.8 / 5.8 cm | 3.1 / 7.2 / 8.7 cm |
+
+  With a quarter of the speed only every third frame or so can be tracked, so
+  a pose that is there sooner is not always a better one: V1 gains, the rooms
+  lose accuracy.
 - **Copper keyframes.** Basalt's state is not serialized (`Freezable` is
   empty), so a Copper replay re-runs the estimator from the start of the log
   rather than resuming from a keyframe.
