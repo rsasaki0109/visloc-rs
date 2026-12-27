@@ -9,8 +9,8 @@ use std::sync::Mutex;
 use common::*;
 use cu29::prelude::*;
 use cu_visloc::msgs::{CameraFrame, ImuBatch, VioPose};
-use cu_visloc::pipeline::{ThreadedVio, VioEvent};
-use cu_visloc::tasks::BasaltVioConfig;
+use cu_visloc::pipeline::{Overload, ThreadedVio, VioEvent};
+use cu_visloc::tasks::{BasaltVioConfig, BasaltVioTask};
 
 static POSES: Mutex<Vec<VioPose>> = Mutex::new(Vec::new());
 
@@ -127,12 +127,12 @@ fn copper_graph_runs_basalt_vio_on_a_static_synthetic_rig() {
 }
 
 #[test]
-fn threaded_estimator_matches_inline() {
+fn a_lossless_threaded_estimator_matches_inline() {
     let config = BasaltVioConfig {
         calibration: Some(euroc_calibration_path()),
         config: Some(euroc_config_path()),
-        // No frame may be dropped while the worker catches up.
-        max_queued_frames: 64,
+        // The pushes wait while the worker catches up.
+        lossless: true,
         ..BasaltVioConfig::default()
     };
     let frames = 20;
@@ -161,7 +161,8 @@ fn threaded_estimator_matches_inline() {
         inline_events.extend(inline.step());
     }
     let mut rig = SyntheticStereo::new();
-    let mut threaded = ThreadedVio::spawn(config.build_pipeline().unwrap()).unwrap();
+    let mut threaded =
+        ThreadedVio::spawn(config.build_pipeline().unwrap(), config.overload()).unwrap();
     let mut threaded_events = Vec::new();
     for index in 0..frames {
         let (batch, frame) = rig.frame(index);
@@ -184,4 +185,91 @@ fn threaded_estimator_matches_inline() {
     assert_eq!(inline.len(), frames as usize);
     assert_static_rig_trajectory(&inline);
     assert_eq!(poses(threaded_events), inline);
+}
+
+fn threaded_task(lossless: bool) -> BasaltVioTask {
+    let mut config = ComponentConfig::new();
+    config.set(
+        "calibration",
+        euroc_calibration_path().display().to_string(),
+    );
+    config.set("config", euroc_config_path().display().to_string());
+    config.set("threaded", 1);
+    config.set("lossless", u8::from(lossless));
+    <BasaltVioTask as CuTask>::new(Some(&config), ()).unwrap()
+}
+
+/// Frames fed faster than the estimator runs: a live task skips to the
+/// newest ones, a lossless one waits and estimates them all.
+#[test]
+fn an_overloaded_task_skips_frames_only_when_live() {
+    let frames = 40;
+    for lossless in [false, true] {
+        let mut task = threaded_task(lossless);
+        let mut rig = SyntheticStereo::new();
+        let mut poses = Vec::new();
+        let mut last_ns = 0;
+        for index in 0..frames {
+            let (batch, frame) = rig.frame(index);
+            last_ns = frame.stamp_ns;
+            poses.extend(task.feed(Some(&batch), Some(&frame)));
+            // Ten frames ahead of the estimator, however slow it is here.
+            while index >= 10
+                && poses.last().map_or(0, |p: &VioPose| p.camera_stamp_ns)
+                    < last_ns - 10 * CAMERA_PERIOD_NS
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                poses.extend(task.feed(None, None));
+            }
+        }
+        poses.extend(task.flush());
+        let counters = task.counters();
+        assert_eq!(counters.poses, poses.len() as u64);
+        assert_eq!(
+            counters.poses + counters.frames_dropped,
+            frames as u64,
+            "lossless {lossless}: {counters:?}"
+        );
+        assert_eq!((counters.poses_dropped, counters.resets), (0, 0));
+        assert!(poses.windows(2).all(|w| w[0].stamp_ns < w[1].stamp_ns));
+        // Either way it ends at the newest frame.
+        assert_eq!(poses.last().unwrap().camera_stamp_ns, last_ns);
+        if lossless {
+            assert_static_rig_trajectory(&poses);
+            assert_eq!(counters.frames_dropped, 0);
+        } else {
+            assert!(counters.frames_dropped > 0);
+        }
+        // Feeding a stopped task is harmless.
+        let (batch, frame) = rig.frame(frames);
+        assert!(task.feed(Some(&batch), Some(&frame)).is_none());
+    }
+}
+
+/// Several frames released together by a late IMU batch are all estimated
+/// when the worker was idle: there was time for them.
+#[test]
+fn a_late_imu_batch_does_not_drop_frames_of_an_idle_estimator() {
+    let config = BasaltVioConfig {
+        calibration: Some(euroc_calibration_path()),
+        config: Some(euroc_config_path()),
+        ..BasaltVioConfig::default()
+    };
+    assert!(matches!(config.overload(), Overload::SkipToNewest { .. }));
+    let mut vio = ThreadedVio::spawn(config.build_pipeline().unwrap(), config.overload()).unwrap();
+    let mut rig = SyntheticStereo::new();
+    let mut late = Vec::new();
+    for index in 0..3 {
+        let (batch, frame) = rig.frame(index);
+        late.extend(batch.samples.iter().map(|s| s.to_basalt().unwrap()));
+        vio.push_frame(
+            frame.stamp_ns,
+            frame.left.to_basalt().unwrap(),
+            frame.right.map(|right| right.to_basalt().unwrap()),
+        );
+    }
+    vio.push_imu(late);
+    let events = vio.finish();
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(vio.stats().frames_dropped, 0);
 }

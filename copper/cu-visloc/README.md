@@ -87,8 +87,9 @@ The tests run real Copper graphs (`#[copper_runtime]`):
 
 - `tests/copper_graph.rs`: a synthetic static stereo rig → `BasaltVioTask` →
   a collecting sink. Every frame is estimated in the cycle it arrives, stays
-  near the origin and is gravity-aligned. The threaded estimator gives the
-  same poses as the inline one.
+  near the origin and is gravity-aligned. The threaded estimator, `lossless`,
+  gives the same poses as the inline one; fed faster than it runs, it skips
+  frames only when live, and ends at the newest frame.
 - `tests/euroc_playback.rs`: the example graph on a synthetic sequence in
   EuRoC layout. Its TUM trajectory is identical, line for line, to the
   repository's direct path (`EurocSensorDataset::frame` into the Basalt
@@ -147,7 +148,7 @@ cargo run --release --example copper_euroc_vio -- \
 The graph is `examples/copperconfig.ron`; the example fills in its paths
 from the command line (`--calibration`, `--config` default to the
 repository's `configs/basalt/variants/official_euroc_ds/` pair). Other
-options: `--max-frames <n>`, `--threaded`, `--rate <hz>`,
+options: `--max-frames <n>`, `--threaded`, `--lossless`, `--rate <hz>`,
 `--log <file.copper>` (the Copper log), `--no-urgent-keyframes`.
 
 On EuRoC MH_01 (all 3,682 frames) with `--no-urgent-keyframes` the
@@ -200,7 +201,8 @@ The inline run is not bit-identical to the demo (which has its own
 localization loop) but matches it to 0.3 mm RMSE. In the threaded run on a
 4-core VM, the VIO could not always keep up with 20 Hz while the playback's
 PNG decoding and the localization shared the CPU, and dropped 120 frames
-(gaps of at most 0.2 s) as designed. With `--map-prior` the fixes also
+(gaps of at most 0.2 s) as designed; that run predates skipping to the
+newest frame. With `--map-prior` the fixes also
 pull the VIO itself toward the map: its own rigid ATE falls from 3.50 cm to
 3.29 cm.
 
@@ -272,9 +274,10 @@ both.
 | `imu_seed_klt` | `false` | seed KLT with the IMU rotation |
 | `max_iterations` | config | overrides `config.vio_max_iterations` |
 | `urgent_keyframes` | `true` | the online demo's urgent-keyframe defaults (config values win) |
-| `max_queued_frames` | `4` | frames waiting for IMU before the oldest is dropped |
+| `max_queued_frames` | `4` | frames waiting for IMU (and, with `threaded`, for the worker) before the oldest is dropped |
 | `imu_capacity` | `4000` | IMU samples buffered before the oldest is dropped |
 | `threaded` | `false` | run the estimator on its own thread |
+| `lossless` | `false` | never drop a frame, for a recording: a `threaded` estimator that falls behind holds the graph up |
 
 Behaviour:
 
@@ -296,8 +299,18 @@ Behaviour:
   the run deterministic per cycle (Copper's log replay relies on that) but
   holds up the rest of the graph for that time. `threaded: true` runs it on
   its own thread: `process` only hands over the inputs and picks up finished
-  estimates, so they arrive a cycle or more later, and when the estimator
-  falls behind the oldest queued frames are dropped.
+  estimates, so they arrive a cycle or more later.
+- **When a threaded estimator falls behind** it goes on with the newest frame
+  and drops those that came in meanwhile, so the pose stays recent instead of
+  catching up on old frames (below). The IMU readings of a dropped frame are
+  kept, so the estimate has no gap. Frames released together while the
+  estimator is idle (IMU in late batches) are all estimated. For a recording
+  that has to be estimated in full, set `lossless: true`: `process` then waits
+  for the worker instead.
+- **Counters.** `counters()` of the task has `frames_dropped`, and
+  `pose_age_ns` and `max_pose_age_ns`: how far the newest frame was ahead of
+  the pose when that came out, on the camera's clock. A task that dropped
+  frames says so once on stderr when it stops.
 - **Copper keyframes.** Basalt's state is not serialized (`Freezable` is
   empty), so a Copper replay re-runs the estimator from the start of the log
   rather than resuming from a keyframe.

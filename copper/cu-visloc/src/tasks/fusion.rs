@@ -11,8 +11,8 @@ use visloc_basalt::vio_live::external::ExternalNoise;
 use visloc_basalt::vio_live::tracking::TrackingConfig;
 
 use super::{
-    bool_or_int, config_error, queue_pose, split_config, BasaltVioConfig, MapLocalizeConfig,
-    VioCounters, VioDriver,
+    bool_or_int, config_error, split_config, BasaltVioConfig, MapLocalizeConfig, VioCounters,
+    VioDriver,
 };
 use crate::fusion::{FusionCounters, FusionOptions, VioFusion};
 use crate::map_localize::{MapLocalizeCounters, MapLocalizeSession};
@@ -240,7 +240,9 @@ impl BasaltVioFusionTask {
         self.driver.push_aux(wheel, feedback);
         let events = self.driver.feed(imu, frame);
         self.absorb(events);
-        self.queued.pop_front()
+        let pose = self.queued.pop_front()?;
+        self.driver.output(&pose);
+        Some(pose)
     }
 
     /// Stops a threaded estimator after it has processed every input fed so
@@ -254,7 +256,7 @@ impl BasaltVioFusionTask {
     fn absorb(&mut self, events: Vec<crate::pipeline::VioEvent>) {
         for event in events {
             if let crate::pipeline::VioEvent::Pose(pose) = event {
-                queue_pose(&mut self.queued, pose, &mut self.driver.counters);
+                self.driver.queue_pose(&mut self.queued, pose);
             }
         }
     }
@@ -286,6 +288,11 @@ impl CuTask for BasaltVioFusionTask {
             Some(pose) => output.set_payload(pose),
             None => output.clear_payload(),
         }
+        Ok(())
+    }
+
+    fn stop(&mut self, _ctx: &CuContext) -> CuResult<()> {
+        self.driver.report("BasaltVioFusionTask");
         Ok(())
     }
 }

@@ -10,16 +10,17 @@
 //! Options: `--calibration <json>`, `--config <json>` (default: the
 //! repository's `configs/basalt/variants/official_euroc_ds/` pair),
 //! `--max-frames <n>`, `--threaded`, `--rate <hz>`, `--log <file.copper>`
-//! (the Copper log, default `copper_euroc_vio.copper`), and
+//! (the Copper log, default `copper_euroc_vio.copper`), `--lossless` and
 //! `--no-urgent-keyframes` (the plain Basalt config, as
 //! `basalt_euroc_vio_demo` runs it, instead of the online demo's
 //! urgent-keyframe defaults).
 //!
 //! Without `--rate` the sequence plays as fast as the estimator runs, one
 //! frame per Copper cycle. `--threaded` runs the estimator on its own thread
-//! as on a live robot: it drops the oldest frames when it falls behind, so
+//! as on a live robot: it skips to the newest frame when it falls behind, so
 //! play the sequence at its camera rate (`--rate 20` for EuRoC; the default
-//! with `--threaded`).
+//! with `--threaded`). `--lossless` estimates every frame instead: the
+//! playback waits for the estimator.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -36,6 +37,7 @@ struct Args {
     config: PathBuf,
     max_frames: Option<usize>,
     threaded: bool,
+    lossless: bool,
     rate_hz: Option<f64>,
     urgent_keyframes: bool,
     log: PathBuf,
@@ -50,6 +52,7 @@ fn parse_args() -> Result<Args, String> {
     let mut config = configs.join("euroc_config.json");
     let mut max_frames = None;
     let mut threaded = false;
+    let mut lossless = false;
     let mut rate_hz = None;
     let mut urgent_keyframes = true;
     let mut log = PathBuf::from("copper_euroc_vio.copper");
@@ -65,13 +68,14 @@ fn parse_args() -> Result<Args, String> {
                 max_frames = Some(value()?.parse().map_err(|e| format!("--max-frames: {e}"))?)
             }
             "--threaded" => threaded = true,
+            "--lossless" => lossless = true,
             "--no-urgent-keyframes" => urgent_keyframes = false,
             "--rate" => rate_hz = Some(value()?.parse().map_err(|e| format!("--rate: {e}"))?),
             "--log" => log = PathBuf::from(value()?),
             "-h" | "--help" => {
                 return Err("usage: copper_euroc_vio --dataset <euroc seq dir> \
                      [--output traj.txt] [--calibration json] [--config json] \
-                     [--max-frames n] [--threaded] [--rate hz] [--no-urgent-keyframes] \
+                     [--max-frames n] [--threaded] [--lossless] [--rate hz] [--no-urgent-keyframes] \
                      [--log file.copper]"
                     .into())
             }
@@ -85,6 +89,7 @@ fn parse_args() -> Result<Args, String> {
         config,
         max_frames,
         threaded,
+        lossless,
         rate_hz: rate_hz.or(threaded.then_some(20.0)),
         urgent_keyframes,
         log,
@@ -115,6 +120,7 @@ fn graph_config(args: &Args) -> CuResult<CuConfig> {
     vio.set_param("calibration", path_string(&args.calibration));
     vio.set_param("config", path_string(&args.config));
     vio.set_param("threaded", u8::from(args.threaded));
+    vio.set_param("lossless", u8::from(args.lossless));
     vio.set_param("urgent_keyframes", u8::from(args.urgent_keyframes));
     node(graph, "trajectory")?.set_param("path", path_string(&args.output));
     Ok(config)
