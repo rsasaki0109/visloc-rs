@@ -55,6 +55,8 @@
   #demos button { flex: 1; }
   #demos button[aria-pressed="true"] { border: 2px solid var(--blue); color: var(--blue); font-weight: 600; }
   .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  #killed { padding: 10px 14px; border-radius: 10px; background: #fff1d6; font-size: 14px; }
+  #killed:empty, #model-slow:empty, #error:empty { display: none; }
   #error { color: #b3261e; font-size: 14px; overflow-wrap: anywhere; }
   #stage { position: fixed; inset: 0; display: grid; grid-template: 62% 38% / 100%; visibility: hidden; }
   .running #stage { visibility: visible; }
@@ -105,8 +107,9 @@
   <section id="home">
     <h1 data-t="title"></h1>
     <p data-t="lead"></p>
+    <p id="killed" role="status"></p>
     <button class="main big" id="b-own" data-t="own"></button>
-    <small id="first-time" data-t="firstTime"></small>
+    <small id="first-time"></small>
     <section class="card" id="examples">
       <b data-t="demos"></b>
       <div class="row" id="demos" role="group" data-label="demos">

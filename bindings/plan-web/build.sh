@@ -30,5 +30,7 @@ cp ../wasm/web/coi-sw.js ../store-web/web/phone.js web/
 npm ci --ignore-scripts --no-audit --no-fund
 ort=node_modules/onnxruntime-web/dist
 cp "$ort/ort.webgpu.min.mjs" "$ort/ort-wasm-simd-threaded.asyncify.mjs" \
-  "$ort/ort-wasm-simd-threaded.asyncify.wasm" web/vendor/ort/
+  "$ort/ort-wasm-simd-threaded.asyncify.wasm" \
+  "$ort/ort.wasm.min.mjs" "$ort/ort-wasm-simd-threaded.mjs" \
+  "$ort/ort-wasm-simd-threaded.wasm" web/vendor/ort/
 du -sh web/pkg web/vio web/vendor
