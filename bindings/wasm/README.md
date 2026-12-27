@@ -282,6 +282,21 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   0.5 px drops good points too: it took one start of advio-16 from 0.39 m to
   1.64 m.
 
+  At a keyframe the new points also used to enter the solve before the filter
+  had tested them. The bad ones moved the pose by up to 10 cm there and back
+  in the next frame. Now the state is solved without them first, the filter
+  tests them against it, and those that fit join the re-solve
+  (`vio_screen_new_landmarks`). That needs points to stand on: with fewer
+  than 40 older ones in view, the new ones take part from the start.
+
+  | | From the start | Tested, always | Tested, from 40 on |
+  |---|---:|---:|---:|
+  | Simulator, street with people, swaying hand, 6 walks, 3 starts each: mean ATE | 0.19 m | 0.16 m | 0.17 m |
+  | The same: path length, estimated / true | 1.16 | 1.05 | 1.04 |
+  | Simulator, 24 other recordings, 2 starts each | 0.084 m | 0.082 m | 0.078 m |
+  | ADVIO, 42 stretches of 40 s, 7 walks (resets) | 0.88 m (0) | 1.00 m (1) | 0.88 m (0) |
+  | ADVIO, 14 stretches of 30 s, `--td-ms` 30 ms too high (resets) | 0.90 m (0) | 1.01 m (3) | 0.87 m (0) |
+
   A strict threshold also drops good points while the state itself is off,
   so it is 2 px in two cases (chosen when the threshold was 1 px, as in the
   table): while a frame sees fewer than 40 landmarks

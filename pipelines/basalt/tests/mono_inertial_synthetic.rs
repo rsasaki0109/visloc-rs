@@ -658,6 +658,95 @@ fn monocular_inertial_vio_smoke() {
     );
 }
 
+/// How far the estimate jumps at keyframes (RMS, m): the error there against
+/// the mean of the frames before and after. A quarter of the tracks slide
+/// over the scene, as the crossings of near and far edges do.
+fn keyframe_jump(screen_new_landmarks: usize) -> f64 {
+    let mut scenario = moving_scenario(0x5eed_1234_abcd_0011);
+    scenario.seconds = 2.5;
+    let calibration = mono_calibration();
+    let mut config: serde_json::Value =
+        serde_json::from_str(include_str!("../../../configs/basalt/euroc_config.json")).unwrap();
+    for (key, value) in [
+        ("config.vio_filter_outliers", serde_json::json!(true)),
+        ("config.vio_outlier_threshold", serde_json::json!(1.0)),
+        (
+            "config.vio_screen_new_landmarks",
+            serde_json::json!(screen_new_landmarks),
+        ),
+    ] {
+        config["value0"][key] = value;
+    }
+    let config = BasaltConfig::from_json(&config.to_string()).unwrap();
+    let mut estimator = vio_estimator_from_calibration(&calibration, &config).unwrap();
+    let camera_from_imu = camera_to_imu().inverse();
+    let mut tracks: Vec<(Track, usize)> = Vec::new();
+    let mut next_track_id = 0;
+    let mut errors: Vec<(bool, Vector3<f64>)> = Vec::new();
+    run_with(&scenario, |event, rng| {
+        let camera_pose = event.camera_pose;
+        tracks.retain(|(track, _)| {
+            project(camera_pose, &track.point_world).is_some() && rng.uniform() >= 0.05
+        });
+        if tracks.len() < 35 {
+            while tracks.len() < 50 {
+                tracks.push((spawn_track(rng, camera_pose, next_track_id), event.frame));
+                next_track_id += 1;
+            }
+        }
+        let observations = tracks
+            .iter()
+            .map(|(track, since)| {
+                let pixel = project(camera_pose, &track.point_world).unwrap();
+                let slide = if track.id % 4 == 0 { 2.0 } else { 0.0 };
+                TrackObservation {
+                    track_id: track.id,
+                    frame_id: event.frame as u64,
+                    timestamp_ns: event.timestamp_ns,
+                    camera_id: 0,
+                    pixel: nalgebra::Point2::new(
+                        pixel.x + slide * (event.frame - since) as f64 + 0.2 * rng.gaussian(),
+                        pixel.y + 0.2 * rng.gaussian(),
+                    ),
+                }
+            })
+            .collect::<Vec<_>>();
+        let output = estimator
+            .process_without_marg_data(
+                event.frame as u64,
+                event.timestamp_ns,
+                &observations,
+                &event.imu,
+            )
+            .unwrap();
+        let truth = camera_pose.compose(&camera_from_imu).translation;
+        errors.push((
+            output.is_keyframe,
+            output.state.imu_to_world.translation - truth,
+        ));
+        output
+    });
+    let jumps = errors
+        .windows(3)
+        .skip(15)
+        .filter(|w| w[1].0)
+        .map(|w| (w[1].1 - (w[0].1 + w[2].1) / 2.0).norm())
+        .collect::<Vec<_>>();
+    assert!(jumps.len() >= 3, "keyframes {}", jumps.len());
+    rms(&jumps)
+}
+
+/// New landmarks tested before they enter the solve do not pull the pose.
+#[test]
+fn screened_new_landmarks_do_not_move_the_pose_at_keyframes() {
+    let (before, screened) = std::thread::scope(|scope| {
+        let screened = scope.spawn(|| keyframe_jump(10));
+        (keyframe_jump(0), screened.join().unwrap())
+    });
+    eprintln!("jump at keyframes: {before:.5} m, screened {screened:.5} m");
+    assert!(screened < 0.5 * before, "{screened} m, was {before} m");
+}
+
 /// The default (IMU) configuration fed the same monocular scene with the IMU
 /// removed. Without an IMU delta `predict_nav` keeps the previous pose, every
 /// triangulation baseline stays under the 5 cm gate, no landmark is created and
