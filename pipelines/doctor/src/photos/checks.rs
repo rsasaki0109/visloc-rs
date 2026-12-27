@@ -56,7 +56,7 @@ fn model_checks(project: &PhotoProject, report: &mut Report) {
     if let Some(focal) = project.focal.filter(|f| !FOCAL.contains(&f.ratio)) {
         let view = 2.0 * (0.5 / focal.ratio.max(0.0)).atan().to_degrees();
         let fix = if focal.own {
-            format!("If one camera at one zoom took the photos, {ONE_CAMERA}: each has a focal length of its own now.")
+            format!("If one camera at one zoom took the photos, {ONE_CAMERA}: each has a focal length of its own now. If it stays like this, try the newest COLMAP.")
         } else {
             "If you know the focal length, give it with --ImageReader.camera_params and keep it with --Mapper.ba_refine_focal_length 0. Otherwise take photos from more different places.".into()
         };

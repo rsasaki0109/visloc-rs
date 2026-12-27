@@ -17,7 +17,8 @@ All notable changes to `visloc-rs` will be documented here.
   reference code lay them out. Tells photos that were never compared from
   photos that do not overlap, names the gap to fill, and warns when `sparse/0`
   is not the model to use. For a video that fell into pieces it lists where it
-  broke (docs/doctor.md).
+  broke, and it tells a focal length that hardly any lens has
+  (docs/doctor.md).
 - `config.vio_init_rest_tilt_weight` and `config.vio_init_rest_velocity_weight`
   (off): with `vio_init_static_bias`, after a start at rest, hold the first
   roll, pitch and velocity to what the rest gives. Upstream's prior leaves
