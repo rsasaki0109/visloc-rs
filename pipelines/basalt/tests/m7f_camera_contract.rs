@@ -140,6 +140,7 @@ fn cam0_and_cam1_visual_residuals_are_zero_with_rig_extrinsics() {
         initial_pose_weight: 1.0e8,
         initial_accel_bias_weight: 1.0e1,
         initial_gyro_bias_weight: 1.0e2,
+        rest_prior: None,
         prior: None,
         anchor_point: None,
         gravity_world: Vector3::new(0.0, 0.0, -9.81),
