@@ -180,6 +180,14 @@ pub struct OutlierFilter {
     /// observations and leaves the state worse. `0` is off.
     pub sparse_landmarks: usize,
     pub sparse_threshold_px: f64,
+    /// Opt-in (`config.vio_screen_new_landmarks`): at a keyframe that still
+    /// sees at least this many landmarks, the first solve runs without the
+    /// landmarks created at it. The filter then tests those at the solved
+    /// state, and the re-solve has only the ones that fit. Otherwise bad new
+    /// points pull the newest states before anything has tested them, and
+    /// let go in the next frame: the pose jumps at the keyframe and back.
+    /// With fewer landmarks the new ones are needed. `0` is off.
+    pub screen_new_landmarks: usize,
     /// A landmark left with fewer observations than this is removed.
     pub min_num_obs: usize,
     /// LM iterations of the re-solve after a removal.
@@ -1641,7 +1649,17 @@ impl BasaltVioEstimator {
         } else {
             self.opt_started = true;
             let build_started = self.timing.start();
-            let mut problem = self.build_problem();
+            // New landmarks wait for the filter (`screen_new_landmarks`).
+            let screened_host = self
+                .config
+                .outlier_filter
+                .filter(|filter| {
+                    is_keyframe
+                        && filter.screen_new_landmarks > 0
+                        && connected_cam0 >= filter.screen_new_landmarks
+                })
+                .map(|_| frame_id);
+            let mut problem = self.build_problem_without_host(screened_host);
             self.timing
                 .finish(TimingBucket::EstimatorBuildProblem, build_started);
             let first_solver = match self.config.outlier_filter {
@@ -1665,7 +1683,8 @@ impl BasaltVioEstimator {
             if let Some(filter) = self.config.outlier_filter {
                 // Measure reprojection errors at the solution, then re-solve
                 // without the removed observations so that neither this
-                // frame's estimate nor a marginalization prior keeps them.
+                // frame's estimate nor a marginalization prior keeps them,
+                // and with the new landmarks that passed.
                 write_blocks_with_mode(
                     &mut problem.poses,
                     &mut problem.states,
@@ -1675,7 +1694,7 @@ impl BasaltVioEstimator {
                 self.window_poses = problem.poses.clone();
                 self.window_states = problem.states.clone();
                 self.apply_landmark_writeback(&problem.landmarks);
-                if self.filter_outliers(filter) > 0 {
+                if self.filter_outliers(filter) > 0 || screened_host.is_some() {
                     let build_started = self.timing.start();
                     problem = self.build_problem();
                     self.timing
@@ -2911,6 +2930,12 @@ impl BasaltVioEstimator {
     }
 
     fn build_problem(&self) -> WindowProblem {
+        self.build_problem_without_host(None)
+    }
+
+    /// The window's problem without the landmarks hosted in frame
+    /// `skip_host`.
+    fn build_problem_without_host(&self, skip_host: Option<u64>) -> WindowProblem {
         let pose_index_by_frame = self
             .window_poses
             .iter()
@@ -2938,7 +2963,9 @@ impl BasaltVioEstimator {
             .ordered_landmark_ids()
             .filter_map(|track_id| {
                 let record = self.landmarks.landmarks.get(&track_id)?;
-                if record.status == super::landmarks::LandmarkStatus::Removed {
+                if record.status == super::landmarks::LandmarkStatus::Removed
+                    || skip_host == Some(record.landmark.anchor_pose)
+                {
                     return None;
                 }
                 let observations = self
@@ -7224,6 +7251,7 @@ mod tests {
             threshold_px: 3.0,
             sparse_landmarks: 0,
             sparse_threshold_px: 3.0,
+            screen_new_landmarks: 0,
             min_num_obs: 4,
             refine_iterations: 3,
             upstream_schedule: false,
@@ -7246,6 +7274,12 @@ mod tests {
             ..filter
         };
         assert_eq!(estimator.filter_outliers(loose), 0);
+        // All three are hosted in frame 1: a problem without it has none.
+        assert_eq!(estimator.build_problem().landmarks.len(), 3);
+        for (host, expected) in [(1, 0), (2, 3)] {
+            let problem = estimator.build_problem_without_host(Some(host));
+            assert_eq!(problem.landmarks.len(), expected);
+        }
         assert_eq!(estimator.filter_outliers(filter), 1 + 4);
         let frames = |track_id: u64| {
             estimator.window_observations.get(&track_id).map(|records| {

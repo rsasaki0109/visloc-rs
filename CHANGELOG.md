@@ -4,6 +4,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Breaking changes
+
+- `visloc-basalt`'s `OutlierFilter` has a new public field,
+  `screen_new_landmarks`; code that writes out every field must add it
+  (`0` is off).
+
 ### Added
 
 - `visloc doctor` on a COLMAP project says why photos were left out: reads
@@ -12,9 +18,15 @@ All notable changes to `visloc-rs` will be documented here.
   photos that do not overlap, names the gap to fill, and warns when `sparse/0`
   is not the model to use. For a video that fell into pieces it lists where it
   broke (docs/doctor.md).
+- `config.vio_screen_new_landmarks` (Basalt VIO, off by default): at a keyframe
+  that still sees at least this many landmarks, the new ones enter the solve
+  only after the outlier filter has tested them.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): bad new points no longer make the pose jump at
+  keyframes and back (`vio_screen_new_landmarks`, 40), which made the path in
+  the simulator's crowded street 16 % too long; now 4 %.
 - Browser VIO (`bindings/wasm`): the gyroscope is also trusted more while a hand
   only sways the phone, where points slightly off tilted the estimate and made
   it too fast. Its noise now shrinks with the cube of the shaking. With the

@@ -89,6 +89,10 @@ const OPTIONAL_KEYS: &[&str] = &[
     // `OutlierFilter::sparse_landmarks`.
     "config.vio_outlier_sparse_landmarks",
     "config.vio_outlier_sparse_threshold",
+    // At a keyframe that still sees at least this many landmarks (default 0:
+    // off), the new ones enter the solve only after the outlier filter; see
+    // `OutlierFilter::screen_new_landmarks`.
+    "config.vio_screen_new_landmarks",
     // Latitude in degrees for Earth-rotation compensation of the gyro
     // (absent: off); see `EstimatorConfig::earth_rotation_up_rad_s`.
     "config.vio_earth_rotation_latitude_deg",
@@ -325,12 +329,19 @@ impl BasaltConfig {
                 "{key}: {sparse_threshold_px} must be positive"
             )));
         }
+        let key = "config.vio_screen_new_landmarks";
+        let screen_new_landmarks: usize = if self.values.contains_key(key) {
+            self.value(key)?
+        } else {
+            0
+        };
         let max_iterations: usize = self.value("config.vio_max_iterations")?;
         let filter_iteration: usize = self.value("config.vio_filter_iteration")?;
         Ok(Some(OutlierFilter {
             threshold_px,
             sparse_landmarks,
             sparse_threshold_px,
+            screen_new_landmarks,
             min_num_obs: 4,
             refine_iterations: max_iterations.saturating_sub(filter_iteration).max(1),
             upstream_schedule: self.optional_bool("config.vio_filter_upstream_schedule")?,
@@ -689,6 +700,7 @@ mod tests {
                 threshold_px: 3.0,
                 sparse_landmarks: 0,
                 sparse_threshold_px: 3.0,
+                screen_new_landmarks: 0,
                 min_num_obs: 4,
                 refine_iterations: 3,
                 upstream_schedule: false,
@@ -711,6 +723,10 @@ mod tests {
         let filter = c.estimator_config().unwrap().outlier_filter.unwrap();
         assert_eq!(filter.sparse_landmarks, 40);
         assert_eq!(filter.sparse_threshold_px, 5.0);
+        v["value0"]["config.vio_screen_new_landmarks"] = serde_json::json!(30);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        let filter = c.estimator_config().unwrap().outlier_filter.unwrap();
+        assert_eq!(filter.screen_new_landmarks, 30);
         let mut bad = v.clone();
         bad["value0"]["config.vio_outlier_sparse_threshold"] = serde_json::json!(-1.0);
         let c = BasaltConfig::from_json(&bad.to_string()).unwrap();
