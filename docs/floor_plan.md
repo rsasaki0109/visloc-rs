@@ -101,6 +101,31 @@ gives up at 2 m/s (the iPads never went over 1.9): that room is then 1 % off,
 and no other got worse. This limit was chosen on all 18 rooms, so it has not
 been checked on others.
 
+The VIO trusts the gyroscope more, the less the phone shakes. How fast was
+chosen on longer walks with their noise (the cube of the shaking); with a third
+of it, two of the 18 rooms ran away (0.83 and 0.48 m off). In proportion to the
+shaking, which the page takes, one of them did not (0.16 m; the other 0.52 m).
+The mean was 0.16 m, not 0.20 m. This too was chosen on all 18.
+
+### Nothing in view
+
+A curtain or a bare wall from nearby gives the tracker no points. The motion
+sensors then carried the estimate on alone, up to 2 m/s, and the page drew rooms
+where it went: seen with the first plan on an iPhone. Now, after a second
+without a landmark, the position stays where something was last seen, and the page
+asks to go back there and hold still; no map is taken without landmarks. With
+the picture blank for 8 s in six of the rooms, whose filming went on meanwhile
+(the place held is then off by as much as the person walked, 0.4 to 1.9 m):
+
+| Position off, 3 to 8 s after the blank | Mean | Range |
+|---|---|---|
+| Motion sensors go on | 3.2 m | 1.6 to 4.9 m |
+| Held | 0.9 m | 0.2 to 2.2 m |
+
+Without a blank, the plans of the 18 rooms with a third and with half of the
+maps stayed as good: 12 of 36 with an overlap under 0.7, 13 before.
+
+
 `scripts/floor_plan/score_plan.py` lays a plan over the mesh and gives the
 overlap with the real room (common area over that of both, 1 at best). The
 planner used to look for the floor at least 0.8 m below where the walk
@@ -180,8 +205,8 @@ and the agreement about 5 s more, after the plan is shown.
 
 ## Limits
 
-- **No phone has made a plan live in a real home yet**, only recordings of real
-  rooms were used. A bare ceiling filling the picture cannot be measured: show
+- **No phone has finished a plan live in a real home yet**, only recordings of
+  real rooms were used. An iPhone got as far as a first room. A bare ceiling filling the picture cannot be measured: show
   where it meets a wall, and move while doing so. The sizes are estimates, not for contracts or
   building work.
 - Walls stand at right angles, and the ceiling is level and one height.

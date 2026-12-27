@@ -3,7 +3,7 @@
 // (depth-worker.js) a disparity map now and then, the planner
 // (plan-worker.js) joins them, and draw.js draws the plan. Nothing leaves the
 // phone.
-import { PhoneVio, posed, quatMatrix } from "./phone.js";
+import { PhoneVio, posed, sighted, quatMatrix } from "./phone.js";
 import { drawPlan } from "./draw.js";
 import { DOUBTFUL, corrected, measurable, metres, scales, wallOf } from "./measure.js";
 import { readDepthFile } from "./depth-file.js";
@@ -46,7 +46,7 @@ const TEXT = {
     settling: "All walls seen. Checking the sizes: look around a little more", roomDone: "✓ This room is done. Go to the next one, or press Finish",
     floor: "floor", up: "ceiling", wall: "walls", guessed: "Orange: guessed walls.", checking: "Checking the result…", sure: "Slightly other settings gave nearly the same shape.",
     again: "This plan may be wrong: film again.", unsure: "This plan may be wrong: slightly other settings gave another shape. Please film again, slowly, with the edges of walls and ceiling in the picture.",
-    lost: "Tracking restarted", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
+    lost: "Lost track of where you are. Go back to where you just were, point at furniture or a corner, and hold still", finishing: "Finishing…", done: "Done", empty: "Too little was seen for a plan",
     rooms: "rooms", total: "in all", ceiling: "ceiling", finish: "Finish", back: "Back", image: "Image", data: "Save the data", measure: "Fix sizes",
     measureTitle: (length) => `The blue wall: ${length} m on the plan. What did you measure?`, measureHow: "Along the wall, from corner to corner. All walls are corrected with it; the ceiling's height is not.",
     guessedWhy: "Orange walls were not seen; their place is a guess.", measureWhy: "With one wall along the room and one across it measured, both directions are right.",
@@ -77,7 +77,7 @@ const TEXT = {
     settling: "壁は全部映りました。寸法を確認中です。もう少し見回してください", roomDone: "✓ この部屋はOK。次の部屋へ行くか「完成」を押してください",
     floor: "床", up: "天井", wall: "壁", guessed: "オレンジの点線：推測した壁。", checking: "結果を検算中…", sure: "条件を少し変えて検算しても、ほぼ同じ形でした。",
     again: "この間取りは間違っているかもしれません。撮り直してください。", unsure: "この間取りは間違っているかもしれません（条件を少し変えると形が変わります）。壁と天井の境目を入れて、ゆっくり撮り直してください。",
-    lost: "追跡をやり直しました", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
+    lost: "位置を見失いました。さっきの場所に戻り、家具や部屋の角を映して、少し静止してください", finishing: "仕上げ中…", done: "完成", empty: "間取りを作るには、映った範囲が足りませんでした",
     rooms: "部屋", total: "合計", ceiling: "天井高", finish: "完成", back: "戻る", image: "画像保存", data: "データ保存", measure: "実測で補正",
     measureTitle: (length) => `青い壁：図では ${length} m。実際に測った長さは？`, measureHow: "壁に沿って、角から角までの長さを入れてください。すべての壁の寸法を直します（天井高は変わりません）。",
     guessedWhy: "オレンジの点線の壁は映っていないので、位置は推測です。", measureWhy: "縦と横の壁を1か所ずつ測って入力すると、両方の向きの寸法が合います。",
@@ -112,6 +112,7 @@ let measured = []; // walls somebody measured: see measure.js
 let drawn = []; // the walls on the paper, for tapping
 let asked = null; // the wall the dialog asks for
 let path = []; // [x, y] in the VIO's world
+let walked = []; // when, for each of them (ns)
 let times = []; // [s, x, y] of every pose of a demo
 let areas = []; // of the room the phone is in, after the last maps
 let guide = { text: null, done: false }; // what to do next
@@ -294,6 +295,7 @@ const phone = new PhoneVio(video, {
     plan = null;
     measured = [];
     path = [];
+    walked = [];
     times = [];
     areas = [];
     looks = [];
@@ -309,7 +311,7 @@ const phone = new PhoneVio(video, {
     status(mode === "demo" ? "" : T.still);
   },
   onFrame(t) {
-    if (looking !== null || planning || performance.now() - lastLook < LOOK_EVERY || !posed(phone.latest?.status ?? "wait")) return;
+    if (looking !== null || planning || performance.now() - lastLook < LOOK_EVERY || !sighted(phone.latest?.status)) return;
     // Without the network the demo has the maps of some frames only.
     if (!network && !demoData[demo]?.depth.maps.has(phone.demoFrame)) return;
     looking = t;
@@ -318,18 +320,29 @@ const phone = new PhoneVio(video, {
   },
   onResult(m) {
     timing.vio = smooth(timing.vio, m.ms);
-    const ok = posed(m.status);
+    // Without anything in view the pose soon drifts away: no walls from there.
+    const ok = sighted(m.status);
     planner.postMessage({ type: "frame", t: m.t, camera: ok ? m.camera : null, trackIds: m.trackIds, trackXY: m.trackXY, resets: m.resets });
     if (ok) {
       const at = [m.camera[4], m.camera[5]], last = path.at(-1);
       if (mode === "demo") times.push([m.t / 1e9, ...at]);
-      if (!last || Math.hypot(at[0] - last[0], at[1] - last[1]) > 0.05) path.push(at);
+      if (!last || Math.hypot(at[0] - last[0], at[1] - last[1]) > 0.05) {
+        path.push(at);
+        walked.push(m.t);
+      }
       const [dx, dy] = quatMatrix(m.camera).map((row) => row[2]), way = Math.atan2(dy, dx), old = looks.at(-1);
       if (!old || Math.abs(angle(way - old[2])) > 0.08 || Math.hypot(at[0] - old[0], at[1] - old[1]) > 0.3) looks.push([...at, way]);
     }
-    if (m.resets !== resets) status(T.lost);
+    if (m.resets !== resets) {
+      // It goes on from where it was a second ago.
+      while (walked.at(-1) > m.t - 1e9) {
+        walked.pop();
+        path.pop();
+      }
+    }
+    if (m.resets && !posed(m.status)) status(T.lost);
     else if (mode === "demo") status(guide.done ? guide.text : ""); // its walk follows nobody
-    else status(!ok ? T.still : (guide.text ?? T.first));
+    else status(!posed(m.status) ? T.still : (guide.text ?? T.first));
     resets = m.resets;
   },
   onEnd: finish,
@@ -337,8 +350,13 @@ const phone = new PhoneVio(video, {
 // The default suits long walks. In rooms it makes distances too short: with a
 // third of it, half as wrong in 18 real ones (docs/floor_plan.md).
 phone.imuNoise = 1 / 3;
+// With that noise, the default for walks made one of the 18 run away.
+phone.gyroJitterPower = 1;
 // Nobody films a room faster; a lost estimate is then noticed sooner.
 phone.maxSpeed = 2;
+// A curtain or a bare wall from nearby shows nothing to follow. In a room it is
+// better to stop and ask than to drift metres away on the motion sensors.
+phone.maxBlind = 1;
 
 function plotMap(t, width, map) {
   planning = true;
