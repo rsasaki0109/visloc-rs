@@ -8,7 +8,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use visloc_io::colmap::{parse_images_bin, parse_images_bin_names, parse_images_txt};
+use visloc_core::types::CameraModel;
+use visloc_io::colmap::{
+    parse_cameras_bin, parse_cameras_txt, parse_images_bin, parse_images_bin_names,
+    parse_images_txt,
+};
 
 use crate::bag::corrupt;
 use crate::sqlite;
@@ -20,6 +24,11 @@ pub use checks::diagnose_photos;
 pub enum PhotoError {
     #[error("{0} has no COLMAP database.db and no sparse/ model")]
     NotAProject(PathBuf),
+    #[error(
+        "{path} holds photos ({count}), but neither a COLMAP database.db nor a sparse/ model: \
+         run COLMAP on them first, then give the directory it wrote to"
+    )]
+    OnlyPhotos { path: PathBuf, count: usize },
     #[error("cannot read {path}: {message}")]
     Read { path: PathBuf, message: String },
 }
@@ -88,6 +97,15 @@ struct Model {
     points: u64,
 }
 
+/// The focal length that a model has for its photos.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Focal {
+    /// The usual one, over the longer side of the photo.
+    ratio: f64,
+    /// Every photo has a camera of its own.
+    own: bool,
+}
+
 /// A COLMAP project: a database, its models, or both.
 #[derive(Debug, Clone)]
 pub struct PhotoProject {
@@ -99,6 +117,8 @@ pub struct PhotoProject {
     sparse: Option<PathBuf>,
     /// The largest first.
     models: Vec<Model>,
+    /// Of the largest model; `None` if its lenses are fisheyes, or unknown.
+    focal: Option<Focal>,
     /// Photos on disk that the database does not know.
     unknown_files: Vec<String>,
 }
@@ -114,8 +134,15 @@ impl PhotoProject {
     /// directory laid out by COLMAP, by nerfstudio (`colmap/`) or by the 3DGS
     /// reference code (`distorted/`).
     pub fn open(path: &Path) -> Result<Self, PhotoError> {
-        let (database_path, sparse) =
-            find(path).ok_or_else(|| PhotoError::NotAProject(path.to_path_buf()))?;
+        let Some((database_path, sparse)) = find(path) else {
+            let mut files = Vec::new();
+            list_photos(path, "", 0, &mut files);
+            let path = path.to_path_buf();
+            return Err(match files.len() {
+                0 => PhotoError::NotAProject(path),
+                count => PhotoError::OnlyPhotos { path, count },
+            });
+        };
         let unfinished = database_path.as_deref().is_some_and(|path| {
             let mut wal = path.as_os_str().to_owned();
             wal.push("-wal");
@@ -129,6 +156,7 @@ impl PhotoProject {
             Some(best) if !unfinished => points_of(&best.dir)?,
             _ => HashMap::new(),
         };
+        let focal = models.first().and_then(|best| focal_of(&best.dir));
         let database = match &database_path {
             Some(path) if !unfinished => {
                 Some(Database::read(path, &points).map_err(|e| PhotoError::read(path, e))?)
@@ -144,6 +172,7 @@ impl PhotoProject {
             unfinished,
             sparse,
             models,
+            focal,
             unknown_files,
         })
     }
@@ -166,28 +195,22 @@ fn model_dirs(dir: &Path) -> Vec<PathBuf> {
 
 /// The database and the directory with the models, whichever there are.
 fn find(path: &Path) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
-    let sparse_of = |dir: &Path| {
-        let sparse = dir.join("sparse");
-        sparse.is_dir().then_some(sparse)
-    };
     if path.is_file() {
         if path.extension()? != "db" {
             return None;
         }
         let dir = path.parent().unwrap_or(Path::new(""));
-        return Some((Some(path.to_path_buf()), sparse_of(dir)));
+        return Some((Some(path.to_path_buf()), models_beside(dir)));
     }
+    let database_in = |dir: &Path| Some(dir.join("database.db")).filter(|d| d.is_file());
     for dir in [
         path.to_path_buf(),
         path.join("colmap"),
         path.join("distorted"),
     ] {
-        let database = dir.join("database.db");
-        if database.is_file() {
-            let sparse = sparse_of(&dir)
-                .or_else(|| sparse_of(path))
-                .or_else(|| (!model_dirs(&dir).is_empty()).then(|| dir.clone()));
-            return Some((Some(database), sparse));
+        if let Some(database) = database_in(&dir) {
+            let sparse = Some(path.join("sparse")).filter(|d| d.is_dir());
+            return Some((Some(database), models_beside(&dir).or(sparse)));
         }
     }
     let candidates = [
@@ -197,7 +220,30 @@ fn find(path: &Path) -> Option<(Option<PathBuf>, Option<PathBuf>)> {
         path.join("distorted/sparse"),
     ];
     let sparse = candidates.into_iter().find(|d| !model_dirs(d).is_empty())?;
-    Some((None, Some(sparse)))
+    // Some keep the database with the models, or in one of them.
+    let mut near = model_dirs(&sparse);
+    near.insert(0, sparse.clone());
+    Some((near.iter().find_map(|d| database_in(d)), Some(sparse)))
+}
+
+/// The directory with the models that belong to a database in `dir`.
+fn models_beside(dir: &Path) -> Option<PathBuf> {
+    let sparse = dir.join("sparse");
+    if sparse.is_dir() {
+        return Some(sparse);
+    }
+    if !has_model(dir) {
+        return (!model_dirs(dir).is_empty()).then(|| dir.to_path_buf());
+    }
+    // In `sparse/0`, the other models are beside it.
+    let absolute = fs::canonicalize(dir).ok()?;
+    let parent = absolute.parent().filter(|p| file_name(p) == "sparse");
+    Some(match (parent, dir.parent()) {
+        // Paths as they were given, where they can be.
+        (Some(_), Some(parent)) if file_name(parent) == "sparse" => parent.to_path_buf(),
+        (Some(parent), _) => parent.to_path_buf(),
+        (None, _) => dir.to_path_buf(),
+    })
 }
 
 fn file_name(path: &Path) -> String {
@@ -440,6 +486,48 @@ fn points_of(dir: &Path) -> Result<HashMap<String, Vec<bool>>, PhotoError> {
         on_point
     });
     Ok(names.into_iter().zip(on_point).collect())
+}
+
+fn focal_of(dir: &Path) -> Option<Focal> {
+    let (cameras, frames) = if dir.join("images.bin").is_file() {
+        (
+            parse_cameras_bin(&fs::read(dir.join("cameras.bin")).ok()?).ok()?,
+            parse_images_bin(&fs::read(dir.join("images.bin")).ok()?).ok()?,
+        )
+    } else {
+        let read = |name| fs::read_to_string(dir.join(name)).ok();
+        (
+            parse_cameras_txt(&read("cameras.txt")?).ok()?,
+            parse_images_txt(&read("images.txt")?).ok()?,
+        )
+    };
+    let ratios: HashMap<u64, f64> = cameras
+        .iter()
+        .filter(|c| {
+            use CameraModel::*;
+            matches!(
+                c.model,
+                Pinhole | SimplePinhole | SimpleRadial | Radial | OpenCv | FullOpenCv
+            )
+        })
+        .filter_map(|c| {
+            let side = c.width.max(c.height).max(1);
+            Some((c.id, c.params.first()? / f64::from(side)))
+        })
+        .collect();
+    let used: Vec<u64> = frames.iter().map(|f| f.frame.camera_id).collect();
+    let mut focals: Vec<f64> = used
+        .iter()
+        .filter_map(|id| ratios.get(id).copied())
+        .collect();
+    if focals.is_empty() || focals.len() < used.len() {
+        return None;
+    }
+    let distinct: HashSet<&u64> = used.iter().collect();
+    Some(Focal {
+        ratio: crate::recording::median(&mut focals),
+        own: used.len() > 1 && distinct.len() == used.len(),
+    })
 }
 
 /// The names in an `images.txt`: two lines for each image, the second one its

@@ -23,7 +23,8 @@ All notable changes to `visloc-rs` will be documented here.
   reference code lay them out. Tells photos that were never compared from
   photos that do not overlap, names the gap to fill, and warns when `sparse/0`
   is not the model to use. For a video that fell into pieces it lists where it
-  broke (docs/doctor.md).
+  broke, and it tells a focal length that hardly any lens has
+  (docs/doctor.md).
 - `config.vio_screen_new_landmarks` (Basalt VIO, off by default): at a keyframe
   that still sees at least this many landmarks, the new ones enter the solve
   only after the outlier filter has tested them.

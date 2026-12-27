@@ -234,7 +234,8 @@ visloc doctor my_project/          # or its database.db
 ```
 
 The project is a directory with `database.db` and `sparse/`, or with them in
-`colmap/` (nerfstudio) or `distorted/` (the 3DGS reference code). With only one
+`colmap/` (nerfstudio) or `distorted/` (the 3DGS reference code). A database
+inside `sparse/` or `sparse/0` is found as well. With only one
 of the two, the checks that need the other are left out. `--json` lists the
 photos of each finding.
 
@@ -246,7 +247,8 @@ photos of each finding.
 | `photos-disconnected` | The same, with every pair compared: the scene has a gap, and the names say where |
 | `photos-weak-overlap` | They match, but fewer than 30 features lie on the model's 3D points, which is what COLMAP needs for a pose |
 | `photos-not-posed` | They match well and were left out all the same |
-| `sequence-broken` | At least 50 photos taken one after the other, such as the frames of a video, fell into three or more pieces and most have no pose: names the places instead of judging each photo |
+| `sequence-broken` | At least 50 photos taken one after the other, such as the frames of a video, fell into three or more pieces with fewer than 100 matches across, and most have no pose: names the places instead of judging each photo |
+| `focal-length` | The largest model's usual focal length is one that hardly any lens has: under 0.3 or over 10 times the longer side of the photo. Its shape is suspect, even if every photo has a pose |
 | `mapper-stopped-early` | The largest model has fewer than 10 photos, although many more match each other |
 | `photos-few-features` | Blurred, dark, blank or masked |
 | `photos-not-read` | On disk, but not in the database |
@@ -344,10 +346,58 @@ and 4 videos spliced from three clips each.
 Filming the places again, which `sequence-broken` suggests, could not be tested
 on recorded videos. None of these projects comes from a user's failed run.
 
+#### Projects that users published
+
+74 COLMAP projects from Hugging Face with their `database.db`, as uploaded; about
+20 of them lack photos. Most are short shots from YouTube videos by one uploader,
+with a camera for every frame.
+
+- **`sparse/0` was not the model to use** in 5: in one it has 7 photos, and
+  another model all 912.
+- **`sequence-broken` was wrong.** It told five of them to film again where up to
+  3173 matches lie across the "break". Three of those were posed whole when
+  mapped again from the same matches. Places with 100 matches or more no longer
+  count. On the ADVIO walks, 10 that did fall apart are still told so.
+- **`focal-length` is new.** 12 have a focal length of 0.25 times the longer side
+  or less, or 15 times and more. Three of these have every photo posed, so
+  nothing else showed it. It raised no alarm on the ETH3D scenes, the ADVIO walks
+  and the 11 phone videos.
+- **An emptied database** was called an error in 2 in which every photo has a pose.
+
+16 of the YouTube shots were mapped again with COLMAP 4.2.1 from the same matches,
+for up to 28 minutes each. Photos in the largest model:
+
+| Shot | Photos | Published | Mapped again | One camera for all |
+| --- | --- | --- | --- | --- |
+| 1_10 | 118 | 18 * | 100 † | 118 |
+| 1_17 | 119 | 3 * | 81 † | 106 † |
+| 3_5 | 112 | 13 * | 19 * † | 83 † |
+| 3_7 | 104 | 3 | 95 | 104 |
+| 3_22 | 123 | 87 * | 81 | 123 * |
+| 3_30 | 122 | 10 * | 54 * † | none † |
+| 4_8 | 107 | 107 * | 107 | 107 |
+| 4_10 | 110 | 110 * | 53 † | 110 |
+| 4_18 | 110 | 4 * | 110 | 110 |
+| 4_19 | 110 | 61 | 85 † | 16 |
+| 5_31 | 110 | 3 * | 72 * † | 4 † |
+| 5_53 | 111 | 23 * | 111 * | 111 * |
+| 7_18 | 101 | 101 * | 101 | 101 |
+| 7_20 | 126 | 59 * | 126 * | 126 * |
+| 7_22 | 128 | 74 | 128 | 128 |
+| 7_24 | 136 | 102 | 93 | 104 |
+
+\* a focal length that `focal-length` reports. † stopped by the time limit.
+
+One camera for all posed 10 of 16 whole, 7 of them with a likely focal length, and
+did worse than mapping again as it was in 3. That is why the doctor now names it
+first, then a newer COLMAP, and `--Mapper.init_min_tri_angle 8` last: that option
+changed nothing in the 3 projects where it was suggested and tried. Each was mapped once, and
+nobody knows the true poses: a posed photo may still be in the wrong place.
+
 ### What it cannot see
 
 - **Wrong poses.** A photo that has a pose counts as good, except for
-  `no-parallax`. That includes two places joined because the same thing stands
+  `no-parallax` and `focal-length`. That includes two places joined because the same thing stands
   in both.
 - **Repeated structure and moving things.** `photos-not-posed` names them as
   causes to look for; it does not tell them apart.
