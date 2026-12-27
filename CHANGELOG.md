@@ -146,6 +146,10 @@ All notable changes to `visloc-rs` will be documented here.
   settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
   with real rooms 10 of 12 badly wrong plans were found that way, with 10
   warnings in the 60 others.
+- `bindings/plan-web`: no longer killed over and over on an iPhone, it is hoped:
+  loads nothing heavy when the page opens, runs an 8-bit network (27 MB) with
+  the runtime's smaller build where the CPU is used, uses the CPU on iPhones and
+  iPads, and says when the page was killed the time before.
 - `bindings/plan-web`: screens made anew. One button leads to your own room, by
   way of a page on how to film while the network loads; sizes show only once a
   room is done; a recording without a plan says what was missing and can be
@@ -464,6 +468,10 @@ All notable changes to `visloc-rs` will be documented here.
 ### Changed
 
 - `image` 0.25.10, from exactly 0.25.5 (#694).
+- `configs/basalt/variants/accurate_imu/config.json` averages 10 s at rest, not
+  0.5 s, and holds the gyroscope's bias to that mean. On a simulated flight of
+  250 s the heading is then at most 0.2 degrees off, from 0.5, and the
+  position 0.38 m on average, from 0.47. The robot must stand still that long.
 - `visloc_map_localize_node`'s `profile:=dynamic_indoor` no longer sets
   `fusion_drop_vio_after_gap_s` (it was 2). Measured again through the nodes
   with a correct simulated IMU, the gate cost 6 to 16 cm of maximum error
