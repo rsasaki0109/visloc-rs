@@ -303,8 +303,13 @@ every frame ([fisheye.md](fisheye.md#fiord-a-200-insta360-through-its-factory-ca
   headers are read), naming the photo, rather than putting the masked
   object back into those frames. A camera mask of another aspect stops it
   the same way.
-- **Not with `--equirect` or `--insv`**, whose images are cut from the
-  photos.
+- **With `--insv` and `--osv`** the masks are of the dual-fisheye frames in
+  `<out>/frames` (both lenses side by side; `000050.jpg` has `000050.png`):
+  run once with `--steps 0` to cut the frames, mask them, and run again,
+  which reuses them. Each lens face takes its part of its frame's mask,
+  written to `<out>/face_masks`. A `--camera-mask` holds both lenses too, and
+  suits whoever carries the camera.
+- **Not with `--equirect`**, whose images are cut from the photos.
 
 ## Large photo sets: `--stream-images`
 

@@ -18,6 +18,12 @@ All notable changes to `visloc-rs` will be documented here.
   recording: all 400 faces of 40 frames register, and the refined lenses are
   within 0.2% of the factory's focal lengths. `--imu VIDEO.OSV` also scales
   the model to metres; experimental, with no ground truth to check it against.
+- `gsplat_photos --masks` and `--camera-mask` work with `--insv` and `--osv`:
+  the masks are of the dual-fisheye frames, and each lens face takes its part
+  through the lens.
+- `gsplat_cpu_train --alpha-mask`, as `gsplat_train`'s: leaves the pixels
+  those masks hide out of the loss and the eval PSNR
+  (`TrainView::with_mask`).
 
 ### Fixed
 

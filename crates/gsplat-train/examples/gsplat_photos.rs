@@ -109,8 +109,9 @@ training:
   --masks DIR              per-image masks (PNG, zero = masked out; photo a.jpg's mask is
                            DIR/a.jpg.png or DIR/a.png, resized to the working images but of
                            their aspect): no SIFT keypoint is kept on a masked-out pixel, and
-                           the pixels are left out of the loss. Every photo needs a mask
-  --camera-mask FILE       one such mask for every photo (of their aspect), for what moves
+                           the pixels are left out of the loss. Every photo needs a mask.
+                           With --insv or --osv: a mask per dual-fisheye frame in <out>/frames
+  --camera-mask FILE       one such mask for every photo or frame (of their aspect), for what moves
                            with the camera (a tripod, a monopod); with --masks, a pixel is
                            masked out where either mask has it out
   --flip-mask              with --masks or --camera-mask: 255 is masked out instead, 0 kept
@@ -453,19 +454,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(lv) = live.as_mut() {
         lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
     }
-    // The held-out views' images, read once.
-    let held_out: Vec<_> = dataset
-        .eval
-        .iter()
-        .map(load_view_rgb_mask)
-        .collect::<Result<_, _>>()?;
+    // The held-out views' images, read once. A view masked out whole (a face
+    // that sees only whoever holds the camera) has no PSNR.
+    let mut held_out = Vec::new();
+    for v in &dataset.eval {
+        let (gt, valid) = load_view_rgb_mask(v)?;
+        if valid.as_ref().is_none_or(|v| v.contains(&true)) {
+            held_out.push((v, gt, valid));
+        }
+    }
     let held_out_psnr = |trainer: &mut Trainer| -> Option<f64> {
         (!held_out.is_empty()).then(|| {
-            let sum: f64 = dataset
-                .eval
+            let sum: f64 = held_out
                 .iter()
-                .zip(&held_out)
-                .map(|(v, (gt, valid))| {
+                .map(|(v, gt, valid)| {
                     psnr_masked(&trainer.render(&v.camera).rgb, gt, valid.as_deref())
                 })
                 .sum();
