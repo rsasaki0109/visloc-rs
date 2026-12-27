@@ -81,6 +81,10 @@ $ visloc doctor V1_01_easy
 
 It reads ROS 2 bags (MCAP and sqlite3, no ROS needed), EuRoC-layout recordings
 and Kalibr results: `visloc doctor my_bag/ --calib camchain-imucam.yaml`.
+
+**COLMAP used only some of your photos?** `visloc doctor my_project/` reads its
+`database.db` and `sparse/` and says why each photo was left out, which model
+to train on, and whether to match again or where to take more photos.
 **[What it checks, how well, and what it cannot see](docs/doctor.md)**.
 
 ## In a nutshell
@@ -247,7 +251,7 @@ ROS 2 nodes publish `map -> odom` for Nav2. Details:
 - [Results in detail](docs/results.md): every table, figure and run command
 - [Demo index](docs/demo_strategy.md) and [archived README details](docs/readme_details.md)
 - [Feature matrix](docs/feature_matrix.md), [API stability](docs/api_stability.md), [COLMAP compatibility](docs/colmap_compatibility.md), [migration notes](docs/migration.md)
-- [visloc doctor](docs/doctor.md): why SLAM fails on a recording
+- [visloc doctor](docs/doctor.md): why SLAM fails on a recording, and why COLMAP left photos out
 - [Store map](docs/store_map.md): shelves and products in 3D from a phone's walk
 - [Reproducibility contract](docs/reproducibility.md)
 - [Roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md)
