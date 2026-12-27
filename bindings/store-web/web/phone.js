@@ -14,6 +14,9 @@ const GYRO_AXES = {
 };
 
 export const posed = (status) => status !== "init" && status !== "wait";
+/** Whether the camera had a part in the pose: not the motion sensors alone, and
+ * not a pose the watchdog just rejected. */
+export const sighted = (status) => status === "track";
 
 export function quatMul(a, b) {
   return [
@@ -100,6 +103,10 @@ export class PhoneVio {
     this.speed = 1; // of the demo, at most
     this.imuNoise = 1; // of IMU_DEFAULT's white noise, with the camera
     this.maxSpeed = 3; // m/s, with the camera: faster, and the estimate starts over
+    // Seconds without anything in view, with the camera, after which it starts
+    // over where it last saw something. Infinite: the motion sensors carry it on.
+    this.maxBlind = Infinity;
+    this.gyroJitterPower = 3; // with the camera: see vio.rs
     this.capture = document.createElement("canvas");
     this.context = this.capture.getContext("2d", { willReadFrequently: true });
     this.history = []; // { t (ms), g }
@@ -236,7 +243,11 @@ export class PhoneVio {
     this.starting = true;
     this.worker.postMessage({
       type: "start", rig: this.rig, gpu: true, estimateEvery: 1, loops: false,
-      watchdog: { enabled: true, stillStart: !this.demo, stillHold: true, maxSpeed: this.demo ? 3 : this.maxSpeed },
+      watchdog: {
+        enabled: true, stillStart: !this.demo, stillHold: true, maxSpeed: this.demo ? 3 : this.maxSpeed,
+        ...(!this.demo && { gyroJitterPower: this.gyroJitterPower }),
+        ...(!this.demo && this.maxBlind < Infinity && { maxBlindSeconds: this.maxBlind, carryOver: false }),
+      },
     });
     if (!this.demo) {
       // The first frame's attitude averages the half second before it.

@@ -9,7 +9,8 @@
 //! cargo run --release --example replay -- <file.vrec> [--td-ms 0] [--noise-scale 1] \
 //!     [--bias-scale 1] [--fx F] [--no-watchdog] [--no-still-start] [--no-still-hold] \
 //!     [--set config.key=json ...] [--print-every 30] [--out traj.csv] \
-//!     [--tracks-out tracks.csv] [--skip-s 0.5] [--max-s 3] [--every 2] [--gpu] [--estimate-every 2] [--max-speed 3]
+//!     [--tracks-out tracks.csv] [--skip-s 0.5] [--max-s 3] [--every 2] [--gpu] [--estimate-every 2] [--max-speed 3] \
+//!     [--max-blind 1] [--gyro-jitter-power 3]
 //! ```
 //!
 //! `--bias-scale` scales only the bias random walks (on top of
@@ -20,6 +21,8 @@
 //! as the page tracks when filming at 60 fps without tracking at 60 Hz).
 //! `--no-still-start` starts without waiting for a still phone;
 //! `--no-still-hold` adds no zero velocity while the phone is held still.
+//! `--max-blind 1` starts over after a second without landmarks, as the floor
+//! plan's page does (without carrying the speed over).
 //! `--gpu` runs the frontend on the GPU (`src/gpu_flow.rs`), as the page can.
 //! `--out` writes one row per frame (pose, velocity, biases, tracks,
 //! landmarks in view, status); `--tracks-out` one row per tracked point
@@ -53,6 +56,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut gpu = false;
     let mut estimate_every: Option<u32> = None;
     let mut max_speed: Option<f64> = None;
+    let mut max_blind: Option<f64> = None;
+    let mut gyro_jitter_power: Option<i32> = None;
     let mut gpu_split = [0.0f64; 3];
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
@@ -66,6 +71,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--gpu" => gpu = true,
             "--estimate-every" => estimate_every = Some(next()?.parse()?),
             "--max-speed" => max_speed = Some(next()?.parse()?),
+            "--max-blind" => max_blind = Some(next()?.parse()?),
+            "--gyro-jitter-power" => gyro_jitter_power = Some(next()?.parse()?),
             "--print-every" => every = next()?.parse()?,
             "--set" => {
                 let kv = next()?;
@@ -128,6 +135,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(speed) = max_speed {
         session.watchdog.max_speed_m_s = speed;
+    }
+    if let Some(seconds) = max_blind {
+        session.watchdog.max_blind_s = seconds;
+        session.watchdog.carry_over = false;
+    }
+    if let Some(power) = gyro_jitter_power {
+        session.gyro_jitter_power = power;
     }
     if gpu {
         let ctx = visloc_wasm::gpu_flow::GpuContext::new_blocking()?;

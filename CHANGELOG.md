@@ -35,6 +35,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Floor plan page (`/plan/`): pointed at a curtain or a bare wall, with nothing
+  to follow, the position ran off for metres on the motion sensors alone. After
+  a second it now stops where it last saw something and asks to go back there.
+  With 8 blank seconds put into six real walks, the position was 0.2 to 2.2 m
+  off afterwards, not 1.6 to 4.9 m. Walls are no longer drawn from such poses
+  (`Watchdog::max_blind_s`, `setWatchdog({ maxBlindSeconds })`).
+- Browser VIO: turning the phone while tracking starts over no longer turns
+  everything after it: the restarted estimate faces where the gyroscope says.
 - Browser VIO (`bindings/wasm`): the gyroscope is also trusted more while a hand
   only sways the phone, where points slightly off tilted the estimate and made
   it too fast. Its noise now shrinks with the cube of the shaking. With the
