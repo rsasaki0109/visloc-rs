@@ -4,6 +4,14 @@ All notable changes to `visloc-rs` will be documented here.
 
 ## Unreleased
 
+### Added
+
+- `visloc doctor` on a COLMAP project says why photos were left out: reads
+  `database.db` and `sparse/` without COLMAP, also as nerfstudio and the 3DGS
+  reference code lay them out. Tells photos that were never compared from
+  photos that do not overlap, names the gap to fill, and warns when `sparse/0`
+  is not the model to use (docs/doctor.md).
+
 ### Fixed
 
 - Browser VIO (`bindings/wasm`): the gyroscope is also trusted more while a hand
