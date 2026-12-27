@@ -41,6 +41,10 @@ All notable changes to `visloc-rs` will be documented here.
 - `gsplat_photos --masks` and `--camera-mask` work with `--insv` and `--osv`:
   the masks are of the dual-fisheye frames, and each lens face takes its part
   through the lens.
+- `gsplat_photos --mask-people MODEL.onnx` (feature `people`) masks the people
+  in photos and videos, and the bags with them, with an RF-DETR Seg model
+  through ONNX Runtime (`visloc_objects::PeopleSegmenter`,
+  docs/photos_to_splat.md). No model is bundled.
 - `gsplat_cpu_train --alpha-mask`, as `gsplat_train`'s: leaves the pixels
   those masks hide out of the loss and the eval PSNR
   (`TrainView::with_mask`).

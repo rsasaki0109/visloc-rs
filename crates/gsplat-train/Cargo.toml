@@ -34,6 +34,9 @@ mesh = ["visloc-gsplat-core/mesh", "dep:rayon"]
 studio = ["gpu", "euroc", "visloc-gsplat-core/compressed-formats", "dep:serde_json"]
 # Raw EuRoC -> dataset via visloc-rs SIFT + incremental SfM (no COLMAP/Python).
 euroc = ["dep:rayon", "dep:visloc-slam", "dep:visloc-vision"]
+# Masks of the people in the photos from an RF-DETR Seg model
+# (`gsplat_photos --mask-people`): `ort` loads ONNX Runtime at run time.
+people = ["euroc", "dep:visloc-objects", "visloc-objects/onnx-inference"]
 
 [dependencies]
 bytemuck = { workspace = true, optional = true }
@@ -48,6 +51,7 @@ visloc-core = { path = "../core", version = "0.7.0" }
 visloc-gsplat-render = { path = "../gsplat-render", version = "0.7.0" }
 visloc-io = { path = "../io", version = "0.7.0" }
 visloc-ba-gpu = { path = "../ba-gpu", version = "0.7.0", optional = true }
+visloc-objects = { path = "../../pipelines/objects", version = "0.7.0", optional = true }
 visloc-sift-gpu = { path = "../sift-gpu", version = "0.7.0", optional = true }
 visloc-slam = { path = "../../pipelines/slam", version = "0.7.0", optional = true }
 visloc-vision = { path = "../vision", version = "0.7.0", optional = true }

@@ -114,6 +114,9 @@ training:
   --camera-mask FILE       one such mask for every photo or frame (of their aspect), for what moves
                            with the camera (a tripod, a monopod); with --masks, a pixel is
                            masked out where either mask has it out
+  --mask-people MODEL.onnx mask the people and the bags with them in every photo or frame, with
+                           an RF-DETR Seg model (needs --features people and ONNX Runtime,
+                           docs/photos_to_splat.md); the masks are kept in <out>/people_masks
   --flip-mask              with --masks or --camera-mask: 255 is masked out instead, 0 kept
 SfM:
   --max-size 1600          longest image side
@@ -201,6 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut video: Option<PathBuf> = None;
     let mut video_opts = VideoFrameOptions::default();
     let mut viewer_hold = false;
+    let mut people_model: Option<PathBuf> = None;
     let (mut back_images, mut back_camera, mut back_mask) = (None, None, None);
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
@@ -252,6 +256,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--masks" => sfm.mask_dir = Some(PathBuf::from(next()?)),
             "--camera-mask" => sfm.camera_mask = Some(PathBuf::from(next()?)),
             "--flip-mask" => sfm.mask_flip = true,
+            // Those masks for the people in the photos, made here.
+            "--mask-people" => people_model = Some(PathBuf::from(next()?)),
             "--max-keypoints" => sfm.sift_max_keypoints = next()?.parse()?,
             // Extra SIFT settings, e.g. `--sift-opt affine=1 --sift-opt
             // domain_size_pooling=1` for strongly oblique / wide-baseline photos.
@@ -324,6 +330,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) if back_mask.is_none() => None,
         _ => return Err("--back-images and --back-camera go together".into()),
     };
+    if people_model.is_some() {
+        if !cfg!(feature = "people") {
+            return Err("--mask-people needs a build with --features people".into());
+        }
+        if sfm.mask_dir.is_some() || sfm.mask_flip {
+            return Err("--mask-people takes the place of --masks and --flip-mask".into());
+        }
+        if sfm.equirect || sfm.equirect_native || sfm.back_lens.is_some() {
+            return Err("--mask-people does not combine with --equirect or --back-images".into());
+        }
+    }
     let out = out.ok_or("--out <work dir> is required (--help for usage)")?;
     std::fs::create_dir_all(&out)?;
     if viewer_hold && viewer.is_none() {
@@ -398,6 +415,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("--images <folder> or --video is required (--help for usage)".into())
         }
     };
+    #[cfg(feature = "people")]
+    if let Some(model) = &people_model {
+        let t = Instant::now();
+        let masks = out.join("people_masks");
+        let mut segmenter =
+            visloc_objects::PeopleSegmenter::load_from_path(model, Default::default())?;
+        let (written, kept) = visloc_gsplat_train::people::write_people_masks(
+            &images,
+            &masks,
+            &mut segmenter,
+            &mut |m: &str| println!("{m}"),
+        )?;
+        println!(
+            "people: wrote {written} masks into {}, reused {kept} ({:.1} s)",
+            masks.display(),
+            t.elapsed().as_secs_f64()
+        );
+        sfm.mask_dir = Some(masks);
+    }
     let t0 = Instant::now();
     if insv_calibrate {
         if sfm.insv.is_none() {

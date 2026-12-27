@@ -525,7 +525,7 @@ pub fn exif_focal_35mm(bytes: &[u8]) -> Option<f64> {
 }
 
 /// Decode `bytes` (the file at `path`) upright, as RGB8.
-fn load_oriented(path: &Path, bytes: &[u8]) -> Result<image::RgbImage, EurocError> {
+pub(crate) fn load_oriented(path: &Path, bytes: &[u8]) -> Result<image::RgbImage, EurocError> {
     use image::ImageDecoder;
     let err = |source| EurocError::Image {
         path: path.to_path_buf(),
@@ -1577,7 +1577,7 @@ fn write_lens_faces(
 }
 
 /// The images in `dir` (by extension, [`IMAGE_EXTENSIONS`]), sorted.
-fn list_images(dir: &Path) -> Result<Vec<PathBuf>, EurocError> {
+pub(crate) fn list_images(dir: &Path) -> Result<Vec<PathBuf>, EurocError> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|source| EurocError::Io {
             path: dir.to_path_buf(),
