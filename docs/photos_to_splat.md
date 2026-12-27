@@ -311,7 +311,7 @@ every frame ([fisheye.md](fisheye.md#fiord-a-200-insta360-through-its-factory-ca
   suits whoever carries the camera.
 - **Not with `--equirect`**, whose images are cut from the photos.
 
-### People: `--mask-people`
+### Masking people automatically
 
 `--mask-people MODEL.onnx` makes those masks itself, for the people in the
 photos or frames and the backpacks, handbags and suitcases with them. It

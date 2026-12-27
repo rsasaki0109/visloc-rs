@@ -152,7 +152,7 @@ blurred where few frames saw it. What the masks miss stays: the suitcase and
 bags of masked passers-by float on their own, so mask those too.
 
 `--mask-people MODEL.onnx` does that by itself
-([setup](photos_to_splat.md#people---mask-people)): in place of `--masks` and
+([setup](photos_to_splat.md#masking-people-automatically)): in place of `--masks` and
 `--camera-mask` above, it masks the people and the bags with them in every
 frame, in 166 s for the forty. All 400 faces register, with 11% of the
 keypoints dropped, and the passers-by, their suitcase and their bag are gone.
