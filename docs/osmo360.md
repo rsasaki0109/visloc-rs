@@ -117,14 +117,36 @@ gsplat_cpu_train --data run --strategy brush --steps 7000 --max-gaussians 400000
 
 On the forty frames above (10 s, 400 faces of 640 px, SfM with `--window 4
 --max-keypoints 2500 --exhaustive-max 0`) and 4 vCPUs, SfM took 3.8 minutes
-and training 28 minutes, to 397,595 gaussians. Every eighth face is held out;
-the other faces of its frame are trained on:
+and training 28 minutes, to 397,595 gaussians, at 25.87 dB on the held-out
+faces (every eighth; the other faces of its frame are trained on). The faces
+that look down at the person holding the camera, who moves with it and
+cannot be fitted, are at 20.33 dB, the others at 25.69–30.54.
 
-| Held-out faces | PSNR (dB) |
-| --- | ---: |
-| All 50 | 25.87 |
-| First lens, down (the person holding the camera) | 20.10 |
-| The other four directions | 24.97–28.51 |
+## Leaving people out
 
-Passers-by leave ghosts, and the person holding the camera, who moves with
-it, cannot be fitted: `--osv` takes no masks.
+Run once with `--steps 0`, which leaves the dual-fisheye frames in
+`run/frames`, make a mask of the people for each with any segmenter (black =
+left out, both lenses side by side as in the frame), and run again with it.
+`--camera-mask` adds one mask for every frame, for whoever holds the camera
+([photos_to_splat.md](photos_to_splat.md)):
+
+```text
+gsplat_photos --osv VIDEO.OSV --out run --frame-step 25 --steps 0 --cpu --max-size 640 \
+    --masks people --camera-mask holder.png
+gsplat_cpu_train --data run --alpha-mask --strategy brush --steps 7000 --max-gaussians 400000 --out run/scene.ply
+```
+
+On the same forty frames, masked by an off-the-shelf COCO segmenter's
+"person" class and a camera mask drawn from where it found one in 40% of the
+frames, all 400 faces still register, with 24% of the keypoints dropped, and
+training takes 23 minutes. PSNR of the held-out faces:
+
+| Pixels | No masks | Masks |
+| --- | ---: | ---: |
+| All | 25.87 | – |
+| Those the masks keep | 29.16 | 29.29 |
+
+So the gain is not in the static scene, which was as good without masks, but
+in what the people hid: their ghosts are gone, with the floor in their place,
+blurred where few frames saw it. What the masks miss stays: the suitcase and
+bags of masked passers-by float on their own, so mask those too.
