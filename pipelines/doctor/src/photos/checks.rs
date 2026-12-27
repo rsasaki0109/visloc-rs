@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use super::{Database, Model, PhotoProject};
+use super::{Database, Model, Pair, PhotoProject};
 use crate::report::{Report, Severity};
 
 /// Fewer matches than this and COLMAP's mapper ignores the pair
@@ -207,8 +207,14 @@ fn database_checks(project: &PhotoProject, db: &Database, report: &mut Report) {
     if best.is_none() {
         no_model(project, db, report);
     }
+    if let Some(best) = best {
+        early_stop(&graph, best, report);
+    }
     // The database is in order; what follows is about single photos.
-    left_out(&graph, project, report);
+    let rest = few_features(&graph, report);
+    if !broken_sequence(&graph, project, report) {
+        left_out(&graph, rest, project, report);
+    }
     let share = covered as f64 / count as f64;
     geometry(db, report);
     cameras(db, share, report);
@@ -277,14 +283,11 @@ fn no_model(project: &PhotoProject, db: &Database, report: &mut Report) {
     report.error("model-missing", "sparse/ is empty", why, fix);
 }
 
-/// Says why each photo that has no pose has none.
-fn left_out(graph: &Graph, project: &PhotoProject, report: &mut Report) {
+/// Reports the photos without a pose that have too few features, and gives
+/// the others without a pose.
+fn few_features(graph: &Graph, report: &mut Report) -> Vec<bool> {
     let db = graph.db;
     let mut rest: Vec<bool> = graph.main.iter().map(|&m| !m).collect();
-    if !rest.contains(&true) {
-        return;
-    }
-
     let mut counts: Vec<f64> = db
         .photos
         .iter()
@@ -305,12 +308,144 @@ fn left_out(graph: &Graph, project: &PhotoProject, report: &mut Report) {
             &poor,
             format!("{} left out for lack of features", photos(poor.len())),
             format!(
-                "{} have at most {} features; the usual photo has {usual:.0}",
+                "{}: at most {} features; the usual photo has {usual:.0}",
                 graph.runs(&poor),
                 most.unwrap_or(0),
             ),
             "They are blurred, dark, blank or masked. Take them again, or leave them out if nothing is missing without them.".into(),
         );
+    }
+    rest
+}
+
+/// The mapper gave up although many photos match.
+fn early_stop(graph: &Graph, best: &Model, report: &mut Report) {
+    let parts = components(graph.db, &vec![true; graph.db.photos.len()]);
+    let largest = parts.first().map_or(0, Vec::len);
+    // COLMAP drops models of fewer than 10 photos when it has a larger one.
+    if best.photos.len() >= 10 || largest < 10 || largest < 3 * best.photos.len() {
+        return;
+    }
+    report.error(
+        "mapper-stopped-early",
+        "The mapper stopped almost at once",
+        format!(
+            "the largest model, {}, has {}, but {} hang together by their matches",
+            best.name,
+            photos(best.photos.len()),
+            photos(largest),
+        ),
+        "Run `colmap mapper` again with --Mapper.init_min_tri_angle 8 (it is 16), so that it finds another pair to start from.",
+    );
+}
+
+/// Photos taken one after the other, such as the frames of a video: says where
+/// the sequence breaks instead of judging each photo. `false` when they are
+/// not a sequence, or most of it holds; single photos matter then.
+fn broken_sequence(graph: &Graph, project: &PhotoProject, report: &mut Report) -> bool {
+    let db = graph.db;
+    let count = db.photos.len();
+    let left: Vec<usize> = (0..count).filter(|&i| !graph.main[i]).collect();
+    if count < 50 || 2 * left.len() <= count {
+        return false;
+    }
+    let next = |p: &&Pair| p.b == p.a + 1 && p.inliers >= LINK;
+    if 10 * db.pairs.iter().filter(next).count() < 7 * (count - 1) {
+        return false;
+    }
+
+    // Each photo's largest model, or else the photos it hangs together with.
+    let mut piece: Vec<Option<usize>> = db
+        .photos
+        .iter()
+        .map(|p| {
+            project
+                .models
+                .iter()
+                .position(|m| m.photos.contains(&p.name))
+        })
+        .collect();
+    let unposed: Vec<bool> = piece.iter().map(Option::is_none).collect();
+    for (n, part) in components(db, &unposed).iter().enumerate() {
+        for &i in part {
+            piece[i] = Some(project.models.len() + n);
+        }
+    }
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..count {
+        match runs.last_mut() {
+            Some((_, last)) if piece[*last] == piece[i] => *last = i,
+            _ => runs.push((i, i)),
+        }
+    }
+    // A photo or two do not make a piece; they are lost at a break. With them
+    // gone, the runs around them may be one.
+    runs.retain(|(first, last)| last - first >= 2);
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    for (first, last) in runs {
+        match pieces.last_mut() {
+            Some((_, end)) if piece[*end] == piece[first] => *end = last,
+            _ => pieces.push((first, last)),
+        }
+    }
+    // Two pieces are told as well by their photos.
+    if pieces.len() < 3 {
+        return false;
+    }
+
+    let mut breaks = Vec::new();
+    for w in pieces.windows(2) {
+        let (before, after) = (w[0].1, w[1].0);
+        // Not where the camera came by again later.
+        let near =
+            |p: &&Pair| (p.a <= before && p.b >= after) && (p.a + 10 > before && p.b < after + 10);
+        let across = db.pairs.iter().filter(near).map(|p| p.inliers).max();
+        // Never compared: then the matcher is to blame, not the place.
+        let Some(across) = across else {
+            return false;
+        };
+        breaks.push(format!(
+            "{} and {} ({} across)",
+            graph.name(before),
+            graph.name(after),
+            match across {
+                0 => "no matches".into(),
+                n => format!("at most {n} matches"),
+            }
+        ));
+    }
+    let mut evidence = format!(
+        "{} of {count} are in {}. It breaks between {}",
+        count - left.len(),
+        graph.main_name,
+        breaks
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if breaks.len() > 8 {
+        evidence += &format!(" and at {} more places", breaks.len() - 8);
+    }
+    let fix = "Look at the photos there and film these places again: slower, moving sideways rather than turning, and away from blank walls and passers-by. More frames of the same video, or matching every pair, seldom join the pieces of a walk; matching every pair can where the camera came back to a place.";
+    let title = format!("The sequence falls into {} pieces", pieces.len());
+    graph.push(
+        report,
+        "sequence-broken",
+        &left,
+        title,
+        evidence,
+        fix.into(),
+    );
+    true
+}
+
+/// Says why each photo in `rest`, which has no pose, has none.
+fn left_out(graph: &Graph, rest: Vec<bool>, project: &PhotoProject, report: &mut Report) {
+    let db = graph.db;
+    if !rest.contains(&true) {
+        return;
     }
 
     let mut groups: Vec<Group> = components(db, &rest)
@@ -382,9 +517,13 @@ fn left_out(graph: &Graph, project: &PhotoProject, report: &mut Report) {
             report,
             "photos-weak-overlap",
             &these,
-            format!("{} overlap the others too little", photos(these.len())),
             format!(
-                "{} have at most {} {what} {}, and a pose takes {POSE}",
+                "{} overlap{} the others too little",
+                photos(these.len()),
+                if these.len() == 1 { "s" } else { "" }
+            ),
+            format!(
+                "{}: at most {} {what} {}, and a pose takes {POSE}",
                 graph.runs(&these),
                 best(&weak),
                 graph.main_name,
@@ -405,7 +544,7 @@ fn left_out(graph: &Graph, project: &PhotoProject, report: &mut Report) {
             &these,
             format!("{} left out although they match", photos(these.len())),
             format!(
-                "{} have up to {} {what} {}, and a pose takes {POSE}{}",
+                "{}: up to {} {what} {}, and a pose takes {POSE}{}",
                 graph.runs(&these),
                 best(&strong),
                 graph.main_name,
@@ -614,8 +753,9 @@ fn geometry(db: &Database, report: &mut Report) {
     if all < 10 {
         return;
     }
+    // A camera that only turned gives 100%; a good walk around flowerpots 88%.
     let share = flat as f64 / all as f64;
-    if share > 0.8 {
+    if share > 0.95 {
         report.warning(
             "no-parallax",
             "The photos show almost no depth",
@@ -709,6 +849,76 @@ mod tests {
             pair.config = 6;
         }
         assert_eq!(diagnose_photos(&turned).problems(), ["no-parallax"]);
+    }
+
+    fn model(name: &str, photos: std::ops::Range<usize>) -> Model {
+        Model {
+            name: name.into(),
+            dir: Default::default(),
+            photos: photos.map(|i| format!("{i}.jpg")).collect(),
+            points: 1000,
+        }
+    }
+
+    /// A walk of 60 photos, each matching the next two, but for a break
+    /// between 29 and 30.
+    fn walk() -> PhotoProject {
+        project(60, |a, b| match b - a {
+            1 | 2 if (a < 30) == (b < 30) => 200,
+            _ => 0,
+        })
+    }
+
+    #[test]
+    fn a_walk_that_breaks_is_told_as_one() {
+        let mut walk = walk();
+        walk.models = vec![model("sparse/0", 0..25), model("sparse/1", 32..55)];
+        let report = diagnose_photos(&walk);
+        assert_eq!(report.problems(), ["sequence-broken", "models-split"]);
+        let finding = &report.findings[0];
+        assert!(finding.title.ends_with("into 4 pieces"), "{report}");
+        // 25 to 29 and 55 to 59 have no pose.
+        for text in [
+            "24.jpg and 25.jpg",
+            "29.jpg and 32.jpg",
+            "54.jpg and 55.jpg",
+        ] {
+            assert!(finding.evidence.contains(text), "{text}: {report}");
+        }
+        assert!(finding.evidence.contains("32.jpg (no matches across)"));
+        assert_eq!(finding.images.len(), 35);
+    }
+
+    #[test]
+    fn a_walk_that_mostly_holds_is_judged_by_photo() {
+        let mut walk = walk();
+        walk.models = vec![model("sparse/0", 0..30)];
+        walk.database.as_mut().unwrap().photos.truncate(36);
+        let pairs = &mut walk.database.as_mut().unwrap().pairs;
+        pairs.retain(|p| p.b < 36);
+        assert_eq!(diagnose_photos(&walk).problems(), ["photos-disconnected"]);
+    }
+
+    #[test]
+    fn a_walk_never_compared_across_a_break_needs_matching() {
+        let mut walk = walk();
+        walk.models = vec![model("sparse/0", 0..25), model("sparse/1", 32..55)];
+        let pairs = &mut walk.database.as_mut().unwrap().pairs;
+        pairs.retain(|p| (p.a < 30) == (p.b < 30));
+        let report = diagnose_photos(&walk);
+        assert!(report.has("photos-not-compared"), "{report}");
+        assert!(!report.has("sequence-broken"), "{report}");
+    }
+
+    #[test]
+    fn a_tiny_model_is_the_mappers_fault() {
+        let mut walk = walk();
+        walk.models = vec![model("sparse/0", 3..5)];
+        let report = diagnose_photos(&walk);
+        assert_eq!(
+            report.problems(),
+            ["mapper-stopped-early", "sequence-broken"]
+        );
     }
 
     #[test]
