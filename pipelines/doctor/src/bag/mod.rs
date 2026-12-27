@@ -39,7 +39,7 @@ pub struct TopicSelection {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Location {
     Mcap(mcap::Location),
-    Sqlite(sqlite::Location),
+    Sqlite(crate::sqlite::Location),
 }
 
 /// One image in a bag.
@@ -148,7 +148,7 @@ pub(crate) fn open(
         let read = read_up_to(&mut handle, &mut magic).map_err(io)?;
         let scan = if magic.starts_with(&mcap::MAGIC) {
             mcap::scan(&shared).map_err(io)?
-        } else if magic.starts_with(sqlite::MAGIC) {
+        } else if magic.starts_with(crate::sqlite::MAGIC) {
             let wal = PathBuf::from(format!("{}-wal", file.display()));
             if wal.metadata().is_ok_and(|m| m.len() > 0) {
                 return Err(bag_error(
@@ -525,13 +525,13 @@ fn read_up_to(file: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
 }
 
 /// `length` bytes at `offset`; fewer only at the end of the file.
-fn read_at(file: &mut File, offset: u64, length: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn read_at(file: &mut File, offset: u64, length: usize) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut out = Vec::new();
     file.take(length as u64).read_to_end(&mut out)?;
     Ok(out)
 }
 
-fn corrupt(message: &str) -> io::Error {
+pub(crate) fn corrupt(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }

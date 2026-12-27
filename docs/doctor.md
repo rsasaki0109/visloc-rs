@@ -1,5 +1,8 @@
 # visloc doctor
 
+It answers two questions: why SLAM fails on a recording (below), and
+[why COLMAP left photos out](#why-colmap-left-photos-out).
+
 Visual-inertial SLAM on one's own sensor fails the same way for many reasons:
 it drifts off within seconds, or resets over and over. The SLAM cannot say
 why. Most of the reasons are in the recording or its calibration, though, and
@@ -210,3 +213,84 @@ tried on many low-cost sensors yet. If the doctor misses or misjudges a
 recording of yours, please
 [open an issue](https://github.com/rsasaki0109/visloc-rs/issues) with its
 `--json` output.
+
+## Why COLMAP left photos out
+
+COLMAP, and the 3D Gaussian Splatting tools built on it, may pose only some of
+the photos and not say why. `visloc doctor` reads what COLMAP leaves behind and
+says it for each photo: in milliseconds, without COLMAP and without the photos.
+
+```bash
+visloc doctor my_project/          # or its database.db
+```
+
+```text
+✗ Of 2 models, the first is not the one to use  [model-choice]
+    sparse/1 has 20 photos, sparse/0 has 12 photos
+    → Use sparse/1. Many tools take sparse/0 without looking, ...
+✗ 6 photos overlap the others too little  [photos-weak-overlap]
+    DSC_0236.JPG to DSC_0241.JPG (6) have at most 26 features on 3D points of sparse/1, and a pose takes 30
+    → ...
+```
+
+The project is a directory with `database.db` and `sparse/`, or with them in
+`colmap/` (nerfstudio) or `distorted/` (the 3DGS reference code). With only one
+of the two, the checks that need the other are left out. `--json` lists the
+photos of each finding.
+
+| Finding | Meaning |
+| --- | --- |
+| `model-choice` | COLMAP built several models and `sparse/0`, which many tools take, is not the largest |
+| `models-split` | Several models, `sparse/0` is the largest |
+| `photos-not-compared` | Photos without a match in the model, and the matcher skipped pairs: match again before taking new ones |
+| `photos-disconnected` | The same, with every pair compared: the scene has a gap, and the names say where |
+| `photos-weak-overlap` | They match, but fewer than 30 features lie on the model's 3D points, which is what COLMAP needs for a pose |
+| `photos-not-posed` | They match well and were left out all the same |
+| `photos-few-features` | Blurred, dark, blank or masked |
+| `photos-not-read` | On disk, but not in the database |
+| `no-parallax` | The camera only turned, or saw one flat surface. COLMAP may pose all the photos then, at made-up places |
+| `camera-per-photo` | Every photo has its own focal length to estimate |
+| `features-missing`, `matches-missing`, `matches-unverified`, `model-missing` | A step was not run, or gave nothing |
+| `database-unfinished`, `model-other-database` | COLMAP was killed or still runs; model and database of different runs |
+
+Where to take more photos is told by file names, so it assumes that they follow
+the order in which the photos were taken.
+
+### How well it finds the reason
+
+Measured 2026-12-27 with COLMAP 4.2.1 on four ETH3D scenes (office, relief,
+courtyard and electro: 26 to 45 photos, shrunk to 1200 px, every pair matched).
+
+**Good projects raise no alarm.** relief and courtyard, where COLMAP posed every
+photo, have no errors and no warnings.
+
+**Two real failures.** COLMAP left out 6 of 26 photos of office and 5 of 45 of
+electro. The doctor blames too little overlap: at most 26 and 20 features on
+3D points, where a pose takes 30. Counting them with pycolmap gives the same
+numbers. What the doctor then suggests, features from larger photos (2400 px),
+brought back all 6 in office and 1 of the 5 in electro. In office COLMAP then
+wrote a `sparse/0` of 6 photos and a `sparse/1` of all 26, which is what
+`model-choice` is for.
+
+**Broken ones are named.** Each scene was broken in 13 ways, and the finding that
+names the fault came out in all 52: three photos darkened; three blurred;
+photos of another scene mixed in; the first and the largest model swapped; a
+third of the photos never compared with the rest; no matches; matches without
+the geometric check; no features; a photo added later; no model; another
+scene's database; COLMAP still writing; a camera that only turned.
+
+The checks were corrected while looking at these four scenes: the turning
+camera was missed at first, because COLMAP posed all of its photos, and the
+limit for too few features was lowered. No scene was kept back for a final test, and none of
+these projects comes from a user's failed run.
+
+### What it cannot see
+
+- **Wrong poses.** A photo that has a pose counts as good, except for
+  `no-parallax`.
+- **Repeated structure and moving things.** `photos-not-posed` names them as
+  causes to look for; it does not tell them apart.
+- **The photos themselves.** It counts their features and does not open them,
+  so blur, darkness and blank walls get the same finding.
+- Mapper settings other than COLMAP's defaults: the limits of 15 and 30
+  matches are the defaults of the incremental mapper.
