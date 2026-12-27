@@ -104,3 +104,27 @@ first 10 s by at most 0.8%.
 
 **The scale's accuracy is not known**: the recording has no ground truth. It
 is opt-in until it has been compared with a known length.
+
+## Without a GPU
+
+The faces are plain pinhole images, so the CPU trainer
+([gsplat_cpu_trainer.md](gsplat_cpu_trainer.md)) takes them as they are:
+
+```text
+gsplat_photos --osv VIDEO.OSV --out run --frame-step 25 --steps 0 --cpu --max-size 640
+gsplat_cpu_train --data run --strategy brush --steps 7000 --max-gaussians 400000 --out run/scene.ply
+```
+
+On the forty frames above (10 s, 400 faces of 640 px, SfM with `--window 4
+--max-keypoints 2500 --exhaustive-max 0`) and 4 vCPUs, SfM took 3.8 minutes
+and training 28 minutes, to 397,595 gaussians. Every eighth face is held out;
+the other faces of its frame are trained on:
+
+| Held-out faces | PSNR (dB) |
+| --- | ---: |
+| All 50 | 25.87 |
+| First lens, down (the person holding the camera) | 20.10 |
+| The other four directions | 24.97–28.51 |
+
+Passers-by leave ghosts, and the person holding the camera, who moves with
+it, cannot be fitted: `--osv` takes no masks.
