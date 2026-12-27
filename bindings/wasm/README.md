@@ -555,6 +555,14 @@ already twice too high, and carrying it over raised the mean ATE of nine such
 runs from 2.6 m to 3.0 m. An error in the speed carried over mostly stays at
 a steady speed.
 
+Until 20 points are back the motion sensors carry the estimate on alone, in a
+long blank stretch for metres. The floor plan's page, whose user stays in a
+room, sets a limit (`Watchdog::max_blind_s`, 1 s, without carrying over;
+`replay --max-blind 1`): the position then stays where something was last seen,
+until the phone is held still or moves with points in view
+([floor_plan.md](../../docs/floor_plan.md#nothing-in-view)). In every restart
+the new estimate faces where the gyroscope says the phone has turned to since.
+
 ### Holding still among people
 
 With the phone held still, a monocular-inertial window barely observes its

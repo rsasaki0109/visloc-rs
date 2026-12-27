@@ -138,8 +138,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut times = Vec::new();
     for (i, row) in rows.enumerate() {
         let f: Vec<&str> = row.split(',').collect();
-        if matches!(f[status], "wait" | "init") {
-            continue; // no pose yet
+        if matches!(f[status], "wait" | "init" | "coast") || f[status].starts_with("reset") {
+            continue; // no pose yet, or none that the camera had a part in
         }
         let v = columns
             .iter()

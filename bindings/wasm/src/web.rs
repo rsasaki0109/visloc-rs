@@ -383,7 +383,8 @@ impl Vio {
     }
 
     /// Watchdog settings, any of `{ enabled, maxSpeed, maxGyroBias,
-    /// maxAccelBias, maxUnconnectedSeconds, carryOver, stillStart, stillHold }`
+    /// maxAccelBias, maxUnconnectedSeconds, maxBlindSeconds, carryOver,
+    /// stillStart, stillHold, gyroJitterPower }`
     /// (`carryOver`: after a reset for lost landmarks, go on at the speed
     /// from before it;
     /// `stillStart`: wait for the phone to be held still before each
@@ -408,8 +409,14 @@ impl Vio {
         if let Some(v) = get(&options, "maxUnconnectedSeconds").as_f64() {
             w.max_unconnected_s = v;
         }
+        if let Some(v) = get(&options, "maxBlindSeconds").as_f64() {
+            w.max_blind_s = v;
+        }
         if let Some(v) = get(&options, "carryOver").as_bool() {
             w.carry_over = v;
+        }
+        if let Some(v) = get(&options, "gyroJitterPower").as_f64() {
+            self.session.gyro_jitter_power = v as i32;
         }
         if let Some(v) = get(&options, "stillStart").as_bool() {
             self.session.still_start.enabled = v;
