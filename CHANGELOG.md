@@ -2,6 +2,15 @@
 
 All notable changes to `visloc-rs` will be documented here.
 
+## Unreleased
+
+### Fixed
+
+- Browser VIO (`bindings/wasm`): the gyroscope is also trusted more while a hand
+  only sways the phone, where points slightly off tilted the estimate and made
+  it too fast. Its noise now shrinks with the cube of the shaking. With the
+  camera's clock 30 ms off, slow walks get worse.
+
 ## 0.7.0 - 2026-12-26
 
 ### Breaking changes

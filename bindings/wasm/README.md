@@ -313,7 +313,7 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   a small timing error makes of a shaking phone's rotation, which grows with
   the angular acceleration. When the RMS of that over the last 0.3 s (between
   means over 15 ms, so that a faster sensor's noise does not count) is under
-  4 rad/s², the density shrinks in proportion, down to a tenth. Walking has a
+  4 rad/s², the density shrinks with its cube, down to a tenth. Walking has a
   median of 4 to 15 rad/s² on ADVIO, a smooth turn 1 to 2. In such a turn on
   advio-01, blurred and with people crossing, the landmarks fell from about
   200 to a few, and those outweighed the gyroscope: the estimate tilted by
@@ -334,6 +334,23 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   With this density its slow flight high in the warehouse got worse (medians
   over three starts of 0.73, 0.51 and 0.15 m became 1.06, 0.81 and 0.22 m):
   the shaking stays under the limit there throughout.
+
+  The table was measured with the density in proportion to the shaking. That
+  left it at 0.4 while a hand sways the phone (1.5 rad/s² in the simulator),
+  and points slightly off in a crowded street still tilted the estimate.
+  Mean ATE with the shaking's first, second and third power:
+
+  | | 1 | 2 | 3 |
+  |---|---:|---:|---:|
+  | Simulator, street with people, swaying hand, 6 walks not used to choose it, 3 starts each | 0.45 m | 0.24 m | 0.19 m |
+  | Simulator, 14 other recordings, 2 starts each | 0.099 m | 0.096 m | 0.097 m |
+  | ADVIO, 42 stretches of 40 s, 7 walks | 0.877 m | 0.877 m | 0.875 m |
+  | advio-01, 42 starts (clock 0 or ±10 ms off): ran away | 1 | 0 | 0 |
+  | ADVIO, 14 stretches of 30 s, `--td-ms` 30 ms too low | 0.68 m | 0.68 m | 0.69 m |
+  | The same, 30 ms too high | 0.81 m | 1.01 m | 0.90 m |
+
+  The last row is the price: with a clock that far off, a slow walk on
+  advio-01 went from 0.28 m to 0.64 m and from 0.36 m to 0.98 m.
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and
