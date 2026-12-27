@@ -85,6 +85,14 @@ const HUBER: f64 = 0.35;
 /// 5-20 in view and lost track. 40 kept all six starts tried there, 60 went
 /// 2.6 m off from one.
 const SPARSE_LANDMARKS: usize = 40;
+/// At a keyframe that still sees this many landmarks, the new ones enter the
+/// solve only once the outlier filter has tested them
+/// (`vio_screen_new_landmarks`). Before, bad new points moved the pose by up
+/// to 10 cm at a keyframe and back in the next frame: in the simulator's
+/// crowded street the path came out 16 % too long, now 4 %. Without the
+/// limit, two stretches of ADVIO with some 20 landmarks at keyframes ran off
+/// (1.4 to 4.7 m, 0.5 to 1.9 m); 70 does as well as 40.
+const SCREEN_NEW_LANDMARKS: usize = 40;
 /// The outlier threshold and robust loss for a state that may itself be
 /// off: with few landmarks (the threshold only), and for
 /// [`LOOSE_AFTER_HOLD_S`] after a still hold.
@@ -276,6 +284,13 @@ pub struct Watchdog {
     /// landmark connected (the estimator is then integrating the IMU only).
     pub max_unconnected_s: f64,
     pub min_tracks: usize,
+    /// The same however few points are tracked, once some landmark was: a
+    /// camera held to a plain wall or a curtain tracks none, and the estimate
+    /// then goes wherever the IMU drifts, metres within seconds. Infinite by
+    /// default: a walk goes on through a dark stretch, and is better guessed
+    /// than stopped. Finite, for somebody who stays in a room, together with
+    /// `carry_over` off.
+    pub max_blind_s: f64,
     /// On a reset, the new estimate is anchored to the pose this long
     /// before the reset (a divergence builds up over about a second before
     /// it is noticed).
@@ -300,6 +315,7 @@ impl Default for Watchdog {
             max_accel_bias_m_s2: 1.0,
             max_unconnected_s: 2.0,
             min_tracks: 20,
+            max_blind_s: f64::INFINITY,
             anchor_back_s: 1.0,
             carry_over: true,
         }
@@ -927,6 +943,11 @@ pub struct Session {
     last_frame_ns: Option<i64>,
     next_frame_id: u64,
     pub watchdog: Watchdog,
+    /// The power of the shaking that the gyroscope's noise shrinks with below
+    /// 4 rad/s²: 3. In rooms, with a browser's motion samples and a third of
+    /// the noise, 1 was better: 18 real walks were 0.16 m off on average, not
+    /// 0.20 m, and one of them no longer ran away.
+    pub gyro_jitter_power: i32,
     /// Maps the current estimator's world into the caller's.
     world_from_estimator: SE3,
     /// Recent IMU states in the caller's world with their times, newest
@@ -941,7 +962,10 @@ pub struct Session {
     /// the IMU's, so that all here is on the frames' clock.
     clock_offset_ns: i64,
     /// Pose the next estimator's first frame is anchored to.
+    /// It keeps its place, and turns with the phone until then.
     anchor: Option<SE3>,
+    /// The time of the anchor's heading, and the gyroscope's bias to turn it by.
+    anchor_turned: (i64, Vector3<f64>),
     /// Since when no landmark has been connected.
     unconnected_since_ns: Option<i64>,
     /// Run the estimator on every `estimate_every`th frame (1, the default:
@@ -1041,12 +1065,14 @@ impl Session {
             last_frame_ns: None,
             next_frame_id: 0,
             watchdog: Watchdog::default(),
+            gyro_jitter_power: GYRO_JITTER_POWER,
             world_from_estimator: SE3::identity(),
             recent: VecDeque::new(),
             carry: None,
             carried_ns: None,
             clock_offset_ns: 0,
             anchor: None,
+            anchor_turned: (0, Vector3::zeros()),
             unconnected_since_ns: None,
             estimate_every: 1,
             front_seq: 0,
@@ -1154,6 +1180,10 @@ impl Session {
             (
                 "config.vio_outlier_sparse_threshold".to_string(),
                 serde_json::json!(LOOSE_OUTLIER_PX),
+            ),
+            (
+                "config.vio_screen_new_landmarks".to_string(),
+                serde_json::json!(SCREEN_NEW_LANDMARKS),
             ),
             (
                 "config.vio_obs_huber_thresh".to_string(),
@@ -1357,6 +1387,23 @@ impl Session {
         (seconds_since(state.0) >= self.watchdog.anchor_back_s).then(|| state.clone())
     }
 
+    /// Turns the anchor by the gyroscope up to this frame: somebody who looks
+    /// around while the estimate starts over is not facing the old way after.
+    fn turn_anchor(&mut self, timestamp_ns: i64) {
+        let (since, gyro_bias_rad_s) = self.anchor_turned;
+        let Some(anchor) = self.anchor.as_mut().filter(|_| since < timestamp_ns) else {
+            return;
+        };
+        let state = BasaltNavState {
+            imu_to_world: anchor.clone(),
+            gyro_bias_rad_s,
+            ..BasaltNavState::default()
+        };
+        let turned = integrate(state, since, self.recent_imu.iter(), timestamp_ns);
+        anchor.rotation = turned.imu_to_world.rotation;
+        self.anchor_turned.0 = timestamp_ns;
+    }
+
     /// On the first frame after a reset, the state from before it
     /// ([`Watchdog::carry_over`]) for the estimator to begin in.
     fn carried_start(&mut self, timestamp_ns: i64) -> Option<MovingStart> {
@@ -1367,6 +1414,7 @@ impl Session {
             return None;
         }
         let world_to_imu = state.imu_to_world.rotation.inverse();
+        self.anchor_turned = (timestamp_ns, state.gyro_bias_rad_s);
         self.anchor = Some(state.imu_to_world);
         self.committed = true;
         self.waiting_since_ns = None;
@@ -1626,12 +1674,18 @@ impl Session {
             }
             return Ok(true);
         }
+        if self.watchdog.max_blind_s.is_finite() && tracks.len() < gate.min_points {
+            // Nothing to start on: the wait begins when there is.
+            self.waiting_since_ns = None;
+        }
         let retry_s = if self.moving_start.enabled {
             self.moving_start.retry_s
         } else {
             0.0
         };
-        if (timestamp_ns - waiting_since) as f64 * 1e-9 >= gate.max_wait_s + retry_s {
+        if self.waiting_since_ns.is_some()
+            && (timestamp_ns - waiting_since) as f64 * 1e-9 >= gate.max_wait_s + retry_s
+        {
             // Never still: keep this estimator, as without the gate.
             self.committed = true;
             self.start_event = Some(StartEvent::GaveUp);
@@ -1872,7 +1926,7 @@ impl Session {
             .sum();
         let rms = (sum / (means.len() - 1) as f64).sqrt();
         (rms / GYRO_JITTER_RAD_S2)
-            .powi(GYRO_JITTER_POWER)
+            .powi(self.gyro_jitter_power)
             .clamp(floor, 1.0)
     }
 
@@ -1930,7 +1984,9 @@ impl Session {
             Some(ResetReason::GyroBias)
         } else if state.accel_bias_m_s2.norm() > w.max_accel_bias_m_s2 {
             Some(ResetReason::AccelBias)
-        } else if self.unconnected_s(timestamp_ns) > w.max_unconnected_s && tracks >= w.min_tracks {
+        } else if (self.unconnected_s(timestamp_ns) > w.max_unconnected_s && tracks >= w.min_tracks)
+            || (self.connected_once && self.unconnected_s(timestamp_ns) > w.max_blind_s)
+        {
             Some(ResetReason::NoLandmarks)
         } else {
             None
@@ -2413,6 +2469,7 @@ impl Session {
             .map(|(reason, &n)| (format!("{reason:?}"), n))
             .collect();
         self.sync.push_frame(timestamp_ns, &tracks);
+        self.turn_anchor(timestamp_ns);
         // A restarted estimator's first frame: place its world so this pose
         // has the anchor's position and heading.
         if frame_id == 0 {
@@ -2444,11 +2501,11 @@ impl Session {
             None if waiting => Status::Waiting,
             Some(reason) => {
                 self.resets += 1;
-                self.anchor = self
-                    .recent
-                    .front()
-                    .map(|(_, state)| state.imu_to_world.clone())
-                    .or_else(|| self.anchor.clone());
+                if let Some((since, state)) = self.recent.front() {
+                    self.anchor = Some(state.imu_to_world.clone());
+                    self.anchor_turned = (*since, state.gyro_bias_rad_s);
+                    self.turn_anchor(timestamp_ns);
+                }
                 self.carry = self.state_to_carry(reason, timestamp_ns);
                 self.recent.clear();
                 self.restart()?;
@@ -2949,6 +3006,8 @@ mod tests {
         let session = Session::new(rig(), Vec::new()).expect("session");
         let filter = session.adapter.estimator.config.outlier_filter;
         assert_eq!(filter.map(|f| f.threshold_px), Some(OUTLIER_PX));
+        let screened = filter.map(|f| f.screen_new_landmarks);
+        assert_eq!(screened, Some(SCREEN_NEW_LANDMARKS));
         // The caller's overrides win.
         let off = (
             "config.vio_filter_outliers".to_string(),
@@ -3037,6 +3096,48 @@ mod tests {
         fast.carry = again(&fast, 2 * second);
         assert!(fast.carried_start(2 * second).is_none());
         assert!(!fast.committed);
+    }
+
+    #[test]
+    fn too_long_without_a_view_starts_over() {
+        let second = 1_000_000_000;
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        session.connected_once = true;
+        session.unconnected_since_ns = Some(0);
+        let verdict = |s: &Session, t| s.verdict(&BasaltNavState::default(), 0, t);
+        // No point tracked: by default the IMU carries the estimate on.
+        assert_eq!(verdict(&session, 60 * second), None);
+        session.watchdog.max_blind_s = 1.0;
+        assert_eq!(verdict(&session, second), None);
+        let lost = Some(ResetReason::NoLandmarks);
+        assert_eq!(verdict(&session, second + 1), lost);
+        // Not before the first landmark.
+        session.connected_once = false;
+        assert_eq!(verdict(&session, 60 * second), None);
+    }
+
+    #[test]
+    fn the_anchor_turns_with_the_phone() {
+        let ms = 1_000_000;
+        let mut session = Session::new(rig(), Vec::new()).expect("session");
+        // Upright, turning left about the vertical, with a biased gyroscope.
+        let upright = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), 90f64.to_radians());
+        let bias = Vector3::new(0.0, 0.05, 0.0);
+        for k in 0..=100 {
+            let gyro = Vector3::new(0.0, 0.8, 0.0) + bias;
+            let sample = ImuSample::new(k * 10 * ms, gyro, Vector3::y() * 9.81);
+            assert!(session.push_imu(sample));
+        }
+        let place = Vector3::new(5.0, 0.0, 1.5);
+        session.anchor = Some(SE3::new(upright, place));
+        session.anchor_turned = (0, bias);
+        for t in [300, 300, 1000] {
+            session.turn_anchor(t * ms);
+        }
+        let anchor = session.anchor.clone().expect("anchor");
+        assert_eq!(anchor.translation, place);
+        let turned = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), 0.8) * upright;
+        assert!(anchor.rotation.angle_to(&turned) < 1e-6);
     }
 
     #[test]

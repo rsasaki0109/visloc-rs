@@ -4,7 +4,7 @@
 //! cargo run --release -p visloc-gsplat-cpu --example gsplat_cpu_train -- \
 //!     --data <colmap root> [--optimizer adam|newton] [--steps 7000] \
 //!     [--eval-every 1000] [--loss l1|l2] [--ssim-weight 0.2] [--no-densify] \
-//!     [--max-gaussians N] [--sh-interval N] [--out scene.ply]
+//!     [--max-gaussians N] [--sh-interval N] [--alpha-mask] [--out scene.ply]
 //! ```
 //!
 //! `--data` is a COLMAP root (`images/`, `sparse/0`), e.g. what
@@ -14,7 +14,9 @@
 //! (from step 500, every 100, opacity reset every 3000), SH degree up every
 //! 1000 steps. `--strategy brush` trains with brush's refine instead
 //! (`gsplat_train --strategy brush`, `gsplat_photos`'s default), its rates,
-//! aux losses and mean noise. The Newton step (`--optimizer newton`, an experiment, see
+//! aux losses and mean noise. `--alpha-mask` leaves the pixels whose image
+//! alpha is below 128 out of the loss and the eval PSNR, as `gsplat_train`'s
+//! (the masks `gsplat_photos --masks` writes). The Newton step (`--optimizer newton`, an experiment, see
 //! `docs/gsplat_cpu_trainer.md`) needs `--loss l2 --no-densify`.
 
 use std::path::PathBuf;
@@ -24,9 +26,9 @@ use rayon::prelude::*;
 use visloc_gsplat_core::ply::save_ply;
 use visloc_gsplat_cpu::model::Model;
 use visloc_gsplat_cpu::train::{render, AdamConfig, Loss, NewtonConfig, TrainView, Trainer};
-use visloc_gsplat_train::dataset::{find_model_dir, load_colmap_dataset, load_view_rgb};
+use visloc_gsplat_train::dataset::{find_model_dir, load_colmap_dataset, load_view_rgb_mask};
 use visloc_gsplat_train::init::{read_points3d, seed_scene};
-use visloc_gsplat_train::metrics::psnr;
+use visloc_gsplat_train::metrics::psnr_masked;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -51,6 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut max_gaussians: Option<usize> = None;
     let mut seed = 42u64;
     let mut overlap = 1.0f32;
+    let mut alpha_mask = false;
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -91,6 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "brush" => brush = true,
                 o => return Err(format!("unknown strategy {o} (inria | brush)").into()),
             },
+            "--alpha-mask" => alpha_mask = true,
             "--dense-adam" => sparse_adam = false,
             "--stride" => stride = next()?.parse()?,
             // e.g. "0.2,0.5": a quarter of the resolution for the first 20%
@@ -117,6 +121,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         adam.sh_interval = s;
         newton.sh_interval = s;
     }
+    if alpha_mask && optimizer == "newton" {
+        return Err("--alpha-mask needs --optimizer adam".into());
+    }
     let data = data.ok_or("--data is required")?;
     let t_setup = Instant::now();
     let ds = load_colmap_dataset(&data, Some(8))?;
@@ -137,7 +144,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let views: Vec<TrainView> = ds
         .train
         .par_iter()
-        .map(|v| Ok(TrainView::new(v.camera, &load_view_rgb(v)?)))
+        .map(|v| {
+            let (rgb, valid) = load_view_rgb_mask(v)?;
+            let valid = valid.filter(|_| alpha_mask);
+            Ok(TrainView::with_mask(v.camera, &rgb, valid.as_deref()))
+        })
         .collect::<Result<_, visloc_gsplat_train::dataset::DatasetError>>()?;
     // As gsplat_train: SfM points, isotropic at the mean distance to 3 neighbours.
     let mut points = read_points3d(find_model_dir(&data)?)?;
@@ -161,8 +172,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let eval: Vec<_> = ds
         .eval
         .par_iter()
-        .map(|v| Ok((v.camera, load_view_rgb(v)?)))
+        .map(|v| {
+            let (rgb, valid) = load_view_rgb_mask(v)?;
+            Ok((v.camera, rgb, valid.filter(|_| alpha_mask)))
+        })
         .collect::<Result<Vec<_>, visloc_gsplat_train::dataset::DatasetError>>()?;
+    // A view masked out whole has no PSNR.
+    let eval: Vec<_> = eval
+        .into_iter()
+        .filter(|(_, _, valid)| valid.as_ref().is_none_or(|v| v.contains(&true)))
+        .collect();
     let bg = [0.0f32; 3];
     let mut tr = Trainer::new(model, views, bg);
     tr.loss = loss;
@@ -213,7 +232,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let eval_psnr = |tr: &Trainer| -> f64 {
         let mut s = 0.0;
-        for (cam, gt) in &eval {
+        for (cam, gt, valid) in &eval {
             let r = render(&tr.model, cam, bg);
             let img: Vec<[f32; 3]> = r
                 .raster
@@ -227,7 +246,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ]
                 })
                 .collect();
-            s += psnr(&img, gt);
+            s += psnr_masked(&img, gt, valid.as_deref());
         }
         s / eval.len() as f64
     };
@@ -338,7 +357,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Colour each point with the per-channel median of the pixels it projects
 /// to in the training views (in front of the camera and inside the image).
 /// The median shrugs off the views where something occludes it. Points no
-/// view sees stay mid-grey.
+/// view sees stay mid-grey, and pixels left out of the loss are not sampled.
 fn colour_points(points: &mut [visloc_gsplat_train::init::ColoredPoint], views: &[TrainView]) {
     points.par_iter_mut().for_each(|p| {
         let mut samples: [Vec<f32>; 3] = Default::default();
@@ -352,7 +371,11 @@ fn colour_points(points: &mut [visloc_gsplat_train::init::ColoredPoint], views: 
             if !(u >= 0.0 && w >= 0.0 && u < cam_w && w < cam_h) {
                 continue;
             }
-            let o = 3 * (w as usize * v.view.camera.width as usize + u as usize);
+            let pixel = w as usize * v.view.camera.width as usize + u as usize;
+            if v.gt_packed[pixel] >> 24 < 128 {
+                continue;
+            }
+            let o = 3 * pixel;
             for (c, s) in samples.iter_mut().enumerate() {
                 s.push(v.gt[o + c]);
             }

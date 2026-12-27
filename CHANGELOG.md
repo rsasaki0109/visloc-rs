@@ -6,9 +6,15 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Breaking changes
 
+- `visloc-basalt`'s `OutlierFilter` has a new public field,
+  `screen_new_landmarks`; code that writes out every field must add it
+  (`0` is off).
 - New public fields: Basalt VIO's `EstimatorConfig::rest_prior` and
   `WindowProblem::rest_prior`. Code that writes out every field must add
   `rest_prior: None`.
+- `visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames` takes the
+  lenses as `VideoLens` instead of `InsvLens`: wrap them in
+  `VideoLens::Insta360`, or read them with `read_video_lenses`.
 
 ### Added
 
@@ -19,11 +25,26 @@ All notable changes to `visloc-rs` will be documented here.
   is not the model to use. For a video that fell into pieces it lists where it
   broke, and it tells a focal length that hardly any lens has
   (docs/doctor.md).
+- `config.vio_screen_new_landmarks` (Basalt VIO, off by default): at a keyframe
+  that still sees at least this many landmarks, the new ones enter the solve
+  only after the outlier filter has tested them.
 - `config.vio_init_rest_tilt_weight` and `config.vio_init_rest_velocity_weight`
   (off): with `vio_init_static_bias`, after a start at rest, hold the first
   roll, pitch and velocity to what the rest gives. Upstream's prior leaves
   them free, and at a simulated drone's take-off the first frames tilted the
   VIO by up to 3.5 degrees; with both it is 0.02.
+- **DJI Osmo 360 videos** (docs/osmo360.md): `gsplat_photos --osv VIDEO.OSV`
+  reconstructs the raw `.OSV` as `--insv` does an Insta360's, from the lens
+  calibration in its metadata (`visloc_io::osv`). Tested on one 1920 px
+  recording: all 400 faces of 40 frames register, and the refined lenses are
+  within 0.2% of the factory's focal lengths. `--imu VIDEO.OSV` also scales
+  the model to metres; experimental, with no ground truth to check it against.
+- `gsplat_photos --masks` and `--camera-mask` work with `--insv` and `--osv`:
+  the masks are of the dual-fisheye frames, and each lens face takes its part
+  through the lens.
+- `gsplat_cpu_train --alpha-mask`, as `gsplat_train`'s: leaves the pixels
+  those masks hide out of the loss and the eval PSNR
+  (`TrainView::with_mask`).
 
 ### Changed
 
@@ -36,6 +57,17 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Floor plan page (`/plan/`): pointed at a curtain or a bare wall, with nothing
+  to follow, the position ran off for metres on the motion sensors alone. After
+  a second it now stops where it last saw something and asks to go back there.
+  With 8 blank seconds put into six real walks, the position was 0.2 to 2.2 m
+  off afterwards, not 1.6 to 4.9 m. Walls are no longer drawn from such poses
+  (`Watchdog::max_blind_s`, `setWatchdog({ maxBlindSeconds })`).
+- Browser VIO: turning the phone while tracking starts over no longer turns
+  everything after it: the restarted estimate faces where the gyroscope says.
+- Browser VIO (`bindings/wasm`): bad new points no longer make the pose jump at
+  keyframes and back (`vio_screen_new_landmarks`, 40), which made the path in
+  the simulator's crowded street 16 % too long; now 4 %.
 - Browser VIO (`bindings/wasm`): the gyroscope is also trusted more while a hand
   only sways the phone, where points slightly off tilted the estimate and made
   it too fast. Its noise now shrinks with the cube of the shaking. With the
@@ -44,6 +76,10 @@ All notable changes to `visloc-rs` will be documented here.
   measured at rest off twice, so the first solve pulled them to twice their
   value, and a high `vio_init_ba_weight` or `vio_init_bg_weight` kept them
   there. Without the option the biases start at zero and nothing changes.
+- The metric scale from an IMU (`visloc_slam::estimate_imu_scale`,
+  `gsplat_photos --insv` and `--imu`) failed with "only 0 registered frames"
+  when the photos were more than three video frames apart, as with the default
+  `--frame-step 10`.
 
 ## 0.7.0 - 2026-12-26
 

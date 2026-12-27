@@ -36,8 +36,11 @@ fn tri11(i: usize, j: usize) -> usize {
 pub struct TrainView {
     pub view: CameraView,
     pub gt: Vec<f32>,
-    /// `gt` as RGBA8 (for the SSIM term).
+    /// `gt` as RGBA8 (for the SSIM term), alpha 0 on the pixels the loss
+    /// leaves out.
     pub gt_packed: Vec<u32>,
+    /// Whether the loss leaves any pixel out.
+    pub masked: bool,
     pub half_view: CameraView,
     pub half_gt: Vec<f32>,
 }
@@ -45,6 +48,7 @@ pub struct TrainView {
 impl TrainView {
     /// The image box-averaged over `f x f` blocks, and the camera of that
     /// resolution (its pixel `j` is the full image's pixels `f j .. f j + f`).
+    /// A block with a left-out pixel is left out.
     pub fn downsampled(&self, f: usize) -> (CameraView, Vec<f32>, Vec<u32>) {
         let c = self.view.camera;
         let (w, h) = (c.width as usize, c.height as usize);
@@ -65,6 +69,14 @@ impl TrainView {
             }
         });
         let rgb: Vec<[f32; 3]> = gt.chunks(3).map(|x| [x[0], x[1], x[2]]).collect();
+        let valid: Option<Vec<bool>> = self.masked.then(|| {
+            (0..w2 * h2)
+                .map(|p| {
+                    let (x, y) = (f * (p % w2), f * (p / w2));
+                    (0..f * f).all(|k| is_valid(self.gt_packed[(y + k / f) * w + x + k % f]))
+                })
+                .collect()
+        });
         let cam = PinholeCamera {
             width: w2 as u32,
             height: h2 as u32,
@@ -80,7 +92,7 @@ impl TrainView {
                 ..self.view
             },
             gt,
-            pack_rgba8(&rgb, None),
+            pack_rgba8(&rgb, valid.as_deref()),
         )
     }
 
@@ -121,6 +133,13 @@ impl TrainView {
     }
 
     pub fn new(view: CameraView, rgb: &[[f32; 3]]) -> Self {
+        Self::with_mask(view, rgb, None)
+    }
+
+    /// [`TrainView::new`] with the pixels where `valid` is false left out of
+    /// the loss, as `TrainConfig::alpha_mask` does. [`Trainer::adam_step`]
+    /// follows it; [`Trainer::newton_step`] does not.
+    pub fn with_mask(view: CameraView, rgb: &[[f32; 3]], valid: Option<&[bool]>) -> Self {
         let (w, h) = (view.camera.width as usize, view.camera.height as usize);
         let gt: Vec<f32> = rgb.iter().flatten().copied().collect();
         let (hw, hh) = (w / 2, h / 2);
@@ -150,7 +169,8 @@ impl TrainView {
         Self {
             view,
             gt,
-            gt_packed: pack_rgba8(rgb, None),
+            gt_packed: pack_rgba8(rgb, valid),
+            masked: valid.is_some_and(|v| v.iter().any(|v| !v)),
             half_view: CameraView {
                 camera: half_cam,
                 ..view
@@ -185,6 +205,31 @@ pub enum Loss {
     L2,
     /// Mean absolute error (Adam only: no Gauss-Newton matrix).
     L1,
+}
+
+/// Whether the loss takes a packed ground-truth pixel (its alpha).
+fn is_valid(packed: u32) -> bool {
+    (packed >> 24) >= 128
+}
+
+/// [`image_loss`] without the pixels whose alpha in `packed` is below 128:
+/// they add nothing to the loss and get no gradient. The mean stays over
+/// every pixel, as in the GPU trainer's kernels.
+pub fn masked_image_loss(image: &[f32], gt: &[f32], packed: &[u32], loss: Loss) -> (f64, Vec<f32>) {
+    // A left-out pixel's ground truth is the render itself.
+    let mut gt = gt.to_vec();
+    gt.par_chunks_mut(3)
+        .zip(image.par_chunks(3))
+        .zip(packed)
+        .filter(|(_, &p)| !is_valid(p))
+        .for_each(|((g, i), _)| g.copy_from_slice(i));
+    let (total, mut d) = image_loss(image, &gt, loss);
+    // `signum` of a zero residual is not zero.
+    d.par_chunks_mut(3)
+        .zip(packed)
+        .filter(|(_, &p)| !is_valid(p))
+        .for_each(|(d, _)| d.fill(0.0));
+    (total, d)
 }
 
 /// The loss and `dL/dC` per pixel channel.
@@ -563,12 +608,14 @@ impl Trainer {
         }
     }
 
-    /// Render, take the loss and run the backward pass of one view.
+    /// Render, take the loss (without the pixels `gt_packed` leaves out) and
+    /// run the backward pass of one view.
     fn view_grads(
         &mut self,
         view: &CameraView,
         gt: &[f32],
         gt_packed: Option<&[u32]>,
+        masked: bool,
         weight: f32,
         gauss_newton: bool,
     ) -> (f64, Rendered, Vec<[f32; NB]>) {
@@ -580,7 +627,10 @@ impl Trainer {
         self.splats += proj.len() as u64;
         let raster = forward(&frame);
         let t2 = Instant::now();
-        let (loss, mut d) = image_loss(&raster.image, gt, self.loss);
+        let (loss, mut d) = match gt_packed {
+            Some(packed) if masked => masked_image_loss(&raster.image, gt, packed, self.loss),
+            _ => image_loss(&raster.image, gt, self.loss),
+        };
         if let (Some(packed), true) = (gt_packed, self.ssim_weight > 0.0 && self.loss == Loss::L1) {
             let lam = self.ssim_weight;
             d.par_iter_mut().for_each(|x| *x *= 1.0 - lam);
@@ -627,9 +677,10 @@ impl Trainer {
     pub fn adam_step(&mut self, vi: usize, step: usize, total: usize, cfg: &AdamConfig) -> f64 {
         let n = self.model.len();
         self.model.active_degree = ((step / cfg.sh_interval) as u32).min(3);
+        let masked = self.views[vi].masked;
         let (loss, r, out, view) = if self.res_factor > 1 {
             let (view, gt, packed) = self.views[vi].downsampled(self.res_factor);
-            let (loss, r, out) = self.view_grads(&view, &gt, Some(&packed), 1.0, false);
+            let (loss, r, out) = self.view_grads(&view, &gt, Some(&packed), masked, 1.0, false);
             (loss, r, out, view)
         } else if self.stride == 2 {
             // One pixel of every 2x2 block, the offset cycling through the
@@ -639,14 +690,14 @@ impl Trainer {
             let (view, gt, packed) = self.views[vi].strided(ox, oy);
             let full_blur = self.model.blur;
             self.model.blur = 0.2;
-            let (loss, r, out) = self.view_grads(&view, &gt, Some(&packed), 1.0, false);
+            let (loss, r, out) = self.view_grads(&view, &gt, Some(&packed), masked, 1.0, false);
             self.model.blur = full_blur;
             (loss, r, out, view)
         } else {
             let view = self.views[vi].view;
             let gt = std::mem::take(&mut self.views[vi].gt);
             let packed = std::mem::take(&mut self.views[vi].gt_packed);
-            let (loss, r, out) = self.view_grads(&view, &gt, Some(&packed), 1.0, false);
+            let (loss, r, out) = self.view_grads(&view, &gt, Some(&packed), masked, 1.0, false);
             self.views[vi].gt = gt;
             self.views[vi].gt_packed = packed;
             (loss, r, out, view)
@@ -1247,7 +1298,8 @@ impl Trainer {
             });
     }
 
-    /// One local Gauss-Newton iteration with primary view `vi`.
+    /// One local Gauss-Newton iteration with primary view `vi`. Takes every
+    /// pixel, also those a view's mask leaves out.
     pub fn newton_step(&mut self, vi: usize, it: usize, cfg: &NewtonConfig) -> f64 {
         let n = self.model.len();
         self.model.active_degree = ((it / cfg.sh_interval.max(1)) as u32).min(3);
@@ -1276,7 +1328,7 @@ impl Trainer {
                     cfg.neighbour_weight,
                 )
             };
-            let (loss, r, out) = self.view_grads(&view, &gt, None, w, true);
+            let (loss, r, out) = self.view_grads(&view, &gt, None, false, w, true);
             if k == 0 {
                 primary_loss = loss;
                 self.views[v].gt = gt;

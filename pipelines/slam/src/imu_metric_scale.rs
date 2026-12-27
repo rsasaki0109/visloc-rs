@@ -199,6 +199,35 @@ pub fn estimate_imu_scale(
     if frames.len() < cfg.min_intervals + 1 {
         return Err(ImuScaleError::TooFewFrames(frames.len()));
     }
+    // Every `step`-th frame of a video: solved as frames numbered one by one
+    // (what counts as consecutive is told by the numbers), then put back.
+    let step = frames
+        .windows(2)
+        .fold(0, |step, w| gcd(step, w[1].number - w[0].number));
+    if step > 1 {
+        let first = frames[0].number.rem_euclid(step);
+        for f in &mut frames {
+            f.number = (f.number - first) / step;
+        }
+        let (step, first) = (step as f64, first as f64);
+        let timing = match cfg.timing {
+            FrameTiming::Search { nominal_period } => FrameTiming::Search {
+                nominal_period: nominal_period.map(|p| p * step),
+            },
+            FrameTiming::Known { period, offset } => FrameTiming::Known {
+                period: period * step,
+                offset: offset + period * first,
+            },
+        };
+        let cfg = ImuScaleConfig {
+            timing,
+            ..cfg.clone()
+        };
+        let mut estimate = estimate_imu_scale(imu, &frames, &cfg)?;
+        estimate.period /= step;
+        estimate.offset -= estimate.period * first;
+        return Ok(estimate);
+    }
     let timing = |gyro: &GyroIntegral| match cfg.timing {
         FrameTiming::Known { period, offset } => Ok((period, offset, [0.0; 2])),
         FrameTiming::Search { nominal_period } => {
@@ -366,6 +395,14 @@ impl<'a> GyroIntegral<'a> {
     /// The integral at the first sample at or after `tq` (for the coarse search).
     fn nearest(&self, tq: f64) -> &UnitQuaternion<f64> {
         &self.p[self.t.partition_point(|&x| x < tq).min(self.p.len() - 1)]
+    }
+}
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
     }
 }
 
@@ -878,6 +915,32 @@ mod tests {
         assert!((est.gravity_median - 9.80665).abs() < 0.15);
         let c = est.runs[0].centre_term.unwrap();
         assert!(c.norm() < 1e-3, "c {c}");
+    }
+
+    #[test]
+    fn takes_every_nth_frame_of_a_video() {
+        // The same frames, numbered in a 30 fps video: 3, 13, 23, ...
+        let (imu, mut frames, _) = scene(1.05, 1.0 / 3.0, 0.4, None);
+        for f in &mut frames {
+            f.number = 10 * f.number + 3;
+        }
+        let (period, offset) = (1.0 / 30.0, 0.4 - 0.1);
+        for timing in [
+            FrameTiming::Search {
+                nominal_period: Some(period),
+            },
+            FrameTiming::Known { period, offset },
+        ] {
+            let cfg = ImuScaleConfig {
+                timing,
+                ..Default::default()
+            };
+            let est = estimate_imu_scale(&imu, &frames, &cfg).unwrap();
+            assert!((est.period - period).abs() < 1e-6, "period {}", est.period);
+            assert!((est.offset - offset).abs() < 2e-3, "offset {}", est.offset);
+            assert_eq!(est.runs_kept(), 2);
+            assert!((est.scale / 1.05 - 1.0).abs() < 3e-3, "scale {}", est.scale);
+        }
     }
 
     #[test]

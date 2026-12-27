@@ -1,5 +1,5 @@
-//! Dual-fisheye 360° frames (an Insta360's two lenses side by side) cut into
-//! pinhole faces with the lenses' factory calibration, for the pinhole
+//! Dual-fisheye 360° frames (an Insta360's or a DJI Osmo 360's two lenses
+//! side by side) cut into pinhole faces with the lenses' factory calibration, for the pinhole
 //! pipeline.
 //!
 //! A frame is `2S x S`: the front lens (the video's first stream) on the
@@ -16,32 +16,151 @@ use std::process::Command;
 
 use nalgebra::{Matrix3, Vector3};
 use visloc_io::insv::InsvLens;
+use visloc_io::osv::OsvLens;
 
-/// A lens of a dual-fisheye frame: the unified (Mei) model of
-/// [`InsvLens`] in the pixels of the frame's `S x S` half (pixel centres at
-/// integers).
+/// Whether `path` is a DJI 360 video (`.osv`), by its extension; the
+/// dual-fisheye videos that are not are Insta360's (`.insv`).
+pub fn is_osv(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("osv"))
+}
+
+/// A lens's factory calibration as its video records it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VideoLens {
+    Insta360(InsvLens),
+    Dji(OsvLens),
+}
+
+/// The two lenses' calibration in a dual-fisheye video's metadata, the
+/// first video stream's lens first, and a description of them for logs.
+pub fn read_video_lenses(video: &Path) -> Result<([VideoLens; 2], String), String> {
+    if is_osv(video) {
+        let c = visloc_io::osv::read_osv_calibration(video).map_err(|e| e.to_string())?;
+        let camera = c.camera.as_deref().unwrap_or("DJI");
+        let [a, b] = c.lenses.as_slice() else {
+            return Err(format!("{} lenses in {}", c.lenses.len(), video.display()));
+        };
+        let mut what = format!(
+            "{camera} lenses, Kannala-Brandt, fx {:.1} / {:.1} px of {:.0}",
+            a.fx, b.fx, a.width
+        );
+        if c.lens_mode != 0 {
+            what += "; recorded in a Lens Protection Mode, which the calibration does not cover: \
+                     calibrate the lenses (--osv-calibrate)";
+        }
+        return Ok(([VideoLens::Dji(*a), VideoLens::Dji(*b)], what));
+    }
+    let t = visloc_io::insv::read_insv_telemetry(video).map_err(|e| e.to_string())?;
+    let [a, b] = t.lenses.as_slice() else {
+        return Err(format!(
+            "no lens calibration in {}'s metadata (decoded for the X5's layout; \
+             docs/insta360_lens.md)",
+            video.display()
+        ));
+    };
+    let what = format!(
+        "{} lenses, xi {:.2}, fx {:.1} / {:.1}, image circles {:.1} / {:.1} px (calibration \
+         pixels)",
+        t.camera.as_deref().unwrap_or("Insta360"),
+        a.xi,
+        a.fx,
+        b.fx,
+        a.circle_radius,
+        b.circle_radius
+    );
+    let lenses = [a, b].map(|l| VideoLens::Insta360(l.clone()));
+    Ok((lenses, what))
+}
+
+/// How far from the optical centre a ray lands, per focal length.
+#[derive(Debug, Clone, PartialEq)]
+enum Projection {
+    /// The unified (Mei) model of [`InsvLens`].
+    Unified {
+        xi: f64,
+        radial: [f64; 3],
+        tangential: [f64; 2],
+    },
+    /// The five-term Kannala-Brandt model of [`OsvLens`], for rays up to
+    /// `max_angle` (radians) off the axis: beyond, its polynomial may turn
+    /// back.
+    KannalaBrandt { radial: [f64; 5], max_angle: f64 },
+}
+
+/// `theta (1 + k1 theta² + … + k5 theta¹⁰)`.
+fn kannala_brandt_radius(k: &[f64; 5], theta: f64) -> f64 {
+    let t2 = theta * theta;
+    theta * (1.0 + t2 * k.iter().rev().fold(0.0, |sum, k| sum * t2 + k))
+}
+
+/// A lens of a dual-fisheye frame in the pixels of the frame's `S x S` half
+/// (pixel centres at integers).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FisheyeLens {
-    xi: f64,
+    projection: Projection,
     fx: f64,
     fy: f64,
-    radial: [f64; 3],
-    tangential: [f64; 2],
     centre: [f64; 2],
 }
 
 impl FisheyeLens {
+    /// `lens` in its video's `size x size` lens image.
+    pub fn from_video(lens: &VideoLens, size: u32) -> Self {
+        match lens {
+            VideoLens::Insta360(lens) => Self::from_insv(lens, size),
+            VideoLens::Dji(lens) => Self::from_osv(lens, size),
+        }
+    }
+
+    /// `lens` in a `size x size` lens image, which is the calibration's
+    /// whole image scaled (docs/osmo360.md).
+    pub fn from_osv(lens: &OsvLens, size: u32) -> Self {
+        let s = size as f64 / lens.width;
+        // The model holds to where its radius stops growing, and no lens
+        // sees past 120°.
+        const STEP: f64 = 1e-3;
+        let radius = |theta| kannala_brandt_radius(&lens.radial, theta);
+        let max_angle = (1..)
+            .map(|i| i as f64 * STEP)
+            .take_while(|t| *t < 120f64.to_radians() && radius(*t) > radius(t - STEP))
+            .last()
+            .unwrap_or(0.0);
+        Self {
+            projection: Projection::KannalaBrandt {
+                radial: lens.radial,
+                max_angle,
+            },
+            fx: lens.fx * s,
+            fy: lens.fy * s,
+            // Pixel centres at integers in both images.
+            centre: [lens.cx, lens.cy].map(|c| (c + 0.5) * s - 0.5),
+        }
+    }
+
+    /// The focal lengths' part that the projection's slope on the axis
+    /// divides out: pixels per radian there are `fx / axial_divisor()`.
+    fn axial_divisor(&self) -> f64 {
+        match self.projection {
+            Projection::Unified { xi, .. } => 1.0 + xi,
+            Projection::KannalaBrandt { .. } => 1.0,
+        }
+    }
+
     /// `lens` in an `size x size` lens image: the calibration's pixels
     /// scaled by `size / (2 circle_radius)`, the optical centre in the
     /// middle.
     pub fn from_insv(lens: &InsvLens, size: u32) -> Self {
         let s = size as f64 / (2.0 * lens.circle_radius);
         Self {
-            xi: lens.xi,
+            projection: Projection::Unified {
+                xi: lens.xi,
+                radial: lens.radial,
+                tangential: lens.tangential,
+            },
             fx: lens.fx * s,
             fy: lens.fy * s,
-            radial: lens.radial,
-            tangential: lens.tangential,
             centre: [size as f64 / 2.0 - 0.5; 2],
         }
     }
@@ -58,11 +177,13 @@ impl FisheyeLens {
     pub fn in_photo(lens: &InsvLens) -> Self {
         let side = lens.image_size[1];
         Self {
-            xi: lens.xi,
+            projection: Projection::Unified {
+                xi: lens.xi,
+                radial: lens.radial,
+                tangential: [lens.tangential[1], lens.tangential[0]],
+            },
             fx: lens.fy,
             fy: lens.fx,
-            radial: lens.radial,
-            tangential: [lens.tangential[1], lens.tangential[0]],
             centre: [lens.cy, lens.cx - (lens.cx / side).floor() * side],
         }
     }
@@ -72,22 +193,28 @@ impl FisheyeLens {
     /// cx cy k1 k2 k3 k4` (COLMAP's pixel centres at half-integers), and the
     /// largest radial difference between the two, in pixels.
     ///
-    /// Both are radial, so they match where `r = f_kb θ (1 + k1 θ² + …)`
-    /// meets the unified model's radius: with `f_kb = f / (1 + xi)` the two
+    /// For an Insta360's lens both are radial, so they match where
+    /// `r = f_kb θ (1 + k1 θ² + …)` meets the unified model's radius: with `f_kb = f / (1 + xi)` the two
     /// agree to first order on the axis, and `k1..k4` are the least-squares
     /// fit of the rest. The tangential terms have no counterpart and are
     /// left out; [`FisheyeLens::tangential_shift`] tells how far they move
     /// a pixel.
     pub fn kannala_brandt(&self, max_angle: f64) -> ([f64; 8], f64) {
         const SAMPLES: usize = 400;
-        let [k1, k2, k3] = self.radial;
-        // The unified model's undistorted-to-distorted radius per unit focal.
-        let radius = |theta: f64| {
-            let m = theta.sin() / (theta.cos() + self.xi);
-            let m2 = m * m;
-            m * (1.0 + m2 * (k1 + m2 * (k2 + m2 * k3)))
+        // The model's distorted radius per unit focal.
+        let radius = |theta: f64| match &self.projection {
+            Projection::Unified {
+                xi,
+                radial: [k1, k2, k3],
+                ..
+            } => {
+                let m = theta.sin() / (theta.cos() + xi);
+                let m2 = m * m;
+                m * (1.0 + m2 * (k1 + m2 * (k2 + m2 * k3)))
+            }
+            Projection::KannalaBrandt { radial, .. } => kannala_brandt_radius(radial, theta),
         };
-        let scale = 1.0 + self.xi;
+        let scale = self.axial_divisor();
         let thetas: Vec<f64> = (1..=SAMPLES)
             .map(|i| max_angle * i as f64 / SAMPLES as f64)
             .collect();
@@ -122,13 +249,19 @@ impl FisheyeLens {
         )
     }
 
+    /// The same lens without the unified model's tangential terms.
+    fn without_tangential(&self) -> Self {
+        let mut plain = self.clone();
+        if let Projection::Unified { tangential, .. } = &mut plain.projection {
+            *tangential = [0.0; 2];
+        }
+        plain
+    }
+
     /// The largest shift, in pixels, that the tangential terms make to a ray
     /// up to `max_angle` (radians) off the axis.
     pub fn tangential_shift(&self, max_angle: f64) -> f64 {
-        let plain = Self {
-            tangential: [0.0; 2],
-            ..self.clone()
-        };
+        let plain = self.without_tangential();
         (0..=36)
             .flat_map(|a| (1..=20).map(move |t| (a, t)))
             .filter_map(|(a, t)| {
@@ -166,8 +299,8 @@ impl FisheyeLens {
     }
 
     /// Where `ray` (lens frame) lands in the lens image. The model holds
-    /// within the image circle, 100° off the axis; `None` far behind it,
-    /// where the unified model has no image.
+    /// within the image circle, about 100° off the axis; `None` far behind
+    /// it, where the model has no image.
     pub fn project(&self, ray: &Vector3<f64>) -> Option<(f64, f64)> {
         self.project_adjusted(ray, 1.0, [0.0; 2])
     }
@@ -180,17 +313,41 @@ impl FisheyeLens {
         scale: f64,
         offset: [f64; 2],
     ) -> Option<(f64, f64)> {
-        let zs = ray.z + self.xi * ray.norm();
-        if zs <= 1e-9 * ray.norm() {
-            return None;
-        }
-        let (x, y) = (ray.x / zs, ray.y / zs);
-        let r2 = x * x + y * y;
-        let [k1, k2, k3] = self.radial;
-        let [p1, p2] = self.tangential;
-        let radial = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3));
-        let xd = x * radial + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x);
-        let yd = y * radial + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y;
+        let (xd, yd) = match &self.projection {
+            Projection::Unified {
+                xi,
+                radial: [k1, k2, k3],
+                tangential: [p1, p2],
+            } => {
+                let zs = ray.z + xi * ray.norm();
+                if zs <= 1e-9 * ray.norm() {
+                    return None;
+                }
+                let (x, y) = (ray.x / zs, ray.y / zs);
+                let r2 = x * x + y * y;
+                let radial = 1.0 + r2 * (k1 + r2 * (k2 + r2 * k3));
+                (
+                    x * radial + 2.0 * p1 * x * y + p2 * (r2 + 2.0 * x * x),
+                    y * radial + p1 * (r2 + 2.0 * y * y) + 2.0 * p2 * x * y,
+                )
+            }
+            Projection::KannalaBrandt { radial, max_angle } => {
+                let across = ray.x.hypot(ray.y);
+                let theta = across.atan2(ray.z);
+                if theta > *max_angle {
+                    return None;
+                }
+                // On the axis the radius per unit `across` is `1 / z`.
+                let r = if across > 1e-12 * ray.z.abs() {
+                    kannala_brandt_radius(radial, theta) / across
+                } else if ray.z > 0.0 {
+                    1.0 / ray.z
+                } else {
+                    return None;
+                };
+                (ray.x * r, ray.y * r)
+            }
+        };
         Some((
             scale * self.fx * xd + self.centre[0] + offset[0],
             scale * self.fy * yd + self.centre[1] + offset[1],
@@ -199,7 +356,7 @@ impl FisheyeLens {
 
     /// Pixels per radian along the optical axis.
     pub fn axial_resolution(&self) -> f64 {
-        self.fx.min(self.fy) / (1.0 + self.xi)
+        self.fx.min(self.fy) / self.axial_divisor()
     }
 }
 
@@ -269,8 +426,9 @@ pub fn rig_face_rotations() -> [Matrix3<f64>; 10] {
 /// Cuts every `step`-th frame of a dual-fisheye video into `dir` with ffmpeg
 /// and ffprobe (on `PATH`): both lenses side by side, front lens on the
 /// left, as `NNNNNN.jpg` named by the frame's number in the video (the
-/// numbering `PhotoSfmConfig::imu` times from an `.insv`). The video has
-/// the two lenses as two streams (an X5's `.insv`) or side by side in one.
+/// numbering `PhotoSfmConfig::imu` times from the video). The video has the
+/// two lenses as two streams (an X5's `.insv`, an `.osv`) or side by side in
+/// one.
 /// The frames are scaled so that faces of `face_size` pixels see the
 /// lenses' resolution on their axes ([`natural_face_size`]; never
 /// enlarged). Returns how many frames `dir` then holds.
@@ -278,7 +436,7 @@ pub fn extract_dual_fisheye_frames(
     video: &Path,
     dir: &Path,
     step: u32,
-    lenses: &[InsvLens],
+    lenses: &[VideoLens],
     face_size: u32,
 ) -> Result<usize, String> {
     let run = |cmd: &mut Command| {
@@ -322,7 +480,7 @@ pub fn extract_dual_fisheye_frames(
     };
     let natural = lenses
         .iter()
-        .map(|l| natural_face_size(&FisheyeLens::from_insv(l, lens_size)))
+        .map(|l| natural_face_size(&FisheyeLens::from_video(l, lens_size)))
         .max()
         .unwrap_or(lens_size)
         .max(1);
@@ -1749,6 +1907,66 @@ fn sample_half(frame: &image::RgbImage, x0: u32, size: u32, px: f64, py: f64) ->
 mod tests {
     use super::*;
 
+    /// About an Osmo 360's lens.
+    fn osmo360() -> OsvLens {
+        OsvLens {
+            fx: 1049.0,
+            fy: 1048.0,
+            cx: 1914.5,
+            cy: 1923.5,
+            radial: [0.0722, -0.0209, 0.0169, -0.00908, 0.00128],
+            width: 3840.0,
+            height: 3840.0,
+            lens_from_body: None,
+        }
+    }
+
+    #[test]
+    fn projects_a_kannala_brandt_lens() {
+        let lens = FisheyeLens::from_osv(&osmo360(), 1920);
+        let near = |p: Option<(f64, f64)>, x: f64, y: f64| {
+            let (u, v) = p.unwrap();
+            assert!((u - x).hypot(v - y) < 1e-6, "({u}, {v}) not ({x}, {y})");
+        };
+        // The optical centre, at half the calibration's size.
+        near(lens.project(&Vector3::new(0.0, 0.0, 3.0)), 957.0, 961.5);
+        // 90° to the right and 95° down, whatever the ray's length.
+        let radius = |t: f64| {
+            t * (1.0 + 0.0722 * t.powi(2) - 0.0209 * t.powi(4) + 0.0169 * t.powi(6)
+                - 0.00908 * t.powi(8)
+                + 0.00128 * t.powi(10))
+        };
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let x = 957.0 + 524.5 * radius(quarter);
+        near(lens.project(&Vector3::new(0.2, 0.0, 0.0)), x, 961.5);
+        let t = 95f64.to_radians();
+        let y = 961.5 + 524.0 * radius(t);
+        near(lens.project(&Vector3::new(0.0, t.sin(), t.cos())), 957.0, y);
+        // The image circle all but fills the image, and nothing is behind.
+        assert!((900.0..1000.0).contains(&(y - 961.5)), "{y}");
+        assert_eq!(lens.project(&Vector3::new(0.0, 0.0, -1.0)), None);
+        assert_eq!(lens.project(&Vector3::new(0.0, 0.1, -1.0)), None);
+        assert_eq!(natural_face_size(&lens), 1048);
+        // The four-term camera for `--camera` has the same axis and focal,
+        // and misses the fifth term by little over a pixel.
+        let (row, error) = lens.kannala_brandt(97f64.to_radians());
+        assert_eq!(row[..4], [524.5, 524.0, 957.5, 962.0]);
+        assert!(error < 1.5, "{error}");
+        assert_eq!(lens.tangential_shift(quarter), 0.0);
+    }
+
+    #[test]
+    fn a_kannala_brandt_lens_ends_where_its_radius_turns_back() {
+        // `theta - 0.2 theta³` peaks at 1.291 rad (74°).
+        let folding = OsvLens {
+            radial: [-0.2, 0.0, 0.0, 0.0, 0.0],
+            ..osmo360()
+        };
+        let lens = FisheyeLens::from_osv(&folding, 3840);
+        let at = |t: f64| lens.project(&Vector3::new(t.sin(), 0.0, t.cos()));
+        assert!(at(1.28).is_some() && at(1.30).is_none());
+    }
+
     /// About the X5's front lens (docs/insta360_lens.md), rounded.
     fn x5_like() -> InsvLens {
         InsvLens {
@@ -1789,15 +2007,15 @@ mod tests {
         // The calibration's axes are the photo's transposed.
         assert_eq!(lens.centre, [1607.47, 4877.63 - 3264.0]);
         assert_eq!((lens.fx, lens.fy), (2978.32, 2978.77));
-        assert_eq!(lens.tangential, [-0.0016, 0.00094]);
+        assert!(matches!(
+            lens.projection,
+            Projection::Unified { tangential, .. } if tangential == [-0.0016, 0.00094]
+        ));
         let max = 100f64.to_radians();
         let (p, error) = lens.kannala_brandt(max);
         assert!(error < 0.1, "{error}");
         // Rays through both, without the tangential terms the fit leaves out.
-        let plain = FisheyeLens {
-            tangential: [0.0; 2],
-            ..lens.clone()
-        };
+        let plain = lens.without_tangential();
         for (deg, phi) in [
             (10.0, 0.3),
             (45.0, 1.4),
@@ -1865,7 +2083,7 @@ mod tests {
             .unwrap();
         assert!(made.success());
         let frames = dir.join("frames");
-        let lenses = [x5_like(), x5_like()];
+        let lenses = [x5_like(), x5_like()].map(VideoLens::Insta360);
         let n = extract_dual_fisheye_frames(&video, &frames, 10, &lenses, 4000).unwrap();
         let mut names: Vec<String> = std::fs::read_dir(&frames)
             .unwrap()
