@@ -18,9 +18,9 @@ use super::window::{
     diagnostic_env_active, diagnostic_env_snapshot, flatten_nav_with_mode, flatten_pose_with_mode,
     marginalize_mixed_prior_with_mode, projected_rows, projected_rows_native_q2, stack_rows,
     take_diagnostic_prior_pre, visual_state_pose_with_mode, write_blocks_with_mode, ExternalFactor,
-    VisualOnlyPrior, WindowBlockKind, WindowDiagnostics, WindowExternalFactor, WindowImuLink,
-    WindowLandmark, WindowObservation, WindowPose, WindowPrior, WindowProblem, WindowSolveResult,
-    WindowState, NAV_STATE_DOF, POSE_DOF,
+    RestPrior, VisualOnlyPrior, WindowBlockKind, WindowDiagnostics, WindowExternalFactor,
+    WindowImuLink, WindowLandmark, WindowObservation, WindowPose, WindowPrior, WindowProblem,
+    WindowSolveResult, WindowState, NAV_STATE_DOF, POSE_DOF,
 };
 use crate::camera::DoubleSphereCamera;
 use crate::dynamic_objects::{
@@ -161,6 +161,14 @@ pub struct EstimatorConfig {
     /// accelerometer offset (UZH-FPV indoor_45_12) makes a monocular VIO climb
     /// through a static start and diverge at take-off.  `false` keeps zero.
     pub init_static_bias: bool,
+    /// Opt-in (not upstream; `config.vio_init_rest_tilt_weight` and
+    /// `config.vio_init_rest_velocity_weight`).  Upstream's first prior leaves
+    /// roll, pitch and velocity free, so the first few frames alone decide
+    /// them: at a drone's take-off the tilt was up to 3.5 degrees off.  With
+    /// `init_static_bias`, and only if the IMU was at rest before the first
+    /// frame, `Some` holds them to the levelled attitude and the first
+    /// velocity.  `None` keeps upstream's prior.
+    pub rest_prior: Option<RestPrior>,
 }
 
 /// Earth's sidereal rotation rate (WGS-84), rad/s.
@@ -226,6 +234,7 @@ impl Default for EstimatorConfig {
             imu_noise_per_step: false,
             visual_only: false,
             init_static_bias: false,
+            rest_prior: None,
         }
     }
 }
@@ -651,6 +660,8 @@ pub struct BasaltVioEstimator {
     prior: Option<WindowPrior>,
     anchor_point: Option<DVector<f64>>,
     gravity_world: Option<Vector3<f64>>,
+    /// The IMU was at rest before the first frame (`init_static_bias`).
+    started_at_rest: bool,
     /// The first frame's velocity in its IMU axes (zero when unset, as
     /// upstream): [`Self::set_initial_body_velocity`].
     initial_body_velocity: Option<Vector3<f64>>,
@@ -795,6 +806,7 @@ impl BasaltVioEstimator {
             // option preserves the existing test/configuration seam, while
             // the production default is the upstream constant.
             gravity_world: Some(Vector3::new(0.0, 0.0, -9.81)),
+            started_at_rest: false,
             initial_body_velocity: None,
             opt_started: false,
             take_kf: true,
@@ -1461,6 +1473,7 @@ impl BasaltVioEstimator {
                     {
                         previous_nav.gyro_bias_rad_s = gyro_bias;
                         previous_nav.accel_bias_m_s2 = accel_bias;
+                        self.started_at_rest = true;
                     }
                 } else {
                     eprintln!(
@@ -3025,6 +3038,7 @@ impl BasaltVioEstimator {
             initial_pose_weight: self.config.initial_pose_weight,
             initial_accel_bias_weight: self.config.initial_accel_bias_weight,
             initial_gyro_bias_weight: self.config.initial_gyro_bias_weight,
+            rest_prior: self.config.rest_prior.filter(|_| self.started_at_rest),
             prior: self.prior.clone(),
             anchor_point: self.anchor_point.clone(),
             gravity_world: self
@@ -8287,6 +8301,83 @@ mod tests {
         assert!(static_biases(&zero).is_none());
         let bad = ImuSample::new(100, Vector3::new(f64::NAN, 0.0, 0.0), Vector3::z() * 9.8);
         assert!(static_biases(&bad).is_none());
+    }
+
+    /// Frames of a parked rig whose IMU reads `gyro` and `accel`, the first
+    /// with the static span's mean.
+    fn parked(config: EstimatorConfig, gyro: Vector3<f64>, frames: u64) -> BasaltVioEstimator {
+        let mut estimator = BasaltVioEstimator::new(cam(), config);
+        let accel = Vector3::new(0.0, 0.0, 9.83);
+        for frame in 0..frames {
+            let end = 1_000_000_000 + frame as i64 * 50_000_000;
+            let samples = if frame == 0 { 100 } else { 10 };
+            let imu = (0..samples)
+                .rev()
+                .map(|i| ImuSample::new(end - i * 5_000_000, gyro, accel))
+                .collect::<Vec<_>>();
+            let mut seen = obs(&cam(), 1, frame, Point3::new(0.1, -0.1, 2.0));
+            seen.timestamp_ns = end;
+            let mean = (frame == 0).then(|| ImuSample::new(end, gyro, accel));
+            estimator
+                .process_adapter_frame(frame, end, &[seen], &imu, mean, None, false, false)
+                .unwrap();
+        }
+        estimator
+    }
+
+    /// The first solve must not move biases that the prior and the IMU agree
+    /// on: the prior once took the starting values off twice, which pulled
+    /// the biases to double.
+    #[test]
+    fn static_biases_survive_the_first_solves() {
+        let gyro = Vector3::new(-8.0e-4, 5.0e-4, 1.0e-3);
+        for scalar_mode in [ScalarMode::ExtendedF64, ScalarMode::UpstreamF32] {
+            let config = EstimatorConfig {
+                scalar_mode,
+                init_static_bias: true,
+                initial_accel_bias_weight: 1.0e8,
+                initial_gyro_bias_weight: 1.0e8,
+                ..EstimatorConfig::default()
+            };
+            let estimator = parked(config, gyro, 8);
+            assert!(estimator.opt_started);
+            let nav = &estimator.window_states.last().unwrap().nav;
+            assert!((nav.gyro_bias_rad_s - gyro).norm() < 1.0e-6, "{nav:?}");
+            let accel = Vector3::new(0.0, 0.0, 0.02);
+            assert!((nav.accel_bias_m_s2 - accel).norm() < 1.0e-5, "{nav:?}");
+        }
+    }
+
+    #[test]
+    fn rest_prior_holds_tilt_and_velocity_only_after_a_start_at_rest() {
+        let config = EstimatorConfig {
+            init_static_bias: true,
+            rest_prior: Some(RestPrior {
+                tilt_weight: 1.0e8,
+                velocity_weight: 1.0e6,
+            }),
+            ..EstimatorConfig::default()
+        };
+        let first_prior = |gyro: Vector3<f64>| {
+            let problem = parked(config, gyro, 1).build_problem();
+            let factors = problem
+                .linearize_snapshot(&problem.initial_state())
+                .unwrap();
+            assert!(factors[0].residual.norm() < 1.0e-9);
+            (0..9)
+                .map(|i| factors[0].state_jacobian[(i, i)])
+                .collect::<Vec<_>>()
+        };
+        let pose = 1.0e4;
+        assert_eq!(
+            first_prior(Vector3::new(0.0, 0.0, 1.0e-3)),
+            [pose, pose, pose, 1.0e4, 1.0e4, pose, 1.0e3, 1.0e3, 1.0e3]
+        );
+        // Turning at 1 rad/s is not at rest.
+        assert_eq!(
+            first_prior(Vector3::new(0.0, 0.0, 1.0)),
+            [pose, pose, pose, 0.0, 0.0, pose, 0.0, 0.0, 0.0]
+        );
     }
 
     #[test]

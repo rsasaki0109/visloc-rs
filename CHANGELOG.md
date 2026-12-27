@@ -9,6 +9,9 @@ All notable changes to `visloc-rs` will be documented here.
 - `visloc-basalt`'s `OutlierFilter` has a new public field,
   `screen_new_landmarks`; code that writes out every field must add it
   (`0` is off).
+- New public fields: Basalt VIO's `EstimatorConfig::rest_prior` and
+  `WindowProblem::rest_prior`. Code that writes out every field must add
+  `rest_prior: None`.
 
 ### Added
 
@@ -21,6 +24,20 @@ All notable changes to `visloc-rs` will be documented here.
 - `config.vio_screen_new_landmarks` (Basalt VIO, off by default): at a keyframe
   that still sees at least this many landmarks, the new ones enter the solve
   only after the outlier filter has tested them.
+- `config.vio_init_rest_tilt_weight` and `config.vio_init_rest_velocity_weight`
+  (off): with `vio_init_static_bias`, after a start at rest, hold the first
+  roll, pitch and velocity to what the rest gives. Upstream's prior leaves
+  them free, and at a simulated drone's take-off the first frames tilted the
+  VIO by up to 3.5 degrees; with both it is 0.02.
+
+### Changed
+
+- `configs/basalt/variants/accurate_imu/config.json` trusts slightly wrong
+  points less (`vio_obs_huber_thresh` 0.15 px, points over 1.5 px removed),
+  sets the two weights above and holds the accelerometer's bias to 3e-4 m/s^2.
+  Replaying a simulated flight of three drones for 250 s, the VIO's mean error
+  falls from 0.32 to 0.15 m, at the same speed. The pixel limits suit drawn
+  images; a real camera may need wider ones.
 
 ### Fixed
 
@@ -31,6 +48,10 @@ All notable changes to `visloc-rs` will be documented here.
   only sways the phone, where points slightly off tilted the estimate and made
   it too fast. Its noise now shrinks with the cube of the shaking. With the
   camera's clock 30 ms off, slow walks get worse.
+- Basalt VIO, `config.vio_init_static_bias`: the first prior took the biases
+  measured at rest off twice, so the first solve pulled them to twice their
+  value, and a high `vio_init_ba_weight` or `vio_init_bg_weight` kept them
+  there. Without the option the biases start at zero and nothing changes.
 
 ## 0.7.0 - 2026-12-26
 

@@ -6,6 +6,7 @@ use crate::vio::estimator::{
 };
 use crate::vio::margdata::WindowPolicy;
 use crate::vio::scalar::ScalarMode;
+use crate::vio::window::RestPrior;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -114,6 +115,11 @@ const OPTIONAL_KEYS: &[&str] = &[
     // biases); needs vio_init_accel_average_s. See `init_static_bias` in
     // `vio::estimator`.
     "config.vio_init_static_bias",
+    // Hold the first roll/pitch (1/rad^2) and velocity (1/(m/s)^2) to what
+    // the static span gives (absent: 0, free); need vio_init_static_bias.
+    // See `EstimatorConfig::rest_prior`.
+    "config.vio_init_rest_tilt_weight",
+    "config.vio_init_rest_velocity_weight",
     // Solve the window in double precision (absent: false, upstream's
     // float); see `BasaltConfig::estimator_config`.
     "config.vio_double_precision",
@@ -245,6 +251,7 @@ impl BasaltConfig {
             imu_noise_per_step: self.optional_bool("config.vio_imu_noise_per_step")?,
             visual_only: self.optional_bool("config.vio_visual_only")?,
             init_static_bias: self.optional_bool("config.vio_init_static_bias")?,
+            rest_prior: self.rest_prior()?,
         })
     }
     /// `config.vio_init_accel_average_s` (opt-in, not upstream): upstream
@@ -264,6 +271,31 @@ impl BasaltConfig {
             )));
         }
         Ok(Some(span))
+    }
+    /// `config.vio_init_rest_tilt_weight`, `config.vio_init_rest_velocity_weight`.
+    fn rest_prior(&self) -> Result<Option<RestPrior>, ConfigError> {
+        let weight = |key: &str| -> Result<f64, ConfigError> {
+            if !self.values.contains_key(key) {
+                return Ok(0.0);
+            }
+            let weight: f64 = self.value(key)?;
+            if !weight.is_finite() || weight < 0.0 {
+                return Err(ConfigError::Value(format!(
+                    "{key}: {weight} is not a weight"
+                )));
+            }
+            if weight > 0.0 && !self.optional_bool("config.vio_init_static_bias")? {
+                return Err(ConfigError::Value(format!(
+                    "{key} needs config.vio_init_static_bias"
+                )));
+            }
+            Ok(weight)
+        };
+        let rest = RestPrior {
+            tilt_weight: weight("config.vio_init_rest_tilt_weight")?,
+            velocity_weight: weight("config.vio_init_rest_velocity_weight")?,
+        };
+        Ok((rest.tilt_weight > 0.0 || rest.velocity_weight > 0.0).then_some(rest))
     }
     /// `config.vio_mono_camera` (opt-in, not upstream): the camera index a
     /// monocular replay ([`crate::EurocSensorDataset::open_monocular`])
@@ -539,7 +571,39 @@ mod tests {
         // The key named after the accelerometer weights the gyro's bias.
         assert!(e.init_static_bias);
         assert_eq!(e.initial_accel_bias_weight, 2.5e10);
-        assert_eq!(e.initial_gyro_bias_weight, 1.0e5);
+        assert_eq!(e.initial_gyro_bias_weight, 1.0e7);
+        assert_eq!(
+            e.rest_prior,
+            Some(RestPrior {
+                tilt_weight: 7.0e8,
+                velocity_weight: 1.0e6
+            })
+        );
+        assert_eq!(e.observation_huber, 0.15);
+        assert_eq!(e.outlier_filter.unwrap().threshold_px, 1.5);
+    }
+    #[test]
+    fn rest_prior_is_off_by_default_and_needs_the_static_span() {
+        let pinned = BasaltConfig::from_json(FIX).unwrap();
+        assert_eq!(pinned.estimator_config().unwrap().rest_prior, None);
+        let mut v: Value = serde_json::from_str(FIX).unwrap();
+        v["value0"]["config.vio_init_rest_tilt_weight"] = serde_json::json!(1.0e8);
+        let config = |v: &Value| {
+            BasaltConfig::from_json(&v.to_string())
+                .unwrap()
+                .estimator_config()
+        };
+        assert!(matches!(config(&v), Err(ConfigError::Value(_))));
+        v["value0"]["config.vio_init_static_bias"] = Value::Bool(true);
+        assert_eq!(
+            config(&v).unwrap().rest_prior,
+            Some(RestPrior {
+                tilt_weight: 1.0e8,
+                velocity_weight: 0.0
+            })
+        );
+        v["value0"]["config.vio_init_rest_tilt_weight"] = serde_json::json!(-1.0);
+        assert!(matches!(config(&v), Err(ConfigError::Value(_))));
     }
     #[test]
     fn unknown_and_missing_keys_rejected() {
