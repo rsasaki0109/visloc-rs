@@ -30,9 +30,9 @@ ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = { workspace = true }
-visloc-core = { path = "../../crates/core", version = "0.6.0" }
-visloc-io = { path = "../../crates/io", version = "0.6.0", features = ["image-io"] }
-visloc-vision = { path = "../../crates/vision", version = "0.6.0" }
+visloc-core = { path = "../../crates/core", version = "0.7.0" }
+visloc-io = { path = "../../crates/io", version = "0.7.0", features = ["image-io"] }
+visloc-vision = { path = "../../crates/vision", version = "0.7.0" }
 yaml-rust2 = { version = "0.13", default-features = false }
 
 [dev-dependencies]

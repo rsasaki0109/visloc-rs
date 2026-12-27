@@ -2,7 +2,7 @@
 
 All notable changes to `visloc-rs` will be documented here.
 
-## Unreleased
+## 0.7.0 - 2026-12-26
 
 ### Breaking changes
 
@@ -13,6 +13,19 @@ All notable changes to `visloc-rs` will be documented here.
 - wgpu 31 (from 30) for the GPU renderer, SIFT, MVS and bundle adjustment
   crates and the browser bindings: code passing `wgpu` types to them must
   use wgpu 31.
+- New public fields: code that writes out every field of these structs must
+  add them, or end with `..Default::default()` where the type has it.
+  - Settings: `StereoVoFrontendConfig` (`motion_prior_pnp*`),
+    `VoLoopClosureConfig` (`sequential_edge_sigmas`),
+    `colmap_incremental::PipelineOptions` (`position_priors`),
+    `PoseGraphConfig` (`max_loop_tilt`, `loop_sigma_scale`,
+    `prior_sigma_scale`) and `OutlierFilter` (`sparse_landmarks`,
+    `sparse_threshold_px`).
+  - Results: `StereoVoPairDiagnostics` (`motion_prior_rescued`),
+    `VoLoopClosureResult` (`loop_edge_informations`) and
+    `PoseGraphSolution` (`priors_used`, `priors_dropped`).
+- `visloc_mvs`'s `WorkspaceError` has a new variant, `ImageCount`: a `match`
+  over all of them needs an arm for it.
 
 ### Added
 
@@ -399,7 +412,7 @@ All notable changes to `visloc-rs` will be documented here.
   does not wait for SIFT or YOLOX. An image picked while the worker is busy
   waits, replaced by any newer pick, as in `MapLocalizeTask`. In a release
   build, a 320x240 image held the cycle for 0.7 s inline and for 27 µs
-  threaded. The worker is `visloc_copper::worker::LatestWorker`; the people
+  threaded. The worker is `cu_visloc::worker::LatestWorker`; the people
   core gains `PeoplePerception::track` for detections made elsewhere.
 - `scripts/semantic_kitti_landmarks.py`: trees, poles and traffic signs of
   a KITTI odometry sequence from the SemanticKITTI point labels, in the
@@ -435,9 +448,26 @@ All notable changes to `visloc-rs` will be documented here.
   precision, and pedestrians and cyclists next to nothing; tiled
   detection remains the better way to recall more
   (docs/object_pipeline_plan.md, Phase 2).
+- `visloc_objects::track_obstacles` (`ObstacleTrackParams`): links
+  detector-free boxes from frame to frame on the ground at constant
+  velocity. `obstacles_offline` writes a `track_id`, and
+  `objects_verifier_eval --obstacles` adds track features (length, size
+  spread, speed, how often the detector overlapped it); `--predictions`
+  writes the held-out verdicts. On 18 KITTI drives, F1 rises from 0.58 to
+  0.61 on geometry and from 0.69 to 0.71 with the detector overlap, and
+  the verifier keeps 94 real objects that YOLOX did not see, most of
+  them cyclists and pedestrians (docs/object_pipeline_plan.md, Phase 2).
+- Copper ADVIO demo, by @gbin (#695, #696): `cargo run -r` from the
+  repository root replays a one-minute phone walk through a Copper graph with
+  live Basalt tracking, in a Rerun window (`demo` feature of
+  `copper/cu-visloc`; Rust 1.98 and FFmpeg).
+- `DirectKltStream::process_frame_recycling`: hands back the image buffer
+  tracking is done with, so that a phone session no longer allocates one per
+  frame (#703).
 
 ### Changed
 
+- `image` 0.25.10, from exactly 0.25.5 (#694).
 - `configs/basalt/variants/accurate_imu/config.json` averages 10 s at rest, not
   0.5 s, and holds the gyroscope's bias to that mean. On a simulated flight of
   250 s the heading is then at most 0.2 degrees off, from 0.5, and the
@@ -547,20 +577,12 @@ All notable changes to `visloc-rs` will be documented here.
   zero velocity at 1.2 m/s collapsed the scale. In two of three simulated
   walks down warehouse aisles the trajectory error falls from 0.80 and
   0.39 m to 0.03 and 0.04 m; the third never held.
+- `scripts/export_superpoint_lightglue.py`: with `--start-frame` or
+  `--frame-stride`, left images were paired with the wrong right images (#697).
 
 ## 0.6.0 - 2026-12-14
 
 ### Added
-
-- `visloc_objects::track_obstacles` (`ObstacleTrackParams`): links
-  detector-free boxes from frame to frame on the ground at constant
-  velocity. `obstacles_offline` writes a `track_id`, and
-  `objects_verifier_eval --obstacles` adds track features (length, size
-  spread, speed, how often the detector overlapped it); `--predictions`
-  writes the held-out verdicts. On 18 KITTI drives, F1 rises from 0.58 to
-  0.61 on geometry and from 0.69 to 0.71 with the detector overlap, and
-  the verifier keeps 94 real objects that YOLOX did not see, most of
-  them cyclists and pedestrians (docs/object_pipeline_plan.md, Phase 2).
 
 - `visloc_objects::obstacles` (`disparity_points`, `fit_ground_plane`,
   `cluster_obstacles`) and `obstacles_offline`: candidates without a
@@ -714,7 +736,7 @@ All notable changes to `visloc-rs` will be documented here.
   to `visloc_basalt::mapper_live`, shared by both; `visloc_ros2::vio_mapper`
   re-exports it.
 
-- Copper (copper-rs, `cu29` 1.4) tasks in `copper/cu-visloc`: the Basalt
+- Copper (copper-rs, `cu29` 1.4) tasks in `copper/visloc-copper`: the Basalt
   stereo-/mono-inertial VIO as a Copper task (`BasaltVioTask`, inline or on
   its own thread), map localization correcting it into a saved map
   (`MapLocalizeTask`, the ROS 2 node's core), a EuRoC playback source and TUM
