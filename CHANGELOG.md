@@ -12,6 +12,9 @@ All notable changes to `visloc-rs` will be documented here.
 - New public fields: Basalt VIO's `EstimatorConfig::rest_prior` and
   `WindowProblem::rest_prior`. Code that writes out every field must add
   `rest_prior: None`.
+- `visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames` takes the
+  lenses as `VideoLens` instead of `InsvLens`: wrap them in
+  `VideoLens::Insta360`, or read them with `read_video_lenses`.
 
 ### Added
 
@@ -29,6 +32,18 @@ All notable changes to `visloc-rs` will be documented here.
   roll, pitch and velocity to what the rest gives. Upstream's prior leaves
   them free, and at a simulated drone's take-off the first frames tilted the
   VIO by up to 3.5 degrees; with both it is 0.02.
+- **DJI Osmo 360 videos** (docs/osmo360.md): `gsplat_photos --osv VIDEO.OSV`
+  reconstructs the raw `.OSV` as `--insv` does an Insta360's, from the lens
+  calibration in its metadata (`visloc_io::osv`). Tested on one 1920 px
+  recording: all 400 faces of 40 frames register, and the refined lenses are
+  within 0.2% of the factory's focal lengths. `--imu VIDEO.OSV` also scales
+  the model to metres; experimental, with no ground truth to check it against.
+- `gsplat_photos --masks` and `--camera-mask` work with `--insv` and `--osv`:
+  the masks are of the dual-fisheye frames, and each lens face takes its part
+  through the lens.
+- `gsplat_cpu_train --alpha-mask`, as `gsplat_train`'s: leaves the pixels
+  those masks hide out of the loss and the eval PSNR
+  (`TrainView::with_mask`).
 
 ### Changed
 
@@ -60,6 +75,10 @@ All notable changes to `visloc-rs` will be documented here.
   measured at rest off twice, so the first solve pulled them to twice their
   value, and a high `vio_init_ba_weight` or `vio_init_bg_weight` kept them
   there. Without the option the biases start at zero and nothing changes.
+- The metric scale from an IMU (`visloc_slam::estimate_imu_scale`,
+  `gsplat_photos --insv` and `--imu`) failed with "only 0 registered frames"
+  when the photos were more than three video frames apart, as with the default
+  `--frame-step 10`.
 
 ## 0.7.0 - 2026-12-26
 
