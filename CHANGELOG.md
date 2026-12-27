@@ -438,6 +438,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- `configs/basalt/variants/accurate_imu/config.json` averages 10 s at rest, not
+  0.5 s, and holds the gyroscope's bias to that mean. On a simulated flight of
+  250 s the heading is then at most 0.2 degrees off, from 0.5, and the
+  position 0.38 m on average, from 0.47. The robot must stand still that long.
 - `visloc_map_localize_node`'s `profile:=dynamic_indoor` no longer sets
   `fusion_drop_vio_after_gap_s` (it was 2). Measured again through the nodes
   with a correct simulated IMU, the gate cost 6 to 16 cm of maximum error
