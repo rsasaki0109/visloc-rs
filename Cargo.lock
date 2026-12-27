@@ -1770,6 +1770,7 @@ dependencies = [
  "visloc-gsplat-core",
  "visloc-gsplat-render",
  "visloc-io",
+ "visloc-objects",
  "visloc-sift-gpu",
  "visloc-slam",
  "visloc-vision",

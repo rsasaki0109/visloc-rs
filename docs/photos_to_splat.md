@@ -311,6 +311,37 @@ every frame ([fisheye.md](fisheye.md#fiord-a-200-insta360-through-its-factory-ca
   suits whoever carries the camera.
 - **Not with `--equirect`**, whose images are cut from the photos.
 
+### Masking people automatically
+
+`--mask-people MODEL.onnx` makes those masks itself, for the people in the
+photos or frames and the backpacks, handbags and suitcases with them. It
+takes `--images`, `--video`, `--insv` and `--osv`. It needs a build with the
+`people` feature, ONNX Runtime 1.22 or later and an RF-DETR Seg model. None is bundled;
+Roboflow's [small one](https://huggingface.co/Roboflow/rf-detr-seg-small)
+is Apache-2.0, here as a third party's
+[ONNX export](https://huggingface.co/Younicorn/rf-detr-seg-small-ONNX)
+(124 MB):
+
+```text
+pip install onnxruntime
+curl -L -o rf-detr-seg-small.onnx \
+    https://huggingface.co/Younicorn/rf-detr-seg-small-ONNX/resolve/main/onnx/model.onnx
+export ORT_DYLIB_PATH=$(python3 -c 'import glob, os, onnxruntime as o; print(glob.glob(os.path.dirname(o.__file__) + "/capi/libonnxruntime.so*")[0])')
+cargo run --release -p visloc-gsplat-train --features gpu,euroc,people --example gsplat_photos -- \
+    --osv VIDEO.OSV --out run --mask-people rf-detr-seg-small.onnx
+```
+
+- The masks are in `<out>/people_masks` (black = left out), to look at or
+  paint over. A later run reuses those newer than their image; delete the
+  folder after changing the model.
+- A 2880x1440 frame takes about 3 s on 4 vCPUs: the model looks at each lens
+  whole and in four overlapping parts, to find people far away.
+- A bag is masked only beside a person, so a shop's stay. Mannequins and
+  people on posters may be taken for people, and what else moves with someone
+  (a pushchair, a trolley, their shadow or reflection) is not masked.
+- `--camera-mask` adds to it. `--masks`, `--flip-mask`, `--equirect`,
+  `--equirect-native` and `--back-images` do not combine with it.
+
 ## Large photo sets: `--stream-images`
 
 By default every decoded photo stays in memory for SIFT. `--stream-images`

@@ -14,6 +14,7 @@
 //! - [`dual_fisheye`]: pinhole faces cut from an Insta360's two lenses.
 //! - `masks` (feature `euroc`): per-image masks that keep SIFT keypoints off an
 //!   operator or a monopod.
+//! - `people` (feature `people`): those masks for the people in the images.
 //! - `trainer` (feature `trainer`, part of `gpu`): the on-device training loop.
 //! - `mesh` (feature `gpu`): TSDF fusion of rendered depth + surface nets.
 //!
@@ -36,6 +37,8 @@ pub mod masks;
 #[cfg(feature = "mesh")]
 pub mod mesh;
 pub mod metrics;
+#[cfg(feature = "people")]
+pub mod people;
 #[cfg(feature = "euroc")]
 pub mod photos;
 pub mod pose_opt;

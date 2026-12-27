@@ -49,6 +49,7 @@ pub mod metric;
 pub mod mot_eval;
 pub mod obstacle_features;
 pub mod obstacles;
+pub mod people_mask;
 pub mod riders;
 pub mod scan;
 pub mod stereo;
@@ -91,6 +92,7 @@ pub use obstacles::{
     canopy, cluster_obstacles, disparity_points, fit_ground_plane, track_obstacles, Canopy,
     CanopyParams, Obstacle, ObstacleParams, ObstacleTrackParams,
 };
+pub use people_mask::{PeopleMaskConfig, PeopleMaskError, PeopleSegmenter};
 pub use riders::{find_riders, merge_riders, TrackBox};
 pub use scan::{
     band_scan, breast_height_scan, scan_trunks, ScanParams, ScanPoint, ScanTrunk, SegmentParams,
