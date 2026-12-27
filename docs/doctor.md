@@ -1,5 +1,8 @@
 # visloc doctor
 
+It answers two questions: why SLAM fails on a recording (below), and
+[why COLMAP left photos out](#why-colmap-left-photos-out).
+
 Visual-inertial SLAM on one's own sensor fails the same way for many reasons:
 it drifts off within seconds, or resets over and over. The SLAM cannot say
 why. Most of the reasons are in the recording or its calibration, though, and
@@ -210,3 +213,145 @@ tried on many low-cost sensors yet. If the doctor misses or misjudges a
 recording of yours, please
 [open an issue](https://github.com/rsasaki0109/visloc-rs/issues) with its
 `--json` output.
+
+## Why COLMAP left photos out
+
+COLMAP, and the 3D Gaussian Splatting tools built on it, may pose only some of
+the photos and not say why. `visloc doctor` reads what COLMAP leaves behind and
+says it for each photo: in milliseconds, without COLMAP and without the photos.
+
+```bash
+visloc doctor my_project/          # or its database.db
+```
+
+```text
+✗ Of 2 models, the first is not the one to use  [model-choice]
+    sparse/1 has 20 photos, sparse/0 has 12 photos
+    → Use sparse/1. Many tools take sparse/0 without looking, ...
+✗ 6 photos overlap the others too little  [photos-weak-overlap]
+    DSC_0236.JPG to DSC_0241.JPG (6): at most 26 features on 3D points of sparse/1, and a pose takes 30
+    → ...
+```
+
+The project is a directory with `database.db` and `sparse/`, or with them in
+`colmap/` (nerfstudio) or `distorted/` (the 3DGS reference code). With only one
+of the two, the checks that need the other are left out. `--json` lists the
+photos of each finding.
+
+| Finding | Meaning |
+| --- | --- |
+| `model-choice` | COLMAP built several models and `sparse/0`, which many tools take, is not the largest |
+| `models-split` | Several models, `sparse/0` is the largest |
+| `photos-not-compared` | Photos without a match in the model, and the matcher skipped pairs: match again before taking new ones |
+| `photos-disconnected` | The same, with every pair compared: the scene has a gap, and the names say where |
+| `photos-weak-overlap` | They match, but fewer than 30 features lie on the model's 3D points, which is what COLMAP needs for a pose |
+| `photos-not-posed` | They match well and were left out all the same |
+| `sequence-broken` | At least 50 photos taken one after the other, such as the frames of a video, fell into three or more pieces and most have no pose: names the places instead of judging each photo |
+| `mapper-stopped-early` | The largest model has fewer than 10 photos, although many more match each other |
+| `photos-few-features` | Blurred, dark, blank or masked |
+| `photos-not-read` | On disk, but not in the database |
+| `no-parallax` | The camera only turned, or saw one flat surface. COLMAP may pose all the photos then, at made-up places |
+| `camera-per-photo` | Every photo has its own focal length to estimate |
+| `features-missing`, `matches-missing`, `matches-unverified`, `model-missing` | A step was not run, or gave nothing |
+| `database-unfinished`, `model-other-database` | COLMAP was killed or still runs; model and database of different runs |
+
+Where to take more photos is told by file names, so it assumes that they follow
+the order in which the photos were taken.
+
+### How well it finds the reason
+
+#### The scenes it was made with
+
+Measured 2026-12-27 with COLMAP 4.2.1 on four ETH3D scenes (office, relief,
+courtyard and electro: 26 to 45 photos, shrunk to 1200 px, every pair matched).
+
+**Good projects raise no alarm.** relief and courtyard, where COLMAP posed every
+photo, have no errors and no warnings.
+
+**Two real failures.** COLMAP left out 6 of 26 photos of office and 5 of 45 of
+electro. The doctor blames too little overlap: at most 26 and 20 features on
+3D points, where a pose takes 30. Counting them with pycolmap gives the same
+numbers. What the doctor then suggests, features from larger photos (2400 px),
+brought back all 6 in office and 1 of the 5 in electro. In office COLMAP then
+wrote a `sparse/0` of 6 photos and a `sparse/1` of all 26, which is what
+`model-choice` is for.
+
+**Broken ones are named.** Each scene was broken in 13 ways, and the finding that
+names the fault came out in all 52: three photos darkened; three blurred;
+photos of another scene mixed in; the first and the largest model swapped; a
+third of the photos never compared with the rest; no matches; matches without
+the geometric check; no features; a photo added later; no model; another
+scene's database; COLMAP still writing; a camera that only turned.
+
+The checks were corrected while looking at these four scenes: the turning
+camera was missed at first, because COLMAP posed all of its photos, and the
+limit for too few features was lowered.
+
+#### Scenes it had not seen
+
+Then the checks were frozen and run on 12 more ETH3D scenes, 11 phone videos
+filmed around objects for 3DGS (Zenodo 10848124) and 5 walks with a phone from
+ADVIO, 120 frames of each video.
+
+- **Broken on purpose:** 150 faults in the 12 scenes. 148 got the finding set
+  down beforehand. For the other 2 that expectation was wrong, and the finding
+  was right.
+- **False alarms:** 1 in 26 runs in which COLMAP had posed every photo.
+  `no-parallax` warned about a good video with 88% flat pairs. Its limit is
+  now 95%; a camera that only turns gives 100%.
+- **`sparse/0` was not the largest model** in 6 of the first 28 runs, one
+  matcher each. The doctor said so in all 6.
+- **Features from larger photos** (2400 px) help when still photos are missing:
+
+  | Scene | Posed at 1200 px | Posed at 2400 px |
+  | --- | --- | --- |
+  | living_room | 57 of 65 | 65 of 65 |
+  | meadow | 8 of 15 | 14 of 15 |
+  | pipes | 8 of 14 | 11 of 14 |
+  | lecture_room | 22 of 23 | 22 of 23 |
+  | lounge | 6 of 10 | 6 of 10 |
+
+- **Matching every pair hardly helped walks,** and it was the first thing the
+  doctor suggested, up to seven times in one report. Four times as many frames
+  did not help more. The share of the frames in the largest model:
+
+  | Walk | 120 frames, neighbours matched | Every pair matched | 480 frames, neighbours matched |
+  | --- | --- | --- | --- |
+  | advio05 | 2% | 22% | 23% |
+  | advio07 | 23% | 29% | 22% |
+  | advio12 | 28% | 30% | 30% |
+  | advio20 | 26% | 28% | 30% |
+
+  The fifth walk, advio15, was posed whole.
+
+`sequence-broken` and `mapper-stopped-early` come from these walks, so they
+needed videos of their own: with the checks frozen again, 6 more ADVIO walks
+and 4 videos spliced from three clips each.
+
+- **All 6 walks fell apart,** and each got one list of 5 to 15 breaks. Of the
+  40 breaks named, 31 have no match across. The other 9 have 18 to 127 matches,
+  and COLMAP still did not join the pieces.
+- **Splices:** in 2 videos the doctor named both cuts to the frame and nothing
+  else. In the other 2 the same picture hangs behind different tables; COLMAP
+  joined all 120 frames into one model, and the doctor saw nothing wrong.
+- **`--Mapper.init_min_tri_angle 8`,** which `mapper-stopped-early` suggests,
+  took the largest model of 120 frames from 2 to 20 (advio05), 9 to 15
+  (advio02), 4 to 50 (advio11) and 2 to 2 (advio06). It did not help where the
+  photos themselves were blurred or dark (3 to 4 of 15).
+- **Matching every pair** took the 6 walks from 9, 2, 35, 4, 11 and 19 frames
+  to 16, 10, 44, 64, 11 and 24. It helped much in one, advio11.
+
+Filming the places again, which `sequence-broken` suggests, could not be tested
+on recorded videos. None of these projects comes from a user's failed run.
+
+### What it cannot see
+
+- **Wrong poses.** A photo that has a pose counts as good, except for
+  `no-parallax`. That includes two places joined because the same thing stands
+  in both.
+- **Repeated structure and moving things.** `photos-not-posed` names them as
+  causes to look for; it does not tell them apart.
+- **The photos themselves.** It counts their features and does not open them,
+  so blur, darkness and blank walls get the same finding.
+- Mapper settings other than COLMAP's defaults: the limits of 15 and 30
+  matches are the defaults of the incremental mapper.

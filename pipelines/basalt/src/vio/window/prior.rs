@@ -166,6 +166,9 @@ impl WindowProblem {
                         jacobian[(9 + axis, 9 + axis)] = accel_bias_weight;
                         jacobian[(12 + axis, 12 + axis)] = gyro_bias_weight;
                     }
+                    if let Some(rest) = self.rest_prior {
+                        rest.add_to(&mut jacobian);
+                    }
                     let Some(current_nav) = self.block_nav(state, self.poses.len()) else {
                         return factors;
                     };
@@ -183,15 +186,16 @@ impl WindowProblem {
                     for index in 0..NAV_STATE_DOF {
                         rhs[index] = if self.scalar_mode == ScalarMode::UpstreamF32 {
                             // The pinned anchor factor is built in Scalar=float:
-                            // narrow both chart operands before the subtraction
-                            // and apply the float diagonal weight there.  Doing
+                            // `current` is already the difference from the
+                            // anchor, so the anchor is not taken off again.
+                            // Apply the float diagonal weight there.  Doing
                             // the product in f64 and narrowing afterward moves
                             // the local-bias row by one ulp (Q2r row 90).
                             let weight = jacobian[(index, index)] as f32;
-                            let delta = (current[index] as f32) - (anchor[index] as f32);
+                            let delta = current[index] as f32;
                             f64::from(weight * delta)
                         } else {
-                            jacobian[(index, index)] * (current[index] - anchor[index])
+                            jacobian[(index, index)] * current[index]
                         };
                     }
                     // The anchor is the first Prior row at the frame-4
@@ -333,6 +337,9 @@ impl WindowProblem {
                         jacobian[(9 + axis, 9 + axis)] = accel_bias_weight;
                         jacobian[(12 + axis, 12 + axis)] = gyro_bias_weight;
                     }
+                    if let Some(rest) = base.rest_prior {
+                        rest.add_to(&mut jacobian);
+                    }
                     let Some(current_nav) = values.block_nav(base.poses.len()) else {
                         return factors;
                     };
@@ -349,10 +356,10 @@ impl WindowProblem {
                     for index in 0..NAV_STATE_DOF {
                         rhs[index] = if base.scalar_mode == ScalarMode::UpstreamF32 {
                             let weight = jacobian[(index, index)] as f32;
-                            let delta = (current[index] as f32) - (anchor[index] as f32);
+                            let delta = current[index] as f32;
                             f64::from(weight * delta)
                         } else {
-                            jacobian[(index, index)] * (current[index] - anchor[index])
+                            jacobian[(index, index)] * current[index]
                         };
                     }
                     for value in rhs.iter_mut() {

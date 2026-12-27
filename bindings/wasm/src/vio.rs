@@ -115,14 +115,22 @@ const COAST_AFTER_S: f64 = 0.025;
 /// The gyroscope's noise ([`PhoneRig::gyro_noise`]) is far above the
 /// sensor's: it covers what a small timing error makes of a shaking phone's
 /// rotation, which grows with the angular acceleration. Below this RMS of it
-/// (rad/s²) over [`GYRO_JITTER_WINDOW_NS`] the noise shrinks in proportion.
+/// (rad/s²) over [`GYRO_JITTER_WINDOW_NS`] the noise shrinks with its
+/// [`GYRO_JITTER_POWER`].
 /// On ADVIO, walking has a median of 4-15 and a smooth turn 1-2. In such a
 /// turn, blurred and with people crossing (advio-01), a few bad points
 /// outweighed the gyroscope and tilted the estimate by degrees, and 12 of 35
-/// starts there ran away; with this, 1. A third of the noise throughout
+/// starts there ran away; with the noise in proportion to it, 1. A third of the noise throughout
 /// raised the mean error of 16 other stretches from 0.98 m to 1.02 m, a tenth
 /// lost track; this left it at 0.99 m.
 const GYRO_JITTER_RAD_S2: f64 = 4.0;
+/// A hand's sway in the simulator (1.5 rad/s²) is no walk either: in
+/// proportion, the noise stayed at 0.4 of the rig's, and points slightly off
+/// in the crowded street tilted the estimate. Mean errors with powers of 1, 2
+/// and 3: 0.45, 0.24 and 0.19 m on six walks there, 0.877, 0.877 and 0.875 m
+/// on 42 stretches of ADVIO, and 0.81, 1.01 and 0.90 m on 14 with the clock
+/// 30 ms off, where a slow walk has more error than it is told.
+const GYRO_JITTER_POWER: i32 = 3;
 const GYRO_JITTER_WINDOW_NS: i64 = 300_000_000;
 /// It is taken between the means of stretches at least this long (one sample
 /// at a browser's 60 Hz): from sample to sample, a 240 Hz sensor's white noise
@@ -1863,7 +1871,9 @@ impl Session {
             })
             .sum();
         let rms = (sum / (means.len() - 1) as f64).sqrt();
-        (rms / GYRO_JITTER_RAD_S2).clamp(floor, 1.0)
+        (rms / GYRO_JITTER_RAD_S2)
+            .powi(GYRO_JITTER_POWER)
+            .clamp(floor, 1.0)
     }
 
     /// The RMS (m/s²) of the specific force about its mean over the
@@ -2730,11 +2740,13 @@ mod tests {
             session
         };
         let factor = |swing, noise| session(swing, noise).gyro_noise_factor(983_333_353);
-        // The floor for a steady turn, in between for a slight swing, and the
-        // rig's noise for the shaking of a walk.
+        // The floor for a steady turn and a hand's sway (1.3 rad/s²), in
+        // between for a stronger swing (2.7), and the rig's noise for the
+        // shaking of a walk.
         assert!((factor(0.0, 7.2e-3) - 0.1).abs() < 1e-9);
-        let slight = factor(0.15, 7.2e-3);
-        assert!(slight > 0.15 && slight < 0.6, "{slight}");
+        assert!((factor(0.15, 7.2e-3) - 0.1).abs() < 1e-9);
+        let swing = factor(0.3, 7.2e-3);
+        assert!(swing > 0.2 && swing < 0.4, "{swing}");
         assert_eq!(factor(1.0, 7.2e-3), 1.0);
         // A rig with less noise than the floor keeps its own.
         assert_eq!(factor(0.0, 1.7e-4), 1.0);
