@@ -3,12 +3,17 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use visloc_doctor::{diagnose, Calibration, MeasureOptions, Recording, Severity, TopicSelection};
+use visloc_doctor::{
+    diagnose, diagnose_photos, Calibration, MeasureOptions, PhotoProject, Recording, Report,
+    Severity, TopicSelection,
+};
 
 const USAGE: &str = "\
-visloc doctor: finds out why a camera + IMU recording does not work with SLAM
+visloc doctor: finds out why a camera + IMU recording does not work with SLAM,
+or why COLMAP left photos out
 
 Usage: visloc doctor RECORDING [options]
+       visloc doctor COLMAP_PROJECT [--json]
 
 RECORDING is one of
   - a rosbag2: its directory, or a .mcap or .db3 file. No ROS is needed.
@@ -16,7 +21,11 @@ RECORDING is one of
     and so on, in it or in its mav0/ directory.
 A second camera and the IMU are optional.
 
-Options:
+COLMAP_PROJECT is a database.db, or a directory with one and with sparse/, as
+COLMAP, nerfstudio (colmap/) and the 3DGS code (distorted/) lay it out. COLMAP
+is not needed.
+
+Options for recordings, but for --json:
   --calib FILE    Kalibr's camchain-imucam.yaml
                   (default: the bag's camera_info topics, or the sensor.yaml
                   files in the recording)
@@ -31,7 +40,7 @@ Options:
   -V, --version   print the version
 
 Exit status: 0 without errors (there may be warnings), 1 with errors in the
-recording or calibration, 2 when they cannot be read.";
+recording, calibration or project, 2 when they cannot be read.";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -59,8 +68,12 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
     let (mut recording, mut calib, mut imu, mut json) = (None, None, None, false);
     let mut options = MeasureOptions::default();
     let mut topics = TopicSelection::default();
+    let mut only_recordings = None;
     let mut rest = args.into_iter().skip(1);
     while let Some(arg) = rest.next() {
+        if arg.starts_with("--") && arg != "--json" {
+            only_recordings.get_or_insert(arg.clone());
+        }
         let mut value = || rest.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--calib" => calib = Some(PathBuf::from(value()?)),
@@ -81,6 +94,15 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
     }
     let path = recording.ok_or("no recording given; see visloc --help")?;
+    if PhotoProject::is_one(&path) {
+        if let Some(option) = only_recordings {
+            return Err(format!(
+                "{option} is for recordings, not for COLMAP projects"
+            ));
+        }
+        let project = PhotoProject::open(&path).map_err(|e| e.to_string())?;
+        return print(&diagnose_photos(&project), json);
+    }
     let kalibr = calib.as_deref().map(Calibration::from_kalibr);
     let kalibr = kalibr.transpose().map_err(|e| e.to_string())?;
     if let Some(kalibr) = &kalibr {
@@ -96,9 +118,12 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         let with = calibration.unwrap_or_default().with_kalibr_imu(path);
         calibration = Some(with.map_err(|e| e.to_string())?);
     }
-    let report = diagnose(&recording, calibration.as_ref(), &options);
+    print(&diagnose(&recording, calibration.as_ref(), &options), json)
+}
+
+fn print(report: &Report, json: bool) -> Result<ExitCode, String> {
     if json {
-        let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
         println!("{text}");
     } else {
         println!("{report}");

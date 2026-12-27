@@ -30,6 +30,9 @@ pub struct Finding {
     pub evidence: String,
     /// What to do about it; empty when there is nothing to do.
     pub fix: String,
+    /// The photos it is about, when it is about some of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// Every check's [`Finding`].
@@ -53,6 +56,7 @@ impl Report {
             title: title.into(),
             evidence: evidence.into(),
             fix: fix.into(),
+            images: Vec::new(),
         });
     }
 

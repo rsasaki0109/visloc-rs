@@ -12,6 +12,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `visloc doctor` on a COLMAP project says why photos were left out: reads
+  `database.db` and `sparse/` without COLMAP, also as nerfstudio and the 3DGS
+  reference code lay them out. Tells photos that were never compared from
+  photos that do not overlap, names the gap to fill, and warns when `sparse/0`
+  is not the model to use. For a video that fell into pieces it lists where it
+  broke (docs/doctor.md).
 - `config.vio_init_rest_tilt_weight` and `config.vio_init_rest_velocity_weight`
   (off): with `vio_init_static_bias`, after a start at rest, hold the first
   roll, pitch and velocity to what the rest gives. Upstream's prior leaves
@@ -23,12 +29,16 @@ All notable changes to `visloc-rs` will be documented here.
 - `configs/basalt/variants/accurate_imu/config.json` trusts slightly wrong
   points less (`vio_obs_huber_thresh` 0.15 px, points over 1.5 px removed),
   sets the two weights above and holds the accelerometer's bias to 3e-4 m/s^2.
-  On three replayed simulated flights of 250 s the VIO's mean error falls from
-  0.32 to 0.15 m, at the same speed. The pixel limits suit drawn images; a
-  real camera may need wider ones.
+  Replaying a simulated flight of three drones for 250 s, the VIO's mean error
+  falls from 0.32 to 0.15 m, at the same speed. The pixel limits suit drawn
+  images; a real camera may need wider ones.
 
 ### Fixed
 
+- Browser VIO (`bindings/wasm`): the gyroscope is also trusted more while a hand
+  only sways the phone, where points slightly off tilted the estimate and made
+  it too fast. Its noise now shrinks with the cube of the shaking. With the
+  camera's clock 30 ms off, slow walks get worse.
 - Basalt VIO, `config.vio_init_static_bias`: the first prior took the biases
   measured at rest off twice, so the first solve pulled them to twice their
   value, and a high `vio_init_ba_weight` or `vio_init_bg_weight` kept them

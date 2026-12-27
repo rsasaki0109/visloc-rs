@@ -16,19 +16,25 @@
 //!
 //! [`diagnose`] runs all of them. The `visloc doctor` command prints the
 //! [`Report`].
+//!
+//! [`PhotoProject::open`] and [`diagnose_photos`] do the same for a COLMAP
+//! project, to find out why photos were left out.
 
 mod bag;
 mod calibration;
 mod checks;
 mod observations;
+mod photos;
 mod recording;
 mod report;
 mod rotation;
+mod sqlite;
 
 pub use bag::{BagImage, TopicSelection};
 pub use calibration::{Calibration, CalibrationError, CameraCalibration, ImuNoise};
 pub use checks::{calibration_checks, data_checks};
 pub use observations::{CameraObservations, MeasureOptions, Observations, PointPairs};
+pub use photos::{diagnose_photos, PhotoError, PhotoProject};
 pub use recording::{CameraStream, ImageSource, ImuSample, Recording, RecordingError};
 pub use report::{Finding, Report, Severity};
 pub use rotation::{

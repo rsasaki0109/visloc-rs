@@ -62,3 +62,6 @@ Replays of one more flight, 250 s, VIO alone, mean error and drift in 20 s:
   the same, Huber 0.3 px                                   0.19 m,  9.9 cm
   the same, Huber 0.15 px                                  0.17 m,  9.0 cm
   the same, points over 1.5 px removed: this config        0.15 m,  8.4 cm
+
+The limits were chosen on that flight. A new flight with this config: 0.20 m, where
+the one before it, with the old one, had 0.33 m (one flight each, other paths).
