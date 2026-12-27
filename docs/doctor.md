@@ -234,7 +234,8 @@ visloc doctor my_project/          # or its database.db
 ```
 
 The project is a directory with `database.db` and `sparse/`, or with them in
-`colmap/` (nerfstudio) or `distorted/` (the 3DGS reference code). With only one
+`colmap/` (nerfstudio) or `distorted/` (the 3DGS reference code). A database
+inside `sparse/` or `sparse/0` is found as well. With only one
 of the two, the checks that need the other are left out. `--json` lists the
 photos of each finding.
 
@@ -246,7 +247,8 @@ photos of each finding.
 | `photos-disconnected` | The same, with every pair compared: the scene has a gap, and the names say where |
 | `photos-weak-overlap` | They match, but fewer than 30 features lie on the model's 3D points, which is what COLMAP needs for a pose |
 | `photos-not-posed` | They match well and were left out all the same |
-| `sequence-broken` | At least 50 photos taken one after the other, such as the frames of a video, fell into three or more pieces and most have no pose: names the places instead of judging each photo |
+| `sequence-broken` | At least 50 photos taken one after the other, such as the frames of a video, fell into three or more pieces with fewer than 100 matches across, and most have no pose: names the places instead of judging each photo |
+| `focal-length` | The largest model's usual focal length is one that hardly any lens has: under 0.3 or over 10 times the longer side of the photo. Its shape is suspect, even if every photo has a pose |
 | `mapper-stopped-early` | The largest model has fewer than 10 photos, although many more match each other |
 | `photos-few-features` | Blurred, dark, blank or masked |
 | `photos-not-read` | On disk, but not in the database |

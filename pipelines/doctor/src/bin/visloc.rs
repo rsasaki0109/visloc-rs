@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use visloc_doctor::{
-    diagnose, diagnose_photos, Calibration, MeasureOptions, PhotoProject, Recording, Report,
-    Severity, TopicSelection,
+    diagnose, diagnose_photos, Calibration, MeasureOptions, PhotoError, PhotoProject, Recording,
+    RecordingError, Report, Severity, TopicSelection,
 };
 
 const USAGE: &str = "\
@@ -109,7 +109,14 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         let names = kalibr.cameras.iter().filter_map(|c| c.topic.clone());
         topics.preferred_images = names.collect();
     }
-    let recording = Recording::open_topics(&path, &topics).map_err(|e| e.to_string())?;
+    let recording = Recording::open_topics(&path, &topics).map_err(|e| {
+        match (&e, PhotoProject::open(&path)) {
+            (RecordingError::NotARecording(_), Err(photos @ PhotoError::OnlyPhotos { .. })) => {
+                format!("{photos}. {e}")
+            }
+            _ => e.to_string(),
+        }
+    })?;
     let mut calibration = match kalibr {
         Some(kalibr) => Some(kalibr),
         None => Calibration::from_recording(&recording).map_err(|e| e.to_string())?,

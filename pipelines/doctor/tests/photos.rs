@@ -67,6 +67,45 @@ fn the_usual_paths_lead_to_the_project() {
 }
 
 #[test]
+fn the_other_models_are_seen_from_a_database_in_one_of_them() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("inside");
+    for model in ["sparse/0", "sparse/1"] {
+        std::fs::create_dir_all(root.join(model)).unwrap();
+        for file in std::fs::read_dir(fixture().join(model)).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), root.join(model).join(file.file_name())).unwrap();
+        }
+    }
+    let first = root.join("sparse/0");
+    std::fs::copy(fixture().join("database.db"), first.join("database.db")).unwrap();
+    let expected = diagnose_photos(&PhotoProject::open(&fixture()).unwrap());
+    for path in [
+        &root,
+        &root.join("sparse"),
+        &first,
+        &first.join("database.db"),
+    ] {
+        let report = diagnose_photos(&PhotoProject::open(path).unwrap());
+        assert_eq!(report.problems(), expected.problems(), "{path:?}");
+    }
+}
+
+#[test]
+fn photos_alone_are_sent_to_colmap() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("photos-only");
+    std::fs::create_dir_all(root.join("images")).unwrap();
+    std::fs::write(root.join("images/IMG_1.jpg"), b"").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_visloc"));
+    let output = command.arg("doctor").arg(&root).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        error.contains("holds photos (1), but neither a COLMAP"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_broken_database_is_an_error_not_a_diagnosis() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("broken");
     std::fs::create_dir_all(&dir).unwrap();

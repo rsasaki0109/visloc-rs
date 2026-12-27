@@ -15,6 +15,10 @@ const START: u64 = 100;
 /// A photo with fewer features than this hardly matches anything. COLMAP posed
 /// photos of white office walls with 116; blurred ones had up to 66.
 const FEW_FEATURES: u64 = 100;
+/// Focal lengths over the longer side of the photo that lenses have, fisheyes
+/// aside: views of 118 to 6 degrees. Phones have 0.35 and more.
+const FOCAL: std::ops::Range<f64> = 0.3..10.0;
+const ONE_CAMERA: &str = "extract the features into a new database with --ImageReader.single_camera 1, then match and map again";
 
 /// Runs every check on a COLMAP project.
 pub fn diagnose_photos(project: &PhotoProject) -> Report {
@@ -48,6 +52,29 @@ fn model_checks(project: &PhotoProject, report: &mut Report) {
     let Some(best) = project.models.first() else {
         return;
     };
+    which_model(project, best, report);
+    if let Some(focal) = project.focal.filter(|f| !FOCAL.contains(&f.ratio)) {
+        let view = 2.0 * (0.5 / focal.ratio.max(0.0)).atan().to_degrees();
+        let fix = if focal.own {
+            format!("If one camera at one zoom took the photos, {ONE_CAMERA}: each has a focal length of its own now.")
+        } else {
+            "If you know the focal length, give it with --ImageReader.camera_params and keep it with --Mapper.ba_refine_focal_length 0. Otherwise take photos from more different places.".into()
+        };
+        report.error(
+            "focal-length",
+            "COLMAP found a focal length that hardly any lens has",
+            format!(
+                "in {} it is usually {:.2} times the longer side of the photo, a view of {view:.0} degrees; the shape of the scene is most likely wrong too, even if every photo has a pose",
+                best.name,
+                focal.ratio.max(0.0),
+            ),
+            format!("{fix} For a fisheye lens, set --ImageReader.camera_model OPENCV_FISHEYE."),
+        );
+    }
+}
+
+/// Whether the model to use is where tools look for it.
+fn which_model(project: &PhotoProject, best: &Model, report: &mut Report) {
     let others = &project.models[1..];
     let first_is_best = best.name.ends_with("/0");
     // Smaller models of the same photos are of no use, but do no harm.
@@ -138,7 +165,29 @@ fn database_checks(project: &PhotoProject, db: &Database, report: &mut Report) {
         );
         report.findings.last_mut().unwrap().images = files.clone();
     }
-    if db.photos.iter().all(|p| p.features.unwrap_or(0) == 0) {
+    let raw = db.photos.iter().all(|p| p.features.unwrap_or(0) == 0);
+    let unmatched = db.pairs.is_empty();
+    let unverified = db.checked == 0 && db.pairs.iter().any(|p| p.matches >= LINK);
+    // Published projects often come with an emptied database. Nothing is
+    // missing when every photo has a pose.
+    let whole = |m: &&Model| db.photos.iter().all(|p| m.photos.contains(&p.name));
+    if let (true, Some(best)) = (
+        raw || unmatched || unverified,
+        project.models.first().filter(whole),
+    ) {
+        report.skipped(
+            "matches",
+            "No matches to check",
+            "the database is without features or checked matches, but every photo in it has a pose",
+        );
+        report.ok(
+            "photos",
+            "Photos",
+            format!("all {count} are in {}, {} points", best.name, best.points),
+        );
+        return;
+    }
+    if raw {
         report.error(
             "features-missing",
             "No features",
@@ -147,7 +196,7 @@ fn database_checks(project: &PhotoProject, db: &Database, report: &mut Report) {
         );
         return;
     }
-    if db.pairs.is_empty() {
+    if unmatched {
         report.error(
             "matches-missing",
             "The photos were never compared",
@@ -156,7 +205,7 @@ fn database_checks(project: &PhotoProject, db: &Database, report: &mut Report) {
         );
         return;
     }
-    if db.checked == 0 && db.pairs.iter().any(|p| p.matches >= LINK) {
+    if unverified {
         report.error(
             "matches-unverified",
             "The matches were never checked geometrically",
@@ -318,6 +367,13 @@ fn few_features(graph: &Graph, report: &mut Report) -> Vec<bool> {
     rest
 }
 
+/// Every photo has its own camera, all of one kind.
+fn own_cameras(db: &Database) -> bool {
+    let used: HashSet<i64> = db.photos.iter().map(|p| p.camera).collect();
+    let kinds: HashSet<_> = used.iter().filter_map(|id| db.cameras.get(id)).collect();
+    db.photos.len() >= 5 && used.len() == db.photos.len() && kinds.len() == 1
+}
+
 /// The mapper gave up although many photos match.
 fn early_stop(graph: &Graph, best: &Model, report: &mut Report) {
     let parts = components(graph.db, &vec![true; graph.db.photos.len()]);
@@ -326,6 +382,9 @@ fn early_stop(graph: &Graph, best: &Model, report: &mut Report) {
     if best.photos.len() >= 10 || largest < 10 || largest < 3 * best.photos.len() {
         return;
     }
+    let again = |run: &str| {
+        format!("{run} `colmap mapper` again, with the newest COLMAP if yours is older. Then try --Mapper.init_min_tri_angle 8 (it is 16), so that it finds another pair to start from.")
+    };
     report.error(
         "mapper-stopped-early",
         "The mapper stopped almost at once",
@@ -335,7 +394,14 @@ fn early_stop(graph: &Graph, best: &Model, report: &mut Report) {
             photos(best.photos.len()),
             photos(largest),
         ),
-        "Run `colmap mapper` again with --Mapper.init_min_tri_angle 8 (it is 16), so that it finds another pair to start from.",
+        if own_cameras(graph.db) {
+            format!(
+                "If one camera at one zoom took the photos, {ONE_CAMERA}. {}",
+                again("If it still stops, or they are from several cameras, run")
+            )
+        } else {
+            again("Run")
+        },
     );
 }
 
@@ -404,6 +470,10 @@ fn broken_sequence(graph: &Graph, project: &PhotoProject, report: &mut Report) -
         let Some(across) = across else {
             return false;
         };
+        // Enough to start a model from: the place is no reason to stop.
+        if across >= START {
+            continue;
+        }
         breaks.push(format!(
             "{} and {} ({} across)",
             graph.name(before),
@@ -413,6 +483,9 @@ fn broken_sequence(graph: &Graph, project: &PhotoProject, report: &mut Report) -
                 n => format!("at most {n} matches"),
             }
         ));
+    }
+    if breaks.len() < 2 {
+        return false;
     }
     let mut evidence = format!(
         "{} of {count} are in {}. It breaks between {}",
@@ -429,7 +502,7 @@ fn broken_sequence(graph: &Graph, project: &PhotoProject, report: &mut Report) -
         evidence += &format!(" and at {} more places", breaks.len() - 8);
     }
     let fix = "Look at the photos there and film these places again: slower, moving sideways rather than turning, and away from blank walls and passers-by. More frames of the same video, or matching every pair, seldom join the pieces of a walk; matching every pair can where the camera came back to a place.";
-    let title = format!("The sequence falls into {} pieces", pieces.len());
+    let title = format!("The sequence falls into {} pieces", breaks.len() + 1);
     graph.push(
         report,
         "sequence-broken",
@@ -534,9 +607,14 @@ fn left_out(graph: &Graph, rest: Vec<bool>, project: &PhotoProject, report: &mut
     if !strong.is_empty() {
         let these = members(&strong);
         let fix = if project.models.is_empty() {
-            "Run `colmap mapper`."
+            "Run `colmap mapper`.".into()
         } else {
-            "Matches are not what is missing. Look for repeated structure (the same window or shelf in many places), things that moved between the photos, and photos from another camera or zoom that share its intrinsics; then run `colmap mapper` again, or `colmap image_registrator` for a few photos."
+            let first = if own_cameras(db) {
+                format!("If one camera at one zoom took the photos, {ONE_CAMERA}. If that is not enough, run")
+            } else {
+                "Run".into()
+            };
+            format!("Matches are not what is missing. {first} `colmap mapper` again, with the newest COLMAP if yours is older, or `colmap image_registrator` for a few photos. If they stay out, look for photos from another camera or zoom that share its intrinsics, repeated structure (the same window or shelf in many places), and things that moved between the photos.")
         };
         graph.push(
             report,
@@ -550,7 +628,7 @@ fn left_out(graph: &Graph, rest: Vec<bool>, project: &PhotoProject, report: &mut
                 graph.main_name,
                 elsewhere(graph, &these, project),
             ),
-            fix.into(),
+            fix,
         );
     }
 }
@@ -769,18 +847,16 @@ fn geometry(db: &Database, report: &mut Report) {
 }
 
 fn cameras(db: &Database, share: f64, report: &mut Report) {
-    let used: HashSet<i64> = db.photos.iter().map(|p| p.camera).collect();
-    let kinds: HashSet<_> = used.iter().filter_map(|id| db.cameras.get(id)).collect();
-    if db.photos.len() >= 5 && used.len() == db.photos.len() && kinds.len() == 1 && share < 0.9 {
+    if own_cameras(db) && share < 0.9 {
         report.warning(
             "camera-per-photo",
             "Every photo has a camera of its own",
             format!(
                 "{} cameras of one size for {}, so each focal length is estimated from one photo",
-                used.len(),
+                db.photos.len(),
                 photos(db.photos.len())
             ),
-            "If one camera at one zoom took them, extract the features with --ImageReader.single_camera 1.",
+            format!("If one camera at one zoom took them, {ONE_CAMERA}."),
         );
     }
 }
@@ -818,6 +894,7 @@ mod tests {
             unfinished: false,
             sparse: None,
             models: Vec::new(),
+            focal: None,
             unknown_files: Vec::new(),
         }
     }
@@ -873,6 +950,11 @@ mod tests {
     fn a_walk_that_breaks_is_told_as_one() {
         let mut walk = walk();
         walk.models = vec![model("sparse/0", 0..25), model("sparse/1", 32..55)];
+        for pair in &mut walk.database.as_mut().unwrap().pairs {
+            if [25, 55].iter().any(|&i| pair.a < i && i <= pair.b) {
+                pair.inliers = pair.inliers.min(60);
+            }
+        }
         let report = diagnose_photos(&walk);
         assert_eq!(report.problems(), ["sequence-broken", "models-split"]);
         let finding = &report.findings[0];
@@ -908,6 +990,69 @@ mod tests {
         let report = diagnose_photos(&walk);
         assert!(report.has("photos-not-compared"), "{report}");
         assert!(!report.has("sequence-broken"), "{report}");
+    }
+
+    #[test]
+    fn a_walk_with_matches_across_its_breaks_is_whole() {
+        // The mapper cut it up, not the camera: real projects like this were
+        // posed whole when mapped again.
+        let mut walk = project(60, |a, b| if b - a < 3 { 200 } else { 0 });
+        walk.models = vec![model("sparse/0", 0..25), model("sparse/1", 25..45)];
+        let report = diagnose_photos(&walk);
+        assert_eq!(report.problems(), ["photos-not-posed", "models-split"]);
+        // One of the breaks is real.
+        let mut walk = self::walk();
+        walk.models = vec![model("sparse/0", 0..30), model("sparse/1", 32..45)];
+        walk.models[0].photos.remove("29.jpg");
+        assert!(!diagnose_photos(&walk).has("sequence-broken"));
+    }
+
+    #[test]
+    fn one_camera_comes_before_other_reasons() {
+        let mut own = project(12, |_, _| 200);
+        let db = own.database.as_mut().unwrap();
+        for (i, photo) in db.photos.iter_mut().enumerate() {
+            photo.camera = i as i64;
+            let kind = super::super::CameraKind {
+                model: 0,
+                width: 1280,
+                height: 720,
+            };
+            db.cameras.insert(photo.camera, kind);
+        }
+        own.models = vec![model("sparse/0", 0..8)];
+        own.focal = Some(super::super::Focal {
+            ratio: 0.14,
+            own: true,
+        });
+        let report = diagnose_photos(&own);
+        assert_eq!(
+            report.problems(),
+            ["focal-length", "photos-not-posed", "camera-per-photo"]
+        );
+        assert!(report.findings[0].evidence.contains("149 degrees"));
+        for finding in &report.findings[..3] {
+            assert!(finding.fix.contains("single_camera 1"), "{report}");
+        }
+        own.models = vec![model("sparse/0", 0..3)];
+        own.focal = None;
+        let report = diagnose_photos(&own);
+        assert_eq!(report.problems()[0], "mapper-stopped-early");
+        assert!(report.findings[0].fix.contains("single_camera 1"));
+    }
+
+    #[test]
+    fn an_emptied_database_is_no_fault_when_all_photos_are_posed() {
+        let mut empty = project(12, |_, _| 200);
+        let db = empty.database.as_mut().unwrap();
+        db.pairs.clear();
+        for photo in &mut db.photos {
+            photo.features = None;
+        }
+        empty.models = vec![model("sparse/0", 0..12)];
+        assert!(diagnose_photos(&empty).problems().is_empty());
+        empty.models = vec![model("sparse/0", 0..11)];
+        assert_eq!(diagnose_photos(&empty).problems(), ["features-missing"]);
     }
 
     #[test]
