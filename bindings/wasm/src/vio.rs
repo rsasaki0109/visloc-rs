@@ -85,6 +85,14 @@ const HUBER: f64 = 0.35;
 /// 5-20 in view and lost track. 40 kept all six starts tried there, 60 went
 /// 2.6 m off from one.
 const SPARSE_LANDMARKS: usize = 40;
+/// At a keyframe that still sees this many landmarks, the new ones enter the
+/// solve only once the outlier filter has tested them
+/// (`vio_screen_new_landmarks`). Before, bad new points moved the pose by up
+/// to 10 cm at a keyframe and back in the next frame: in the simulator's
+/// crowded street the path came out 16 % too long, now 4 %. Without the
+/// limit, two stretches of ADVIO with some 20 landmarks at keyframes ran off
+/// (1.4 to 4.7 m, 0.5 to 1.9 m); 70 does as well as 40.
+const SCREEN_NEW_LANDMARKS: usize = 40;
 /// The outlier threshold and robust loss for a state that may itself be
 /// off: with few landmarks (the threshold only), and for
 /// [`LOOSE_AFTER_HOLD_S`] after a still hold.
@@ -1154,6 +1162,10 @@ impl Session {
             (
                 "config.vio_outlier_sparse_threshold".to_string(),
                 serde_json::json!(LOOSE_OUTLIER_PX),
+            ),
+            (
+                "config.vio_screen_new_landmarks".to_string(),
+                serde_json::json!(SCREEN_NEW_LANDMARKS),
             ),
             (
                 "config.vio_obs_huber_thresh".to_string(),
@@ -2949,6 +2961,8 @@ mod tests {
         let session = Session::new(rig(), Vec::new()).expect("session");
         let filter = session.adapter.estimator.config.outlier_filter;
         assert_eq!(filter.map(|f| f.threshold_px), Some(OUTLIER_PX));
+        let screened = filter.map(|f| f.screen_new_landmarks);
+        assert_eq!(screened, Some(SCREEN_NEW_LANDMARKS));
         // The caller's overrides win.
         let off = (
             "config.vio_filter_outliers".to_string(),
