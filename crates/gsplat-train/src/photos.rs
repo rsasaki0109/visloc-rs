@@ -206,7 +206,8 @@ pub struct PhotoSfmConfig {
     /// Overrides `equirect_rig`.
     pub equirect_native: bool,
     /// An IMU log of the camera the photos were taken with, on the video's
-    /// clock: an Insta360 `.insv` (its trailer) or a CSV file (SI units,
+    /// clock: an Insta360 `.insv` (its trailer), a DJI `.osv` (its metadata
+    /// track; experimental, docs/osmo360.md) or a CSV file (SI units,
     /// EuRoC, or OverMaps360's raw counts; `visloc_io::imu_csv::read_imu_file`):
     /// scale the model to metres with
     /// `visloc_slam::estimate_imu_scale` (docs/insta360_imu_scale.md). The
@@ -221,8 +222,8 @@ pub struct PhotoSfmConfig {
     /// starts from (default: an `.insv`'s video frame period, else the IMU
     /// span over the largest frame number).
     pub imu_frame_period: Option<f64>,
-    /// The images are dual-fisheye frames of this Insta360 video: its two
-    /// lenses side by side, front lens (first video stream) on the left
+    /// The images are dual-fisheye frames of this Insta360 video (`.insv`)
+    /// or DJI Osmo 360 video (`.osv`, docs/osmo360.md): its two lenses side by side, front lens (first video stream) on the left
     /// (ffmpeg's `hstack` of the streams; docs/photos_to_splat.md). Each
     /// lens is cut into five 90° faces (at most `max_size` square) with the
     /// lens calibration in the video's metadata
@@ -230,8 +231,8 @@ pub struct PhotoSfmConfig {
     /// in the front lens's frame, with the exact focal length held fixed (no
     /// `focal_px`, no intrinsics refinement); the back lens's pose on the
     /// rig starts from a half turn and is refined. `window` counts frames.
-    /// The video's IMU gives the model metric scale unless `imu` names
-    /// another log. Not with `equirect`.
+    /// An `.insv`'s IMU gives the model metric scale unless `imu` names
+    /// another log; an `.osv`'s only when `imu` names the video. Not with `equirect`.
     pub insv: Option<PathBuf>,
     /// With `insv`: the lenses as [`calibrate_insv_lenses`] found them (each
     /// one's optical centre and focal lengths on the factory calibration),
@@ -641,17 +642,20 @@ fn frame_number(path: &Path) -> Option<i64> {
     digits.chars().rev().collect::<String>().parse().ok()
 }
 
-/// The median spacing of an `.insv`'s video frames (its trailer), seconds;
-/// `None` for other files.
-fn insv_frame_period(path: &Path) -> Option<f64> {
-    let insv = path
+/// The median spacing of the video frames an `.insv` or `.osv` times in its
+/// metadata, seconds; `None` for other files.
+fn video_frame_period(path: &Path) -> Option<f64> {
+    let times = if dual_fisheye::is_osv(path) {
+        visloc_io::osv::read_osv_telemetry(path).ok()?.frame_times
+    } else if path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("insv"));
-    if !insv {
+        .is_some_and(|e| e.eq_ignore_ascii_case("insv"))
+    {
+        visloc_io::insv::read_insv_telemetry(path).ok()?.frame_times
+    } else {
         return None;
-    }
-    let times = visloc_io::insv::read_insv_telemetry(path).ok()?.frame_times;
+    };
     let mut steps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
     steps.sort_by(f64::total_cmp);
     steps.get(steps.len() / 2).copied()
@@ -711,7 +715,7 @@ fn imu_metric_scale(
     // An `.insv` times its video frames in the trailer: unless given, the
     // search starts from their period, for frames named by their number in
     // the video (ffmpeg's `-frame_pts 1`).
-    let nominal_period = cfg.imu_frame_period.or_else(|| insv_frame_period(imu));
+    let nominal_period = cfg.imu_frame_period.or_else(|| video_frame_period(imu));
     let est_cfg = ImuScaleConfig {
         timing: FrameTiming::Search { nominal_period },
         ..Default::default()
@@ -879,10 +883,7 @@ pub fn calibrate_insv_lenses(
         .insv
         .as_ref()
         .ok_or_else(|| fail("no insv video".into()))?;
-    let telemetry = visloc_io::insv::read_insv_telemetry(video).map_err(|e| fail(e.to_string()))?;
-    let [front, back] = telemetry.lenses.as_slice() else {
-        return Err(fail(format!("no lens calibration in {}", video.display())));
-    };
+    let ([front, back], _) = dual_fisheye::read_video_lenses(video).map_err(fail)?;
     // The lens images' size: the frames' height.
     let names = read("image_names.txt")?;
     let source = names
@@ -892,8 +893,8 @@ pub fn calibrate_insv_lenses(
         .ok_or_else(|| fail("empty image_names.txt".into()))?;
     let (_, size) = image::image_dimensions(source).map_err(|e| fail(format!("{source}: {e}")))?;
     let mut models = [
-        FisheyeLens::from_insv(front, size),
-        FisheyeLens::from_insv(back, size),
+        FisheyeLens::from_video(&front, size),
+        FisheyeLens::from_video(&back, size),
     ];
     if let Some(prior) = &cfg.insv_lenses {
         models = prior.apply(&models, size);
@@ -1406,7 +1407,7 @@ fn write_streamed_working_images(
 #[allow(clippy::type_complexity)]
 fn write_lens_faces(
     files: Vec<PathBuf>,
-    lenses: &[visloc_io::insv::InsvLens],
+    lenses: &[dual_fisheye::VideoLens],
     cfg: &PhotoSfmConfig,
     dir: &Path,
     log: &mut dyn FnMut(&str),
@@ -1417,7 +1418,7 @@ fn write_lens_faces(
     let natural_face = |height: u32| -> u32 {
         lenses
             .iter()
-            .map(|lens| dual_fisheye::natural_face_size(&FisheyeLens::from_insv(lens, height)))
+            .map(|lens| dual_fisheye::natural_face_size(&FisheyeLens::from_video(lens, height)))
             .max()
             .unwrap_or(height)
     };
@@ -1464,7 +1465,7 @@ fn write_lens_faces(
     let faces = dual_fisheye::lens_face_rotations();
     let mut lens_models: Vec<FisheyeLens> = lenses
         .iter()
-        .map(|l| FisheyeLens::from_insv(l, height))
+        .map(|l| FisheyeLens::from_video(l, height))
         .collect();
     if let (Some(cal), [front, back]) = (&cfg.insv_lenses, lens_models.as_slice()) {
         lens_models = cal.apply(&[front.clone(), back.clone()], height).to_vec();
@@ -2054,7 +2055,7 @@ pub fn build_photo_dataset(
         }
     }
     // The lenses of dual-fisheye frames, from the video's metadata.
-    let lenses: Option<Vec<visloc_io::insv::InsvLens>> = match &cfg.insv {
+    let lenses: Option<[dual_fisheye::VideoLens; 2]> = match &cfg.insv {
         None => None,
         Some(_) if cfg.equirect => {
             return Err(EurocError::Sfm(
@@ -2067,26 +2068,10 @@ pub fn build_photo_dataset(
             ))
         }
         Some(path) => {
-            let t = visloc_io::insv::read_insv_telemetry(path)
+            let (lenses, what) = dual_fisheye::read_video_lenses(path)
                 .map_err(|e| EurocError::Sfm(format!("insv: {e}")))?;
-            if t.lenses.len() != 2 {
-                return Err(EurocError::Sfm(format!(
-                    "insv: no lens calibration in {}'s metadata (decoded for the X5's layout; \
-                     docs/insta360_lens.md)",
-                    path.display()
-                )));
-            }
-            log(&format!(
-                "insv: {} lenses, xi {:.2}, fx {:.1} / {:.1}, image circles {:.1} / {:.1} px \
-                 (calibration pixels)",
-                t.camera.as_deref().unwrap_or("Insta360"),
-                t.lenses[0].xi,
-                t.lenses[0].fx,
-                t.lenses[1].fx,
-                t.lenses[0].circle_radius,
-                t.lenses[1].circle_radius
-            ));
-            Some(t.lenses)
+            log(&format!("insv: {what}"));
+            Some(lenses)
         }
     };
     // The working images, `out_dir/images/frame_{i}.png`. Image `i` comes
@@ -3132,7 +3117,10 @@ pub fn build_photo_dataset(
     // Metric scale from an IMU log, applied before anything is built from
     // the model (points, cube-face poses, training views, sparse/0).
     let mut metric_scale = None;
-    if let Some(imu) = cfg.imu.as_ref().or(cfg.insv.as_ref()) {
+    // An `.osv` does so only when asked (`imu`): how well its IMU does is
+    // not known yet (docs/osmo360.md).
+    let video_imu = cfg.insv.as_ref().filter(|v| !dual_fisheye::is_osv(v));
+    if let Some(imu) = cfg.imu.as_ref().or(video_imu) {
         // The faces' rotations (face frame to source frame).
         let face_rotations: Vec<Matrix3<f64>> = match per_source {
             10 => dual_fisheye::rig_face_rotations().to_vec(),

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos -- \
-//!     (--images <folder> | --video VIDEO | --insv VIDEO.insv) --out <work dir> [--steps 30000] [--max-size 1600] [--focal PX] \
+//!     (--images <folder> | --video VIDEO | --insv VIDEO.insv | --osv VIDEO.OSV) --out <work dir> [--steps 30000] [--max-size 1600] [--focal PX] \
 //!     [--principal-point CX,CY] [--camera "MODEL W H PARAMS..."] \
 //!     [--back-images <folder> --back-camera "MODEL W H PARAMS..." [--back-camera-mask MASK.png]] \
 //!     [--no-mesh] [--normal-weight 0.005] [--appearance] [--exhaustive-max 300] [--window 20]
@@ -58,6 +58,9 @@
 //! calibrated (`<out>/lenses.txt`), then with the faces cut from the
 //! calibrated lenses; `--insv-lenses` takes such a `lenses.txt` instead
 //! (docs/insta360_lens.md).
+//! `--osv` does the same with a DJI Osmo 360's `.OSV` (docs/osmo360.md;
+//! `--osv-calibrate` and `--osv-lenses` likewise), except that its IMU
+//! scales the model only if `--imu` names the video too.
 //!
 //! SfM from `visloc_gsplat_train::photos` (EXIF focal, SIFT, GPU matching,
 //! the COLMAP-port mapper, intrinsics refinement), brush-strategy training,
@@ -70,8 +73,9 @@ use std::time::Instant;
 use visloc_gsplat_core::ply::save_ply;
 use visloc_gsplat_render::GpuContext;
 use visloc_gsplat_train::dataset::load_view_rgb_mask;
-use visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames;
-use visloc_gsplat_train::dual_fisheye::LensCalibration;
+use visloc_gsplat_train::dual_fisheye::{
+    extract_dual_fisheye_frames, is_osv, read_video_lenses, LensCalibration,
+};
 use visloc_gsplat_train::init::seed_scene;
 use visloc_gsplat_train::live_view::{viewer_addr, LiveStatus, LiveView, LiveViewConfig};
 use visloc_gsplat_train::mesh::{extract_from_splat, MeshOptions};
@@ -86,6 +90,7 @@ const USAGE: &str = "\
 usage: gsplat_photos --images <folder> --out <work dir> [options]
        gsplat_photos --video <VIDEO> --out <work dir> [options]
        gsplat_photos --insv <VIDEO.insv> --out <work dir> [options]
+       gsplat_photos --osv <VIDEO.OSV> --out <work dir> [options]
 
 A folder of photos -> camera poses (COLMAP model in <out>/sparse/0),
 3D Gaussian splats (<out>/scene.ply) and a mesh (<out>/mesh.ply).
@@ -160,14 +165,17 @@ video:
                            side by side): five faces per lens from its lens calibration;
                            its IMU scales the model to metres. Without --images, the frames
                            are cut with ffmpeg into <out>/frames
-  --frame-step 10          with --insv and no --images: every N-th video frame
+  --osv VIDEO.OSV          the same with a DJI Osmo 360's video, but without the metric scale
+                           (--imu VIDEO.OSV adds it; experimental). Takes --osv-calibrate and
+                           --osv-lenses as --insv takes --insv-calibrate and --insv-lenses
+  --frame-step 10          with --insv or --osv and no --images: every N-th video frame
   --insv-calibrate         with --insv: reconstruct once into <out>/calibration, calibrate
                            both lenses' optical centres and focal lengths from it
                            (<out>/lenses.txt), then reconstruct with the calibrated lenses
   --insv-lenses FILE       with --insv: cut the faces from the lenses in this lenses.txt
 metric scale (video frames named by frame number):
-  --imu FILE               IMU log of the camera (Insta360 .insv, or CSV: SI, EuRoC or
-                           OverMaps360 counts);
+  --imu FILE               IMU log of the camera (Insta360 .insv, DJI .osv, or CSV: SI,
+                           EuRoC or OverMaps360 counts);
                            scales the model to metres (<out>/imu_scale.txt)
   --imu-frame-period S     seconds per frame number to start the timing search from
 devices:
@@ -265,9 +273,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--equirect-native" => sfm.equirect_native = true,
             // Scale the model to metres from the camera's IMU log.
             "--imu" => sfm.imu = Some(PathBuf::from(next()?)),
-            "--insv" => sfm.insv = Some(PathBuf::from(next()?)),
-            "--insv-calibrate" => insv_calibrate = true,
-            "--insv-lenses" => {
+            // The file's extension tells an Insta360's from a DJI's.
+            "--insv" | "--osv" => {
+                let path = PathBuf::from(next()?);
+                if is_osv(&path) != (a == "--osv") {
+                    return Err(format!(
+                        "{a} {}: --insv takes an Insta360's .insv, --osv a DJI's .osv",
+                        path.display()
+                    )
+                    .into());
+                }
+                sfm.insv = Some(path);
+            }
+            "--insv-calibrate" | "--osv-calibrate" => insv_calibrate = true,
+            "--insv-lenses" | "--osv-lenses" => {
                 let path = PathBuf::from(next()?);
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -319,7 +338,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
     if video.is_some() && (images.is_some() || sfm.insv.is_some()) {
-        return Err("--video takes the place of --images and --insv".into());
+        return Err("--video takes the place of --images, --insv and --osv".into());
     }
     let images = match (images, &sfm.insv) {
         (Some(images), _) => images,
@@ -362,7 +381,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if have > 0 {
                 println!("insv: reusing the {have} frames in {}", frames.display());
             } else {
-                let lenses = visloc_io::insv::read_insv_telemetry(video)?.lenses;
+                let (lenses, _) = read_video_lenses(video)?;
                 let t = Instant::now();
                 let n =
                     extract_dual_fisheye_frames(video, &frames, frame_step, &lenses, sfm.max_size)?;
@@ -381,7 +400,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let t0 = Instant::now();
     if insv_calibrate {
         if sfm.insv.is_none() {
-            return Err("--insv-calibrate needs --insv".into());
+            return Err("--insv-calibrate needs --insv (--osv-calibrate: --osv)".into());
         }
         let first = out.join("calibration");
         std::fs::create_dir_all(&first)?;

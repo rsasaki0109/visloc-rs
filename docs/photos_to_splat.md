@@ -366,7 +366,9 @@ left, as ffmpeg's `hstack` of the video's two streams produces.
   ([insta360_lens.md](insta360_lens.md#calibrating-both-lenses)).
   `--insv-lenses lenses.txt` reuses a calibration.
 - **Cameras.** The calibration is decoded for the X5; videos from other
-  cameras stop with an error.
+  cameras stop with an error. A DJI Osmo 360's `.OSV` goes to `--osv`
+  instead, which does the same but leaves the scale out unless
+  `--imu VIDEO.OSV` asks for it ([osmo360.md](osmo360.md)).
 - **Panoramas instead.** The `insv_stitch` example stitches the two
   lenses into equirectangular frames or video, for `--equirect` or any
   360° viewer, morphing one lens into the other along the seam
@@ -414,14 +416,15 @@ term, validated on the 50 OverMaps360 walks
 `visloc_slam::estimate_imu_scale`).
 
 - **The IMU**: an Insta360 `.insv` (the IMU and frame timestamps in its
-  trailer; only the file's end is read), or a CSV file
+  trailer; only the file's end is read), a DJI `.osv` (experimental,
+  [osmo360.md](osmo360.md#the-imu-experimental)), or a CSV file
   `time, gx, gy, gz, ax, ay, az` in seconds, rad/s and m/s² (EuRoC's
   `imu0/data.csv` and OverMaps360's `insta360_imu.csv` are recognised by
   their headers).
 - **The frames**: each photo's file name must end in its frame number
   (the last run of digits, e.g. ffmpeg's `%06d.jpg`). The frame period and
   the offset to the IMU clock are searched from the gyro against the
-  model's rotations. With an `.insv` the search starts from the video's
+  model's rotations. With an `.insv` or `.osv` the search starts from the video's
   frame period, so name the frames by their number in the video (ffmpeg's
   `-frame_pts 1`). With a CSV it starts from the IMU span over the largest
   frame number. `--imu-frame-period S` gives the starting period

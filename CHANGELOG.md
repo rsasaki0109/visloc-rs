@@ -2,6 +2,30 @@
 
 All notable changes to `visloc-rs` will be documented here.
 
+## Unreleased
+
+### Breaking changes
+
+- `visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames` takes the
+  lenses as `VideoLens` instead of `InsvLens`: wrap them in
+  `VideoLens::Insta360`, or read them with `read_video_lenses`.
+
+### Added
+
+- **DJI Osmo 360 videos** (docs/osmo360.md): `gsplat_photos --osv VIDEO.OSV`
+  reconstructs the raw `.OSV` as `--insv` does an Insta360's, from the lens
+  calibration in its metadata (`visloc_io::osv`). Tested on one 1920 px
+  recording: all 400 faces of 40 frames register, and the refined lenses are
+  within 0.2% of the factory's focal lengths. `--imu VIDEO.OSV` also scales
+  the model to metres; experimental, with no ground truth to check it against.
+
+### Fixed
+
+- The metric scale from an IMU (`visloc_slam::estimate_imu_scale`,
+  `gsplat_photos --insv` and `--imu`) failed with "only 0 registered frames"
+  when the photos were more than three video frames apart, as with the default
+  `--frame-step 10`.
+
 ## 0.7.0 - 2026-12-26
 
 ### Breaking changes
