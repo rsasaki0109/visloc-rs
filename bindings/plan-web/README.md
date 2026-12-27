@@ -54,9 +54,12 @@ it plays disparity maps made beforehand.
 In headless Chromium emulating a Pixel 7, on a 4-core machine without a GPU,
 with the demo's virtual home:
 
-- With the real network on the CPU (about 2 s a picture, the demo at a third of
+- With the half-float network on the CPU (about 2 s a picture, the demo at a third of
   its speed) it draws both rooms and the door: 27.0 m² in all (true: 29.2) and
   a ceiling of 2.37 m (2.40).
+- With the 8-bit network on the CPU (1.2 s a picture beside the VIO): 29.1 m² and a
+  ceiling of 2.44 m, in one run.
+- A page killed on purpose, while filming: opens again, says so, and films again.
 - With the demo's maps made beforehand, at the speed that machine keeps up with
   (about half): both rooms and the door, 27.2 and 29.8 m² in two runs.
 - The real room's demo, at the speed that machine keeps up with: 20.9 m²
@@ -72,10 +75,15 @@ with the demo's virtual home:
 The method was also run, outside the page, on recordings of 18 real rooms: see
 "Real rooms" in [docs/floor_plan.md](../../docs/floor_plan.md).
 
-On a real phone it has been started once, on an iPhone: the camera, the VIO
-(13 ms a frame) and the floor worked, the ceiling was not found. The network ran
-on the CPU, at 1.9 s a picture, because the page looked for its test map in the
-wrong place and so never used a GPU; and the phone was pointed at the bare
-ceiling. Both are dealt with, but **no real phone has made a plan yet, and the
-network has not been seen running on a GPU.** With a map every 2 s instead of three
-a second, 26 of 54 plans of the real rooms were badly wrong instead of 11.
+With the 8-bit network, those rooms' plans are as good: 12 of 54 badly wrong
+instead of 11. Fewer pictures cost more: 18 with one a second instead of three
+(with either network), 26 to 33 with one every 2 s.
+
+On a real phone, an iPhone, it was started twice. First the camera, the VIO
+(13 ms a frame) and the floor worked, and the ceiling was not found: the network
+ran on the CPU, at 1.9 s a picture, and the phone was pointed at the bare
+ceiling. With the GPU in use, Safari then killed the page again and again, as
+it does when memory runs out. So iPhones stay on the CPU, with the 8-bit network and
+the runtime's smaller build: on a desktop 0.45 s a picture instead of 1.0, and
+at most 406 MB for the page instead of 725. **No real phone has made a plan yet, and the
+network has not been seen running on a GPU.**

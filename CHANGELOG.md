@@ -133,6 +133,10 @@ All notable changes to `visloc-rs` will be documented here.
   settings find too; `bindings/plan-web` warns when it is under 0.8. In tests
   with real rooms 10 of 12 badly wrong plans were found that way, with 10
   warnings in the 60 others.
+- `bindings/plan-web`: no longer killed over and over on an iPhone, it is hoped:
+  loads nothing heavy when the page opens, runs an 8-bit network (27 MB) with
+  the runtime's smaller build where the CPU is used, uses the CPU on iPhones and
+  iPads, and says when the page was killed the time before.
 - `bindings/plan-web`: screens made anew. One button leads to your own room, by
   way of a page on how to film while the network loads; sizes show only once a
   room is done; a recording without a plan says what was missing and can be
