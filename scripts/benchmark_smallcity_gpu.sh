@@ -106,7 +106,7 @@ build() {
             >/etc/apt/sources.list.d/cuda.list
         apt-get update -q
         apt-get install -y -q --no-install-recommends cuda-nvcc-12-9 \
-            cuda-cudart-dev-12-9 cuda-nvrtc-dev-12-9 cuda-profiler-api-12-9 \
+            cuda-cudart-dev-12-9 cuda-nvrtc-dev-12-9 cuda-profiler-api-12-9 libcurand-dev-12-9 \
             libcublas-dev-12-9 libcusolver-dev-12-9 libcusparse-dev-12-9
         export PATH="/usr/local/cuda-12.9/bin:$PATH"
         [ -e /usr/local/cuda ] || ln -s /usr/local/cuda-12.9 /usr/local/cuda
