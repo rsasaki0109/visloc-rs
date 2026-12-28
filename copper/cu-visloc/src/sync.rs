@@ -73,6 +73,35 @@ impl VioInputs {
         self.stats
     }
 
+    /// Stamp (IMU clock) of the newest queued frame that IMU data covers.
+    pub fn newest_ready_ns(&self) -> Option<i64> {
+        let latest_imu = self.imu.back()?.timestamp_ns;
+        self.frames
+            .iter()
+            .rev()
+            .map(|frame| frame.camera_stamp_ns + self.cam_time_offset_ns)
+            .find(|&frame_ns| {
+                frame_ns <= latest_imu && self.last_released_ns.is_none_or(|last| frame_ns > last)
+            })
+    }
+
+    /// Drops every queued frame older than the newest one that is ready, so
+    /// the next [`Self::pop_ready`] releases that one. Its IMU interval still
+    /// starts at the last released frame. Frames that wait for IMU stay.
+    pub fn skip_to_newest_ready(&mut self) {
+        let Some(newest_ns) = self.newest_ready_ns() else {
+            return;
+        };
+        while self
+            .frames
+            .front()
+            .is_some_and(|frame| frame.camera_stamp_ns + self.cam_time_offset_ns < newest_ns)
+        {
+            self.frames.pop_front();
+            self.stats.frames_dropped += 1;
+        }
+    }
+
     pub fn queued_frames(&self) -> usize {
         self.frames.len()
     }
@@ -204,6 +233,35 @@ mod tests {
         let stamps: Vec<_> = second.imu.iter().map(|s| s.timestamp_ns).collect();
         assert_eq!(stamps, [30, 40]);
         assert!(second.initialization_imu.is_none());
+    }
+
+    #[test]
+    fn skipping_keeps_the_newest_ready_frame_and_those_waiting_for_imu() {
+        let mut inputs = VioInputs::new(8, 100, 0);
+        inputs.push_imu(imu(0));
+        inputs.push_frame(0, image(), None);
+        assert_eq!(inputs.pop_ready().unwrap().stamp_ns, 0);
+        assert_eq!(inputs.newest_ready_ns(), None);
+        for ns in [10, 20, 30, 40] {
+            inputs.push_imu(imu(ns));
+        }
+        for ns in [10, 20, 30, 50] {
+            inputs.push_frame(ns, image(), None);
+        }
+        assert_eq!(inputs.newest_ready_ns(), Some(30));
+        inputs.skip_to_newest_ready();
+        assert_eq!(inputs.stats().frames_dropped, 2);
+        let packet = inputs.pop_ready().unwrap();
+        assert_eq!(packet.stamp_ns, 30);
+        // No IMU reading is lost with the skipped frames.
+        let stamps: Vec<_> = packet.imu.iter().map(|s| s.timestamp_ns).collect();
+        assert_eq!(stamps, [10, 20, 30]);
+        // 50 still waits for its IMU.
+        inputs.skip_to_newest_ready();
+        assert!(inputs.pop_ready().is_none());
+        inputs.push_imu(imu(50));
+        assert_eq!(inputs.pop_ready().unwrap().stamp_ns, 50);
+        assert_eq!(inputs.stats().frames_dropped, 2);
     }
 
     #[test]

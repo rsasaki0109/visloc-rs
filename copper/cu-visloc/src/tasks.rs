@@ -34,7 +34,8 @@ use crate::mapper::{MapperOptions, VioMapper};
 use crate::msgs::{CameraFrame, GrayImage16, ImuBatch, ImuMeasurement, MapPose, VioPose};
 #[cfg(doc)]
 use crate::msgs::{CameraLocalization, PeopleInMap, VioFeedback, WheelOdometry};
-use crate::pipeline::{ThreadedVio, VioEvent, VioPipeline};
+use crate::pipeline::{Overload, ThreadedVio, VioEvent, VioPipeline};
+use crate::sync::InputStats;
 use crate::vio::{VioOptions, VioSetup};
 
 pub(crate) fn config_error(task: &str, error: impl std::fmt::Display) -> CuError {
@@ -87,7 +88,9 @@ pub struct BasaltVioConfig {
     /// Also accepts 0/1.
     #[serde(deserialize_with = "bool_or_int")]
     pub urgent_keyframes: bool,
-    /// Frames waiting for IMU coverage before the oldest is dropped.
+    /// Frames waiting for IMU coverage (and, with `threaded`, for the
+    /// worker) before the oldest is dropped. With `lossless` and `threaded`:
+    /// frames waiting for the worker before a cycle waits for it.
     pub max_queued_frames: usize,
     /// IMU samples buffered before the oldest is dropped.
     pub imu_capacity: usize,
@@ -96,6 +99,12 @@ pub struct BasaltVioConfig {
     /// since Copper's `Node::set_param` cannot set a bool.
     #[serde(deserialize_with = "bool_or_int")]
     pub threaded: bool,
+    /// Estimate every frame, for a recording played back: nothing is
+    /// dropped, and a `threaded` estimator that falls behind holds the graph
+    /// up instead. Off by default, for a live camera: a `threaded` estimator
+    /// that falls behind goes on with the newest frame. Also accepts 0/1.
+    #[serde(deserialize_with = "bool_or_int")]
+    pub lossless: bool,
 }
 
 impl Default for BasaltVioConfig {
@@ -110,6 +119,7 @@ impl Default for BasaltVioConfig {
             max_queued_frames: 4,
             imu_capacity: 4000,
             threaded: false,
+            lossless: false,
         }
     }
 }
@@ -135,7 +145,28 @@ impl BasaltVioConfig {
             retain_marg_data,
         };
         let setup = VioSetup::from_files(calibration, config, &options)?;
-        VioPipeline::new(setup, self.max_queued_frames, self.imu_capacity)
+        let (max_frames, imu_capacity) = if self.lossless {
+            (usize::MAX, usize::MAX)
+        } else {
+            (self.max_queued_frames, self.imu_capacity)
+        };
+        VioPipeline::new(setup, max_frames, imu_capacity)
+    }
+
+    /// The policy of a `threaded` estimator.
+    pub const fn overload(&self) -> Overload {
+        let (max_frames, max_readings) = (self.max_queued_frames, self.imu_capacity);
+        if self.lossless {
+            Overload::Wait {
+                max_frames,
+                max_readings,
+            }
+        } else {
+            Overload::SkipToNewest {
+                max_frames,
+                max_readings,
+            }
+        }
     }
 }
 
@@ -158,13 +189,27 @@ pub struct VioCounters {
     pub resets: u64,
     pub invalid_frames: u64,
     pub invalid_imu: u64,
+    /// Frames never estimated: a `threaded` estimator that fell behind
+    /// skipped them, or they waited for IMU too long.
+    pub frames_dropped: u64,
+    /// IMU readings dropped from a full buffer: the estimate has a gap.
+    pub imu_evicted: u64,
+    /// How far the newest frame fed was ahead of the last pose when that came
+    /// out, on the camera's clock: 0 when the pose is the newest frame's.
+    pub pose_age_ns: i64,
+    /// The largest `pose_age_ns` so far.
+    pub max_pose_age_ns: i64,
 }
 
 /// The estimator of a VIO task, inline or threaded, with its input
 /// conversion and counters.
 pub(crate) struct VioDriver {
-    runner: Option<Runner>,
+    runner: Runner,
     counters: VioCounters,
+    lossless: bool,
+    newest_frame_ns: Option<i64>,
+    /// Whether [`Self::report`] has been printed.
+    reported: bool,
 }
 
 impl VioDriver {
@@ -175,14 +220,18 @@ impl VioDriver {
     ) -> CuResult<Self> {
         let runner = if config.threaded {
             Runner::Threaded(
-                ThreadedVio::spawn(pipeline).map_err(|error| config_error(task, error))?,
+                ThreadedVio::spawn(pipeline, config.overload())
+                    .map_err(|error| config_error(task, error))?,
             )
         } else {
             Runner::Inline(Box::new(pipeline))
         };
         Ok(Self {
-            runner: Some(runner),
+            runner,
             counters: VioCounters::default(),
+            lossless: config.lossless,
+            newest_frame_ns: None,
+            reported: false,
         })
     }
 
@@ -193,8 +242,8 @@ impl VioDriver {
         wheel: Option<&crate::msgs::WheelOdometry>,
         feedback: Option<&crate::msgs::VioFeedback>,
     ) {
-        match self.runner.as_mut() {
-            Some(Runner::Inline(pipeline)) => {
+        match &mut self.runner {
+            Runner::Inline(pipeline) => {
                 if let Some(wheel) = wheel {
                     pipeline.push_wheel(wheel.clone());
                 }
@@ -202,7 +251,7 @@ impl VioDriver {
                     pipeline.push_feedback(feedback.clone());
                 }
             }
-            Some(Runner::Threaded(worker)) => {
+            Runner::Threaded(worker) => {
                 if let Some(wheel) = wheel {
                     worker.push_wheel(wheel.clone());
                 }
@@ -210,7 +259,6 @@ impl VioDriver {
                     worker.push_feedback(feedback.clone());
                 }
             }
-            None => {}
         }
     }
 
@@ -220,9 +268,6 @@ impl VioDriver {
         imu: Option<&ImuBatch>,
         frame: Option<&CameraFrame>,
     ) -> Vec<VioEvent> {
-        let Some(runner) = self.runner.as_mut() else {
-            return Vec::new();
-        };
         let samples: Vec<_> = imu
             .map(|batch| batch.samples.iter())
             .into_iter()
@@ -246,7 +291,10 @@ impl VioDriver {
         if frame.is_some() && images.is_none() {
             self.counters.invalid_frames += 1;
         }
-        let events = match runner {
+        if let Some((stamp, ..)) = &images {
+            self.newest_frame_ns = self.newest_frame_ns.max(Some(*stamp));
+        }
+        let events = match &mut self.runner {
             Runner::Inline(pipeline) => {
                 for sample in samples {
                     pipeline.push_imu(sample);
@@ -271,18 +319,21 @@ impl VioDriver {
     /// Stops a threaded estimator after it has processed every input fed so
     /// far; returns its remaining events.
     pub(crate) fn finish(&mut self) -> Vec<VioEvent> {
-        let events = match self.runner.take() {
-            Some(Runner::Threaded(worker)) => worker.finish(),
-            other => {
-                self.runner = other;
-                Vec::new()
-            }
+        let events = match &mut self.runner {
+            Runner::Threaded(worker) => worker.finish(),
+            Runner::Inline(_) => Vec::new(),
         };
         self.count(&events);
         events
     }
 
     fn count(&mut self, events: &[VioEvent]) {
+        let stats: InputStats = match &self.runner {
+            Runner::Inline(pipeline) => pipeline.stats(),
+            Runner::Threaded(worker) => worker.stats(),
+        };
+        self.counters.frames_dropped = stats.frames_dropped;
+        self.counters.imu_evicted = stats.imu_evicted;
         for event in events {
             match event {
                 VioEvent::Pose(_) => self.counters.poses += 1,
@@ -293,15 +344,42 @@ impl VioDriver {
             }
         }
     }
-}
 
-/// Finished poses kept for output, oldest first; beyond
-/// [`MAX_QUEUED_POSES`] the oldest is dropped and counted.
-pub(crate) fn queue_pose<T>(queue: &mut VecDeque<T>, item: T, counters: &mut VioCounters) {
-    queue.push_back(item);
-    if queue.len() > MAX_QUEUED_POSES {
-        queue.pop_front();
-        counters.poses_dropped += 1;
+    /// Finished poses kept for output, oldest first; beyond
+    /// [`MAX_QUEUED_POSES`] the oldest is dropped and counted, unless the
+    /// task is `lossless`.
+    pub(crate) fn queue_pose<T>(&mut self, queue: &mut VecDeque<T>, item: T) {
+        queue.push_back(item);
+        if queue.len() > MAX_QUEUED_POSES && !self.lossless {
+            queue.pop_front();
+            self.counters.poses_dropped += 1;
+        }
+    }
+
+    /// Notes the age of a pose that goes out in this cycle.
+    pub(crate) fn output(&mut self, pose: &VioPose) {
+        let Some(newest_ns) = self.newest_frame_ns else {
+            return;
+        };
+        let age_ns = (newest_ns - pose.camera_stamp_ns).max(0);
+        self.counters.pose_age_ns = age_ns;
+        self.counters.max_pose_age_ns = self.counters.max_pose_age_ns.max(age_ns);
+    }
+
+    /// Says once, when the task stops, that the estimator could not keep up.
+    pub(crate) fn report(&mut self, task: &str) {
+        let counters = &self.counters;
+        if self.reported || counters.frames_dropped == 0 {
+            return;
+        }
+        self.reported = true;
+        eprintln!(
+            "{task}: dropped {} frames ({} estimated); the pose was at most {} ms behind \
+             the newest frame",
+            counters.frames_dropped,
+            counters.poses,
+            counters.max_pose_age_ns / 1_000_000
+        );
     }
 }
 
@@ -340,7 +418,9 @@ impl BasaltVioTask {
     pub fn feed(&mut self, imu: Option<&ImuBatch>, frame: Option<&CameraFrame>) -> Option<VioPose> {
         let events = self.driver.feed(imu, frame);
         self.absorb(events);
-        self.queued.pop_front()
+        let pose = self.queued.pop_front()?;
+        self.driver.output(&pose);
+        Some(pose)
     }
 
     /// Stops a threaded estimator after it has processed every input fed so
@@ -359,7 +439,7 @@ impl BasaltVioTask {
     fn absorb(&mut self, events: Vec<VioEvent>) {
         for event in events {
             if let VioEvent::Pose(pose) = event {
-                queue_pose(&mut self.queued, pose, &mut self.driver.counters);
+                self.driver.queue_pose(&mut self.queued, pose);
             }
         }
     }
@@ -392,6 +472,11 @@ impl CuTask for BasaltVioTask {
             Some(pose) => output.set_payload(pose),
             None => output.clear_payload(),
         }
+        Ok(())
+    }
+
+    fn stop(&mut self, _ctx: &CuContext) -> CuResult<()> {
+        self.driver.report("BasaltVioTask");
         Ok(())
     }
 }
@@ -536,7 +621,11 @@ impl BasaltVioMapperTask {
     ) -> Result<Option<(VioPose, MapPose)>, String> {
         let events = self.driver.feed(imu, frame);
         self.absorb(events)?;
-        Ok(self.pop())
+        let output = self.pop();
+        if let Some((pose, _)) = &output {
+            self.driver.output(pose);
+        }
+        Ok(output)
     }
 
     /// Stops a threaded estimator after it has processed every input fed so
@@ -568,7 +657,7 @@ impl BasaltVioMapperTask {
             match event {
                 VioEvent::Pose(pose) => {
                     let path = self.mapper.add_pose(&pose);
-                    queue_pose(&mut self.queued, (pose, path), &mut self.driver.counters);
+                    self.driver.queue_pose(&mut self.queued, (pose, path));
                 }
                 VioEvent::MapperPacket(packet) => {
                     self.mapper.add_packet(*packet);
@@ -617,6 +706,7 @@ impl CuTask for BasaltVioMapperTask {
 
     fn stop(&mut self, _ctx: &CuContext) -> CuResult<()> {
         const TASK: &str = "BasaltVioMapperTask";
+        self.driver.report(TASK);
         let Some(path) = self.trajectory_out.clone() else {
             return Ok(());
         };
