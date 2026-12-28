@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/hero_pose_age.gif" alt="A drone seen from above on a computer that is half as fast as needed, next to its camera image. Left, working through old frames: the position the software reports trails the drone by 20 to 40 cm. Right, visloc-rs going to the newest frame: it mostly stays within 10 cm." width="840"><br>
-  <sub>A recorded drone flight (EuRoC V1_01), played at twice real time on a 4-core VM to stand in for a slower computer. Working through old frames, as our Copper task did until #772, the position is 0.6 s old and 19 cm off; now it is 0.2 s and 6 cm (medians). <a href="copper/cu-visloc/README.md#using-the-vio-task-in-your-own-graph">How it was measured</a>.</sub>
+  <img src="docs/assets/hero_pose_age.gif" alt="A drone seen from above on a computer that is half as fast as needed, next to its camera image. Left, visloc-rs before, working through old frames: the position the software reports trails the drone by 20 to 40 cm. Right, visloc-rs now, going to the newest frame: it mostly stays within 10 cm." width="840"><br>
+  <sub>A recorded drone flight (EuRoC V1_01), played at twice real time on a 4-core VM to stand in for a slower computer. Both sides are visloc-rs: until #772 our Copper task worked through old frames, and the position was 0.6 s old and 19 cm off; now it is 0.2 s and 6 cm (medians). <a href="copper/cu-visloc/README.md#using-the-vio-task-in-your-own-graph">How it was measured</a>.</sub>
 </p>
 
 <p align="center">
