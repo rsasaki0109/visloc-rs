@@ -58,6 +58,10 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Changed
 
+- The browser VIO's keyframes are more than 8 frames apart, not 2. In the
+  simulator's crowded street the mean error falls from 0.16 to 0.09 m, with a
+  realistic phone high in a warehouse from 0.97 to 0.48 m, and a frame takes
+  about 15 % less time; on ADVIO the error stays (0.88 and 0.87 m).
 - Copper VIO tasks with `threaded: true` go on with the newest frame when the
   estimator falls behind, instead of working through up to four old ones, and
   hand over each pose at once. On three recordings at half the test machine's

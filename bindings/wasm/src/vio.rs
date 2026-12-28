@@ -155,10 +155,16 @@ const GYRO_NOISE_FLOOR: f64 = 7.2e-4;
 /// EuRoC file's five frames. Together, 2 and 2 raised the median of
 /// landmarks in view on three iPhone recordings from 85 to 93, the frames
 /// tracking from 90 % to 94 %, and on ADVIO's four walks cut the trajectory
-/// error from 3.8 m to 2.6 m and the scale error from 13 % to 4 %, at about
-/// the same time per frame (the extra keyframes cost what the smaller window
-/// saves). Either alone did worse than both.
-const MIN_FRAMES_AFTER_KF: u64 = 2;
+/// error from 3.8 m to 2.6 m and the scale error from 13 % to 4 %.
+///
+/// With what the VIO has gained since, a short spacing no longer pays: over
+/// so little motion, errors of 0.16 px in the tracks turn into scale. Mean errors with 2, 5 and 8: the
+/// simulator's crowded street 0.16, 0.11 and 0.09 m, its realistic phone high
+/// in a warehouse 0.97, 0.76 and 0.48 m and driving 4.20, 4.05 and 3.71 m; 42
+/// ADVIO stretches 0.88, 0.84 and 0.87 m. A keyframe before the spacing is up
+/// when under half of the points are landmarks undid most of the gain
+/// (warehouse and drive).
+const MIN_FRAMES_AFTER_KF: u64 = 8;
 const MAX_STATES: u64 = 2;
 
 /// Seconds of motion samples before the first frame whose specific force is

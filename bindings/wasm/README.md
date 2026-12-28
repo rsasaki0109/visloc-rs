@@ -253,11 +253,14 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
 - **Triangulation baseline:** 1 cm instead of 5 cm
   (`vio_min_triangulation_dist`). A phone that mostly turns rarely moves
   5 cm between keyframes, so few tracks became landmarks.
-- **Keyframes:** one allowed every 2 frames instead of 5
+- **Keyframes:** more than 8 frames apart instead of 5
   (`vio_min_frames_after_kf`), with 2 non-keyframe states in the window
-  instead of 3 (`vio_max_states`). A monocular window only gets new
-  landmarks at keyframes, and a phone that turns loses most of its tracks
-  within 5 frames. The smaller window pays for the extra keyframes.
+  instead of 3 (`vio_max_states`). Closer keyframes, 2 until now, have little
+  motion between them, and small errors in the tracks turn into scale. With 8
+  the mean error in the simulator's crowded street falls from 0.16 to 0.09 m
+  and high in its warehouse, with a realistic phone, from 0.97 to 0.48 m; on
+  42 ADVIO stretches it stays (0.88 and 0.87 m), with the scale 7.5 % off on
+  average instead of 6.2 %.
 - **Outlier filter:** on, at 0.7 px (`vio_filter_outliers`,
   `vio_outlier_threshold`), with a robust loss that starts at a third of the
   EuRoC file's error (`vio_obs_huber_thresh` 0.35). Where a near edge crosses a far
