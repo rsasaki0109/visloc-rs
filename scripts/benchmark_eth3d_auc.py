@@ -35,7 +35,9 @@ numpy and Pillow.
 GPU runs: ``VISLOC_BENCH_DEVICE=cuda`` runs COLMAP's SIFT extraction and
 matching on the GPU, and ``VISLOC_BENCH_BA_BACKEND=CASPAR`` gives both COLMAP
 mappers its GPU bundle adjuster (a pycolmap built from a COLMAP with
-``CASPAR_ENABLED``). ``VISLOC_BENCH_THREADS`` overrides the thread count
+``CASPAR_ENABLED``). ``VISLOC_BENCH_BA_GPU=1`` lets the incremental mapper's
+Ceres use the GPU, which COLMAP leaves off by default (the global mapper's is
+on). ``VISLOC_BENCH_THREADS`` overrides the thread count
 (default: every CPU).
 """
 from __future__ import annotations
@@ -57,6 +59,7 @@ from score_smallcity_reference import sim3_errors
 THREADS = int(os.environ.get("VISLOC_BENCH_THREADS", os.cpu_count()))
 DEVICE = os.environ.get("VISLOC_BENCH_DEVICE", "cpu")
 BA_BACKEND = os.environ.get("VISLOC_BENCH_BA_BACKEND", "CERES")
+BA_GPU = os.environ.get("VISLOC_BENCH_BA_GPU", "0") == "1"
 MAPPERS = ["visloc-rs", "colmap-incremental", "colmap-global"]
 
 
@@ -172,6 +175,7 @@ def incremental_options(pycolmap, threads):
     inc.ba_refine_extra_params = False
     inc.num_threads = threads
     inc.extract_colors = False
+    inc.ba_use_gpu = BA_GPU
     if BA_BACKEND != "CERES":
         inc.ba_local_backend = getattr(pycolmap.BundleAdjustmentBackend, BA_BACKEND)
         inc.ba_global_backend = getattr(pycolmap.BundleAdjustmentBackend, BA_BACKEND)
