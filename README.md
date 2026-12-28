@@ -1,7 +1,21 @@
 <h1 align="center">visloc-rs</h1>
 
 <p align="center">
-  <strong>Structure from Motion, visual-inertial SLAM, 3D Gaussian Splatting and map-based localization &mdash; in pure Rust.</strong>
+  <strong>Your robot needs to know where it is <em>now</em>.<br>
+  Camera + IMU in, position out: real-time visual-inertial SLAM in pure Rust.</strong>
+</p>
+
+<p align="center">
+  <img src="docs/assets/hero_pose_age.gif" alt="A drone seen from above on a computer that is half as fast as needed, next to its camera image. Left, working through old frames: the position the software reports trails the drone by 20 to 40 cm. Right, visloc-rs going to the newest frame: it mostly stays within 10 cm." width="840"><br>
+  <sub>A recorded drone flight (EuRoC V1_01), played at twice real time on a 4-core VM to stand in for a slower computer. Working through old frames, as our Copper task did until #772, the position is 0.6 s old and 19 cm off; now it is 0.2 s and 6 cm (medians). <a href="copper/cu-visloc/README.md#using-the-vio-task-in-your-own-graph">How it was measured</a>.</sub>
+</p>
+
+<p align="center">
+  <b><a href="https://rsasaki0109.github.io/visloc-rs/slam/">▶ Try it on your phone</a></b> &nbsp;·&nbsp;
+  <a href="ros2/visloc-ros2/README.md">ROS 2</a> &nbsp;·&nbsp;
+  <a href="copper/cu-visloc/README.md">Copper</a> &nbsp;·&nbsp;
+  <a href="https://docs.rs/visloc-rs">Rust</a> &nbsp;·&nbsp;
+  <a href="bindings/python/README.md">Python</a>
 </p>
 
 <p align="center">
@@ -9,6 +23,25 @@
   <img src="https://img.shields.io/badge/rust-1.88%2B-f46623" alt="Rust 1.88+">
   <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0">
   <img src="https://img.shields.io/badge/core-no%20mandatory%20ML%20runtime-35d0ba" alt="No mandatory ML runtime">
+</p>
+
+## Why visloc-rs
+
+- **It builds with `cargo`.** No C++, OpenCV or CUDA toolchain, and the ROS 2
+  nodes build without a ROS install.
+- **It keeps up.** Real time on all 11 EuRoC sequences, with a mean error of
+  3.1 cm (ORB-SLAM3: 3.5 cm).
+- **It holds outside the lab.** Snow, night, drones, a parking garage and
+  under water: 42 runs with one config, none diverge.
+- **It says why it fails.** [`visloc doctor`](#your-own-sensor-does-not-work-ask-the-doctor)
+  finds a wrong calibration or time offset in your recording, also for
+  ORB-SLAM3, OpenVINS or VINS-Fusion.
+- **It does the rest too.** Photos to camera poses, Gaussian splats and
+  meshes, and localization in saved maps, with models in COLMAP format.
+
+<p align="center">
+  <img src="docs/assets/hero_field_vislam.gif" alt="Seven tiles, one per environment, each with the camera image and its tracked points on the left and the estimated trajectory (blue) growing against ground truth (grey) on the right: a boreal forest in January snow, the same forest at night in rain, a racing drone, an indoor drone in a Vicon room, a car in a three-level parking garage, an ROV in a murky harbor, and an ROV over a wreck 390 m deep." width="720"><br>
+  <sub>One config file in seven field environments, with per-sensor flags (mono + depth under water): a boreal forest in snow and at night in rain (<a href="docs/fomo_forest.md">FoMo</a>), a racing drone at up to 9 m/s (<a href="docs/uzh_fpv_drone_racing.md">UZH-FPV</a>), a fast indoor drone (EuRoC), a car in a parking garage (4Seasons), and an ROV in a harbor and over a wreck 390 m deep (<a href="docs/aqualoc_underwater.md">AQUALOC</a>). <b>42 runs, none diverge</b> (Basalt's EuRoC config loses 3). Blue: VIO. Magenta: the same run with loop closure (EuRoC 0.067 → 0.027 m, racing drone 0.20 → 0.04 m, harbor 0.21 → 0.045 m). <a href="docs/results.md#in-the-field-forest-drones-parking-garage-underwater">Details</a>.</sub>
 </p>
 
 ## Try the visual SLAM demo
@@ -30,33 +63,7 @@ distortion, rolling shutter, motion blur, exposure, lighting, people walking
 by, IMU bias and camera-IMU timing live, cover the lens, or drive the camera
 yourself.
 
-To run it on your own machine instead, see [Try it](#try-it). The GIFs
-below are this SLAM on real data, from smart glasses to underwater ROVs.
-
-<p align="center">
-  <img src="docs/assets/hero_vislam_lamaria.gif" alt="Visual-inertial SLAM on LaMAria sequence_1_19 (Project Aria glasses, 1.0 km city walk). Left: both Aria SLAM cameras with the points the VIO is tracking. Right: top-down trajectories growing in time against the pseudo ground truth: visloc-rs (blue) and OpenVINS (orange) stay on the route, Basalt with its upstream configuration (red) drifts away." width="720"><br>
-  <sub>Visual-inertial odometry on <a href="https://lamaria.ethz.ch">LaMAria</a> sequence_1_19: Project Aria glasses, 1.0 km city walk, 15 min, both SLAM cameras + IMU, no loop closure. LaMAria Score (official evaluator, higher is better): <b>visloc-rs 50.0</b>, OpenVINS 49.9 (estimate shipped with the LaMAria demo), Basalt with its upstream configuration 7.7 (run through this repository's parity-verified Basalt port). Trajectories are Sim(3)-aligned to the pseudo ground truth as the evaluator does. <a href="docs/lamaria_multicam.md">Details and the other training sequences</a>.</sub>
-</p>
-
-<p align="center">
-  <img src="docs/assets/hero_field_vislam.gif" alt="Seven tiles, one per environment, each with the camera image and its tracked points on the left and the estimated trajectory (blue) growing against ground truth (grey) on the right: a boreal forest in January snow, the same forest at night in rain, a racing drone, an indoor drone in a Vicon room, a car in a three-level parking garage, an ROV in a murky harbor, and an ROV over a wreck 390 m deep." width="720"><br>
-  <sub>One config file in seven field environments, with per-sensor flags (mono + depth under water): a boreal forest in snow and at night in rain (<a href="docs/fomo_forest.md">FoMo</a>), a racing drone at up to 9 m/s (<a href="docs/uzh_fpv_drone_racing.md">UZH-FPV</a>), a fast indoor drone (EuRoC), a car in a parking garage (4Seasons), and an ROV in a harbor and over a wreck 390 m deep (<a href="docs/aqualoc_underwater.md">AQUALOC</a>). <b>42 runs, none diverge</b> (Basalt's EuRoC config loses 3). Blue: VIO. Magenta: the same run with loop closure (EuRoC 0.067 → 0.027 m, racing drone 0.20 → 0.04 m, harbor 0.21 → 0.045 m). <a href="docs/results.md#in-the-field-forest-drones-parking-garage-underwater">Details</a>.</sub>
-</p>
-
-<p align="center">
-  <img src="docs/assets/hero_map_localization.gif" alt="Map-based localization on EuRoC: the 3D landmarks of a map saved by the stereo-inertial SLAM from the MH_01 flight, with the MH_02 flight's visual-inertial odometry corrected into its frame. Inset: the current camera image with the keypoints that matched the map in green. In the map: the current camera in red with green rays to the landmarks it matched, and its map-frame trajectory so far in orange, unbroken, tracing the flight's loops through the machine hall." width="720"><br>
-  <sub>Map-based localization: EuRoC MH_02 in a map that the stereo-inertial SLAM saved from MH_01, a different flight. The map fixes correct the VIO into the map frame, so every frame gets a map pose (orange): <b>3,039 of the 3,040 frames, at 1.9 cm RMSE</b> against ground truth. Green: the keypoints that matched the map, searched around where the corrected VIO predicts each landmark (98% of the images match; 81% when each image is matched alone), and rays to those landmarks. The same runs in real time as ROS 2 nodes. <a href="docs/basalt_map_localization.md">Details and the other EuRoC queries</a>.</sub>
-</p>
-
-<p align="center">
-  <img src="docs/assets/map_merge_kitti.gif" alt="Three KITTI raw drives through one residential district, recorded on two days, each mapped by its own stereo-inertial SLAM session in its own frame, then merged one at a time into one map of the district, and a drive at street level along a street two of them share, past parked cars and houses." width="720"><br>
-  <sub>Multi-session mapping: three <a href="https://www.cvlibs.net/datasets/kitti/raw_data.php">KITTI raw</a> drives (4.9 km, 30 Sep and 3 Oct 2011), each mapped on its own, merged by <code>basalt_map_merge</code> into one district map: <b>1.1 m RMSE</b> against the OXTS ground truth over all three, about the base drive's own SLAM error. Each covers its own part of the district and they share a few streets, so only the merge makes the whole. Colours from the colour cameras, brightened for display. Data CC BY-NC-SA 3.0, and so is this GIF. <a href="docs/basalt_map_localization.md#across-days-three-kitti-raw-drives">Details</a>.</sub>
-</p>
-
-<p align="center">
-  <img src="docs/assets/hero_reconstruction.gif" alt="One continuous orbit camera circling a whole city block (Hierarchical 3DGS SmallCity) from high above the rooftops, a viewpoint no input photo has: the sparse SfM point cloud of the surrounding streets and the 5,583 recovered camera frustums tracing the bicycle's path around the block pop in, dissolve into the photoreal 3D Gaussian splat rendered with visloc-rs's own Rust + wgpu renderer, streets and parked cars included, then dissolve into the extracted mesh." width="640"><br>
-  <sub>5,822 photos of a city block &rarr; 5,583 camera poses &rarr; 4.7M-gaussian splat &rarr; 5.9M-triangle mesh in 2.5 h, one <code>gsplat_photos</code> command, no COLMAP or Python, orbited from high above where no input photo was taken. <a href="docs/photos_to_splat.md">Details</a>.</sub>
-</p>
+To run it on your own machine instead, see [Try it](#try-it).
 
 ## Your own sensor does not work? Ask the doctor
 
@@ -197,6 +204,11 @@ mapper it runs in real time on all 11 and beats ORB-SLAM3 on 9 of them:
   <img src="docs/assets/basalt_online_vs_orbslam3.png" alt="Bar chart of full-trajectory SE(3) ATE, visloc-rs online VI-SLAM vs measured ORB-SLAM3, across all 11 EuRoC sequences" width="720">
 </p>
 
+<p align="center">
+  <img src="docs/assets/hero_vislam_lamaria.gif" alt="Visual-inertial SLAM on LaMAria sequence_1_19 (Project Aria glasses, 1.0 km city walk). Left: both Aria SLAM cameras with the points the VIO is tracking. Right: top-down trajectories growing in time against the pseudo ground truth: visloc-rs (blue) and OpenVINS (orange) stay on the route, Basalt with its upstream configuration (red) drifts away." width="720"><br>
+  <sub>Visual-inertial odometry on <a href="https://lamaria.ethz.ch">LaMAria</a> sequence_1_19: Project Aria glasses, 1.0 km city walk, 15 min, both SLAM cameras + IMU, no loop closure. LaMAria Score (official evaluator, higher is better): <b>visloc-rs 50.0</b>, OpenVINS 49.9 (estimate shipped with the LaMAria demo), Basalt with its upstream configuration 7.7 (run through this repository's parity-verified Basalt port). Trajectories are Sim(3)-aligned to the pseudo ground truth as the evaluator does. <a href="docs/lamaria_multicam.md">Details and the other training sequences</a>.</sub>
+</p>
+
 One field config also covers forest, night, drones, a parking garage and
 underwater (42 runs, none diverge), and runs in real time on 2 x86 cores.
 Details: [VI-SLAM results](docs/results.md#visual-inertial-slam-basalt-rust-port),
@@ -213,6 +225,11 @@ the splat in a browser as it trains.
 <p align="center">
   <img src="docs/assets/photos_to_mesh.gif" alt="south-building: each raw input photo next to the trained Gaussian splat and the extracted mesh rendered from the same recovered pose" width="720"><br>
   <sub>COLMAP's south-building, 128 raw JPGs: each photo next to the trained splat and the mesh, all registered, held-out PSNR 22.77, 37 min end to end.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/assets/hero_reconstruction.gif" alt="One continuous orbit camera circling a whole city block (Hierarchical 3DGS SmallCity) from high above the rooftops, a viewpoint no input photo has: the sparse SfM point cloud of the surrounding streets and the 5,583 recovered camera frustums tracing the bicycle's path around the block pop in, dissolve into the photoreal 3D Gaussian splat rendered with visloc-rs's own Rust + wgpu renderer, streets and parked cars included, then dissolve into the extracted mesh." width="640"><br>
+  <sub>5,822 photos of a city block &rarr; 5,583 camera poses &rarr; 4.7M-gaussian splat &rarr; 5.9M-triangle mesh in 2.5 h, one <code>gsplat_photos</code> command, no COLMAP or Python, orbited from high above where no input photo was taken. <a href="docs/photos_to_splat.md">Details</a>.</sub>
 </p>
 
 Details: [photos to splat and mesh](docs/photos_to_splat.md).
@@ -240,11 +257,21 @@ cargo run --release --example basalt_euroc_localize_demo -- \
   --map target/mh01_map --euroc-dir /path/to/MH_02_easy --out-dir target/mh02_on_mh01
 ```
 
+<p align="center">
+  <img src="docs/assets/hero_map_localization.gif" alt="Map-based localization on EuRoC: the 3D landmarks of a map saved by the stereo-inertial SLAM from the MH_01 flight, with the MH_02 flight's visual-inertial odometry corrected into its frame. Inset: the current camera image with the keypoints that matched the map in green. In the map: the current camera in red with green rays to the landmarks it matched, and its map-frame trajectory so far in orange, unbroken, tracing the flight's loops through the machine hall." width="720"><br>
+  <sub>Map-based localization: EuRoC MH_02 in a map that the stereo-inertial SLAM saved from MH_01, a different flight. The map fixes correct the VIO into the map frame, so every frame gets a map pose (orange): <b>3,039 of the 3,040 frames, at 1.9 cm RMSE</b> against ground truth. Green: the keypoints that matched the map, searched around where the corrected VIO predicts each landmark (98% of the images match; 81% when each image is matched alone), and rays to those landmarks. The same runs in real time as ROS 2 nodes. <a href="docs/basalt_map_localization.md">Details and the other EuRoC queries</a>.</sub>
+</p>
+
 With `--vio`, the VIO is corrected into the map frame and every frame gets a
 map pose. Maps of several sessions merge with `basalt_map_merge`, and the
 ROS 2 nodes publish `map -> odom` for Nav2. Details:
 [localization results](docs/results.md#localize-against-a-map),
 [navigation](docs/navigation.md).
+
+<p align="center">
+  <img src="docs/assets/map_merge_kitti.gif" alt="Three KITTI raw drives through one residential district, recorded on two days, each mapped by its own stereo-inertial SLAM session in its own frame, then merged one at a time into one map of the district, and a drive at street level along a street two of them share, past parked cars and houses." width="720"><br>
+  <sub>Multi-session mapping: three <a href="https://www.cvlibs.net/datasets/kitti/raw_data.php">KITTI raw</a> drives (4.9 km, 30 Sep and 3 Oct 2011), each mapped on its own, merged by <code>basalt_map_merge</code> into one district map: <b>1.1 m RMSE</b> against the OXTS ground truth over all three, about the base drive's own SLAM error. Each covers its own part of the district and they share a few streets, so only the merge makes the whole. Colours from the colour cameras, brightened for display. Data CC BY-NC-SA 3.0, and so is this GIF. <a href="docs/basalt_map_localization.md#across-days-three-kitti-raw-drives">Details</a>.</sub>
+</p>
 
 ## Documentation
 
