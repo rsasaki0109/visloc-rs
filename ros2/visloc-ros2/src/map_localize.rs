@@ -89,6 +89,33 @@ pub fn map_fix_msg(
     }
 }
 
+/// [`map_fix_msg`] for an accepted `fix`: with
+/// [`FixIntegrityOptions::publish_covariance`], the covariance is the fix's
+/// integrity covariance (position, then rotation about fixed map axes, as
+/// ROS expects).
+pub fn map_fix_msg_for(
+    stamp_ns: i64,
+    fix: &Fix,
+    map_from_body: &SE3,
+    map_frame: &str,
+    options: &MapLocalizeOptions,
+) -> PoseWithCovarianceStamped {
+    let mut msg = map_fix_msg(stamp_ns, map_from_body, map_frame, options);
+    if let (Some(integrity), Some(true)) = (
+        &fix.integrity,
+        options.integrity.map(|i| i.publish_covariance),
+    ) {
+        let mut values = [0.0; 36];
+        for row in 0..6 {
+            for col in 0..6 {
+                values[row * 6 + col] = integrity.covariance[(row, col)];
+            }
+        }
+        msg.pose.covariance = Covariance6(values);
+    }
+    msg
+}
+
 /// A fix the correction used, as the body pose it implies in the odometry
 /// frame (`OdomCorrector::take_odom_fixes`), for `odom_fix`.
 pub fn odom_fix_msg(
@@ -114,7 +141,20 @@ pub fn map_diagnostics_msg(
         key: key.into(),
         value,
     };
+    let integrity_failure = fix
+        .failure
+        .as_deref()
+        .filter(|failure| failure.starts_with("integrity: "));
     let (level, message) = match (map_pose, &fix.map_from_body) {
+        // A localization the integrity gate turned down: a likely wrong or
+        // poorly determined fix, worth a warning even with a map pose.
+        (_, None) if integrity_failure.is_some() => (
+            DiagnosticStatus::WARN,
+            format!(
+                "localization turned down by the {}",
+                integrity_failure.unwrap_or_default()
+            ),
+        ),
         (Some(_), Some(_)) => (
             DiagnosticStatus::OK,
             format!("localized with {} inliers", fix.inliers),
@@ -157,7 +197,41 @@ pub fn map_diagnostics_msg(
                     map_pose.map_or_else(String::new, |p| format!("{:.3}", p.metres_since_fix)),
                 ),
                 value("pending_fixes", pending_fixes.to_string()),
-            ],
+            ]
+            .into_iter()
+            .chain(fix.integrity.iter().flat_map(|integrity| {
+                [
+                    value(
+                        "position_stddev_m",
+                        format!("{:.4}", integrity.position_stddev_m),
+                    ),
+                    value(
+                        "rotation_stddev_deg",
+                        format!("{:.3}", integrity.rotation_stddev_rad.to_degrees()),
+                    ),
+                    value(
+                        "protection_level_m",
+                        format!("{:.4}", integrity.horizontal_protection_level_m),
+                    ),
+                    value(
+                        "residual_chi2",
+                        format!("{:.2}", integrity.residual_statistic),
+                    ),
+                    value(
+                        "residual_chi2_threshold",
+                        format!("{:.2}", integrity.residual_threshold),
+                    ),
+                    value(
+                        "variance_factor",
+                        format!("{:.3}", integrity.variance_factor),
+                    ),
+                    value(
+                        "weakest_direction_stddev_m",
+                        format!("{:.4}", integrity.weakest_direction_stddev_m()),
+                    ),
+                ]
+            }))
+            .collect(),
         }],
     }
 }
@@ -165,6 +239,8 @@ pub fn map_diagnostics_msg(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use visloc_core::types::Camera;
+    use visloc_localization::{pose_integrity, PoseIntegrity, PoseIntegrityConfig};
 
     const MS: i64 = 1_000_000;
 
@@ -195,5 +271,61 @@ mod tests {
         assert_eq!(tf.transforms[0].header.frame_id, "map");
         assert_eq!(tf.transforms[0].child_frame_id, "odom");
         assert_eq!(tf.transforms[0].header.stamp, Time::from_nanos(5 * MS));
+    }
+
+    /// The integrity of a well-determined pose, from points at mixed depths.
+    fn integrity() -> PoseIntegrity {
+        let camera = Camera::pinhole(1, 640, 480, 400.0, 400.0, 320.0, 240.0);
+        let pose = visloc_core::geometry::Pose::identity();
+        let observations: Vec<_> = (0..24)
+            .map(|i| {
+                let (x, y) = (f64::from(i % 6) - 2.5, f64::from(i / 6) - 1.5);
+                let point = nalgebra::Point3::new(x, y, 5.0 + f64::from(i % 5));
+                (camera.project(&point).expect("visible"), point)
+            })
+            .collect();
+        pose_integrity(
+            &camera,
+            &pose,
+            &observations,
+            &Vector3::zeros(),
+            &PoseIntegrityConfig::default(),
+        )
+        .expect("integrity")
+    }
+
+    #[test]
+    fn integrity_reaches_map_fix_and_diagnostics() {
+        let integrity = integrity();
+        let mut fix = Fix::failed("integrity: residual test".to_owned());
+        fix.integrity = Some(integrity.clone());
+        let diagnostics = map_diagnostics_msg(&fix, Time::default(), None, 0, "node");
+        assert_eq!(diagnostics.status[0].level, DiagnosticStatus::WARN);
+        assert!(diagnostics.status[0].message.contains("integrity"));
+
+        fix.failure = None;
+        fix.map_from_body = Some(offset());
+        let options = MapLocalizeOptions {
+            integrity: Some(FixIntegrityOptions {
+                publish_covariance: true,
+                ..FixIntegrityOptions::default()
+            }),
+            ..MapLocalizeOptions::default()
+        };
+        let msg = map_fix_msg_for(0, &fix, &offset(), "map", &options);
+        assert!((msg.pose.covariance.0[0] - integrity.covariance[(0, 0)]).abs() < 1e-15);
+        assert!((msg.pose.covariance.0[35] - integrity.covariance[(5, 5)]).abs() < 1e-15);
+        let diagnostics = map_diagnostics_msg(&fix, Time::default(), None, 0, "node");
+        assert!(diagnostics.status[0]
+            .values
+            .iter()
+            .any(|kv| kv.key == "protection_level_m"));
+
+        // Without the integrity covariance, map_fix keeps the fixed one.
+        let fixed = map_fix_msg_for(0, &fix, &offset(), "map", &MapLocalizeOptions::default());
+        assert_eq!(
+            fixed.pose.covariance,
+            Covariance6::diagonal(0.03f64.powi(2), 0.02f64.powi(2))
+        );
     }
 }

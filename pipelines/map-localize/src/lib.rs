@@ -52,10 +52,11 @@ use visloc_core::types::{Camera, LandmarkDescriptorStore, LocalizationFailureRea
 use visloc_io::colmap::read_colmap_text_model;
 use visloc_io::descriptors::{read_landmark_descriptor_rows, read_landmark_descriptors_txt};
 use visloc_localization::{
-    apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source,
-    AllLandmarksSelector, BinaryLandmarkIndex, BinaryMatchGates, FixOutcome, ImageGrid,
-    LocalizationConfig, LocalizationPipeline, MapFusion, MapFusionConfig, OdomCorrection,
-    OdomCorrectionConfig, OdometryNoise, PackedDescriptors,
+    apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source, pose_integrity,
+    AllLandmarksSelector, BinaryLandmarkIndex, BinaryMatchGates, ChiSquareCusum,
+    ChiSquareCusumConfig, FixOutcome, ImageGrid, IntegrityGate, LocalizationConfig,
+    LocalizationPipeline, MapFusion, MapFusionConfig, OdomCorrection, OdomCorrectionConfig,
+    OdometryNoise, PackedDescriptors, PoseIntegrity, PoseIntegrityConfig,
 };
 use visloc_vision::matching::HammingMatcher;
 use visloc_vision::pnp::{GaussNewtonPoseRefiner, P3PSolver, P3P};
@@ -142,6 +143,20 @@ pub struct MapLocalizeOptions {
     /// hidden by people, give poorly conditioned poses
     /// (`docs/dynamic_obstacle_localization.md`). 0, the default: off.
     pub min_inlier_cells: u32,
+    /// Integrity monitoring of each localization (`visloc_localization`'s
+    /// `pose_integrity`): its covariance from the inliers' reprojection
+    /// Jacobians, a χ² test of its residuals and a protection level, a gate
+    /// on them, and optionally that covariance on `map_fix`. `None`, the
+    /// default: off, every output as before.
+    pub integrity: Option<FixIntegrityOptions>,
+    /// Sequential consistency check of the fixes against the odometry: a
+    /// CUSUM (`ChiSquareCusum`) on each full fix's NIS
+    /// (`OdomCorrection::last_nis`, from its integrity covariance). It
+    /// catches a run of fixes that are each only somewhat inconsistent (a
+    /// slowly sliding map pose, an odometry whose scale drifts), which the
+    /// per-fix gate and `recover_after` let through. Needs `integrity`.
+    /// `None`, the default: off.
+    pub consistency: Option<ConsistencyOptions>,
     pub correction: OdomCorrectionConfig,
     /// With a second odometry (e.g. wheels beside a VIO): fuse both with
     /// the fixes in `MapFusion` and publish its map pose. `None`, the
@@ -183,6 +198,8 @@ impl Default for MapLocalizeOptions {
             duplicate_radius_m: None,
             extra_descriptors: 0,
             min_inlier_cells: 0,
+            integrity: None,
+            consistency: None,
             correction: OdomCorrectionConfig::default(),
             fusion: None,
             odom_history_s: 10.0,
@@ -190,6 +207,37 @@ impl Default for MapLocalizeOptions {
             position_stddev_m: 0.03,
             position_stddev_per_m: 0.025,
             orientation_stddev_rad: 0.02,
+        }
+    }
+}
+
+/// [`MapLocalizeOptions::integrity`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FixIntegrityOptions {
+    pub config: PoseIntegrityConfig,
+    /// A localization that fails it is turned down (`failure` names the
+    /// check); with every check off, integrity is only reported.
+    pub gate: IntegrityGate,
+    /// Publish the integrity covariance on `map_fix` instead of the fixed
+    /// `position_stddev_m` / `orientation_stddev_rad`.
+    pub publish_covariance: bool,
+}
+
+/// [`MapLocalizeOptions::consistency`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConsistencyOptions {
+    pub cusum: ChiSquareCusumConfig,
+    /// An alarm also asks the VIO to reset, as `recover_after` does
+    /// ([`OdomCorrector::recovery_requests`]); otherwise it is only
+    /// counted and reported.
+    pub recover: bool,
+}
+
+impl Default for ConsistencyOptions {
+    fn default() -> Self {
+        Self {
+            cusum: ChiSquareCusumConfig::nis4(),
+            recover: false,
         }
     }
 }
@@ -366,6 +414,10 @@ pub struct Fix {
     /// Each PnP inlier of an accepted localization: the image keypoint
     /// (pixels) and the map landmark it matched. Empty otherwise.
     pub inlier_matches: Vec<(nalgebra::Point2<f64>, u64)>,
+    /// With [`MapLocalizeOptions::integrity`]: the integrity of the final
+    /// attempt's pose, for the body (its covariance is the body's), whether
+    /// or not the gate accepted it.
+    pub integrity: Option<PoseIntegrity>,
     pub elapsed_ms: f64,
     pub failure: Option<String>,
 }
@@ -381,6 +433,7 @@ impl Fix {
             matches: 0,
             inliers: 0,
             inlier_matches: Vec::new(),
+            integrity: None,
             elapsed_ms: 0.0,
             failure: Some(failure),
         }
@@ -413,6 +466,7 @@ pub struct MapLocalizer {
     /// `MapLocalizeOptions::min_inlier_cells` and its grid.
     min_inlier_cells: u32,
     grid: ImageGrid,
+    integrity: Option<FixIntegrityOptions>,
     pipeline: Pipeline,
 }
 
@@ -478,6 +532,7 @@ impl MapLocalizer {
             match_threads: options.match_threads.max(1),
             prior_radius_m: options.prior_radius_m,
             no_global_with_prior: options.no_global_with_prior,
+            integrity: options.integrity,
             pipeline: LocalizationPipeline::with_pose_estimator(
                 matcher,
                 AllLandmarksSelector,
@@ -689,10 +744,39 @@ impl MapLocalizer {
                 self.min_inlier_cells,
             );
         }
-        let map_from_body = (result.success)
+        let mut map_from_body = (result.success)
             .then_some(result.pose.as_ref())
             .flatten()
             .map(|pose| pose.camera_to_world().compose(camera_from_body));
+        let mut integrity_fault = None;
+        let integrity = match (&self.integrity, &map_from_body, &result.pose) {
+            (Some(options), Some(_), Some(pose)) => {
+                let observations: Vec<_> = result
+                    .inlier_query_indices
+                    .iter()
+                    .zip(&result.inlier_landmark_ids)
+                    .filter_map(|(&index, landmark)| {
+                        Some((
+                            *features.keypoints.get(index)?,
+                            self.map.map.landmarks.get(landmark)?.position,
+                        ))
+                    })
+                    .collect();
+                let integrity = pose_integrity(
+                    &self.camera,
+                    pose,
+                    &observations,
+                    &camera_from_body.translation,
+                    &options.config,
+                );
+                if let Err(fault) = options.gate.check(integrity.as_ref()) {
+                    integrity_fault = Some(format!("integrity: {fault}"));
+                    map_from_body = None;
+                }
+                integrity
+            }
+            _ => None,
+        };
         // Turned down only for too few inliers: a weak localization.
         let weak_map_from_body = ((matching == Matching::Global || self.weak_projected)
             && !result.success
@@ -716,11 +800,14 @@ impl MapLocalizer {
         Fix {
             weak_map_from_body,
             inlier_matches,
-            failure: map_from_body.is_none().then(|| {
-                result.failure_reason.as_ref().map_or_else(
-                    || format!("{} inliers", result.inlier_count),
-                    |reason| format!("{reason:?}"),
-                )
+            integrity,
+            failure: integrity_fault.or_else(|| {
+                map_from_body.is_none().then(|| {
+                    result.failure_reason.as_ref().map_or_else(
+                        || format!("{} inliers", result.inlier_count),
+                        |reason| format!("{reason:?}"),
+                    )
+                })
             }),
             map_from_body,
             matching: Some(matching),
@@ -925,6 +1012,9 @@ pub enum FixEvent {
     },
 }
 
+/// A queued fix: stamp, map pose, weak, score and covariance.
+type PendingFix = (i64, SE3, bool, f64, Option<nalgebra::Matrix6<f64>>);
+
 /// Pairs fixes with odometry by stamp and keeps the [`OdomCorrection`].
 #[derive(Clone, Debug)]
 pub struct OdomCorrector {
@@ -933,7 +1023,8 @@ pub struct OdomCorrector {
     odom: OdomBuffer,
     /// Fixes waiting for their odometry: stamp, map pose, weak.
     /// Stamp, map pose, weak, and strength (inliers) of each queued fix.
-    pending: VecDeque<(i64, SE3, bool, f64)>,
+    /// Stamp, map pose, weak, score and covariance of each queued fix.
+    pending: VecDeque<PendingFix>,
     max_gap_ns: i64,
     latest_odom: Option<(i64, SE3)>,
     latest_fix_ns: Option<i64>,
@@ -966,6 +1057,9 @@ pub struct OdomCorrector {
     /// ([`MapLocalizeOptions::recover_after`]); the count survives resets.
     rejected_in_a_row: usize,
     recovery_requests: u32,
+    /// [`MapLocalizeOptions::consistency`]; the alarm count survives resets.
+    consistency: Option<ChiSquareCusum>,
+    consistency_alarms: u32,
     /// Whether a full fix has been used (`map_pose_needs_full`).
     full_fix_used: bool,
 }
@@ -1000,6 +1094,10 @@ impl OdomCorrector {
             recent_fixes: VecDeque::new(),
             rejected_in_a_row: 0,
             recovery_requests: 0,
+            consistency: options
+                .consistency
+                .map(|consistency| ChiSquareCusum::new(consistency.cusum)),
+            consistency_alarms: 0,
             full_fix_used: false,
         }
     }
@@ -1099,6 +1197,7 @@ impl OdomCorrector {
     pub fn reset(&mut self) {
         let latest_fix_ns = self.latest_fix_ns;
         let recovery_requests = self.recovery_requests;
+        let consistency_alarms = self.consistency_alarms;
         let carried = self
             .map_pose_now()
             .map(|pose| (pose.stamp_ns, pose.map_from_body))
@@ -1106,6 +1205,7 @@ impl OdomCorrector {
         *self = Self::new(&self.options);
         self.latest_fix_ns = latest_fix_ns;
         self.recovery_requests = recovery_requests;
+        self.consistency_alarms = consistency_alarms;
         if self.options.reset_prior_s > 0.0 {
             self.carried = carried;
         }
@@ -1128,7 +1228,7 @@ impl OdomCorrector {
     /// Queues an accepted localization and applies every queued fix whose
     /// odometry is known.
     pub fn add_fix(&mut self, stamp_ns: i64, map_from_body: SE3) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, false, 0.0)
+        self.queue_fix(stamp_ns, map_from_body, false, 0.0, None)
     }
 
     /// [`Self::add_fix`] with the localization's inlier count, which the
@@ -1139,7 +1239,42 @@ impl OdomCorrector {
         map_from_body: SE3,
         inliers: usize,
     ) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, false, inliers as f64)
+        self.queue_fix(stamp_ns, map_from_body, false, inliers as f64, None)
+    }
+
+    /// [`Self::add_scored_fix`] with the fix's map-frame covariance (e.g. its
+    /// integrity covariance), for the correction's χ² gate
+    /// (`OdomCorrectionConfig::chi2_gate_probability`).
+    pub fn add_scored_fix_with_covariance(
+        &mut self,
+        stamp_ns: i64,
+        map_from_body: SE3,
+        inliers: usize,
+        covariance: nalgebra::Matrix6<f64>,
+    ) -> Vec<FixEvent> {
+        self.queue_fix(
+            stamp_ns,
+            map_from_body,
+            false,
+            inliers as f64,
+            Some(covariance),
+        )
+    }
+
+    /// Alarms of the consistency check so far
+    /// ([`MapLocalizeOptions::consistency`]); survives resets.
+    pub const fn consistency_alarms(&self) -> u32 {
+        self.consistency_alarms
+    }
+
+    /// The consistency check's CUSUM statistic, when it is on.
+    pub fn consistency_statistic(&self) -> Option<f64> {
+        self.consistency.as_ref().map(ChiSquareCusum::statistic)
+    }
+
+    /// The correction's χ² test of the newest full fix with a covariance.
+    pub const fn last_fix_nis(&self) -> Option<visloc_localization::FixNis> {
+        self.correction.last_nis()
     }
 
     /// [`Self::add_weak_fix`] with the localization's inlier count.
@@ -1149,13 +1284,13 @@ impl OdomCorrector {
         map_from_body: SE3,
         inliers: usize,
     ) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, true, inliers as f64)
+        self.queue_fix(stamp_ns, map_from_body, true, inliers as f64, None)
     }
 
     /// Queues a weak localization (`OdomCorrection::add_weak_fix`) like
     /// [`Self::add_fix`].
     pub fn add_weak_fix(&mut self, stamp_ns: i64, map_from_body: SE3) -> Vec<FixEvent> {
-        self.queue_fix(stamp_ns, map_from_body, true, 0.0)
+        self.queue_fix(stamp_ns, map_from_body, true, 0.0, None)
     }
 
     fn queue_fix(
@@ -1164,10 +1299,11 @@ impl OdomCorrector {
         map_from_body: SE3,
         weak: bool,
         score: f64,
+        covariance: Option<nalgebra::Matrix6<f64>>,
     ) -> Vec<FixEvent> {
         self.latest_fix_ns = Some(self.latest_fix_ns.map_or(stamp_ns, |t| t.max(stamp_ns)));
         self.pending
-            .push_back((stamp_ns, map_from_body, weak, score));
+            .push_back((stamp_ns, map_from_body, weak, score, covariance));
         self.flush()
     }
 
@@ -1286,9 +1422,34 @@ impl OdomCorrector {
         })
     }
 
+    /// Feeds the NIS of the full fix at `stamp_ns` to the consistency
+    /// CUSUM; a new or replaced offset starts it afresh.
+    fn check_consistency(&mut self, stamp_ns: i64, outcome: FixOutcome) {
+        let Some(cusum) = self.consistency.as_mut() else {
+            return;
+        };
+        if matches!(outcome, FixOutcome::Initialized | FixOutcome::Reset) {
+            cusum.reset();
+            return;
+        }
+        let Some(nis) = self
+            .correction
+            .last_nis()
+            .filter(|nis| nis.timestamp_ns == stamp_ns)
+        else {
+            return;
+        };
+        if cusum.update(nis.nis) {
+            self.consistency_alarms += 1;
+            if self.options.consistency.is_some_and(|c| c.recover) {
+                self.recovery_requests += 1;
+            }
+        }
+    }
+
     fn flush(&mut self) -> Vec<FixEvent> {
         let mut events = Vec::new();
-        while let Some((stamp_ns, _, _, _)) = self.pending.front() {
+        while let Some((stamp_ns, _, _, _, _)) = self.pending.front() {
             let stamp_ns = *stamp_ns;
             match self.odom.lookup(stamp_ns, self.max_gap_ns) {
                 OdomLookup::NotYet => break,
@@ -1297,9 +1458,17 @@ impl OdomCorrector {
                     events.push(FixEvent::Dropped { stamp_ns });
                 }
                 OdomLookup::Pose(odom_from_body) => {
-                    let (_, map_from_body, weak, score) =
+                    let (_, map_from_body, weak, score, covariance) =
                         self.pending.pop_front().expect("front exists");
-                    let outcome = if weak {
+                    let outcome = if let (false, Some(covariance)) = (weak, &covariance) {
+                        self.correction.add_fix_with_covariance(
+                            stamp_ns,
+                            &map_from_body,
+                            &odom_from_body,
+                            score,
+                            covariance,
+                        )
+                    } else if weak {
                         self.correction.add_scored_weak_fix(
                             stamp_ns,
                             &map_from_body,
@@ -1462,6 +1631,9 @@ impl OdomCorrector {
                             self.rejected_in_a_row = 0;
                             self.recovery_requests += 1;
                         }
+                    }
+                    if !weak {
+                        self.check_consistency(stamp_ns, outcome);
                     }
                     events.push(FixEvent::Applied { stamp_ns, outcome });
                 }
@@ -2035,6 +2207,113 @@ mod tests {
         core.add_second_odom(0, pose(1.0, 0.2));
         assert!(core.fusion_excluded_edges().is_none());
         assert_eq!(core.second.lookup(0, 1), OdomLookup::NotYet);
+    }
+
+    #[test]
+    fn fix_covariance_reaches_the_corrections_chi2_gate() {
+        let mut options = MapLocalizeOptions::default();
+        options.correction.chi2_gate_probability = 0.999;
+        options.correction.chi2_offset_stddev_m = 0.01;
+        let sharp = nalgebra::Matrix6::identity() * 1e-4;
+        let odom = |i: usize| pose(i as f64 * 0.001, 0.0);
+        let outcome = |events: Vec<FixEvent>| match events.as_slice() {
+            [FixEvent::Applied { outcome, .. }] => *outcome,
+            other => panic!("{other:?}"),
+        };
+        for with_covariance in [true, false] {
+            let mut core = OdomCorrector::new(&options);
+            for i in 0..3 {
+                core.add_odom(i as i64 * 50 * MS, odom(i));
+            }
+            for i in 0..2 {
+                let fix = offset().compose(&odom(i));
+                core.add_scored_fix_with_covariance(i as i64 * 50 * MS, fix, 100, sharp);
+            }
+            // 8 cm off: inside the metre gate, 5.7 sigma for a sharp fix.
+            let mut off = offset().compose(&odom(2));
+            off.translation.y += 0.08;
+            let result = if with_covariance {
+                outcome(core.add_scored_fix_with_covariance(100 * MS, off, 100, sharp))
+            } else {
+                outcome(core.add_scored_fix(100 * MS, off, 100))
+            };
+            if with_covariance {
+                assert_eq!(result, FixOutcome::Rejected);
+                let nis = core.last_fix_nis().expect("tested");
+                assert_eq!(nis.timestamp_ns, 100 * MS);
+                assert!(nis.nis > nis.threshold);
+            } else {
+                // Without its covariance the fix meets the metre gate.
+                assert_eq!(result, FixOutcome::Accepted);
+            }
+        }
+    }
+
+    #[test]
+    fn the_consistency_cusum_catches_fixes_noisier_than_they_claim() {
+        // Each fix claims 1 cm; the fixes really scatter by `noise_m` per
+        // axis. Every one stays inside the metre gate either way.
+        let run = |noise_m: f64, recover: bool| {
+            let mut options = MapLocalizeOptions {
+                consistency: Some(ConsistencyOptions {
+                    recover,
+                    ..ConsistencyOptions::default()
+                }),
+                ..MapLocalizeOptions::default()
+            };
+            options.correction.chi2_offset_stddev_m = 0.01;
+            let claimed = nalgebra::Matrix6::identity() * 1e-4;
+            let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+            let mut gaussian = move || {
+                let mut uniform = || {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    ((state >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+                };
+                let (u, v) = (uniform(), uniform());
+                (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos()
+            };
+            let mut core = OdomCorrector::new(&options);
+            let mut accepted = 0;
+            for i in 0..150 {
+                let stamp = i as i64 * 50 * MS;
+                let odom = pose(i as f64 * 0.002, 0.0);
+                core.add_odom(stamp, odom.clone());
+                let mut fix = offset().compose(&odom);
+                fix.translation += Vector3::new(gaussian(), gaussian(), gaussian()) * noise_m;
+                let events = core.add_scored_fix_with_covariance(stamp, fix, 100, claimed);
+                accepted += events
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            FixEvent::Applied {
+                                outcome: FixOutcome::Accepted,
+                                ..
+                            }
+                        )
+                    })
+                    .count();
+            }
+            (
+                core.consistency_alarms(),
+                core.recovery_requests(),
+                accepted,
+            )
+        };
+        let (alarms, requests, _) = run(0.01, true);
+        assert_eq!((alarms, requests), (0, 0));
+        let (alarms, requests, accepted) = run(0.04, false);
+        assert!(alarms >= 1, "{alarms}");
+        assert_eq!(requests, 0);
+        // The metre gate let nearly all of them through.
+        assert!(accepted > 140, "{accepted}");
+        let (alarms, requests, _) = run(0.04, true);
+        assert!(alarms >= 1 && requests == alarms, "{alarms} {requests}");
+        // Off by default.
+        let core = OdomCorrector::new(&MapLocalizeOptions::default());
+        assert!(core.consistency_statistic().is_none());
     }
 
     /// Used fixes come back as odometry-frame body poses, once each; pending
@@ -2703,6 +2982,112 @@ mod tests {
         let fix = localizer.localize(&image, None);
         assert!(fix.map_from_body.is_none());
         assert!(fix.failure.expect("reason").contains("64x48"));
+    }
+
+    #[test]
+    fn integrity_reports_and_gates_the_fix() {
+        let imu_from_camera = SE3::new(
+            UnitQuaternion::from_euler_angles(-1.5, 0.02, 1.55),
+            Vector3::new(-0.02, -0.06, 0.01),
+        );
+        let dir = std::env::temp_dir().join(format!("visloc_map_integrity_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let (camera, points) = write_saved_map(&dir, &imu_from_camera);
+        let maps: Vec<_> = (0..4)
+            .map(|_| load_basalt_map(&dir).expect("loads"))
+            .collect();
+        fs::remove_dir_all(&dir).expect("cleanup");
+        let mut maps = maps.into_iter();
+
+        let map_from_body = SE3::new(
+            UnitQuaternion::from_euler_angles(0.05, -0.03, 0.06),
+            Vector3::new(0.15, 0.2, -0.1),
+        )
+        .compose(&imu_from_camera.inverse());
+        let camera_from_map = map_from_body.compose(&imu_from_camera).inverse();
+        // `jitter_px` alternates in sign, well inside the 3 px RANSAC
+        // threshold: inliers all, but four times the modelled noise.
+        let features_for = |localizer: &MapLocalizer, jitter_px: f64| {
+            let (mut keypoints, mut descriptors) = (Vec::new(), Vec::new());
+            for (index, point) in points.iter().enumerate() {
+                let xy = camera
+                    .project(&camera_from_map.transform_point(point))
+                    .expect("visible");
+                let sign = if index % 2 == 0 { 1.0 } else { -1.0 };
+                keypoints.push(nalgebra::Point2::new(
+                    xy.x + sign * jitter_px,
+                    xy.y - sign * jitter_px,
+                ));
+                descriptors.push(descriptor(index));
+            }
+            localizer.features(keypoints, &descriptors)
+        };
+
+        // Off by default: no integrity, as before.
+        let plain = MapLocalizer::new(maps.next().expect("map"), 0, &MapLocalizeOptions::default())
+            .expect("camera 0");
+        let fix = plain.localize_features(&features_for(&plain, 0.0), None);
+        assert!(fix.map_from_body.is_some() && fix.integrity.is_none());
+
+        // Reported only: the clean view is well determined and consistent.
+        let report_only = MapLocalizeOptions {
+            integrity: Some(FixIntegrityOptions {
+                publish_covariance: true,
+                ..FixIntegrityOptions::default()
+            }),
+            ..MapLocalizeOptions::default()
+        };
+        let reporting =
+            MapLocalizer::new(maps.next().expect("map"), 0, &report_only).expect("camera 0");
+        let fix = reporting.localize_features(&features_for(&reporting, 0.0), None);
+        assert!(fix.map_from_body.is_some());
+        let integrity = fix.integrity.clone().expect("integrity");
+        assert!(integrity.residual_test_passes(), "{integrity:?}");
+        assert!(integrity.position_stddev_m > 0.0 && integrity.position_stddev_m < 0.05);
+        assert!(integrity.horizontal_protection_level_m >= integrity.position_stddev_m);
+        // Jittered keypoints still localize, but fail the residual test.
+        let mut gated = report_only.clone();
+        gated.integrity = Some(FixIntegrityOptions {
+            gate: IntegrityGate {
+                residual_test: true,
+                ..IntegrityGate::default()
+            },
+            config: PoseIntegrityConfig {
+                pixel_sigma: 0.5,
+                ..PoseIntegrityConfig::default()
+            },
+            publish_covariance: false,
+        });
+        let gating = MapLocalizer::new(maps.next().expect("map"), 0, &gated).expect("camera 0");
+        assert!(gating
+            .localize_features(&features_for(&gating, 0.0), None)
+            .map_from_body
+            .is_some());
+        let fix = gating.localize_features(&features_for(&gating, 2.0), None);
+        assert!(fix.map_from_body.is_none(), "{fix:?}");
+        let failure = fix.failure.clone().expect("failure");
+        assert!(failure.starts_with("integrity: residual test"), "{failure}");
+        assert!(fix.integrity.is_some());
+
+        // A position bound tighter than any view allows turns every fix down.
+        let tight = MapLocalizeOptions {
+            integrity: Some(FixIntegrityOptions {
+                gate: IntegrityGate {
+                    max_position_stddev_m: 1e-6,
+                    ..IntegrityGate::default()
+                },
+                ..FixIntegrityOptions::default()
+            }),
+            ..MapLocalizeOptions::default()
+        };
+        let tight = MapLocalizer::new(maps.next().expect("map"), 0, &tight).expect("camera 0");
+        let fix = tight.localize_features(&features_for(&tight, 0.5), None);
+        assert!(fix.map_from_body.is_none());
+        assert!(fix
+            .failure
+            .expect("failure")
+            .starts_with("integrity: position stddev"));
     }
 
     /// A map whose only camera has index 0, to check a missing camera index.

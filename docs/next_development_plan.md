@@ -114,6 +114,38 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   ([notes](vi_slam_benchmarks.md#vio-speed-skipping-zero-columns-in-the-landmark-qr-2026-11-17-not-kept)).
 - **OpenLORIS 10k rig SfM RMSE parity.** 0.3890 m vs COLMAP's 0.3843 m.
 - **GNSS fusion on real data** (for example KITTI raw OXTS as the GNSS source).
+- **Localization integrity on more data.** Measured on MH_02 / MH_03 in the
+  MH_01 map, MH_04 / MH_05 held out (map term 1 cm; a 2.5 cm stddev gate on
+  top of the 30-inlier default halves the worst fix on MH_03 / MH_05, but
+  hurts in front of the VIO correction). The correction's χ² gate and CUSUM
+  measured with stereo VIO: the spread must be calibrated per odometry (the
+  default is ~6× too wide); calibrated, the gate gains little because the
+  remaining error on MH_04 / MH_05 is a bias the NIS cannot see. Next:
+  calibrate the spread for wheel odometry and monocular VIO. Against real
+  sensor faults (clock offset, extrinsic) the NIS rises with every fault but
+  a moderate one looks like a hard healthy flight, and the recommended CUSUM
+  takes 22-55 s. The VIO's own health (rotation correction, accelerometer
+  bias) separates them; `visloc_vio_node -p vio_health:=true` flags a gross
+  fault in 4.7 s online. Calibrated again on TUM-VI: the method carries over,
+  the bias bounds do not. On 8-13 min runs the bias has healthy episodes, so
+  a long-running platform needs a 120 s slow window and bounds from long runs.
+  A sensor watchdog (`sensor_watchdog:=true`) reports input dropouts, clock
+  jumps and skew; `imu_wait_queue` removes the cost of IMU dropouts up to
+  its length (MH_03: 0.249 / 0.822 m → 0.068 m). `imu_gap_reset_s`
+  resets the VIO after an outage with no frame inside it, announcing the
+  restart instead of a silent jump of up to 0.3 m. Outdoors (TUM-VI), the
+  rotation-correction checks hold but the accelerometer-bias check cannot
+  tell a healthy walk from a 1° extrinsic. The IMU's temperature (from
+  TUM-VI's bags) explains the gyroscope bias outdoors (r ≈ −0.8 over a
+  15–19 °C drop) but not the accelerometer-bias estimate. With ground truth
+  outdoors (Newer College, 26 min), the bias estimate was right and the
+  rotation-correction check carried over; the bias norm changes between
+  power-ups by more than a 1° extrinsic adds. A VIO degeneracy measure
+  (`--degeneracy`, Zhang & Singh on the newest frame's bearings) flags a
+  severe loss of view 0.53 s in, 6 s before the drift shows, on Newer
+  College, online too (`visloc_vio_node -p vio_degeneracy:=true`); its axis
+  did not point along the drift
+  ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)
 
