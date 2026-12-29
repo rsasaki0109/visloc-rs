@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""MP4 or GIF: a robot switched on among 64 people, with and without wheel speed in its VIO.
+"""MP4 or GIF: two runs of a robot localizing in a crowd, from its first frame.
 
 Two offline runs of basalt_euroc_localize_demo on one RNE query (example 113,
-drjohnson_crowd64) from its first frame: camera, IMU and wheels fused, and the
-same with --vio-wheel-velocity. Left: the robot's camera. Middle: a top view
+drjohnson_crowd64) from its first frame, by default camera, IMU and wheels
+fused, and the same with --vio-wheel-velocity; name others with --title,
+--without-label and --with-label. Left: the robot's camera. Middle: a top view
 with the people. Right: both map poses' error now. Below, on a log scale: the
 map poses' error (solid) and the VIO's (dotted, aligned at the first frame).
 The share of the image the people cover is from their silhouettes
@@ -172,7 +173,7 @@ def main():
     ap.add_argument("--with", dest="with_", type=Path, required=True, help="run directory with it")
     ap.add_argument("--without-label", default="camera, IMU, wheels fused")
     ap.add_argument("--with-label", default="+ wheel speed inside the VIO")
-    ap.add_argument("--title", default="Switched on among 64 people (RNE simulation): wheel speed in the VIO keeps the robot on its map")
+    ap.add_argument("--title", default="Localizing among 64 people (RNE simulation)")
     ap.add_argument("--fps", type=float, default=20.0)
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--start-s", type=float, default=0.0)
