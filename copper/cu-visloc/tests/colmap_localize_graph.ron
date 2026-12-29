@@ -1,0 +1,13 @@
+// Test graph: query images of a COLMAP map, localized one by one.
+(
+    tasks: [
+        (id: "camera", type: "QueryCamera"),
+        (id: "localize", type: "cu_visloc::tasks::ColmapLocalizeTask"),
+        (id: "fixes", type: "LocalizationCollector"),
+    ],
+    cnx: [
+        (src: "camera", dst: "localize", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "localize", dst: "fixes", msg: "cu_visloc::msgs::CameraLocalization"),
+    ],
+    logging: (enable_task_logging: false),
+)

@@ -1,0 +1,182 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html,body{margin:0;background:#d9dadc;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+<script type="module">
+// Draws one frame of a store map: called by render_store_map.py's driver as
+// `drawFrame(i)`. World: metres, z up (the scene group turns it to y up).
+import * as THREE from "three";
+
+const data = await (await fetch("scene.json")).json();
+const W = innerWidth, H = innerHeight;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.append(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#d9dadc");
+const world = new THREE.Group();
+world.rotation.x = -Math.PI / 2;
+scene.add(world);
+
+const [x0, y0, x1, y1] = data.bounds;
+const mid = new THREE.Vector3((x0 + x1) / 2, (y0 + y1) / 2, 0);
+const span = Math.max(x1 - x0, y1 - y0);
+
+const white = new THREE.MeshStandardMaterial({ color: "#f3f3f1", roughness: 0.9 });
+const ground = new THREE.MeshStandardMaterial({ color: "#d2d3d4", roughness: 0.95 });
+
+const board = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.8 });
+const grey = new THREE.MeshStandardMaterial({ color: "#9a9ca0", roughness: 0.75 });
+const dark = new THREE.MeshStandardMaterial({ color: "#1c1d20", roughness: 0.4 });
+const blue = "#2f7bff";
+
+const box = (w, d, h, material, parent) => {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, d, h), material);
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+};
+
+// The floor covers what was walked and seen, turned with the shelves.
+const floor = box(x1 - x0, y1 - y0, 0.08, ground, world);
+const floorTurn = new THREE.Group();
+world.add(floorTurn);
+floorTurn.rotation.z = data.yaw;
+floorTurn.add(floor);
+floor.position.set(mid.x, mid.y, -0.04);
+const toWorld = (x, y, z = 0) => new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 0, 1), data.yaw);
+
+scene.add(new THREE.HemisphereLight("#ffffff", "#c9ccd2", 1.7));
+const sun = new THREE.DirectionalLight("#ffffff", 1.8);
+const centre = toWorld(mid.x, mid.y);
+const c3 = new THREE.Vector3(centre.x, 0, -centre.y);
+sun.position.copy(c3).add(new THREE.Vector3(-0.5 * span, 1.6 * span, 0.7 * span));
+sun.target.position.copy(c3);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -span, right: span, top: span, bottom: -span, near: 0.1, far: 5 * span });
+sun.shadow.radius = 5;
+sun.shadow.bias = -0.0008;
+scene.add(sun, sun.target);
+
+const camera = new THREE.PerspectiveCamera(26, W / H, 0.1, 200);
+
+// Everything that depends on the frame is rebuilt; textures are kept.
+let live = new THREE.Group();
+world.add(live);
+const loader = new THREE.TextureLoader();
+const textures = await Promise.all(data.textures.map(async (name) => {
+  const t = await loader.loadAsync(name);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return new THREE.MeshBasicMaterial({ map: t });
+}));
+const sides = data.colors.map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 }));
+
+// A shelf seen from behind lets what stands on it and beyond show through.
+function shelf(f, azimuth) {
+  const facing = f.along[1] * Math.cos(azimuth) - f.along[0] * Math.sin(azimuth);
+  const opacity = 0.2 + 0.8 * THREE.MathUtils.smoothstep(facing, -0.25, 0.05), behind = opacity < 1;
+  const solid = behind
+    ? new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.9, transparent: true, opacity, depthWrite: false })
+    : white;
+  const g = new THREE.Group();
+  const [u0, u1] = f.u, top = f.top;
+  g.position.set(...f.origin);
+  g.rotation.z = Math.atan2(f.along[1], f.along[0]);   // x along the face, y into the shelf
+  const w = u1 - u0, cu = (u0 + u1) / 2, D = f.depth, t = 0.025;
+  box(w, t, top, solid, g).position.set(cu, D, top / 2);
+  for (const u of [u0, u1]) box(t, D, top, solid, g).position.set(u, D / 2, top / 2);
+  box(w, D, t, solid, g).position.set(cu, D / 2, top);
+  box(w, D, 0.1, solid, g).position.set(cu, D / 2, 0.05);
+  for (const v of f.boards) box(w, D, t, behind ? solid : board, g).position.set(cu, D / 2, v - t / 2);
+  if (opacity < 0.6) for (const m of g.children) m.castShadow = false;
+  return g;
+}
+
+function limb(a, b, r, parent, material = grey) {
+  const d = new THREE.Vector3().subVectors(b, a);
+  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, Math.max(d.length(), 0.01), 6, 14), material);
+  m.position.copy(a).addScaledVector(d, 0.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+  m.castShadow = true;
+  parent.add(m);
+  return m;
+}
+
+// A person standing behind the phone; `walk` is the distance walked (m).
+function person(p) {
+  const g = new THREE.Group();
+  g.position.set(p.x, p.y, 0);
+  g.rotation.z = p.yaw;                                // x forward, y left
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const phase = (p.walk / 0.68) * Math.PI, s = Math.sin(phase) * p.stride;
+  const lift = (k) => Math.max(0, Math.cos(phase) * k) * 0.09 * p.stride;
+  for (const [side, k] of [[0.09, 1], [-0.09, -1]]) {
+    const foot = V(0.27 * s * k, side, 0.07 + lift(k)), hip = V(0, side, 0.88);
+    const knee = V(0.135 * s * k + 0.05 + lift(k), side, 0.49 + lift(k) / 2);
+    limb(hip, knee, 0.075, g); limb(knee, foot, 0.055, g);
+    limb(foot, foot.clone().add(V(0.13, 0, -0.02)), 0.045, g);
+  }
+  limb(V(0, 0, 0.95), V(0, 0, 1.32), 0.15, g);
+  limb(V(0, -0.14, 1.38), V(0, 0.14, 1.38), 0.075, g);
+  limb(V(0, 0, 1.42), V(0.01, 0, 1.52), 0.05, g);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 24, 18), grey);
+  head.scale.set(1.05, 0.9, 1.2); head.position.set(0.02, 0, 1.64); head.castShadow = true;
+  g.add(head);
+  const phone = V(p.reach, -0.02, p.phone);
+  limb(V(0.02, -0.2, 1.37), V(0.14, -0.25, 1.13), 0.045, g);
+  limb(V(0.14, -0.25, 1.13), phone, 0.036, g);
+  limb(V(0.02, 0.2, 1.37), V(0.05, 0.25, 1.1), 0.045, g);
+  limb(V(0.05, 0.25, 1.1), V(0.08 - 0.12 * s, 0.23, 0.86), 0.036, g);
+  const slab = box(0.012, 0.075, 0.155, dark, g);
+  slab.position.copy(phone); slab.rotation.y = p.pitch;
+  return g;
+}
+
+function ribbon(a, b, r, color, opacity) {
+  const d = new THREE.Vector3().subVectors(b, a);
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, d.length(), 5),
+    new THREE.MeshBasicMaterial({ color, transparent: opacity < 1, opacity }));
+  m.position.copy(a).addScaledVector(d, 0.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+  return m;
+}
+
+const drop = (o) => o.traverse((m) => m.geometry?.dispose());
+
+window.drawFrame = (i) => {
+  const f = data.frames[i];
+  world.remove(live); drop(live);
+  live = new THREE.Group(); world.add(live);
+  for (const s of f.faces) live.add(shelf(s, f.camera[0]));
+  for (const q of f.products) {
+    // Front towards the aisle: -y of the shelf's own axes.
+    const [tex, x, y, z, yaw, w, h, d, grow, seen] = q;
+    const g = new THREE.Group();
+    g.position.set(x, y, z); g.rotation.z = yaw;
+    const side = sides[tex];
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w * grow, d, h * grow), side);
+    m.castShadow = m.receiveShadow = true;
+    m.position.set(0, d / 2, h * grow / 2);
+    const front = new THREE.Mesh(new THREE.PlaneGeometry(w * grow, h * grow), textures[tex]);
+    front.rotation.x = Math.PI / 2; front.position.set(0, -0.002, h * grow / 2);
+    g.add(m, front);
+    live.add(g);
+    if (seen) live.add(ribbon(new THREE.Vector3(...f.phone), new THREE.Vector3(x, y, z + h / 2), 0.0045, blue, 0.75));
+  }
+  live.add(person(f.person));
+  for (const [a, b] of f.trail) live.add(ribbon(new THREE.Vector3(a[0], a[1], 0.012), new THREE.Vector3(b[0], b[1], 0.012), 0.014, "#6d7078", 1));
+  const [azimuth, elevation, distance, tx, ty, tz] = f.camera;
+  const t = new THREE.Vector3(tx, tz, -ty);
+  camera.position.set(
+    t.x + distance * Math.cos(elevation) * Math.cos(azimuth),
+    t.y + distance * Math.sin(elevation),
+    t.z - distance * Math.cos(elevation) * Math.sin(azimuth));
+  camera.lookAt(t);
+  renderer.render(scene, camera);
+};
+window.ready = true;
+</script>

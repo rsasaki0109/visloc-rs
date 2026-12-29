@@ -635,6 +635,10 @@ pub struct StereoVoPairDiagnostics {
     pub translation_direction_rescued: bool,
     pub rotation_spike_rescued: bool,
     pub rotation_vector_rescued: bool,
+    /// The PnP pose was replaced by one estimated only from correspondences
+    /// that agree with the constant-velocity prediction (see
+    /// `StereoVoFrontendConfig::motion_prior_pnp`).
+    pub motion_prior_rescued: bool,
     pub pnp_mean_reprojection_error_px: Option<f64>,
     pub kabsch_mean_residual_m: Option<f64>,
 }
@@ -1802,6 +1806,24 @@ pub struct StereoVoFrontendConfig {
     /// Maximum PnP inlier ratio still considered weak enough for
     /// rotation-vector rescue. Kabsch fallbacks are considered weak.
     pub rotation_vector_rescue_max_pnp_inlier_ratio: f64,
+    /// Re-estimate a weak-consensus PnP pose from the correspondences that
+    /// agree with the constant-velocity prediction. A large object moving
+    /// across the view (a truck crossing in front of the car) can outvote the
+    /// static background in RANSAC; its points do not agree with the previous
+    /// step's motion, the background does. Off by default.
+    pub motion_prior_pnp: bool,
+    /// Relative-motion estimates required before the motion-prior challenger
+    /// can run.
+    pub motion_prior_pnp_min_history: usize,
+    /// Run the challenger only when the selected PnP pose explains at most
+    /// this fraction of its correspondences.
+    pub motion_prior_pnp_max_inlier_ratio: f64,
+    /// Reprojection gate (px) under the predicted pose that selects the
+    /// correspondences the challenger estimates from.
+    pub motion_prior_pnp_gate_px: f64,
+    /// Accept the challenger only if it keeps at least this fraction of the
+    /// selected pose's inlier count on all correspondences.
+    pub motion_prior_pnp_min_keep_ratio: f64,
     /// Minimum PnP RANSAC trials before the high-consensus early-stop guard
     /// can terminate the search. This only applies when
     /// `pnp_early_stop_inlier_ratio` is `Some`.
@@ -1934,6 +1956,11 @@ impl Default for StereoVoFrontendConfig {
             rotation_vector_rescue_min_median_translation_m: 1.5,
             rotation_vector_rescue_max_delta_deg: 0.4,
             rotation_vector_rescue_max_pnp_inlier_ratio: 0.45,
+            motion_prior_pnp: false,
+            motion_prior_pnp_min_history: 5,
+            motion_prior_pnp_max_inlier_ratio: 0.45,
+            motion_prior_pnp_gate_px: 6.0,
+            motion_prior_pnp_min_keep_ratio: 0.5,
             pnp_early_stop_min_iterations: 100,
             pnp_early_stop_inlier_ratio: Some(0.85),
             pnp_kabsch_challenge_max_inlier_ratio: 0.0,
@@ -2260,6 +2287,15 @@ where
                 self.config.pnp_adaptive_depth_hypothesis_m,
                 self.config.pnp_adaptive_depth_min_primary_inlier_ratio,
             );
+            let (pnp_report, motion_prior_rescued) = motion_prior_pnp_challenger(
+                pnp_report,
+                &pnp,
+                &pnp_corrs_all,
+                &self.camera,
+                &self.per_pair_translation_vectors,
+                &self.per_pair_rotation_vectors,
+                &self.config,
+            );
             let pair_corrs = stereo_pair_correspondences(prev_stereo, &stereo, &temporal_matches);
             let (
                 mut relative_pose,
@@ -2462,6 +2498,7 @@ where
                 translation_direction_rescued,
                 rotation_spike_rescued,
                 rotation_vector_rescued,
+                motion_prior_rescued,
                 pnp_mean_reprojection_error_px,
                 kabsch_mean_residual_m,
             });
@@ -2702,6 +2739,89 @@ fn rescue_rotation_vector(
     }
     relative_pose.world_to_camera.rotation = UnitQuaternion::from_scaled_axis(recent_vector);
     true
+}
+
+/// Constant-velocity guard for weak-consensus PnP; see
+/// `StereoVoFrontendConfig::motion_prior_pnp`.
+fn motion_prior_pnp_challenger(
+    report: Option<PnpSelectedReport>,
+    pnp: &PnPRansac,
+    corrs: &[Correspondence2D3D],
+    camera: &Camera,
+    translation_vector_history: &[Vector3<f64>],
+    rotation_vector_history: &[Vector3<f64>],
+    config: &StereoVoFrontendConfig,
+) -> (Option<PnpSelectedReport>, bool) {
+    if !config.motion_prior_pnp
+        || translation_vector_history.len() < config.motion_prior_pnp_min_history.max(1)
+        || rotation_vector_history.len() < config.motion_prior_pnp_min_history.max(1)
+    {
+        return (report, false);
+    }
+    let Some(selected) = report.as_ref() else {
+        return (report, false);
+    };
+    if selected.correspondence_count == 0
+        || selected.inlier_count as f64 / selected.correspondence_count as f64
+            > config.motion_prior_pnp_max_inlier_ratio
+    {
+        return (report, false);
+    }
+    let (Some(last_t), Some(last_r)) = (
+        translation_vector_history.last(),
+        rotation_vector_history.last(),
+    ) else {
+        return (report, false);
+    };
+    let mut predicted = Pose::identity();
+    predicted.world_to_camera.translation = *last_t;
+    predicted.world_to_camera.rotation = UnitQuaternion::from_scaled_axis(*last_r);
+    let subset: Vec<Correspondence2D3D> = corrs
+        .iter()
+        .filter(|corr| {
+            let p = predicted.transform_world_point(&corr.point3d);
+            camera
+                .project(&p)
+                .is_some_and(|px| (px - corr.point2d).norm() <= config.motion_prior_pnp_gate_px)
+        })
+        .cloned()
+        .collect();
+    if subset.len() < config.pnp_min_inliers {
+        return (report, false);
+    }
+    let weights: Vec<f32> = subset.iter().map(|c| c.confidence.unwrap_or(0.0)).collect();
+    let Some(candidate) = estimate_pnp_candidate(pnp, &subset, camera, &weights) else {
+        return (report, false);
+    };
+    if candidate.inliers.len() < config.pnp_min_inliers {
+        return (report, false);
+    }
+    let full = score_pnp_pose_on_correspondences(
+        &candidate.pose,
+        corrs,
+        camera,
+        pnp.reprojection_threshold,
+    );
+    if full.inlier_count < config.pnp_min_inliers
+        || (full.inlier_count as f64)
+            < config.motion_prior_pnp_min_keep_ratio * selected.inlier_count as f64
+    {
+        return (report, false);
+    }
+    let deviation = |pose: &Pose| (pose.world_to_camera.translation - last_t).norm();
+    if deviation(&candidate.pose) >= deviation(&selected.pose) {
+        return (report, false);
+    }
+    let correspondence_count = selected.correspondence_count;
+    (
+        Some(PnpSelectedReport {
+            pose: candidate.pose,
+            inlier_count: full.inlier_count,
+            mean_reprojection_error: full.mean_error,
+            correspondence_count,
+        }),
+        true,
+    )
 }
 
 fn rescue_translation_direction(
@@ -3893,6 +4013,119 @@ mod tests {
             StereoRelativePoseSource::Pnp,
             &config,
         ));
+    }
+
+    #[test]
+    fn motion_prior_pnp_challenger_recovers_background_motion_from_a_crossing_object() {
+        let camera = camera();
+        let truth = Pose {
+            world_to_camera: SE3::new(UnitQuaternion::identity(), Vector3::new(0.0, 0.0, -0.4)),
+        };
+        let crossing = Pose {
+            world_to_camera: SE3::new(UnitQuaternion::identity(), Vector3::new(1.5, 0.0, -1.2)),
+        };
+        let mut corrs = Vec::new();
+        let mut push = |pose: &Pose, x: f64, y: f64, z: f64| {
+            let point3d = Point3::new(x, y, z);
+            let point2d = camera
+                .project(&pose.transform_world_point(&point3d))
+                .expect("synthetic point projects");
+            corrs.push(Correspondence2D3D {
+                point2d,
+                point3d,
+                confidence: None,
+            });
+        };
+        // Static background: 40 points spread over the view, 15-40 m away.
+        for i in 0..40 {
+            let (col, row) = ((i % 8) as f64, (i / 8) as f64);
+            push(
+                &truth,
+                -10.0 + 2.8 * col,
+                -3.0 + 1.2 * row,
+                15.0 + 3.0 * ((i * 7 % 9) as f64),
+            );
+        }
+        // A large object close to the camera, moving across it: 45 points.
+        for i in 0..45 {
+            let (col, row) = ((i % 9) as f64, (i / 9) as f64);
+            push(
+                &crossing,
+                -3.0 + 0.7 * col,
+                -2.0 + 0.5 * row,
+                8.0 + 0.3 * ((i * 5 % 4) as f64),
+            );
+        }
+        // Mismatches that agree with neither motion.
+        for i in 0..15 {
+            let f = i as f64;
+            corrs.push(Correspondence2D3D {
+                point2d: Point2::new(40.0 + 77.0 * f, 30.0 + 21.0 * f),
+                point3d: Point3::new(5.0 - 0.7 * f, 1.0, 12.0 + f),
+                confidence: None,
+            });
+        }
+        assert_eq!(corrs.len(), 100);
+        let selected = PnpSelectedReport {
+            pose: crossing.clone(),
+            inlier_count: 45,
+            correspondence_count: corrs.len(),
+            mean_reprojection_error: 0.1,
+        };
+        let history_t = vec![Vector3::new(0.0, 0.0, -0.45); 6];
+        let history_r = vec![Vector3::zeros(); 6];
+        let pnp = PnPRansac {
+            reprojection_threshold: 2.0,
+            ..PnPRansac::default()
+        };
+        let mut config = StereoVoFrontendConfig::default();
+        config.pnp_min_inliers = 10;
+
+        let (unchanged, fired) = motion_prior_pnp_challenger(
+            Some(selected.clone()),
+            &pnp,
+            &corrs,
+            &camera,
+            &history_t,
+            &history_r,
+            &config,
+        );
+        assert!(!fired, "off by default");
+        assert_eq!(unchanged, Some(selected.clone()));
+
+        config.motion_prior_pnp = true;
+        let (report, fired) = motion_prior_pnp_challenger(
+            Some(selected.clone()),
+            &pnp,
+            &corrs,
+            &camera,
+            &history_t,
+            &history_r,
+            &config,
+        );
+        assert!(fired);
+        let report = report.expect("challenger keeps a report");
+        let err =
+            (report.pose.world_to_camera.translation - truth.world_to_camera.translation).norm();
+        assert!(err < 0.05, "recovered translation error {err}");
+        assert!(report.inlier_count >= 40);
+
+        // Strong consensus is left alone.
+        let strong = PnpSelectedReport {
+            inlier_count: 60,
+            ..selected
+        };
+        let (kept, fired) = motion_prior_pnp_challenger(
+            Some(strong.clone()),
+            &pnp,
+            &corrs,
+            &camera,
+            &history_t,
+            &history_r,
+            &config,
+        );
+        assert!(!fired);
+        assert_eq!(kept, Some(strong));
     }
 
     #[test]

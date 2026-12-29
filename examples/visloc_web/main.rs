@@ -1,13 +1,14 @@
 //! Browser front end for the photo pipeline (`gsplat_photos`): pick a folder
-//! of photos, start a run, follow its progress and log, look at the
+//! of photos or a video, start a run, follow its progress and log, look at the
 //! reconstructed cameras and points in 3D, and download the outputs.
 //!
 //! ```text
 //! cargo build --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos
-//! cargo run --release --example visloc_web -- [--port 8080] [--host 127.0.0.1] [--bin-dir DIR]
+//! cargo run --release --example visloc_web -- [--port 8080] [--host 127.0.0.1] [--bin-dir DIR] [--no-open]
 //! ```
 //!
-//! then open `http://127.0.0.1:8080`. Each run is a `gsplat_photos`
+//! and the page (`http://127.0.0.1:8080`) opens in the default browser, unless
+//! `--no-open` or `--host` is given or there is no desktop. Each run is a `gsplat_photos`
 //! process (found next to this binary unless `--bin-dir` says otherwise),
 //! one at a time; its whole output also goes to `<out>/visloc_web.log`.
 //! Results already on disk (a `gsplat_photos` output folder) can be opened
@@ -150,7 +151,9 @@ impl Job {
             p.fraction = p.fraction.max(fraction.min(1.0));
         }
         let first = line.split_whitespace().next().unwrap_or("");
-        if line.contains(" images at ") && first.parse::<usize>().is_ok() {
+        if line.starts_with("video:") {
+            set(p, "Loading frames", 0.02);
+        } else if line.contains(" images at ") && first.parse::<usize>().is_ok() {
             p.images = first.parse().ok();
             set(p, "Extracting features", 0.03);
         } else if line.starts_with("sift:") {
@@ -222,6 +225,7 @@ fn main() {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
+    let mut open = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = || {
@@ -232,10 +236,16 @@ fn main() {
         };
         match a.as_str() {
             "--port" => port = value().parse().expect("--port takes a number"),
-            "--host" => host = value(),
+            "--host" => {
+                host = value();
+                open = false;
+            }
+            "--no-open" => open = false,
             "--bin-dir" => bin_dir = PathBuf::from(value()),
             "-h" | "--help" => {
-                println!("usage: visloc_web [--port 8080] [--host 127.0.0.1] [--bin-dir DIR]");
+                println!(
+                    "usage: visloc_web [--port 8080] [--host 127.0.0.1] [--bin-dir DIR] [--no-open]"
+                );
                 return;
             }
             other => {
@@ -265,6 +275,9 @@ fn main() {
         next_id: 1,
         bin_dir,
     }));
+    if open {
+        open_browser(&format!("http://{host}:{port}"));
+    }
     for stream in listener.incoming().flatten() {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
@@ -272,6 +285,34 @@ fn main() {
                 eprintln!("request error: {e}");
             }
         });
+    }
+}
+
+/// Opens `url` in the default browser where there is a desktop; without one
+/// (or if it fails) the printed address is all there is.
+fn open_browser(url: &str) {
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+    {
+        Command::new("xdg-open")
+    } else {
+        return;
+    };
+    let child = cmd
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
+        std::thread::spawn(move || child.wait());
     }
 }
 
@@ -515,14 +556,48 @@ fn api_state(state: &Shared) -> Response {
     }))
 }
 
+fn extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
 fn is_image(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "jpg" | "jpeg" | "png")
+}
+
+fn is_video(path: &Path) -> bool {
     matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("jpg" | "jpeg" | "png")
+        extension(path).as_str(),
+        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi"
     )
+}
+
+/// The output folder when none is given: beside the photos or the video. A
+/// video's name keeps its extension, so `walk.mp4` and the folder `walk` do
+/// not share one.
+fn default_out(input: &Path) -> PathBuf {
+    let name = input
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "photos".into());
+    let name = if input.is_file() {
+        name.replace('.', "_")
+    } else {
+        name
+    };
+    input.with_file_name(format!("{name}_visloc"))
+}
+
+/// A canonical path without Windows' `\\?\` before the drive letter, which
+/// other programs (ffmpeg) and people do not expect.
+fn plain_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => s.into_owned(),
+    }
 }
 
 fn api_browse(path: Option<&str>) -> Response {
@@ -530,11 +605,14 @@ fn api_browse(path: Option<&str>) -> Response {
         Some(p) => PathBuf::from(p),
         None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
     };
+    // A file (the video chosen before) shows its folder.
     let dir = match dir.canonicalize() {
         Ok(d) if d.is_dir() => d,
+        Ok(f) if f.parent().is_some() => f.parent().unwrap_or(&f).to_path_buf(),
         _ => return Response::error(404, "not a folder"),
     };
     let mut dirs = Vec::new();
+    let mut videos = Vec::new();
     let mut images = 0usize;
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
@@ -544,14 +622,19 @@ fn api_browse(path: Option<&str>) -> Response {
                 dirs.push(entry.file_name().to_string_lossy().into_owned());
             } else if path.is_file() && is_image(&path) {
                 images += 1;
+            } else if path.is_file() && !hidden && is_video(&path) {
+                videos.push(entry.file_name().to_string_lossy().into_owned());
             }
         }
     }
     dirs.sort();
+    videos.sort();
     Response::json(json!({
-        "path": dir,
-        "parent": dir.parent(),
+        "path": plain_path(&dir),
+        "sep": std::path::MAIN_SEPARATOR_STR,
+        "parent": dir.parent().map(plain_path),
         "dirs": dirs,
+        "videos": videos,
         "images": images,
         "is_result": dir.join("sparse/0/images.txt").is_file(),
     }))
@@ -561,6 +644,16 @@ fn body_json(req: &Request) -> Result<Value, Response> {
     serde_json::from_slice(&req.body).map_err(|_| Response::error(400, "expected a JSON body"))
 }
 
+fn have_ffmpeg() -> bool {
+    Command::new("ffmpeg")
+        .arg("-version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn api_start(req: &Request, state: &Shared) -> Response {
     let body = match body_json(req) {
         Ok(b) => b,
@@ -568,20 +661,28 @@ fn api_start(req: &Request, state: &Shared) -> Response {
     };
     let text = |key: &str| body[key].as_str().map(str::trim).filter(|s| !s.is_empty());
     let Some(images) = text("images").map(PathBuf::from) else {
-        return Response::error(400, "choose a folder of photos");
+        return Response::error(400, "choose a folder of photos or a video");
     };
-    if !images.is_dir() {
-        return Response::error(400, "the photo folder does not exist");
+    let video = images.is_file();
+    if video && !is_video(&images) {
+        return Response::error(400, "that file is not a video: choose a video or a folder");
+    }
+    if !video && !images.is_dir() {
+        return Response::error(400, "the photo folder or video does not exist");
+    }
+    let density = text("density").unwrap_or("medium");
+    if !matches!(density, "low" | "medium" | "dense") {
+        return Response::error(400, "density is low, medium or dense");
+    }
+    if video && !have_ffmpeg() {
+        return Response::error(
+            400,
+            "a video needs ffmpeg, which was not found: install it, then restart visloc_web",
+        );
     }
     let out = match text("out") {
         Some(o) => PathBuf::from(o),
-        None => images.with_file_name(format!(
-            "{}_visloc",
-            images
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "photos".into())
-        )),
+        None => default_out(&images),
     };
     let mode = text("mode").unwrap_or("splat");
     let steps = if mode == "sfm" {
@@ -591,13 +692,16 @@ fn api_start(req: &Request, state: &Shared) -> Response {
     };
     let mesh = mode == "mesh";
     let mut args: Vec<String> = vec![
-        "--images".into(),
+        if video { "--video" } else { "--images" }.into(),
         images.to_string_lossy().into_owned(),
         "--out".into(),
         out.to_string_lossy().into_owned(),
         "--steps".into(),
         steps.to_string(),
     ];
+    if video {
+        args.extend(["--density".into(), density.into()]);
+    }
     if !mesh {
         args.push("--no-mesh".into());
     }
@@ -673,7 +777,12 @@ fn api_start(req: &Request, state: &Shared) -> Response {
         lines: VecDeque::new(),
         first_line: 0,
         progress: Progress {
-            stage: "Loading photos".into(),
+            stage: if video {
+                "Cutting frames from the video"
+            } else {
+                "Loading photos"
+            }
+            .into(),
             ..Progress::default()
         },
         child: Some(Arc::clone(&child)),
@@ -896,6 +1005,7 @@ fn list_files(out: &Path) -> Vec<Value> {
         "scene.ply",
         "mesh.ply",
         "visloc_web.log",
+        "video_frames.txt",
         "image_names.txt",
         "sparse/0/cameras.txt",
         "sparse/0/images.txt",
@@ -950,6 +1060,26 @@ mod tests {
         );
         assert_eq!(percent_decode("%e3%81%82"), "あ");
         assert_eq!(percent_decode("50%"), "50%");
+    }
+
+    #[test]
+    fn a_video_gets_its_own_output_folder() {
+        let dir = std::env::temp_dir().join(format!("visloc_web_video_{}", std::process::id()));
+        fs::create_dir_all(dir.join("walk")).unwrap();
+        fs::write(dir.join("walk.MP4"), b"x").unwrap();
+        assert!(is_video(&dir.join("walk.MP4")) && !is_video(&dir.join("walk")));
+        assert_eq!(default_out(&dir.join("walk")), dir.join("walk_visloc"));
+        assert_eq!(
+            default_out(&dir.join("walk.MP4")),
+            dir.join("walk_MP4_visloc")
+        );
+        assert_eq!(plain_path(Path::new(r"\\?\C:\a")), r"C:\a");
+        // Browsing from a chosen video lists its folder.
+        let r = api_browse(dir.join("walk.MP4").to_str());
+        let v: Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(v["videos"], json!(["walk.MP4"]));
+        assert_eq!(v["dirs"], json!(["walk"]));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

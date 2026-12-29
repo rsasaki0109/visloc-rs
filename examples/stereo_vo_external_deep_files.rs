@@ -35,10 +35,10 @@ use visloc_rs::{
     DescriptorMatch, GravityPrior, KabschRansacConfig, LandmarkInit, LinearSolver,
     LoopCandidatePair, LoopCandidateVerificationDiagnostic, OnlineStereoVoBa,
     OnlineStereoVoBaConfig, PerPoseGravityObservation, PerPoseGravityPrior, Pose, PoseTrajectory,
-    PositionPrior, PositionPriorObservation, RobustKernel, StereoDepthGate,
+    PositionPrior, PositionPriorObservation, RobustKernel, SequentialEdgeSigmas, StereoDepthGate,
     StereoDepthGateDiagnostics, StereoRelativePoseMode, StereoVoBaConfig, StereoVoBaImuInput,
     StereoVoBaImuSample, StereoVoFrontend, StereoVoFrontendConfig, StereoVoPairDiagnostics,
-    TrackingEvent, TrackingState, TrajectorySample, VoLoopClosureConfig,
+    TrackingEvent, TrackingState, TrajectorySample, VoLoopClosureConfig, VoLoopClosureResult,
 };
 
 type LoopMatchesByPair = HashMap<(usize, usize), Vec<DescriptorMatch>>;
@@ -223,9 +223,11 @@ struct CliArgs {
     stereo_vertical_alignment_min_pairs: usize,
     stereo_vertical_alignment_max_correction_m: f64,
     rescue_min_median_translation_m: Option<f64>,
+    motion_prior_pnp: bool,
     motion_scale_rescue_max_inlier_ratio: Option<f64>,
     min_depth_m: Option<f64>,
     ba_exclude_rescued_pairs: bool,
+    ba_step_consistency_max_px: Option<f64>,
     min_stereo_confidence: Option<f32>,
     min_temporal_confidence: Option<f32>,
     enable_ba: bool,
@@ -254,6 +256,7 @@ struct CliArgs {
     loop_max_verifications: Option<usize>,
     loop_two_view_ba: bool,
     loop_edge_information: bool,
+    loop_sequential_sigmas: Option<SequentialEdgeSigmas>,
     loop_global_descriptor_file: Option<PathBuf>,
     loop_matches_dir: Option<PathBuf>,
     loop_pnp_essential_inlier_filter: bool,
@@ -318,6 +321,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         relative_pose_mode: args.relative_pose_mode,
         ..StereoVoFrontendConfig::default()
     };
+    config.motion_prior_pnp = args.motion_prior_pnp;
     if let Some(min_median) = args.rescue_min_median_translation_m {
         config.translation_direction_rescue_min_median_translation_m = min_median;
         config.rotation_spike_rescue_min_median_translation_m = min_median;
@@ -535,6 +539,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         local_map_history: args.online_ba_history,
         exclude_rescued_pair_matches: args.ba_exclude_rescued_pairs,
+        step_consistency_max_px: args.ba_step_consistency_max_px,
     };
     if args.online_ba {
         println!(
@@ -873,6 +878,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_verifications: args.loop_max_verifications,
             refine_loops_two_view: args.loop_two_view_ba,
             loop_edge_information: args.loop_edge_information,
+            sequential_edge_sigmas: args.loop_sequential_sigmas,
             pnp_essential_inlier_filter: args.loop_pnp_essential_inlier_filter,
             pnp_confidence_weighted_sampling: args.loop_pnp_confidence_weighted_sampling,
             verifier,
@@ -999,6 +1005,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         result.candidate_count,
                     ),
                 }
+                let graph_txt = args.out_dir.join("loop_pose_graph.txt");
+                write_loop_pose_graph_txt(&graph_txt, &online_runner.frontend.poses, &result)?;
+                println!("wrote {}", graph_txt.display());
                 online_runner.frontend.poses = result.refined_poses;
             }
             Err(err) => {
@@ -1515,9 +1524,11 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
     let mut stereo_vertical_alignment_max_correction_m =
         StereoVoFrontendConfig::default().stereo_vertical_alignment_max_correction_m;
     let mut rescue_min_median_translation_m: Option<f64> = None;
+    let mut motion_prior_pnp = false;
     let mut motion_scale_rescue_max_inlier_ratio: Option<f64> = None;
     let mut min_depth_m: Option<f64> = None;
     let mut ba_exclude_rescued_pairs = false;
+    let mut ba_step_consistency_max_px: Option<f64> = None;
     let mut min_stereo_confidence: Option<f32> = Some(0.5);
     let mut min_temporal_confidence: Option<f32> = Some(0.5);
     let mut enable_ba: bool = false;
@@ -1540,6 +1551,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
     let mut loop_closure: bool = false;
     let mut loop_two_view_ba: bool = false;
     let mut loop_edge_information: bool = false;
+    let mut loop_sequential_sigmas: Option<SequentialEdgeSigmas> = None;
     let mut loop_global_descriptor_file: Option<PathBuf> = None;
     let mut loop_matches_dir: Option<PathBuf> = None;
     let mut loop_pnp_essential_inlier_filter: bool = false;
@@ -1698,8 +1710,16 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
                 rescue_min_median_translation_m = Some(args.remove(i + 1).parse()?);
                 args.remove(i);
             }
+            "--motion-prior-pnp" => {
+                motion_prior_pnp = true;
+                args.remove(i);
+            }
             "--ba-exclude-rescued-pairs" => {
                 ba_exclude_rescued_pairs = true;
+                args.remove(i);
+            }
+            "--ba-step-consistency-max-px" => {
+                ba_step_consistency_max_px = Some(args.remove(i + 1).parse()?);
                 args.remove(i);
             }
             "--motion-scale-rescue-max-inlier-ratio" => {
@@ -1808,6 +1828,34 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
             "--loop-edge-information" => {
                 loop_edge_information = true;
                 args.remove(i);
+            }
+            "--loop-sequential-sigmas" => {
+                args.remove(i);
+                let value = args.remove(i);
+                let parts: Vec<f64> = value
+                    .split(',')
+                    .map(|part| part.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|err| format!("--loop-sequential-sigmas {value}: {err}"))?;
+                let sigmas = match parts.as_slice() {
+                    [translation_m, rotation_rad] => SequentialEdgeSigmas {
+                        translation_m: *translation_m,
+                        rotation_rad: *rotation_rad,
+                    },
+                    _ => {
+                        return Err(format!(
+                            "--loop-sequential-sigmas expects <translation_m>,<rotation_rad>, got {value}"
+                        )
+                        .into())
+                    }
+                };
+                if sigmas.information().is_none() {
+                    return Err(format!(
+                        "--loop-sequential-sigmas {value}: both sigmas must be positive"
+                    )
+                    .into());
+                }
+                loop_sequential_sigmas = Some(sigmas);
             }
             "--global-descriptor-file" => {
                 args.remove(i);
@@ -2036,9 +2084,11 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
         stereo_vertical_alignment_min_pairs,
         stereo_vertical_alignment_max_correction_m,
         rescue_min_median_translation_m,
+        motion_prior_pnp,
         motion_scale_rescue_max_inlier_ratio,
         min_depth_m,
         ba_exclude_rescued_pairs,
+        ba_step_consistency_max_px,
         min_stereo_confidence,
         min_temporal_confidence,
         enable_ba,
@@ -2061,6 +2111,7 @@ fn parse_args() -> Result<CliArgs, Box<dyn std::error::Error>> {
         loop_closure,
         loop_two_view_ba,
         loop_edge_information,
+        loop_sequential_sigmas,
         loop_global_descriptor_file,
         loop_matches_dir,
         loop_pnp_essential_inlier_filter,
@@ -2144,6 +2195,9 @@ fn print_usage() {
          rotation-spike / rotation-vector); the default 1.5 m/frame only arms \
          them at highway speed, 0.5 also covers low-speed urban driving where \
          a crossing vehicle can capture the PnP consensus \
+         [--ba-step-consistency-max-px <px>]  drop online-BA temporal matches \
+         whose stereo point, moved by the pair's relative pose, lands more than \
+         <px> from its keypoint in the next frame (moving objects) \
          [--ba-exclude-rescued-pairs]  drop the temporal matches of rescued \
          pairs from online-BA track building, so the optimiser cannot re-impose \
          the rejected (dynamic-object) motion onto the clamped poses \
@@ -2247,6 +2301,10 @@ fn print_usage() {
          same total weight), so the PGO routes each loop correction into the \
          directions the loop actually observes instead of pulling all 6 DOF \
          equally\n \
+         [--loop-sequential-sigmas <t_m>,<r_rad>]  per-axis noise of the odometry \
+         edges in the loop-closure pose graph (default: identity information, \
+         1 rad priced like 1 m); e.g. 0.05,0.002 stops the PGO from absorbing \
+         loop misclosure by bending headings\n \
          \n  3DGS / NeRF export (after VO + optional BA):\n \
          [--colmap-export <dir>]      write COLMAP cameras.txt / images.txt / \
          points3D.txt under <dir>, suitable for gaussian-splatting / nerfstudio \
@@ -2324,6 +2382,48 @@ fn load_loop_matches_dir(dir: &Path) -> Result<LoopMatchesByPair, Box<dyn std::e
     Ok(out)
 }
 
+/// Dump the loop-closure pose graph as the optimizer saw it, for offline
+/// analysis: one `VERTEX id r00 r01 r02 t0 r10 .. t2` line per pre-PGO
+/// world-to-camera pose, then one `EDGE from to inliers <12 values>
+/// [<36 values of Ω, row-major>]` line per verified loop (measurement is
+/// `T_to · T_from⁻¹`, the same convention as the sequential edges).
+fn write_loop_pose_graph_txt(
+    path: &Path,
+    poses: &[Pose],
+    result: &VoLoopClosureResult,
+) -> Result<(), Box<dyn std::error::Error>> {
+    fn push_3x4(text: &mut String, m: &nalgebra::Matrix4<f64>) {
+        for r in 0..3 {
+            for c in 0..4 {
+                text.push_str(&format!(" {:.12e}", m[(r, c)]));
+            }
+        }
+    }
+    let mut text = String::new();
+    for (index, pose) in poses.iter().enumerate() {
+        text.push_str(&format!("VERTEX {index}"));
+        push_3x4(&mut text, &pose.world_to_camera.matrix());
+        text.push('\n');
+    }
+    for (index, constraint) in result.loop_constraints.iter().enumerate() {
+        text.push_str(&format!(
+            "EDGE {} {} {}",
+            constraint.from_keyframe_id, constraint.to_keyframe_id, constraint.inlier_count
+        ));
+        push_3x4(&mut text, &constraint.relative_pose.matrix());
+        if let Some(Some(omega)) = result.loop_edge_informations.get(index) {
+            for r in 0..6 {
+                for c in 0..6 {
+                    text.push_str(&format!(" {:.12e}", omega[(r, c)]));
+                }
+            }
+        }
+        text.push('\n');
+    }
+    fs::write(path, text)?;
+    Ok(())
+}
+
 fn write_trajectory_csv(
     path: &Path,
     centers: &[nalgebra::Point3<f64>],
@@ -2347,12 +2447,12 @@ fn write_pair_diagnostics_csv(
         "from_id,to_id,source,temporal_matches,temporal_row_gate_px,temporal_confidence_gate,\
 pnp_correspondences,stereo_pair_correspondences,inliers,raw_translation_m,raw_rotation_deg,\
 translation_m,rotation_deg,motion_scale_rescued,translation_direction_rescued,\
-stereo_vertical_aligned,rotation_spike_rescued,rotation_vector_rescued,\
+stereo_vertical_aligned,rotation_spike_rescued,rotation_vector_rescued,motion_prior_rescued,\
 pnp_mean_reprojection_error_px,kabsch_mean_residual_m\n",
     );
     for row in diagnostics {
         text.push_str(&format!(
-            "{},{},{:?},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{}\n",
+            "{},{},{:?},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6},{},{},{},{},{},{},{},{}\n",
             row.from_frame,
             row.to_frame,
             row.source,
@@ -2371,6 +2471,7 @@ pnp_mean_reprojection_error_px,kabsch_mean_residual_m\n",
             row.stereo_vertical_aligned,
             row.rotation_spike_rescued,
             row.rotation_vector_rescued,
+            row.motion_prior_rescued,
             optional_f64(row.pnp_mean_reprojection_error_px),
             optional_f64(row.kabsch_mean_residual_m),
         ));

@@ -285,6 +285,10 @@ pub(super) fn lm_token_factor_plan_fingerprint(problem: &WindowProblem) -> u64 {
     lm_token_hash_f64(&mut hash, problem.initial_pose_weight);
     lm_token_hash_f64(&mut hash, problem.initial_accel_bias_weight);
     lm_token_hash_f64(&mut hash, problem.initial_gyro_bias_weight);
+    if let Some(rest) = problem.rest_prior {
+        lm_token_hash_f64(&mut hash, rest.tilt_weight);
+        lm_token_hash_f64(&mut hash, rest.velocity_weight);
+    }
     lm_token_hash_f64_iter(&mut hash, problem.gravity_world.iter());
 
     match &problem.prior {

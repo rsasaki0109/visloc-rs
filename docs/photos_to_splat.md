@@ -9,18 +9,67 @@ cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat
   --images /path/to/my_photos --out /path/to/runs/my-scene
 ```
 
+## From a video
+
+`--video` takes a video (any format ffmpeg reads, e.g. a phone's `.mp4` or
+`.mov`) in place of `--images`. ffmpeg (on `PATH`) cuts its frames into
+`<out>/frames`, scaled to `--max-size`, and SfM and training go on from
+there as from a folder of photos.
+
+```bash
+cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos -- \
+  --video walk.mp4 --out runs/walk                       # 3 sharp frames a second
+cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos -- \
+  --video walk.mp4 --density dense --out runs/walk-dense  # 6 a second
+```
+
+- `--video-fps N` (default 3) is how many frames a second to keep;
+  `--density low|medium|dense` sets it to 1, 3 or 6.
+- `--sharpest-of K` (default 3) is the motion-blur filter: the video is
+  sampled at `K × fps`, each frame is scored by the variance of its
+  Laplacian on a copy at most 640 px wide, and the sharpest frame of every
+  `K` consecutive ones is kept. A frame taken while the camera swung or
+  refocused scores low and is passed over for a neighbour a fraction of a
+  second away. `--sharpest-of 1` keeps the evenly spaced frames as they
+  are.
+- Every sampled frame's score, and whether it was kept, is written to
+  `<out>/video_frames.txt`.
+- The frames are named by their sample number, so they sort in the video's
+  order and the sliding-window matcher (`--window`) pairs neighbours in
+  time.
+- A later run with the same `--out` reuses `<out>/frames` if the video and
+  these settings are the same, and cuts the frames again otherwise.
+- With `--equirect` the frames are not scaled: `--max-size` is then the
+  size of the cube faces cut from them.
+
+A walkthrough video gives many more, and more evenly spaced, views than a
+handful of photos, but its frames carry motion blur and rolling shutter.
+Walk slowly, and turn slowly, for the sharpest result.
+
+The idea of a video entry point with sampling presets and a blur filter
+comes from FeedForward for LichtFeld Studio (GPL-3.0), a LichtFeld Studio
+plugin that poses video frames with feed-forward networks. No code was
+taken, and visloc-rs keeps its own SfM for the poses; see
+[decisions.md](decisions.md#gpl-licensed-reference-projects).
+
 ## From a web browser
 
 The same pipeline can also be run from a web browser. A small local server
-(`visloc_web`, standard library only) lets you pick the photo folder, start a
-run, and follow its progress and log. When the run ends you can turn the
-recovered cameras and points in 3D and download `scene.ply`, `mesh.ply` and
-the COLMAP model. It can also open an existing output folder just to view it.
+(`visloc_web`, standard library only) lets you pick a photo folder or a video
+(which needs ffmpeg on `PATH`), start a run, and follow its progress and
+log. When the run ends you can turn the recovered cameras and points in 3D
+and download `scene.ply`, `mesh.ply` and the COLMAP model. It can also open an existing output folder just to view it.
 
 ```bash
 cargo build --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos
-cargo run --release --example visloc_web -- --port 8080   # then open http://127.0.0.1:8080
+cargo run --release --example visloc_web   # opens http://127.0.0.1:8080
 ```
+
+With the prebuilt binaries of a
+[release](https://github.com/rsasaki0109/visloc-rs/releases), keep
+`visloc_web` and `gsplat_photos` in one folder and start `visloc_web`: no
+other command is needed. The page opens in the default browser (`--no-open`
+leaves it closed; so does `--host`, or a machine without a desktop).
 
 The server listens on 127.0.0.1 only. Pass `--host` to serve on another
 address, but anyone who can reach the server can start runs and download run
@@ -254,8 +303,44 @@ every frame ([fisheye.md](fisheye.md#fiord-a-200-insta360-through-its-factory-ca
   headers are read), naming the photo, rather than putting the masked
   object back into those frames. A camera mask of another aspect stops it
   the same way.
-- **Not with `--equirect` or `--insv`**, whose images are cut from the
-  photos.
+- **With `--insv` and `--osv`** the masks are of the dual-fisheye frames in
+  `<out>/frames` (both lenses side by side; `000050.jpg` has `000050.png`):
+  run once with `--steps 0` to cut the frames, mask them, and run again,
+  which reuses them. Each lens face takes its part of its frame's mask,
+  written to `<out>/face_masks`. A `--camera-mask` holds both lenses too, and
+  suits whoever carries the camera.
+- **Not with `--equirect`**, whose images are cut from the photos.
+
+### Masking people automatically
+
+`--mask-people MODEL.onnx` makes those masks itself, for the people in the
+photos or frames and the backpacks, handbags and suitcases with them. It
+takes `--images`, `--video`, `--insv` and `--osv`. It needs a build with the
+`people` feature, ONNX Runtime 1.22 or later and an RF-DETR Seg model. None is bundled;
+Roboflow's [small one](https://huggingface.co/Roboflow/rf-detr-seg-small)
+is Apache-2.0, here as a third party's
+[ONNX export](https://huggingface.co/Younicorn/rf-detr-seg-small-ONNX)
+(124 MB):
+
+```text
+pip install onnxruntime
+curl -L -o rf-detr-seg-small.onnx \
+    https://huggingface.co/Younicorn/rf-detr-seg-small-ONNX/resolve/main/onnx/model.onnx
+export ORT_DYLIB_PATH=$(python3 -c 'import glob, os, onnxruntime as o; print(glob.glob(os.path.dirname(o.__file__) + "/capi/libonnxruntime.so*")[0])')
+cargo run --release -p visloc-gsplat-train --features gpu,euroc,people --example gsplat_photos -- \
+    --osv VIDEO.OSV --out run --mask-people rf-detr-seg-small.onnx
+```
+
+- The masks are in `<out>/people_masks` (black = left out), to look at or
+  paint over. A later run reuses those newer than their image; delete the
+  folder after changing the model.
+- A 2880x1440 frame takes about 3 s on 4 vCPUs: the model looks at each lens
+  whole and in four overlapping parts, to find people far away.
+- A bag is masked only beside a person, so a shop's stay. Mannequins and
+  people on posters may be taken for people, and what else moves with someone
+  (a pushchair, a trolley, their shadow or reflection) is not masked.
+- `--camera-mask` adds to it. `--masks`, `--flip-mask`, `--equirect`,
+  `--equirect-native` and `--back-images` do not combine with it.
 
 ## Large photo sets: `--stream-images`
 
@@ -317,7 +402,9 @@ left, as ffmpeg's `hstack` of the video's two streams produces.
   ([insta360_lens.md](insta360_lens.md#calibrating-both-lenses)).
   `--insv-lenses lenses.txt` reuses a calibration.
 - **Cameras.** The calibration is decoded for the X5; videos from other
-  cameras stop with an error.
+  cameras stop with an error. A DJI Osmo 360's `.OSV` goes to `--osv`
+  instead, which does the same but leaves the scale out unless
+  `--imu VIDEO.OSV` asks for it ([osmo360.md](osmo360.md)).
 - **Panoramas instead.** The `insv_stitch` example stitches the two
   lenses into equirectangular frames or video, for `--equirect` or any
   360° viewer, morphing one lens into the other along the seam
@@ -365,14 +452,15 @@ term, validated on the 50 OverMaps360 walks
 `visloc_slam::estimate_imu_scale`).
 
 - **The IMU**: an Insta360 `.insv` (the IMU and frame timestamps in its
-  trailer; only the file's end is read), or a CSV file
+  trailer; only the file's end is read), a DJI `.osv` (experimental,
+  [osmo360.md](osmo360.md#the-imu-experimental)), or a CSV file
   `time, gx, gy, gz, ax, ay, az` in seconds, rad/s and m/s² (EuRoC's
   `imu0/data.csv` and OverMaps360's `insta360_imu.csv` are recognised by
   their headers).
 - **The frames**: each photo's file name must end in its frame number
   (the last run of digits, e.g. ffmpeg's `%06d.jpg`). The frame period and
   the offset to the IMU clock are searched from the gyro against the
-  model's rotations. With an `.insv` the search starts from the video's
+  model's rotations. With an `.insv` or `.osv` the search starts from the video's
   frame period, so name the frames by their number in the video (ffmpeg's
   `-frame_pts 1`). With a CSV it starts from the IMU span over the largest
   frame number. `--imu-frame-period S` gives the starting period

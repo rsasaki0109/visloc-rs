@@ -26,7 +26,10 @@ Sequence mode writes files consumed by
 
 Sequence and mono exports can be split into explicit source-index ranges with
 `--start-index`/`--end-index` (end exclusive).  Those names retain source
-indices so disjoint workers can share an output directory.  Every output is
+indices so disjoint workers can share an output directory.  `--start-frame` and
+`--frame-stride` keep the older numbering from 0 in the output names; each
+stereo pair is still read from one source position, so the left and right
+images always come from the same frame.  Every output is
 written through a same-directory temporary and atomic rename; `--skip-existing`
 performs structural validation, and `--manifest` records per-file SHA-256
 digests.  `--validate-only` validates existing outputs without importing the
@@ -244,25 +247,33 @@ def image_files(directory: Path, extension: str) -> list[Path]:
     return files
 
 
-def _indexed_files(files: list[Path], args: argparse.Namespace) -> list[tuple[int, Path]]:
+def _indexed_sources(count: int, args: argparse.Namespace) -> list[tuple[int, int]]:
+    """Return (output index, source position) for each selected frame.
+
+    With --start-index/--end-index the output index is the source position.
+    Otherwise (--start-frame/--frame-stride) outputs keep the historical local
+    numbering from 0, while the source position still says which file to read.
+    """
     if args.start_index is not None or args.end_index is not None:
         start = args.start_index if args.start_index is not None else 0
-        end = args.end_index if args.end_index is not None else len(files)
-        if start >= len(files) or end > len(files):
+        end = args.end_index if args.end_index is not None else count
+        if start >= count or end > count:
             raise ValueError(
-                f"requested source range [{start}, {end}) outside {len(files)} files"
+                f"requested source range [{start}, {end}) outside {count} files"
             )
-        selected = [(index, files[index]) for index in range(start, end, args.frame_stride)]
+        positions = list(range(start, end, args.frame_stride))
         if args.frames is not None:
-            selected = selected[: args.frames]
-        return selected
+            positions = positions[: args.frames]
+        return [(position, position) for position in positions]
 
-    selected = files[args.start_frame :: args.frame_stride]
+    positions = list(range(args.start_frame, count, args.frame_stride))
     if args.frames is not None:
-        selected = selected[: args.frames]
-    # Keep the historical local output numbering unless the explicit source
-    # range is requested.
-    return list(enumerate(selected))
+        positions = positions[: args.frames]
+    return list(enumerate(positions))
+
+
+def _indexed_files(files: list[Path], args: argparse.Namespace) -> list[tuple[int, Path]]:
+    return [(index, files[position]) for index, position in _indexed_sources(len(files), args)]
 
 
 def selected_frame_pairs(
@@ -275,9 +286,11 @@ def selected_frame_pairs(
             f"left/right frame count mismatch: {len(left_files)} vs {len(right_files)}"
         )
 
+    # Left and right must come from the same source position, which differs
+    # from the output index under --start-frame or --frame-stride.
     pairs = [
-        (index, left_path, right_files[index])
-        for index, left_path in _indexed_files(left_files, args)
+        (index, left_files[position], right_files[position])
+        for index, position in _indexed_sources(len(left_files), args)
     ]
     if len(pairs) < 2:
         raise ValueError(f"sequence mode needs at least 2 selected frames, got {len(pairs)}")

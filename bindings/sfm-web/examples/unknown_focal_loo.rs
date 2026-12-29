@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             verify_matches(&camera, a, b, &dm, 15).map(|m| (i, j, m))
         })
         .collect();
-    let full = reconstruct(&camera, &photos, &pairs)?;
+    let full = reconstruct(&camera, &photos, &pairs, &[])?;
     let full_centre = |i: usize| {
         full.cameras
             .iter()
@@ -102,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|(i, j, _)| *i != k && *j != k)
             .cloned()
             .collect();
-        let Ok(map) = reconstruct(&camera, &photos, &loo_pairs) else {
+        let Ok(map) = reconstruct(&camera, &photos, &loo_pairs, &[]) else {
             continue;
         };
         // Similarity from the held-out map's frame to the full model's, on the

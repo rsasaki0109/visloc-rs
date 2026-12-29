@@ -42,6 +42,12 @@ pub mod mapper_online;
 // Declared here for the same reason as `mapper_online`.
 #[path = "mapper/correction.rs"]
 pub mod mapper_correction;
+// Declared here for the same reason as `mapper_online`.
+#[path = "mapper/pose_graph4.rs"]
+pub mod mapper_pose_graph;
+// Declared here for the same reason as `mapper_online`.
+#[path = "mapper/live.rs"]
+pub mod mapper_live;
 pub mod patch;
 pub mod pattern;
 pub mod platform;
@@ -56,6 +62,7 @@ pub mod timing;
 pub mod types;
 pub mod update;
 pub mod vio;
+pub mod vio_live;
 
 pub use adapter::{
     direct_klt_config, vio_estimator_from_calibration, BasaltAdapterError, BasaltAdapterOutput,

@@ -1,0 +1,19 @@
+// Replay the phone camera and IMU through the native Basalt session.
+(
+    resources: [(id: "app", provider: "AppBundle")],
+    tasks: [
+        (id: "imu", type: "AdvioImu", resources: {"dataset": "app.dataset"}),
+        (id: "camera", type: "AdvioCamera", resources: {"dataset": "app.dataset"}),
+        (id: "luma", type: "Luma", resources: {"rig": "app.rig"}),
+        (id: "vio", type: "PhoneVio", resources: {"rig": "app.rig"}),
+        (id: "viewer", type: "Viewer", resources: {"recording": "app.recording"}),
+    ],
+    cnx: [
+        (src: "camera", dst: "luma", msg: "CameraImage"),
+        (src: "imu", dst: "vio", msg: "cu_visloc::msgs::ImuBatch"),
+        (src: "luma", dst: "vio", msg: "CameraImage"),
+        (src: "luma", dst: "viewer", msg: "CameraImage"),
+        (src: "vio", dst: "viewer", msg: "Estimate"),
+    ],
+    logging: (enable_task_logging: false),
+)

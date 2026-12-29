@@ -99,6 +99,22 @@ pub fn whitened_preintegration_factor(
     delta: &ImuPreintegratedDelta,
     gravity_world: Vector3<f64>,
 ) -> Result<WhitenedImuFactor, ImuFactorError> {
+    whitened_preintegration_factor_fej(from, to, from, to, delta, gravity_world)
+}
+
+/// [`whitened_preintegration_factor`] with Basalt's FEJ split: the residual at
+/// `from`/`to`, its derivatives at `jac_from`/`jac_to`, where the
+/// marginalization prior was taken for a state it covers. Derivatives
+/// elsewhere give the window information about its yaw and position in the
+/// world, which nothing measures, and it drifts.
+pub fn whitened_preintegration_factor_fej(
+    from: &BasaltNavState,
+    to: &BasaltNavState,
+    jac_from: &BasaltNavState,
+    jac_to: &BasaltNavState,
+    delta: &ImuPreintegratedDelta,
+    gravity_world: Vector3<f64>,
+) -> Result<WhitenedImuFactor, ImuFactorError> {
     if !delta.delta_time.is_finite() || delta.delta_time <= 0.0 {
         return Err(ImuFactorError::InvalidDelta);
     }
@@ -108,7 +124,7 @@ pub fn whitened_preintegration_factor(
     // IntegratedImuMeasurement::residual.  A finite-difference Jacobian is
     // especially divergent for the f32 port (the perturbation is below the
     // resolution of the state), so keep the source convention here too.
-    let jacobian = residual_jacobian(from, to, delta, gravity_world);
+    let jacobian = residual_jacobian(jac_from, jac_to, delta, gravity_world);
     let whitened_fixed = sqrt_information * raw;
     let dense_fixed = sqrt_information * jacobian;
     let whitened = DVector::from_iterator(9, whitened_fixed.iter().copied());
@@ -3476,6 +3492,31 @@ mod tests {
         let sqrt_info = sqrt_information(&covariance).unwrap();
         let whitened = sqrt_info * covariance * sqrt_info.transpose();
         assert!((whitened - Matrix9::identity()).norm() < 1e-10);
+    }
+
+    #[test]
+    fn fej_factor_has_the_current_residual_and_the_frozen_jacobian() {
+        let mut d = ImuPreintegratedDelta::identity(Vector3::zeros(), Vector3::zeros());
+        d.delta_time = 0.1;
+        d.covariance = Matrix9::identity();
+        let g = Vector3::new(0.0, 0.0, -9.81);
+        let at = |yaw: f64, x: f64| {
+            let mut nav = state();
+            nav.imu_to_world = SE3::new(
+                UnitQuaternion::from_euler_angles(0.1, 0.2, yaw),
+                Vector3::new(x, 0.0, 0.0),
+            );
+            nav
+        };
+        let (from, to) = (at(0.3, 0.0), at(0.4, 0.2));
+        let (frozen_from, frozen_to) = (at(0.32, 0.01), at(0.41, 0.23));
+        let current = whitened_preintegration_factor(&from, &to, &d, g).unwrap();
+        let frozen = whitened_preintegration_factor(&frozen_from, &frozen_to, &d, g).unwrap();
+        let fej = whitened_preintegration_factor_fej(&from, &to, &frozen_from, &frozen_to, &d, g)
+            .unwrap();
+        assert_eq!(fej.residual, current.residual);
+        assert_eq!(fej.state_jacobian, frozen.state_jacobian);
+        assert_ne!(fej.state_jacobian, current.state_jacobian);
     }
 
     #[test]

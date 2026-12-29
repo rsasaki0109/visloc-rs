@@ -20,7 +20,8 @@ pub enum GpuError {
     Readback(String),
 }
 
-/// A ready-to-use wgpu device and queue.
+/// A ready-to-use wgpu device and queue. A clone is the same device.
+#[derive(Clone)]
 pub struct GpuContext {
     // Keep the instance alive for the lifetime of the device: some backends
     // release resources the device depends on when the instance is dropped.

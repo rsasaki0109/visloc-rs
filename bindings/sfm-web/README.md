@@ -32,6 +32,42 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   - a COLMAP dataset (`colmap.zip`) for 3DGS trainers;
   - PLY (the points);
   - JSON (the cameras, intrinsics and points).
+- After a model, **Make the Gaussian splat** trains a 3D Gaussian splat of
+  the photos on this device: `visloc-gsplat-train`'s trainer on WebGPU, from
+  the mapper's points, at 480 px (`?splat=640`), SH degree 1 and at most
+  60,000 gaussians (`?splat-max=`). The canvas shows it as it trains.
+  - *Length*: as many steps as fit in 60 s on the device (`?splat-seconds=`),
+    from its measured speed, between 400 and 3,000; `?splat-steps=600` for
+    exactly that many. **Stop here** ends it with what there is. A device too
+    slow for 400 steps in the time goes over it.
+  - *Saves* `splat.ply` (3DGS PLY) and `splat.splat`.
+  - *Quality*: on the courtyard sample, every 8th photo held out, the same
+    code natively (`examples/photos.rs --splat 1200`) reaches 23.8 dB with
+    50,165 gaussians at 480 x 320. The schedule
+    (`TrainConfig::quick_preset`) was tuned on this scene, so expect less
+    elsewhere.
+  - *Not measured yet*: the speed on a phone or any real GPU. It was run in
+    headless Chromium on SwiftShader (software) only, desktop and emulated
+    Pixel 7, at 100 to 200 px.
+  - Safari is untried. The trainer needs no subgroups, so none are asked for.
+- After a model, **Make the dense point cloud** runs `visloc-mvs`'s
+  PatchMatch multi-view stereo (ACMMP: two scales, a planar prior pass and
+  a geometric pass per scale) on 640 px images (`?dense=480` to change it)
+  with 6 source views each, then fuses the depth maps into a coloured
+  point cloud, drawn in place of the sparse points and saved as
+  `dense.ply` (positions, normals, colours). PatchMatch runs on WebGPU,
+  awaited so nothing blocks (`Session::densify`, `densify_gpu`); fusion on
+  the CPU. Without WebGPU it falls back to the CPU with a light schedule,
+  which takes minutes (see `docs/web-wasm-sfm_plan.md` §9).
+- After the dense points, **Make a DEM and an orthophoto** (for aerial and
+  drone sets) rasters them over the ground plane the photos suggest
+  (`Session::rasters`, `visloc_mvs::raster`): `dem.asc` (an ESRI ASCII
+  grid, the top surface with trees and buildings), `dem.json` (its frame in
+  the model), `relief.png` and `ortho.png`, and the GeoTIFFs `dem.tif` and
+  `ortho.tif`. When at least 3 photos, spread over more than a few metres,
+  have a GPS fix with an altitude in their EXIF, they are on the UTM grid in
+  metres and open in place in QGIS (to the fixes' accuracy: metres); else
+  they are in the model's arbitrary units, and the page says why.
 - `colmap.zip` holds `images/` and `sparse/0/` (`cameras.txt`, `images.txt`,
   `points3D.txt`, from `colmap_text`).
   - The photos go in at their own size, and the intrinsics and keypoints
@@ -41,6 +77,34 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
     tag.
   - Whitespace in names becomes `_`.
   - The trainers' loader here reads it, for example `colmap_resize`.
+- A video (picked, or dropped; on a phone the picker usually offers the
+  camera too) becomes
+  photos in the page before the worker sees them. It takes up to 40 frames,
+  at most two a second, spread over the video. Each is the sharpest of three
+  moments in its share of the video (the variance of the Laplacian on a
+  200 px grey copy), since a hand-held phone blurs as it moves. They are
+  saved as JPEGs at most 1600 px on the long side, and the COLMAP export
+  carries those. A video's frames have no EXIF, so the mapper starts from
+  27 mm (35 mm equivalent; a phone's main camera) and refines it. In
+  headless Chromium emulating a Pixel 7 (CPU), a 19 s VP9 slideshow of the
+  courtyard photos gave 38 frames in 11 s and placed all 38, the focal
+  length refined from 600 px to 440 px (the sample's given 440 px).
+- Photos whose EXIF holds GPS fixes (at least 3 with an altitude, spread
+  over more than a few metres) are reconstructed with them: above 40 photos
+  each is matched with its 16 nearest as well as the next 8, which ties the
+  strips of a flight together, and the bundle adjustment holds the cameras
+  to the fixes (`src/gps.rs`; measured in `docs/web-wasm-sfm_plan.md` §9).
+- Frames come in order, so a video is not matched every pair against every
+  pair: each frame is matched with its next 8, and every 4th frame with
+  every other 4th (`Session::plan_sequential`), so a loop back to the start
+  still closes. On the run above that is 209 pairs instead of 703;
+  matching took 20.5 s instead of 48 s and the whole run 54 s instead of
+  80 s, all 38 still placed. The next 8 alone placed 22 of 38; frames at
+  640 px with 1500 keypoints placed 30 of 38 in 39 s, so neither is used.
+  It is not yet tried on a phone's own video, with its blur and rolling
+  shutter.
+- On a phone the page scrolls: the panel, then the 3D view below it. Touch
+  screens get no folder button.
 - `web/worker.js`: decodes each photo with the browser's decoder (which
   applies its EXIF orientation), drives a `Session` (`init_gpu`,
   `add_photo`, `set_focal`, `plan_pairs`, `match_some`, `reconstruct`,

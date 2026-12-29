@@ -14,12 +14,14 @@ setting). Everything runs on the phone.
 - `src/sync.rs`: online camera-IMU time offset (and focal length) estimate:
   visual frame-to-frame rotation from the tracked points against the
   gyroscope.
+- `src/loops.rs`: loop closure on the VIO's keyframes (see "Loop
+  closure").
 - `src/recording.rs`: the `.vrec` format the page records (frames, IMU,
   rig).
 - `src/web.rs`: the wasm-bindgen API (`Vio`), used by `web/worker.js`.
 - `web/`: the page. `app.js` handles the sensors, the AR overlay and the
   map. `profiles.js` is the per-phone calibration table. `worker.js` owns
-  the session.
+  the session. `splat.js` and `splat-worker.js` are the live splat (below).
 - `examples/advio.rs`: replays an [ADVIO](https://github.com/AaltoVision/ADVIO)
   iPhone recording the way a browser feeds it (30 fps, 360 px, IMU resampled
   to 60 Hz) and scores it against ground truth and ARKit.
@@ -28,9 +30,30 @@ setting). Everything runs on the phone.
 - `examples/gpu_check.rs`: compares the GPU frontend with the CPU one on a
   `.vrec`, point by point.
 
+## The live splat
+
+**Splat** turns what the camera films into a Gaussian splat; `?splat` starts
+it with the session, the demo included. `splat.js` takes a keyframe every
+12 cm or 9 degrees (the sharpest frame in between), with the VIO's pose,
+tracks and landmarks, and hands it to `splat-worker.js`: a second worker with
+its own wasm (`../sfm-web`'s `Live`, in `web/pkg-splat`) and GPU device, so
+that tracking does not wait for training. While filming, a preview trains on
+the keyframes so far. **Finish** stops the camera, refines the path (ORB
+matches between keyframes that see the same place, then a bundle adjustment
+of poses, focal length and points; no SfM) and trains a fresh splat for about
+30 s, which can be looked round in and saved as `.splat`. It needs WebGPU.
+With fewer than 20 keyframes the first tap on **Finish** asks for more, and
+losing the tracking starts the splat over; with more, it can be finished.
+**Train more** goes on with the finished splat for as long again, as often as
+wanted.
+`?splat-size=`, `?splat-max=` and `?splat-seconds=` set the training images'
+long side (480), the most gaussians (60000) and the final training's length.
+Measurements: `docs/web-wasm-sfm_plan.md` §9.
+
 ## Build and serve
 
 ```bash
+../sfm-web/build.sh    # the live splat's trainer, copied by the next (optional)
 ./build.sh             # web/pkg (1 thread) and web/pkg-mt (wasm threads, nightly)
 python3 serve.py       # http://127.0.0.1:8787 with COOP/COEP, byte ranges, /upload
 cloudflared tunnel --url http://127.0.0.1:8787   # https for the phone
@@ -58,6 +81,84 @@ builds it on every push to `main` and publishes it next to `docs/`
 (`./deploy_pages.sh --dir <directory>` writes the site without pushing),
 with the sensor-free demo, so a visitor without a phone can press "Watch a
 demo".
+
+## The map
+
+The map view shows the path and the points mapped so far: "follow" keeps
+the phone in view close up, "whole map" frames all of it from above (and
+keeps it framed as it grows). The VIO keeps
+only a short window of landmarks, so the page keeps the rest: a landmark
+joins the map once it has been in two of the window's snapshots (one per
+keyframe, or every 15 frames) and lies within 12 m of the camera, and stays
+where the window last put it after it drops out. The window's own points
+are drawn bright, the rest grey. A restarted estimator numbers its
+landmarks afresh (`Vio.landmarkIds`), but the watchdog re-anchors it to
+the last good pose, so its points join the same map. Points are not
+merged when the phone comes back to a place, but loop closure (below)
+moves them, with the path, onto the loop. On the demo
+(advio-02's first 60 s), in headless Chromium emulating a Pixel 7, the map
+held about 3,600 points.
+
+## Loop closure
+
+`src/loops.rs` closes loops the way VINS-Mono does, on what the VIO
+already has. It is on by default (the settings' "Close loops"; `enableLoops`
+in the wasm API, `--loops` in `examples/advio.rs`).
+
+- **Keyframes.** Every 0.5 s of tracking, a VIO keyframe is kept: its pose,
+  a hashed bag of words of 1000 ORB corners (the Basalt mapper's frontend),
+  and an ORB descriptor at each tracked point the VIO has a landmark for,
+  with that landmark in the keyframe's camera frame. No pixels are kept.
+- **Candidates.** A new keyframe's bag of words is scored against the
+  keyframes older than 20 s that the map puts within 8 m (plus 10 % of the
+  path walked since); the best three are verified.
+- **Verification.** Its corners are matched to a candidate's landmarks
+  (Hamming distance at most 80, ratio test 0.9) and placed by P3P RANSAC
+  (Lambda Twist), refined by Gauss-Newton: at least 12 inliers within
+  3 px, and the gravity the loop implies within 5 degrees of the VIO's.
+- **Confirmation.** A loop is taken once the next keyframe also closes one
+  on the same old place (within 6 keyframes) and puts the new keyframe
+  within 0.3 m and 3 degrees of where the first did.
+- **Correction.** The loops and the keyframe chain go to the Basalt port's
+  4-DoF pose graph (`mapper_pose_graph`: position and yaw, since gravity
+  fixes roll and pitch), which drops loops that disagree with the rest.
+  Each keyframe's correction then moves the path and the map points seen
+  from it; the window's points, the phone and the cube take the newest.
+  The AR view stays in the VIO's frame.
+
+Replayed natively on the ADVIO sequences that come back to places (with
+`--td-ms -300`, `-312` for advio-13, `--noise-scale 3 --bias-scale 0.1`),
+where the ground truth comes back within 2 m of a place passed 30 s or more
+before, how far apart the path puts the two:
+
+| Sequence | Loops kept | Ground truth | VIO | After the loops | ATE SE(3), VIO → loops |
+| --- | ---: | ---: | ---: | ---: | --- |
+| advio-02 | 0 | 1.05 m | 4.43 m | 4.43 m | 2.33 → 2.33 m |
+| advio-03 | 20 | 0.47 m | 4.21 m | 1.62 m | 2.99 → 2.02 m |
+| advio-05 | 2 | 0.51 m | 1.42 m | 1.49 m | 1.48 → 1.85 m |
+| advio-06 | 10 | 0.38 m | 2.80 m | 1.58 m | 6.06 → 6.41 m |
+| advio-13 | 2 | 0.30 m | 1.57 m | 0.57 m | 1.81 → 1.86 m |
+| advio-23 | 0 | 0.71 m | 3.61 m | 3.61 m | 4.68 → 4.68 m |
+
+Every loop taken joined keyframes at most 2.1 m apart in the ground truth.
+Where it finds loops, the map comes back together at the revisit, but
+the whole path's error does not always drop: the graph cannot undo the
+VIO's scale drift (Sim(3) scales of 0.985 to 1.088 here), so pulling one
+place together bends the rest. advio-02 comes back to its place 12 to 60
+degrees off; neither it nor advio-23 found a loop.
+Natively it added 2.2 ms to the mean frame (22.9 to 25.1 ms on advio-13).
+In headless Chromium, advio-06 played as a demo closed 12 loops at 210 to
+230 s, as the native replay does.
+
+## The simulator
+
+The simulator that ran this VIO on a virtual camera now lives in Robot
+Native Engine, with the scenes and sensor models: source in
+[`web/vio_sim/`](https://github.com/rsasaki0109/RobotNativeEngine/tree/main/web/vio_sim),
+on Pages at <https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>. It
+builds this crate's single-threaded wasm from the visloc-rs commit pinned in
+its `VISLOC_REV`, so a change to the `Vio` API in `src/web.rs` needs that
+page updated when the pin moves. `web/sim/` here only redirects there.
 
 The sensor-free demo (`web/demo/`: advio-02's first 60 s, a few MB; ADVIO is
 CC BY-NC 4.0, see `web/demo/README.md`) is built from an ADVIO sequence:
@@ -157,6 +258,114 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   instead of 3 (`vio_max_states`). A monocular window only gets new
   landmarks at keyframes, and a phone that turns loses most of its tracks
   within 5 frames. The smaller window pays for the extra keyframes.
+- **Outlier filter:** on, at 0.7 px (`vio_filter_outliers`,
+  `vio_outlier_threshold`), with a robust loss that starts at a third of the
+  EuRoC file's error (`vio_obs_huber_thresh` 0.35). Where a near edge crosses a far
+  line (a tree trunk before a roof), the crossing looks like a corner and
+  tracks well, but is no point of the scene: it moves with the trunk
+  sideways and with the roof up and down. In the browser simulator's street,
+  5 % of such observations made the estimate 12 % too fast. 2 px left it 7 %
+  too fast, as many crossings miss by less; 1 px left 4 %.
+
+  Points under 1 px off still did harm. In that street, where a near trunk
+  hides much of the view, the estimate was 10-60 % too fast for 1.5 s, and
+  exact with the tracks replaced by the true projections. The bad ones sat
+  on such crossings, along the road's line and on window frames. Mean ATE at
+  1 px, 0.7 px and 0.5 px, the robust loss tightened alike:
+
+  | | 1 px | 0.7 px | 0.5 px |
+  |---|---:|---:|---:|
+  | Simulator, street with people, swaying hand, 28 starts (median) | 0.61 m | 0.32 m | 0.17 m |
+  | ADVIO, 42 stretches of 40 s, 7 walks | 0.91 m | 0.87 m | 0.93 m |
+  | ADVIO, better / worse by over 3 cm | | 22 / 5 | 22 / 12 |
+
+  0.5 px drops good points too: it took one start of advio-16 from 0.39 m to
+  1.64 m.
+
+  At a keyframe the new points also used to enter the solve before the filter
+  had tested them. The bad ones moved the pose by up to 10 cm there and back
+  in the next frame. Now the state is solved without them first, the filter
+  tests them against it, and those that fit join the re-solve
+  (`vio_screen_new_landmarks`). That needs points to stand on: with fewer
+  than 40 older ones in view, the new ones take part from the start.
+
+  | | From the start | Tested, always | Tested, from 40 on |
+  |---|---:|---:|---:|
+  | Simulator, street with people, swaying hand, 6 walks, 3 starts each: mean ATE | 0.19 m | 0.16 m | 0.17 m |
+  | The same: path length, estimated / true | 1.16 | 1.05 | 1.04 |
+  | Simulator, 24 other recordings, 2 starts each | 0.084 m | 0.082 m | 0.078 m |
+  | ADVIO, 42 stretches of 40 s, 7 walks (resets) | 0.88 m (0) | 1.00 m (1) | 0.88 m (0) |
+  | ADVIO, 14 stretches of 30 s, `--td-ms` 30 ms too high (resets) | 0.90 m (0) | 1.01 m (3) | 0.87 m (0) |
+
+  A strict threshold also drops good points while the state itself is off,
+  so it is 2 px in two cases (chosen when the threshold was 1 px, as in the
+  table): while a frame sees fewer than 40 landmarks
+  (`vio_outlier_sparse_landmarks`, `vio_outlier_sparse_threshold`), and for
+  4 s after a still hold during tracking, where the robust loss is the EuRoC
+  file's too.
+
+  | Mean ATE (resets) | 2 px | 1 px |
+  |---|---|---|
+  | Simulator, street, 3 walks of 25 s | 0.32 m | 0.16 m |
+  | Simulator, orbits, 3 | 0.22 m | 0.15 m |
+  | Simulator, walk after a stop, 2 | 0.29 m | 0.28 m |
+  | ADVIO, 21 stretches of 40 s, 7 walks | 1.03 m (1) | 0.96 m (0) |
+  | advio-01, 5 more starts | 0.91 m (0) | 1.21 m (1) |
+  | advio-16, clock 10 ms off, 6 starts, 20 s | 1.76 m (0) | 1.72 m (0) |
+  | 5 other stretches, clock ±10 ms, 20 s | 0.89 m (0) | 0.91 m (0) |
+
+  Of the 21 stretches 16 improved and 4 got worse. advio-01 is worse from
+  most starts. The 40 landmarks were chosen on the advio-16 row, where 1 px
+  throughout lost track from one start and 60 landmarks went 2.6 m off from
+  another. After a stop the estimated scale reads 0.86 instead of 0.93-1.00,
+  though the trajectory is slightly better. Left out of the 21: advio-23,
+  whose ground truth has a steady walk (1.7 to 1.9 steps/s) take 0.35 to
+  1.7 m a step, and a stretch of advio-01 that starts on a moving escalator,
+  which at constant speed no IMU can tell from standing. The filter itself
+  (2 px against none) costs up to 5 ms on a 30 ms frame (one native thread).
+- **Gyroscope noise:** 0.0072 rad/s/√Hz while the phone shakes, less while it
+  turns smoothly. That density is far above the sensor's own: it covers what
+  a small timing error makes of a shaking phone's rotation, which grows with
+  the angular acceleration. When the RMS of that over the last 0.3 s (between
+  means over 15 ms, so that a faster sensor's noise does not count) is under
+  4 rad/s², the density shrinks with its cube, down to a tenth. Walking has a
+  median of 4 to 15 rad/s² on ADVIO, a smooth turn 1 to 2. In such a turn on
+  advio-01, blurred and with people crossing, the landmarks fell from about
+  200 to a few, and those outweighed the gyroscope: the estimate tilted by
+  2-4° in a quarter of a second, took gravity for motion and ran away, where
+  the gyroscope alone stayed within about 1° over 2.5 s.
+
+  | | Fixed | By the shaking |
+  |---|---|---|
+  | advio-01, 35 starts (clock 0 or ±10 ms off): ran away | 12 | 1 |
+  | of those, 27 not used to choose it | 6 | 1 |
+  | ADVIO, 16 stretches of 40 s, 7 walks: mean ATE | 0.976 m | 0.989 m |
+  | ADVIO, 8 stretches of 30 s, clock ±30 ms: mean ATE | 0.90 m | 0.91 m |
+  | Simulator, 21 recordings with this density: mean ATE | 0.36 m | 0.25 m |
+
+  Of the 16 stretches 4 got more than 2 % worse and 1 better. A third of the
+  density throughout gave 1.02 m there, and a tenth lost track. The simulator
+  uses its sensor's density, below the tenth, and is not affected.
+  With this density its slow flight high in the warehouse got worse (medians
+  over three starts of 0.73, 0.51 and 0.15 m became 1.06, 0.81 and 0.22 m):
+  the shaking stays under the limit there throughout.
+
+  The table was measured with the density in proportion to the shaking. That
+  left it at 0.4 while a hand sways the phone (1.5 rad/s² in the simulator),
+  and points slightly off in a crowded street still tilted the estimate.
+  Mean ATE with the shaking's first, second and third power:
+
+  | | 1 | 2 | 3 |
+  |---|---:|---:|---:|
+  | Simulator, street with people, swaying hand, 6 walks not used to choose it, 3 starts each | 0.45 m | 0.24 m | 0.19 m |
+  | Simulator, 14 other recordings, 2 starts each | 0.099 m | 0.096 m | 0.097 m |
+  | ADVIO, 42 stretches of 40 s, 7 walks | 0.877 m | 0.877 m | 0.875 m |
+  | advio-01, 42 starts (clock 0 or ±10 ms off): ran away | 1 | 0 | 0 |
+  | ADVIO, 14 stretches of 30 s, `--td-ms` 30 ms too low | 0.68 m | 0.68 m | 0.69 m |
+  | The same, 30 ms too high | 0.81 m | 1.01 m | 0.90 m |
+
+  The last row is the price: with a clock that far off, a slow walk on
+  advio-01 went from 0.28 m to 0.64 m and from 0.36 m to 0.98 m.
 - **Bias random walks:** 30x stiffer than the white noise's ADVIO x3
   scaling (accelerometer 2.1e-5 m/s²/√s, gyroscope 5.1e-6 rad/s/√s). A
   looser bias lets the window absorb disagreements between the camera and
@@ -164,8 +373,8 @@ page's `IMU_DEFAULT` in `web/profiles.js`).
   that bias ran to 15 mrad/s, where the bundle adjustment above measured at
   most 2.6 mrad/s (iOS corrects the gyroscope's bias itself).
 - **First attitude:** roll and pitch come from the specific force averaged
-  over the last 0.5 s of motion samples, each rotated to the first frame by
-  the gyroscope. Basalt takes the one sample after the first frame, which
+  over the last 0.5 s of motion samples (after a [still start](#still-start),
+  over the still stretch), each rotated to the first frame by the gyroscope. Basalt takes the one sample after the first frame, which
   suits a still drone; a hand-held phone accelerates by 0.5–1 m/s², a tilt
   error of 3–6°. The page hands the session the motion samples it already
   has when tracking starts.
@@ -218,15 +427,263 @@ steady pan from rest, so it judges from the tracked points' motion left
 after the gyroscope's rotation, which only moving through space produces:
 its median was 0.5–0.7 px a frame below 0.05 m/s, 1 px at 0.1–0.2 m/s and
 2.5 px at 0.3–0.5 m/s. It judges that motion over at least 25 ms (every
-frame at 30 Hz, every other at 60). After 0.18 s under 1.2 px (six frames
-at 30 Hz) it restarts the estimator with its attitude from those motion
-samples alone. After 2 s without stillness it starts anyway, as before.
+frame at 30 Hz, every other at 60). After 1 s under 1.2 px it restarts the
+estimator with its attitude from those motion samples alone. Points far away hardly move in the image of someone walking,
+so the specific force must also be calm: an RMS about its mean under
+0.8 m/s² over 0.5 s (on seven ADVIO walks 95% of standing still was under it,
+95% of walking over 0.9). After 2 s without stillness it starts in motion.
+
+The estimator also gets that roll and pitch as a prior of 2°
+(`StillStart::tilt_sigma_deg`). It used to start after 0.18 s and without the
+prior. A hand's slow sway then left the first tilt 0.7–1.5° off, and the
+estimator turned it further to explain the sway: even started from the true
+attitude it was 1.7° off within 0.4 s. Gravity leaked into the
+velocity, and on a street, where the points are far, nothing contradicted it
+until the watchdog reset at 3 m/s. Before and after (mean ATE; 13–18 s, three
+starts each, the rest at two):
+
+| | 0.18 s | 1 s and prior |
+| --- | ---: | ---: |
+| Simulator, street and crowds with and without a swaying hand, 8 recordings, phone's settings | 1.53 m (12 resets) | 0.14 m (0) |
+| The same, the simulated sensor's own noise | 0.67 m (2 resets) | 0.06 m (0) |
+| Simulator, 14 other walks and turns, phone's settings | 0.065 m | 0.065 m |
+| Simulator, 21 recordings of 7 scenes, phone's settings | 0.116 m | 0.120 m |
+| The same, the simulated sensor's own noise | 0.099 m | 0.129 m |
+| ADVIO, 34 stretches of 16–25 s, 8 walks (one start each) | 0.798 m | 0.794 m |
+
+Neither does it alone: with 1 s but no prior the swaying hand still ran away
+in two starts out of three, and with the prior but 0.18 s in most. A prior of
+1° took one ADVIO start from 0.30 to 0.86 m. Tracking starts about 0.8 s
+later, and a phone not still for 1 s starts in motion after the same 2 s as
+before. The numbers further down were measured with the 0.18 s start.
+
+The phone may set off before that second is over. Its first tenths of a
+second pass for stillness frame by frame, and the estimator then started at
+zero velocity in a phone already moving at up to 0.3 m/s. So from 0.4 s of
+stillness on (`StillStart::early_still_s`), each judgement starts an
+estimator from the still stretch so far, until the points have moved 0.001 rad
+since it began (`StillStart::max_drift_rad`). The last of these estimators, which
+started at rest, then goes on. Before and after (mean ATE):
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Simulator, 15 recordings, the simulated sensor's own noise, 0.8 s of rest left | 0.076 m | 0.076 m |
+| The same, 0.6 s left | 0.109 m | 0.078 m |
+| The same, 0.3 s left | 0.178 m | 0.079 m |
+| Simulator, 13 recordings, phone's settings, the same three starts | 0.071 m | 0.072 m |
+| ADVIO, the 34 stretches above | 0.794 m | 0.794 m |
+| ADVIO, 7 set-offs, from 0.5, 0.7 and 0.9 s before | 0.849 m | 0.848 m |
+
+The recordings show no gain on a real phone: held in a hand it was hardly ever
+at rest there, 19 of the 21 starts before a set-off began in motion, and none
+of the 34 stretches changed. Treating a phone that set off as not still, for it
+to start in motion, was worse (0.071 to 0.15-0.21 m with the phone's settings),
+as was starting after 0.25 s (0.32 m).
+
+**Starting in motion** (`src/moving_start.rs`, `MovingStartGate`). Started at
+zero velocity in mid-walk, the estimator triangulates its first points from
+the wrong motion; on ADVIO it took about 5 s to recover, and once ran away to
+the speed limit. So the points tracked during the 2 s wait, with the
+gyroscope's rotations and the accelerometer's double integral, are solved for
+the velocity and gravity: in closed form from random samples of 8 tracks,
+then by minimizing the reprojection errors with the gyroscope's bias. The
+estimator starts from that state, with the velocity as a 0.2 m/s prior. If
+under 60% of the tracks fit within 2 px, it tries again every 0.5 s, and
+after 1.5 s starts at zero velocity as before. The frame that solves
+took 28–40 ms in WebAssembly under Node on a PC, no more than a tracked frame
+(34–52 ms). The page shows how tracking last started, the solve's frame time
+and the tries under the metrics (`started at 1.0 m/s · solved in 61 ms, 1
+try`), as phones have not been measured.
+
+On the 21 ADVIO stretches of 40 s above, the ten that start in motion went
+from a mean ATE of 1.38 m to 1.16 m (ARKit: 0.92 m, but it had been running
+since the recording began) and from 1 reset to none; one of them, on an
+escalator at constant speed, still reads as rest. The eleven that start still
+stayed at 0.9 m, ten of them with the same error.
+
+The solve needs the camera and IMU clocks aligned: a walk's shaking turns a
+clock 30 ms off into degrees of rotation, and no tracks fit. So when they do
+not, it tries the closed form at offsets of up to ±60 ms in 10 ms steps, and
+starts at the best one if 60% of the tracks fit there
+(`MovingStartGate::find_clock_offset`; `advio --no-clock-search`). The
+session then takes the offset off the IMU's timestamps until `reset`
+(`Session::clock_offset_ns`, `clockOffsetMs` in a frame's result), so its
+poses stay on the camera's clock. `Vio.timeSync` still measures from the
+timestamps as given, so the page still saves the whole offset for the phone.
+On the ADVIO stretches that start in motion, or did not start well, with the
+images shifted on purpose (40 s each; ±30 ms were used to develop it, the
+others were not):
+
+| Shift | Runs | Mean ATE (resets) at zero velocity | Offset searched | Clock right |
+|---|---|---|---|---|
+| +30 ms | 17 | 1.84 m (7) | 1.00 m (1) | 1.00 m |
+| −30 ms | 11 | 1.33 m (2) | 1.00 m (1) | 1.06 m |
+| +45 ms | 9 | 3.34 m (8) | 1.01 m (0) | 1.02 m |
+| −15 ms | 9 | 1.33 m (0) | 1.00 m (0) | 1.02 m |
+
+It was right within 10 ms every time, in 0.09–0.37 s natively with four runs
+at once; that frame alone is late. The 21 stretches with the clock right do not
+change, as the solve fits without a search. The two resets left are both of
+advio-01, after a still start, which this does not touch.
 
 The recordings cannot show what this does for someone who holds still when
 asked: their phones never stop. Replaying them in full (four recordings at
 five time offsets), it cut the resets from 15 to 9, and the frames tracking
 from 91% to 75% (the waits count as not tracking); ADVIO stayed within its
 runs' spread (2.97 to 2.65 m).
+
+### Losing the view
+
+When the camera sees nothing for over 2 s (dark, or covered), the watchdog
+starts a new estimate once 20 points are tracked again. It goes on at the
+speed and attitude from 1 s before the reset, carried on by the motion
+sensors (`Watchdog::carry_over`; `advio --no-carry-over`). It used to wait
+for stillness, or solve for the start in motion. At a steady speed neither can
+tell the speed: started in mid-drive, the simulator's car passed for a still
+phone 16 times out of 16, and then kept a speed near zero. With the picture
+black for 3 s:
+
+| Mean ATE | As a first start | Carried over |
+|---|---|---|
+| ADVIO, 21 stretches of 30 s, black from 15 s | 2.15 m | 0.95 m |
+| Simulator, 5 walks of 25 s, black from 8 s | 2.02 m | 0.09 m |
+| Simulator, car at 6 m/s (speed limit raised) | 29.1 m | 1.1 m |
+
+All 21 stretches improved. The other resets follow a divergence and still
+start as if for the first time: by 1 s before the reset the speed was often
+already twice too high, and carrying it over raised the mean ATE of nine such
+runs from 2.6 m to 3.0 m. An error in the speed carried over mostly stays at
+a steady speed.
+
+Until 20 points are back the motion sensors carry the estimate on alone, in a
+long blank stretch for metres. The floor plan's page, whose user stays in a
+room, sets a limit (`Watchdog::max_blind_s`, 1 s, without carrying over;
+`replay --max-blind 1`): the position then stays where something was last seen,
+until the phone is held still or moves with points in view
+([floor_plan.md](../../docs/floor_plan.md#nothing-in-view)). In every restart
+the new estimate faces where the gyroscope says the phone has turned to since.
+
+### Holding still among people
+
+With the phone held still, a monocular-inertial window barely observes its
+velocity: the accelerometer measures gravity alone and the landmarks give
+no parallax. Tracks on people walking through the view then pull the
+window, and the displayed position creeps while the phone stays put
+(issue #614, in a shopping mall). So while the phone is held still, each
+frame gets a zero-velocity factor of 0.02 m/s per axis (`StillHold` in
+`src/vio.rs`; ⚙ → "Hold the position while the phone is held still", on
+by default; the status line then reads "held still").
+
+Still means, judged as for the still start (at least every 25 ms):
+
+- the median motion of the tracked points left after the gyroscope's
+  rotation is under 0.8 px. A median, so points on people crossing less
+  than half of the view do not count;
+- that motion over the last 0.5 s, with or without the gyroscope's rotation,
+  is under 5 mrad (1.3 cm at 2.5 m). Frame by frame a walk at 0.3 m/s past a
+  wall 3 m away stays under 0.8 px too, but it adds up;
+- the angular rate stays under 0.3 rad/s;
+- the specific force, turned to one frame by the gyroscope, varies by at
+  most 0.4 m/s² RMS over the last 0.3 s. This catches what the camera
+  misses, such as a walk past a far wall: walking on advio-02 it never went
+  under 0.51 m/s² (1% of the windows under 0.67), where the sequence's
+  first, slow seconds read 0.18–0.3;
+- to start a hold, the last estimate's speed is under 0.3 m/s. Gliding at a
+  constant 1.2 m/s past points 7 m away passes the three tests above, and in
+  the browser simulator one to three frames held there collapsed the scale.
+
+The hold starts after 0.5 s of stillness and ends at the first judgement
+that is not still. It waits until the window has tracked for 1 s: on a
+synthetic scene, holding through a slow first move right after the first
+landmarks collapsed the scale.
+
+The rest before the first move is held apart, from the still start's first
+frame on. Unheld, the accelerometer's bias passes for motion there: in the
+browser simulator the estimate was 9 cm off at 0.3 m/s before the camera had
+moved 1 mm, and points triangulated from that false baseline kept the scale
+wrong. This hold compares each frame with the first one, so that a slow move
+adds up, and ends for good once the points moved 0.25 px (median). On twelve
+40 s stretches of advio-02, -13 and -16 it changes little (mean ATE 1.07 m
+with and without): a hand's sway soon ends it.
+
+A swaying hand then still has not set off. Over the next second it moves a
+centimetre or two, less than the accelerometer's error adds up to, and points
+triangulated from that false motion lay 30-100 m off instead of 11 m in the
+simulator's street: too far to hold the velocity, which then ran away. How
+long the phone had rested made no difference. So when the points moved more
+than 3 mrad during the wait (`StillHold::sway_rad`; at rest they stayed under
+1, in a swaying hand over 7), each frame gets a zero-velocity factor of
+0.2 m/s until they moved 16 mrad from the start.
+
+| Simulator, phone's settings, swaying hand | Without | With |
+|---|---:|---:|
+| Street with people, 32 starts: over 0.3 m off within 9 s | 13 | 2 |
+| Room, corridor and warehouse, 24 starts: mean ATE | 0.087 m | 0.089 m |
+| ADVIO, 42 stretches of 40 s: mean ATE | 0.865 m | 0.877 m |
+
+On ADVIO it changes few starts; the mean rises mostly by one of advio-16,
+from 0.34 m to 0.70 m. At 0.1 m/s none ran away, but the second row went to 0.15 m. Without the
+condition on the sway it slowed the first move of a camera at rest.
+
+No phone recording with people walking past a still phone is at hand, so it
+was measured on synthetic recordings (360 x 480, 30 fps, IMU at 60 Hz with
+noise and biases). A hand-held phone moves side to side for 6 s, then is
+held still with about 1 mm and 0.2° of tremor for 17 s, while 4 to 8
+textured people (boards 0.56 m wide) walk to and fro across the view at
+1.0–1.4 m/s, 1.3–7 m from the camera. The drift is the farthest the
+estimate moves from its position 1 s into the still stretch; the path is
+how far it wanders in all.
+
+| Scene | Drift, hold | Drift, no hold | Path, hold | Path, no hold | Resets (hold / none) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nobody | 0.8 cm | 1.3 cm | 16 cm | 17 cm | 0 / 2 |
+| 4 people, 2–5 m | 0.3 cm | 1.1 cm | 16 cm | 33 cm | 0 / 0 |
+| 8 people, 2–7 m | 0.8 cm | 1.4 cm | 16 cm | 25 cm | 0 / 0 |
+| 6 people, 1.8–4.3 m | 0.6 cm | 1.5 cm | 19 cm | 35 cm | 0 / 0 |
+| 6 people, 1.3–3.1 m | 1.1 cm | 2.5 cm | 16 cm | 31 cm | 0 / 0 |
+| 6 people, 1.3–3.1 m (another seed) | 0.4 cm | 0.7 cm | 11 cm | 14 cm | 0 / 0 |
+
+The hold halves the drift and the wandering. On these scenes the people
+did not drag the estimate far even without it, so the scenes are milder
+than the mall in the issue. With an earlier, rougher tremor (2 mm up to
+4 Hz), the window without the hold diverged under 4 people (5 resets,
+4 m off) and held within 1.1 cm with it.
+
+Before the 0.5 s test, slow walks were taken for rest and held (mean ATE;
+the hand in the crowd sways by 3 cm, six people pass 2–4 m away):
+
+| | Frame by frame | With the 0.5 s test |
+| --- | ---: | ---: |
+| Simulator, slow walk with quick turns, phone's settings, 5 recordings | 0.48 m | 0.09 m |
+| The same walk, ideal sensors, 1 recording | 0.47 m | 0.02 m |
+| Simulator, walk, 7 s stop, walk, 2 recordings | 0.28 m | 0.06 m |
+| Simulator, 7 s stop in a crowd, 4 recordings, 4 replays each | 0.62 m | 0.61 m |
+| ADVIO, 10 stretches of 30 s, 8 walks | 0.987 m | 0.981 m |
+
+On ADVIO 8 stretches did not change, one improved (0.90 to 0.81 m) and one
+got worse (0.85 to 0.88 m). Limits of 4 to 6 mrad did about as well, 7
+worse. A hand's sway passes 5 mrad at times, so a phone held still is held
+for less of the time; standing at the end of five ADVIO walks, the estimate
+moved as much as before or less. The crowd's mean is that high because of a
+city street with the phone's settings, which failed either way until the
+[still start](#still-start) took 1 s.
+
+What it costs (both measured before the 0.5 s test, which ends a hold
+sooner):
+
+- **A slow move after a still stretch is held at first:** when the phone
+  slowly starts moving again (0.1–0.3 m/s past a wall 7 m away), the hold
+  lasted 1.8 s into the move. Against ground truth (SE(3)-aligned) the
+  error during the 6 s move was 2.8 cm RMSE (max 6.6) against 2.0 (5.5)
+  without the hold. While still, it was 0.3 cm against 0.8. The estimate
+  catches up as soon as the hold ends.
+- **Walking:** never held. On the demo's 60 s of advio-02 no frame was
+  held, and the trajectory is identical.
+
+The estimator's box-free moving-track filter (`MovingTrackFilter`) is not
+used. On a moving robot it did not help, because the VIO had already moved
+with the people
+(`docs/dynamic_obstacle_localization.md`, "Without wheels").
 
 ### What drops tracks
 
@@ -608,7 +1065,9 @@ Besides resets and timing, the replay reports how many landmarks stayed in
 view, how often tracking held and why the frontend dropped tracks: with no
 ground truth, those are what to tune a phone recording by. `--skip-s` and
 `--max-s` replay a slice (a fresh start at any point),
-`--no-still-start` starts without waiting for a still phone, `--gpu`
+`--no-still-start` starts without waiting for a still phone (in `advio`,
+`--no-moving-start` starts at zero velocity when it never is),
+`--no-still-hold` replays without the still hold, `--gpu`
 tracks on the GPU, `--every 2` replays every other frame (a 60 fps
 recording at 30 Hz) and `--estimate-every 2` runs the estimator on every
 other frame.
@@ -620,9 +1079,11 @@ other frame.
 - **Hold still, then move:** the estimator starts at rest, then needs
   sideways motion to triangulate landmarks and observe scale. Waving the
   phone through the start is the commonest failure (see "Still start").
-- **No relocalization:** there is no loop closure. After a watchdog reset
-  the trajectory continues from the last good pose, but drift is not
-  corrected.
+- **Loops, not relocalization:** loop closure (above) corrects the map
+  and the path drawn on it, not the pose the AR view and the VIO use, and
+  only where a place is seen again from a similar angle. After a watchdog
+  reset the trajectory continues from the last good pose; a lost phone is
+  not relocalized against the map.
 - **Browser IMU:** motion events arrive at about 60 Hz with jittery
   timestamps, one or two per frame (see "60 Hz"). Rolling shutter is not
   modelled.

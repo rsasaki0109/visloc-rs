@@ -10,8 +10,16 @@
 //! cargo run --release --example advio -- <advio-NN dir> [--fps 30] [--imu-hz 60] \
 //!     [--width 360] [--start 0] [--seconds 60] [--td-ms 0] [--noise-scale 1] \
 //!     [--bias-scale S] [--pinhole] [--print-every N] [--set config.key=json ...] \
-//!     [--out traj.csv] [--no-still-start] [--gpu] [--estimate-every 2]
+//!     [--out traj.csv] [--landmarks-out points.csv] [--no-still-start] [--gpu] [--estimate-every 2] [--loops]
 //! ```
+//!
+//! `--loops` turns on loop closure (`visloc_wasm::loops`), prints each loop
+//! it tries, and scores the path the page draws against the ground truth
+//! too: each frame moved by its keyframe's correction, both as it stood
+//! when the frame came in and after the last loop.
+//!
+//! `--landmarks-out` writes the map the page keeps: each landmark where the
+//! window last put it (`x,y,z,snapshots`), within 12 m of the camera.
 //!
 //! ADVIO (Cortés et al., ECCV 2018) is CC BY-NC 4.0. Its frame timestamps
 //! run about 300 ms behind its IMU clock (cross-correlating ARKit's and the
@@ -30,7 +38,9 @@ use visloc_wasm::vio::{PhoneRig, Session};
 
 /// ADVIO's per-batch iPhone calibrations (`calibration/README.md`): the
 /// first sequence of the batch, pinhole at 720x1280, radial-tangential
-/// `[k1, k2, p1, p2]`. All batches share Kalibr's `T_cam_imu`.
+/// `[k1, k2, p1, p2]`. Left out: the third batch's tangential terms
+/// (-0.0054, 0.0473), a hundred times the others'; with them the camera turned
+/// 3.5 % less than the gyroscope on advio-19. All batches share Kalibr's `T_cam_imu`.
 const BATCHES: [(u32, [f64; 4], [f64; 4]); 4] = [
     (
         1,
@@ -45,7 +55,7 @@ const BATCHES: [(u32, [f64; 4], [f64; 4]); 4] = [
     (
         18,
         [1076.9, 1078.5, 360.96, 639.31],
-        [0.0510, -0.0354, -0.0054, 0.0473],
+        [0.0510, -0.0354, 0.0, 0.0],
     ),
     (
         20,
@@ -140,6 +150,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (0.0f64, f64::INFINITY, 0.0f64, 1.0f64);
     let mut overrides: Vec<(String, serde_json::Value)> = Vec::new();
     let mut out: Option<PathBuf> = None;
+    let mut landmarks_out: Option<PathBuf> = None;
+    // (restarts, landmark id) -> its last position and how often it was seen.
+    let mut map = std::collections::BTreeMap::<(u32, u64), ([f32; 3], usize)>::new();
     let mut print_every = 0u64;
     let mut bias_scale: Option<f64> = None;
     let mut pinhole = false;
@@ -147,8 +160,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut record: Option<PathBuf> = None;
     let mut focal_scale = 1.0f64;
     let mut still_start = true;
+    let mut moving_start = true;
+    let mut carry_over = true;
+    let mut clock_search = true;
     let mut gpu = false;
     let mut estimate_every: Option<u32> = None;
+    let mut loops = false;
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
@@ -165,6 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 overrides.push((k.to_string(), serde_json::from_str(v)?));
             }
             "--out" => out = Some(PathBuf::from(next()?)),
+            "--landmarks-out" => landmarks_out = Some(PathBuf::from(next()?)),
             "--print-every" => print_every = next()?.parse()?,
             "--bias-scale" => bias_scale = Some(next()?.parse()?),
             // Ignore the lens distortion (a phone browser's frames may have it).
@@ -178,8 +196,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--focal-scale" => focal_scale = next()?.parse()?,
             // Start (and restart) without waiting for a still phone.
             "--no-still-start" => still_start = false,
+            "--no-moving-start" => moving_start = false,
+            // Take the frames' clock for right in a start in motion.
+            "--no-clock-search" => clock_search = false,
+            // After a reset, start as if for the first time.
+            "--no-carry-over" => carry_over = false,
             "--gpu" => gpu = true,
             "--estimate-every" => estimate_every = Some(next()?.parse()?),
+            "--loops" => loops = true,
             other => return Err(format!("unknown argument {other}").into()),
         }
     }
@@ -263,7 +287,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let mut child = Command::new("ffmpeg")
         .args(["-v", "error", "-ss"])
-        .arg(format!("{:.3}", frames[first][0] - frames[0][0]))
+        // A few ms early: rounded up past the frame, the seek would skip it
+        // and every image would be one frame off.
+        .arg(format!(
+            "{:.3}",
+            (frames[first][0] - frames[0][0] - 0.004).max(0.0)
+        ))
         .arg("-i")
         .arg(iphone.join("frames.mov"))
         .args([
@@ -281,9 +310,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut session = Session::new(rig.clone(), overrides)?;
     session.still_start.enabled = still_start;
+    session.moving_start.enabled = moving_start;
+    session.watchdog.carry_over = carry_over;
+    session.moving_start.find_clock_offset = clock_search;
     if let Some(every) = estimate_every {
         session.estimate_every = every;
     }
+    if loops {
+        let mut config = visloc_wasm::loops::LoopConfig::default();
+        // Tuning knobs, for experiments.
+        let env = |k: &str| std::env::var(k).ok();
+        if let Some(v) = env("LOOP_MIN_AGE") {
+            config.min_age_s = v.parse()?;
+        }
+        if let Some(v) = env("LOOP_FEATURES") {
+            config.features = v.parse()?;
+        }
+        if let Some(v) = env("LOOP_RATIO") {
+            config.ratio = v.parse()?;
+        }
+        if let Some(v) = env("LOOP_HAMMING") {
+            config.max_hamming = v.parse()?;
+        }
+        if let Some(v) = env("LOOP_MIN_INLIERS") {
+            config.min_inliers = v.parse()?;
+        }
+        if let Some(v) = env("LOOP_ODOM_M") {
+            config.graph.odometry_position_sigma = v.parse()?;
+        }
+        if let Some(v) = env("LOOP_ODOM_DEG") {
+            config.graph.odometry_yaw_sigma = v.parse::<f64>()?.to_radians();
+        }
+        if let Some(v) = env("LOOP_CANDIDATES") {
+            config.candidates = v.parse()?;
+        }
+        session.enable_loops(config);
+    }
+    // With loops: per frame with ground truth, its keyframe anchor, its raw
+    // pose and its pose under the corrections as they stood then.
+    let (mut anchors, mut live) = (Vec::new(), Vec::new());
+    let mut anchor: Option<u64> = None;
     if gpu {
         let ctx = visloc_wasm::gpu_flow::GpuContext::new_blocking()?;
         println!("GPU frontend: {}", ctx.description);
@@ -361,12 +427,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             run.1 = t_ns;
             run.2 = frame_index;
         }
+        if let Some(start) = &update.start {
+            println!(
+                "{:.2} s start: {start:.2?}, frame took {:.0} ms",
+                frames[n][0],
+                times_ms.last().unwrap()
+            );
+        }
         if tracks_out.is_some() {
             for &(id, x, y) in &update.tracks {
                 tracks_csv.push_str(&format!("{t_ns},{id},{x},{y}\n"));
             }
         }
         let p = update.camera_to_world.translation;
+        if landmarks_out.is_some() && update.is_keyframe {
+            for (id, x) in session.landmark_ids().into_iter().zip(session.landmarks()) {
+                if (Vector3::from(x).cast::<f64>() - p).norm() < 12.0 {
+                    let entry = map.entry((update.resets, id)).or_insert((x, 0));
+                    *entry = (x, entry.1 + 1);
+                }
+            }
+        }
         let q = update.camera_to_world.rotation;
         csv.push_str(&format!(
             "{:.6},{},{},{},{},{},{},{},{},{},{}\n",
@@ -388,6 +469,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if let (Some(g), Some(a)) = (interp(&gt, frames[n][0]), interp(&arkit, frames[n][0])) {
             est.push(p);
+            if loops {
+                if update.loop_keyframe.is_some() {
+                    anchor = update.loop_keyframe;
+                }
+                anchors.push(anchor);
+                let c = match anchor {
+                    Some(id) => session.loops().expect("on").correction(id),
+                    None => SE3::identity(),
+                };
+                live.push(c.transform_point(&p.into()).coords);
+            }
             ref_gt.push(Vector3::new(g[0], g[1], g[2]));
             ref_arkit.push(Vector3::new(a[0], a[1], a[2]));
         }
@@ -412,6 +504,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        for line in session.loop_log.drain(..) {
+            println!("t {:7.2}s {line}", frames[n][0]);
+        }
+        if update.loop_closed {
+            println!("t {:7.2}s loop closed", frames[n][0]);
+        }
         if let visloc_wasm::vio::Status::Reset(reason) = update.status {
             println!("t {:7.2}s reset ({})", frames[n][0], reason.name());
         }
@@ -433,6 +531,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = child.kill();
     let wall = started.elapsed().as_secs_f64();
+    if let Some(path) = &landmarks_out {
+        let rows: String = map
+            .values()
+            .map(|([x, y, z], n)| format!("{x},{y},{z},{n}\n"))
+            .collect();
+        std::fs::write(path, format!("x,y,z,snapshots\n{rows}"))?;
+    }
     let mut sorted = times_ms.clone();
     sorted.sort_by(f64::total_cmp);
     let processed = times_ms.len();
@@ -480,6 +585,77 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (ark_se3, _) = aligned_rmse(&ref_arkit, &ref_gt, false);
         let (vs_ark, _) = aligned_rmse(&est, &ref_arkit, false);
         println!("ARKit vs ground truth: ATE SE(3) {ark_se3:.3} m; this vs ARKit: {vs_ark:.3} m");
+        if let Some(closer) = session.loops() {
+            let corrections: std::collections::HashMap<u64, SE3> =
+                session.loop_corrections().into_iter().collect();
+            let last: Vec<Vector3<f64>> = est
+                .iter()
+                .zip(&anchors)
+                .map(|(p, a)| {
+                    let c = a
+                        .and_then(|id| corrections.get(&id).cloned())
+                        .unwrap_or_else(SE3::identity);
+                    c.transform_point(&(*p).into()).coords
+                })
+                .collect();
+            let (live_se3, _) = aligned_rmse(&live, &ref_gt, false);
+            let (last_se3, _) = aligned_rmse(&last, &ref_gt, false);
+            let (last_sim3, scale) = aligned_rmse(&last, &ref_gt, true);
+            // How far apart the ground truth puts each confirmed loop's
+            // keyframes (a true loop is a revisit).
+            let apart: Vec<String> = closer
+                .loop_times
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let at = |t_ns: i64| interp(&gt, t_ns as f64 * 1e-9 - td_ms * 1e-3);
+                    let (ga, gb) = (at(a)?, at(b)?);
+                    let d = ((ga[0] - gb[0]).powi(2)
+                        + (ga[1] - gb[1]).powi(2)
+                        + (ga[2] - gb[2]).powi(2))
+                    .sqrt();
+                    Some(format!(
+                        "{:.0}s-{:.0}s {d:.1}m",
+                        a as f64 * 1e-9,
+                        b as f64 * 1e-9
+                    ))
+                })
+                .collect();
+            println!("loops (ground-truth distance): {}", apart.join(", "));
+            // At the ground truth's revisits (within 2 m of a place passed
+            // 30 s or more before), how far apart the path puts the two.
+            let gap = |path: &[Vector3<f64>]| {
+                let (mut sum, mut n, mut gt_sum) = (0.0, 0usize, 0.0);
+                for i in (0..ref_gt.len()).step_by(10) {
+                    let earlier =
+                        (0..i.saturating_sub(30 * fps as usize))
+                            .step_by(5)
+                            .min_by(|&a, &b| {
+                                (ref_gt[a] - ref_gt[i])
+                                    .norm()
+                                    .total_cmp(&(ref_gt[b] - ref_gt[i]).norm())
+                            });
+                    if let Some(j) = earlier {
+                        if (ref_gt[j] - ref_gt[i]).norm() < 2.0 {
+                            sum += (path[j] - path[i]).norm();
+                            gt_sum += (ref_gt[j] - ref_gt[i]).norm();
+                            n += 1;
+                        }
+                    }
+                }
+                (sum / n.max(1) as f64, gt_sum / n.max(1) as f64, n)
+            };
+            let (raw_gap, gt_gap, n) = gap(&est);
+            let (last_gap, _, _) = gap(&last);
+            println!(
+                "revisits ({n} frames): apart {gt_gap:.2} m in the ground truth, {raw_gap:.2} m in the VIO, {last_gap:.2} m after the loops"
+            );
+            println!(
+                "loops: {} keyframes, {} verified, {} kept by the graph; ATE SE(3) as drawn live {live_se3:.3} m, after the last loop {last_se3:.3} m (Sim(3) {last_sim3:.3} m at scale {scale:.3})",
+                closer.keyframes(),
+                closer.verified,
+                closer.accepted
+            );
+        }
     }
     if let Some(out) = out {
         std::fs::write(out, csv)?;

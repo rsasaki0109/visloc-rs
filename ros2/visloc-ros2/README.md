@@ -543,13 +543,15 @@ measurements behind the defaults.
 | `match_threads` | `1` | threads of the map-wide search |
 | `duplicate_radius` | `0` (off) | map-wide search: landmarks within this many metres of the best one count as the same point in the ratio test; helps merged maps (see `docs/basalt_map_localization.md`) |
 | `extra_descriptors` | `0` | with a map saved by `basalt_euroc_online_slam_demo --extra-descriptors`: match each landmark at the nearest of its main descriptor and up to this many of its other views' (finds more fixes, but less accurate ones on EuRoC; see `docs/basalt_map_localization.md`) |
-| `profile` | `default` | `dynamic_indoor`: the defaults measured with people about (`docs/dynamic_obstacle_localization.md`): `init_warmup_s` 3, `map_pose_needs_full` true, `reset_speed_m_s` 1 with `speed_reset_after` 1 and, with `fusion:=true`, `fusion_source_check_s` 1, `fusion_seed_s` 3, `fusion_max_speed_m_s` 1.5 and `fusion_drop_vio_after_gap_s` 2. `mono_no_wheels`: for `visloc_vio_node -p profile:=mono_no_wheels`, `recover_after` 3, `weak_reset_after` 3 and `settle_gate_per_m` 0.15 ([below](#monocular-without-wheels-on-a-map-profilemono_no_wheels)). Parameters given explicitly still win; the node logs the values it uses |
+| `profile` | `default` | `dynamic_indoor`: the defaults measured with people about (`docs/dynamic_obstacle_localization.md`): `init_warmup_s` 3, `map_pose_needs_full` true, `reset_speed_m_s` 1 with `speed_reset_after` 1 and, with `fusion:=true`, `fusion_source_check_s` 1, `fusion_seed_s` 3 and `fusion_max_speed_m_s` 1.5. `mono_no_wheels`: for `visloc_vio_node -p profile:=mono_no_wheels`, `recover_after` 3, `weak_reset_after` 3 and `settle_gate_per_m` 0.15 ([below](#monocular-without-wheels-on-a-map-profilemono_no_wheels)). Parameters given explicitly still win; the node logs the values it uses |
 | `reset_speed_m_s` | `0` | rejected localizations consistent by their map positions at this speed (m/s) replace the correction: the odometry between them was dragged (a VIO stalled by people walking ahead); `speed_reset_after` (`2`) of them, or with `1` one consistent with the last used localization |
 | `fusion` | `false` | also fuse `odom2` with `odom` and the fixes in `visloc_localization::fusion::MapFusion` (a sliding-window pose graph); `map_pose` and `map -> odom` follow the fusion. A fix is used if the correction initializes or resets from it, or once the fusion has a pose, if it lies within 15 cm / 3 deg of the fusion's prediction |
 | `odom_noise`, `odom2_noise` | `vio`, `wheel` | drift models of the two odometries: `vio`, `wheel` or `legged` |
 | `odom2_body_offset` | identity | `odom2`'s body in `odom`'s body frame (`T_body_body2`), `tx,ty,tz,qx,qy,qz,qw`, e.g. a VIO's IMU <- `base_link` |
 | `fusion_source_check_s` | `0` (off) | leave out an odometry whose motion over the last this many seconds disagrees with the fixes, while it does (people walking just ahead drag a VIO); `1` measured in RNE (`docs/dynamic_obstacle_localization.md`) |
-| `fusion_drop_vio_after_gap_s` | `0` (off) | leave `odom` (the VIO) out of the fusion while the newest fix is older than this (s), so `odom2` (wheels) carries the pose where people fill the view (no fix, and the VIO tracks only them); `2` measured in RNE with 64 people (`docs/dynamic_obstacle_localization.md`, Denser crowds) |
+| `fusion_adaptive_noise_s` | `0` (off) | measure each odometry's drift against the fixes over this window (s) and weigh one that drifts more than its model (position past three times it, yaw past it) by what was measured, so wheels that slip or bias their heading pull the pose less past the map's end; `10` tried on InCrowd-VI and in RNE (`docs/dynamic_obstacle_localization.md`, Off the map) |
+| `fusion_drop_vio_after_gap_s` | `0` (off) | leave `odom` (the VIO) out of the fusion while the newest fix is older than this (s), so `odom2` (wheels) carries the pose where people fill the view (no fix, and the VIO tracks only them), unless `fusion_source_check_s` has the wheels suspect (slipping, bumped); `2` was in `dynamic_indoor` until a correct simulated IMU showed it does not help (`docs/dynamic_obstacle_localization.md`, Through the ROS 2 nodes, with the correct IMU) |
+| `fusion_drop_vio_max_s` | `10` | hold `odom` out for at most this long (s) per gap; a hold that ends with no fix since it began (the map's end, not people) puts the VIO back retroactively (`MapFusion::release`): past the map's end, wheels a few percent off would otherwise carry the pose for good (`docs/dynamic_obstacle_localization.md`, Off the map) |
 | `min_inlier_cells`, `init_warmup_s` | `0` (off) | see `docs/dynamic_obstacle_localization.md` |
 | `integrity` | `false` | integrity monitoring of each localization (experimental, [`docs/localization_integrity.md`](../../docs/localization_integrity.md)): its covariance from the inliers' reprojection Jacobians, a chi-square test of its residuals and a horizontal protection level (RAIM), on `diagnostics`. `integrity_pixel_sigma` (`1.0` px), `integrity_map_stddev_m` (`0`; the map's own error, ~`0.01` on EuRoC, without which the covariance is ~3x too small), `integrity_false_alarm` and `integrity_missed_detection` (`0.001`) set the model; `integrity_residual_test` (`false`), `integrity_max_position_stddev_m`, `integrity_max_rotation_stddev_deg` and `integrity_max_protection_level_m` (`0`, off) turn down the localizations that fail them; `integrity_covariance` (`false`) publishes the integrity covariance on `map_fix` |
 | `consistency` | `false` | with `integrity:=true`: a CUSUM on each fix's NIS against the odometry raises an alarm after a run of fixes that are each only somewhat inconsistent, which the gate and `recover_after` let through (`consistency_cusum`, `consistency_alarms` on `diagnostics`). `consistency_variance_ratio` (`4`), `consistency_threshold` (`10`); `consistency_recover` (`false`) also bumps `vio_recover` on an alarm. Experimental ([`docs/localization_integrity.md`](../../docs/localization_integrity.md#sequential-consistency-check-cusum)) |
@@ -616,7 +618,7 @@ frontend, the estimator and the DDS transport.
 
 By default the map only corrects the VIO's output (`map -> odom`); the VIO
 itself never hears of it. Two options of `visloc_vio_node` feed the
-estimator directly ([`visloc_ros2::vio_external`](src/vio_external.rs)):
+estimator directly ([`visloc_ros2::vio_external`](../../pipelines/basalt/src/vio_live/external.rs)):
 
 - `map_prior:=true` subscribes `odom_fix` and puts each used fix into the
   VIO's sliding window as a pose prior on the frame of its stamp, so the
@@ -1148,6 +1150,12 @@ People tracked from the camera and placed in the map, alongside
 - **Where the person stands:** the box's bottom is the front of the feet, so
   the person is put `body_radius_m` (0.15 m) further along the ray, where
   the middle of the body is.
+- **Heights:** with `min_height_m` or `max_height_m` set (both off by
+  default), people placed shorter (not for boxes cut at the top) or taller
+  are dropped. A person standing above the floor's height (on a platform)
+  is placed with a wrong height too: on EuRoC MH_02, an operator on a
+  platform came out 0.3-2.9 m tall, and bounds of 1.0-2.3 m dropped most of
+  their placements while keeping the false detections.
 - **IDs in the map:** published IDs are people's, not image tracks': a
   person placed within `reid_gate_m` (0.4 m) of one seen in the last
   `reid_forget_s` (60 s) keeps their ID, so they keep it when hidden for a

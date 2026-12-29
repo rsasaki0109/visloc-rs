@@ -159,11 +159,31 @@ pub struct BundleAdjustmentConfig {
     gauge: Gauge,
     constant_intrinsics: bool,
     constant_sensors_from_rig: bool,
+    centre_priors: Vec<ImageCentrePrior>,
+}
+
+/// A prior on an image's camera centre in the world (e.g. its GPS fix): the
+/// residual `(C - position) * sqrt(weights)` joins the reprojection's.
+#[derive(Debug, Clone, Copy)]
+pub struct ImageCentrePrior {
+    pub image_id: ImageT,
+    pub position: Point3<f64>,
+    /// `1 / sigma^2` per axis, 0 for an unknown one.
+    pub weights: nalgebra::Vector3<f64>,
+    /// Scale of a Cauchy loss on the normalised residual.
+    pub loss_scale: Option<f64>,
 }
 
 impl BundleAdjustmentConfig {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Priors on the centres of images in the problem. Their images must be
+    /// their frames' reference sensors (the frame's origin is constrained).
+    /// Native backend only, which [`solve`] then always uses.
+    pub fn set_centre_priors(&mut self, priors: Vec<ImageCentrePrior>) {
+        self.centre_priors = priors;
     }
 
     pub fn add_image(&mut self, image_id: ImageT) {
@@ -964,7 +984,21 @@ fn solve_native(
 
     let n_lm = added_points.len();
     let n_fixed_lm = point_fixed.iter().filter(|&&fixed| fixed).count();
+    let priors = config
+        .centre_priors
+        .iter()
+        .filter(|p| config.image_ids.contains(&p.image_id))
+        .map(|p| super::rig_ba_solver::CentrePrior {
+            frame: all_frame_ids
+                .binary_search(&recon.image(p.image_id).frame_id)
+                .expect("window frame"),
+            position: p.position,
+            weights: p.weights,
+            loss_scale: p.loss_scale,
+        })
+        .collect();
     let mut input = RigBaInput {
+        priors,
         poses: all_frame_ids
             .iter()
             .map(|&id| recon.frame(id).rig_from_world().clone())
@@ -1049,7 +1083,10 @@ pub fn solve(
         && std::env::var_os("VISLOC_PORT_GPU_BA").is_some();
     // The GPU path projects undistorted pinholes only, and the legacy one
     // neither panoramas nor refined lens intrinsics.
-    if (options.backend == BaBackend::Native && !accelerate) || recon.has_non_pinhole_camera() {
+    if (options.backend == BaBackend::Native && !accelerate)
+        || recon.has_non_pinhole_camera()
+        || !config.centre_priors.is_empty()
+    {
         return solve_native(options, config, recon);
     }
     solve_legacy(options, config, recon, accelerate)

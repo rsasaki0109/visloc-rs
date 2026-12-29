@@ -7,7 +7,7 @@
 
 use super::aom::{
     active_diagnostic_lm_iteration, anchored_visual_reprojection_factor_f32_with_time_cam_fej_mode,
-    anchored_visual_reprojection_factor_with_time_cam, back_substitute_landmark,
+    anchored_visual_reprojection_factor_with_time_cam_fej, back_substitute_landmark,
     back_substitute_landmark_upstream_f32_with_track, emit_full70_factor_oracle,
     full70_f32_bits_matrix, full70_f32_bits_vector, landmark_nullspace_projection,
     landmark_nullspace_projection_f32, lm_trial_vector_fingerprint, prior_factor,
@@ -28,7 +28,7 @@ use crate::imu::{
     preintegration_f32_expression_trace, preintegration_f32_rotation_producer_trace,
     preintegration_f32_stages_fej_mode, preintegration_residual_f32,
     whitened_bias_random_walk_factor, whitened_bias_random_walk_factor_upstream_f32,
-    whitened_preintegration_factor, whitened_preintegration_factor_upstream_f32_fej_mode,
+    whitened_preintegration_factor_fej, whitened_preintegration_factor_upstream_f32_fej_mode,
     BiasRandomWalkNoise, ImuNoiseModel, ImuPreintegratedDelta,
 };
 use crate::timing::TimingStart;
@@ -400,6 +400,27 @@ impl std::fmt::Display for WindowSolveError {
 
 impl std::error::Error for WindowSolveError {}
 
+/// What a start at rest tells about the first state beyond upstream's prior:
+/// its roll and pitch, from the averaged accelerometer, and its zero velocity.
+/// The weights are inverse variances (1/rad^2 and 1/(m/s)^2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RestPrior {
+    pub tilt_weight: f64,
+    pub velocity_weight: f64,
+}
+
+impl RestPrior {
+    /// Sets the roll/pitch and velocity rows of the first state's prior.
+    fn add_to(self, jacobian: &mut DMatrix<f64>) {
+        for axis in 3..5 {
+            jacobian[(axis, axis)] = self.tilt_weight.sqrt();
+        }
+        for axis in 6..9 {
+            jacobian[(axis, axis)] = self.velocity_weight.sqrt();
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WindowProblem {
     /// Persistent native host-map traversal, keyed by (timestamp bits, camera).
@@ -428,10 +449,13 @@ pub struct WindowProblem {
     /// Continuous-time gyro/accelerometer bias random-walk densities.
     pub bias_walk_noise: BiasRandomWalkNoise,
     /// Basalt's initial square-root prior weights. Position and yaw plus the
-    /// two bias blocks are constrained; velocity and roll/pitch are free.
+    /// two bias blocks are constrained; velocity and roll/pitch are free
+    /// unless `rest_prior` is set.
     pub initial_pose_weight: f64,
     pub initial_accel_bias_weight: f64,
     pub initial_gyro_bias_weight: f64,
+    /// Roll/pitch and velocity of the first state, known from a start at rest.
+    pub rest_prior: Option<RestPrior>,
     pub prior: Option<WindowPrior>,
     pub anchor_point: Option<DVector<f64>>,
     pub gravity_world: Vector3<f64>,

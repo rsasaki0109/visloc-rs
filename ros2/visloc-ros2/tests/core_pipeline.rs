@@ -6,7 +6,7 @@ mod common;
 
 use common::*;
 use visloc_ros2::image::decode_luma;
-use visloc_ros2::localize::{diagnostics_msg, LocalizeCore, LocalizeOptions};
+use visloc_ros2::localize::{diagnostics_msg, LocalizeCore, LocalizeOptions, LocalizeRos};
 use visloc_ros2::msgs::{Header, Time};
 use visloc_ros2::sync::VioInputs;
 use visloc_ros2::vio::{imu_sample_from_msg, odometry_msg, VioCore, VioFrames, VioOptions};

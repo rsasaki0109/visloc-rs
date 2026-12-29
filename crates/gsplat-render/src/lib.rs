@@ -39,6 +39,8 @@ pub mod packing;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 #[cfg(feature = "gpu")]
+pub mod present;
+#[cfg(feature = "gpu")]
 pub mod renderer;
 #[cfg(feature = "gpu")]
 pub mod scan;
@@ -54,7 +56,11 @@ pub use packing::{PackedScene, TRANSFORM_FLOATS};
 #[cfg(feature = "gpu")]
 pub use gpu::{try_context, GpuContext, GpuError};
 #[cfg(feature = "gpu")]
-pub use renderer::{DeviceParams, GpuScene, ParamGrads, Renderer, SCREEN_GRAD_FLOATS};
+pub use present::Present;
+#[cfg(feature = "gpu")]
+pub use renderer::{
+    read_many_async, DeviceParams, GpuScene, ParamGrads, Renderer, SCREEN_GRAD_FLOATS,
+};
 #[cfg(feature = "gpu")]
 pub use scan::PrefixScanner;
 #[cfg(feature = "gpu")]
@@ -602,10 +608,15 @@ mod gpu_tests {
             &d64,
         );
         let mut renderer = Renderer::new(ctx, scene, w, h).expect("renderer");
-        // Both rasterizers (forward and backward): the shaders and the host
-        // (rayon) ones.
-        for host in [false, true] {
+        // Both rasterizers (forward and backward): the shaders (the backward
+        // one with subgroups and without) and the host (rayon) ones.
+        let subgroups = renderer
+            .context()
+            .features
+            .contains(wgpu::Features::SUBGROUP);
+        for (host, portable) in [(false, !subgroups), (false, true), (true, true)] {
             renderer.set_cpu_raster(host);
+            renderer.set_portable_backward(portable);
             let _ = renderer.render(&view, bg);
             let gpu = renderer.backward_screen(&d_image).expect("backward");
 
@@ -626,7 +637,7 @@ mod gpu_tests {
                 }
             }
             eprintln!(
-                "screen grads (host {host}): worst error {worst:.2e} of each component's max"
+                "screen grads (host {host}, portable {portable}): worst error {worst:.2e} of each component's max"
             );
         }
     }
@@ -693,11 +704,16 @@ mod gpu_tests {
         }
         let mut renderer = Renderer::new(ctx, scene, w, h).expect("renderer");
         renderer.set_active_sh_degree(active);
-        for host in [false, true] {
+        let subgroups = renderer
+            .context()
+            .features
+            .contains(wgpu::Features::SUBGROUP);
+        for (host, portable) in [(false, !subgroups), (false, true), (true, true)] {
             renderer.set_cpu_raster(host);
+            renderer.set_portable_backward(portable);
             let _ = renderer.render(&view, bg);
             let gpu = renderer.backward(&d_image).expect("backward");
-            eprintln!("param grads, host backward {host}:");
+            eprintln!("param grads, host backward {host}, portable {portable}:");
 
             let n = scene.len();
             let cpc2 = ((scene.sh_degree + 1) * (scene.sh_degree + 1)) as usize;

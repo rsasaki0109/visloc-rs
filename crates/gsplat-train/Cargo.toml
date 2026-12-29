@@ -19,7 +19,10 @@ all-features = true
 default = []
 # GPU rendering / training (wgpu). Same toolchain boundary as
 # `visloc-gsplat-render/gpu`: needs Rust >= 1.85, so it is opt-in.
-gpu = ["mesh", "visloc-gsplat-render/gpu", "dep:rayon", "dep:wgpu", "dep:bytemuck", "dep:visloc-sift-gpu", "visloc-sift-gpu?/gpu", "dep:visloc-ba-gpu", "visloc-ba-gpu?/gpu"]
+gpu = ["trainer", "mesh", "dep:visloc-sift-gpu", "visloc-sift-gpu?/gpu", "dep:visloc-ba-gpu", "visloc-ba-gpu?/gpu"]
+# The wgpu trainer alone (`trainer`), without what else `gpu` runs there: this
+# much also builds for wasm32 (`bindings/sfm-web`).
+trainer = ["visloc-gsplat-render/gpu", "dep:rayon", "dep:wgpu", "dep:bytemuck", "dep:pollster"]
 # The host L1 / SSIM losses (`loss::SsimHost`, `loss::l1_grad_host`) without
 # wgpu, for the CPU trainer (`visloc-gsplat-cpu`).
 host-loss = ["dep:rayon"]
@@ -31,22 +34,27 @@ mesh = ["visloc-gsplat-core/mesh", "dep:rayon"]
 studio = ["gpu", "euroc", "visloc-gsplat-core/compressed-formats", "dep:serde_json"]
 # Raw EuRoC -> dataset via visloc-rs SIFT + incremental SfM (no COLMAP/Python).
 euroc = ["dep:rayon", "dep:visloc-slam", "dep:visloc-vision"]
+# Masks of the people in the photos from an RF-DETR Seg model
+# (`gsplat_photos --mask-people`): `ort` loads ONNX Runtime at run time.
+people = ["euroc", "dep:visloc-objects", "visloc-objects/onnx-inference"]
 
 [dependencies]
 bytemuck = { workspace = true, optional = true }
-image = { version = "=0.25.5", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 nalgebra = { workspace = true }
+pollster = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 thiserror = { workspace = true }
 serde_json = { version = "1", optional = true }
-visloc-gsplat-core = { path = "../gsplat-core", version = "0.5.0", features = ["colmap-io"] }
-visloc-core = { path = "../core", version = "0.5.0" }
-visloc-gsplat-render = { path = "../gsplat-render", version = "0.5.0" }
-visloc-io = { path = "../io", version = "0.5.0" }
-visloc-ba-gpu = { path = "../ba-gpu", version = "0.5.0", optional = true }
-visloc-sift-gpu = { path = "../sift-gpu", version = "0.5.0", optional = true }
-visloc-slam = { path = "../../pipelines/slam", version = "0.5.0", optional = true }
-visloc-vision = { path = "../vision", version = "0.5.0", optional = true }
+visloc-gsplat-core = { path = "../gsplat-core", version = "0.7.0", features = ["colmap-io"] }
+visloc-core = { path = "../core", version = "0.7.0" }
+visloc-gsplat-render = { path = "../gsplat-render", version = "0.7.0" }
+visloc-io = { path = "../io", version = "0.7.0" }
+visloc-ba-gpu = { path = "../ba-gpu", version = "0.7.0", optional = true }
+visloc-objects = { path = "../../pipelines/objects", version = "0.7.0", optional = true }
+visloc-sift-gpu = { path = "../sift-gpu", version = "0.7.0", optional = true }
+visloc-slam = { path = "../../pipelines/slam", version = "0.7.0", optional = true }
+visloc-vision = { path = "../vision", version = "0.7.0", optional = true }
 wgpu = { workspace = true, optional = true }
 
 [[example]]
@@ -83,6 +91,11 @@ required-features = ["gpu"]
 name = "gsplat_photos"
 path = "examples/gsplat_photos.rs"
 required-features = ["gpu", "euroc"]
+
+[[example]]
+name = "photos_sfm"
+path = "examples/photos_sfm.rs"
+required-features = ["euroc"]
 
 [[example]]
 name = "insv_stitch"

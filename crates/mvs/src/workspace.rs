@@ -23,6 +23,8 @@ pub enum WorkspaceError {
         path: PathBuf,
         source: image::ImageError,
     },
+    #[error("{given} images for a model of {model}")]
+    ImageCount { model: usize, given: usize },
     #[error("image {name}: observes no 3D point in front of it, so it has no depth range")]
     NoDepthRange { name: String },
 }
@@ -134,6 +136,37 @@ impl Workspace {
         image_dir: &Path,
         options: &WorkspaceOptions,
     ) -> Result<Self, WorkspaceError> {
+        Self::build(model, options, |_, image| {
+            let path = image_dir.join(&image.name);
+            image::open(&path)
+                .map(|img| img.into_rgb8())
+                .map_err(|source| WorkspaceError::Image { path, source })
+        })
+    }
+
+    /// The model's images from memory: `images[i]` is `model.images[i]`
+    /// (at any size; the camera is scaled to it), resized and paired with
+    /// source views as [`Workspace::load`] does. For callers without a
+    /// file system, such as a browser.
+    pub fn from_images(
+        model: &SparseModel,
+        images: &[image::RgbImage],
+        options: &WorkspaceOptions,
+    ) -> Result<Self, WorkspaceError> {
+        if images.len() != model.images.len() {
+            return Err(WorkspaceError::ImageCount {
+                model: model.images.len(),
+                given: images.len(),
+            });
+        }
+        Self::build(model, options, |index, _| Ok(images[index].clone()))
+    }
+
+    fn build(
+        model: &SparseModel,
+        options: &WorkspaceOptions,
+        read: impl Fn(usize, &crate::model::Image) -> Result<image::RgbImage, WorkspaceError> + Sync,
+    ) -> Result<Self, WorkspaceError> {
         let tracks = point_tracks(model);
         let scores = view_pair_scores(model, &tracks);
         let views = model
@@ -154,13 +187,7 @@ impl Workspace {
                             name: image.name.clone(),
                             camera_id: image.camera_id,
                         })?;
-                let path = image_dir.join(&image.name);
-                let rgb = image::open(&path)
-                    .map_err(|source| WorkspaceError::Image {
-                        path: path.clone(),
-                        source,
-                    })?
-                    .into_rgb8();
+                let rgb = read(index, image)?;
                 let rgb = match options.max_image_size {
                     Some(max) if rgb.width().max(rgb.height()) > max => {
                         let scale = f64::from(max) / f64::from(rgb.width().max(rgb.height()));

@@ -40,7 +40,7 @@ use visloc_slam::{
 };
 use visloc_vision::features::sift::{extract_sift, GrayImage, SiftConfig};
 use visloc_vision::features::FeatureSet;
-use visloc_vision::matching::DescriptorMatch;
+use visloc_vision::matching::{CellCodebook, CellConfig, CellIndex, DescriptorMatch};
 
 use crate::dataset::{Dataset, View};
 use crate::dual_fisheye::{self, FisheyeLens};
@@ -124,6 +124,11 @@ pub struct PhotoSfmConfig {
     /// the descriptor memory. Off: f32 descriptors. The CPU fallback always
     /// matches f32.
     pub match_u8: bool,
+    /// Compare every descriptor pair when matching on the CPU. Off: byte
+    /// descriptors are matched through the cells of a shared codebook
+    /// (`visloc_vision::matching::CellCodebook`), several times faster and
+    /// missing a few matches.
+    pub exact_cpu_match: bool,
     /// Treat near-black regions (every channel at most this value, larger
     /// than a few pixels) as masked out, e.g. the people and cars some
     /// datasets black out: the training images get alpha 0 there (grown by
@@ -155,8 +160,10 @@ pub struct PhotoSfmConfig {
     /// SIFT still sees the whole image). Image `a.jpg`'s mask is
     /// `a.jpg.png` or `a.png` ([`crate::masks::mask_path`]), zero meaning
     /// masked out. Every image needs one. A mask is resized to the working
-    /// images (nearest neighbour) but must have their aspect. Not with
-    /// `equirect` or `insv`. Keypoints are dropped after the
+    /// images (nearest neighbour) but must have their aspect. With `insv`
+    /// the images are the dual-fisheye frames, both lenses side by side, and
+    /// each face takes its part of its frame's mask. Not with `equirect`.
+    /// Keypoints are dropped after the
     /// `sift_max_keypoints` strongest are chosen, as COLMAP does, so a large
     /// mask leaves fewer than that.
     pub mask_dir: Option<PathBuf>,
@@ -164,8 +171,9 @@ pub struct PhotoSfmConfig {
     /// for what moves with the camera and sits at the same pixels in every
     /// frame, such as a tripod, a monopod or a car's bonnet. It works as a
     /// `mask_dir` mask does, and with one a pixel is masked out where either
-    /// mask has it out. It must have the images' aspect. Not with
-    /// `equirect` or `insv`.
+    /// mask has it out. It must have the images' aspect: with `insv` one
+    /// mask holds both lenses side by side, as the frames do, and suits
+    /// whoever holds the camera. Not with `equirect`.
     pub camera_mask: Option<PathBuf>,
     /// With `mask_dir` or `camera_mask`: swap what the masks keep and what
     /// they hide, for masks that paint the region to remove (`255` = masked
@@ -206,7 +214,8 @@ pub struct PhotoSfmConfig {
     /// Overrides `equirect_rig`.
     pub equirect_native: bool,
     /// An IMU log of the camera the photos were taken with, on the video's
-    /// clock: an Insta360 `.insv` (its trailer) or a CSV file (SI units,
+    /// clock: an Insta360 `.insv` (its trailer), a DJI `.osv` (its metadata
+    /// track; experimental, docs/osmo360.md) or a CSV file (SI units,
     /// EuRoC, or OverMaps360's raw counts; `visloc_io::imu_csv::read_imu_file`):
     /// scale the model to metres with
     /// `visloc_slam::estimate_imu_scale` (docs/insta360_imu_scale.md). The
@@ -221,8 +230,8 @@ pub struct PhotoSfmConfig {
     /// starts from (default: an `.insv`'s video frame period, else the IMU
     /// span over the largest frame number).
     pub imu_frame_period: Option<f64>,
-    /// The images are dual-fisheye frames of this Insta360 video: its two
-    /// lenses side by side, front lens (first video stream) on the left
+    /// The images are dual-fisheye frames of this Insta360 video (`.insv`)
+    /// or DJI Osmo 360 video (`.osv`, docs/osmo360.md): its two lenses side by side, front lens (first video stream) on the left
     /// (ffmpeg's `hstack` of the streams; docs/photos_to_splat.md). Each
     /// lens is cut into five 90° faces (at most `max_size` square) with the
     /// lens calibration in the video's metadata
@@ -230,8 +239,8 @@ pub struct PhotoSfmConfig {
     /// in the front lens's frame, with the exact focal length held fixed (no
     /// `focal_px`, no intrinsics refinement); the back lens's pose on the
     /// rig starts from a half turn and is refined. `window` counts frames.
-    /// The video's IMU gives the model metric scale unless `imu` names
-    /// another log. Not with `equirect`.
+    /// An `.insv`'s IMU gives the model metric scale unless `imu` names
+    /// another log; an `.osv`'s only when `imu` names the video. Not with `equirect`.
     pub insv: Option<PathBuf>,
     /// With `insv`: the lenses as [`calibrate_insv_lenses`] found them (each
     /// one's optical centre and focal lengths on the factory calibration),
@@ -298,6 +307,7 @@ impl Default for PhotoSfmConfig {
             retrieval_k: 0,
             sift_overrides: Vec::new(),
             match_u8: true,
+            exact_cpu_match: false,
             mask_black: None,
             max_angle: None,
             stream_images: false,
@@ -341,6 +351,9 @@ pub struct PhotoSfmReport {
 
 /// Candidate pairs and their descriptor matches, awaiting verification.
 type MatchedChunk<'a> = (&'a [(usize, usize)], Vec<Vec<DescriptorMatch>>);
+
+/// Images the CPU matcher's codebook is fitted to.
+const CODEBOOK_IMAGES: usize = 64;
 
 const IMAGE_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "JPG"];
 
@@ -521,7 +534,7 @@ pub fn exif_focal_35mm(bytes: &[u8]) -> Option<f64> {
 }
 
 /// Decode `bytes` (the file at `path`) upright, as RGB8.
-fn load_oriented(path: &Path, bytes: &[u8]) -> Result<image::RgbImage, EurocError> {
+pub(crate) fn load_oriented(path: &Path, bytes: &[u8]) -> Result<image::RgbImage, EurocError> {
     use image::ImageDecoder;
     let err = |source| EurocError::Image {
         path: path.to_path_buf(),
@@ -641,17 +654,20 @@ fn frame_number(path: &Path) -> Option<i64> {
     digits.chars().rev().collect::<String>().parse().ok()
 }
 
-/// The median spacing of an `.insv`'s video frames (its trailer), seconds;
-/// `None` for other files.
-fn insv_frame_period(path: &Path) -> Option<f64> {
-    let insv = path
+/// The median spacing of the video frames an `.insv` or `.osv` times in its
+/// metadata, seconds; `None` for other files.
+fn video_frame_period(path: &Path) -> Option<f64> {
+    let times = if dual_fisheye::is_osv(path) {
+        visloc_io::osv::read_osv_telemetry(path).ok()?.frame_times
+    } else if path
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("insv"));
-    if !insv {
+        .is_some_and(|e| e.eq_ignore_ascii_case("insv"))
+    {
+        visloc_io::insv::read_insv_telemetry(path).ok()?.frame_times
+    } else {
         return None;
-    }
-    let times = visloc_io::insv::read_insv_telemetry(path).ok()?.frame_times;
+    };
     let mut steps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
     steps.sort_by(f64::total_cmp);
     steps.get(steps.len() / 2).copied()
@@ -711,7 +727,7 @@ fn imu_metric_scale(
     // An `.insv` times its video frames in the trailer: unless given, the
     // search starts from their period, for frames named by their number in
     // the video (ffmpeg's `-frame_pts 1`).
-    let nominal_period = cfg.imu_frame_period.or_else(|| insv_frame_period(imu));
+    let nominal_period = cfg.imu_frame_period.or_else(|| video_frame_period(imu));
     let est_cfg = ImuScaleConfig {
         timing: FrameTiming::Search { nominal_period },
         ..Default::default()
@@ -879,10 +895,7 @@ pub fn calibrate_insv_lenses(
         .insv
         .as_ref()
         .ok_or_else(|| fail("no insv video".into()))?;
-    let telemetry = visloc_io::insv::read_insv_telemetry(video).map_err(|e| fail(e.to_string()))?;
-    let [front, back] = telemetry.lenses.as_slice() else {
-        return Err(fail(format!("no lens calibration in {}", video.display())));
-    };
+    let ([front, back], _) = dual_fisheye::read_video_lenses(video).map_err(fail)?;
     // The lens images' size: the frames' height.
     let names = read("image_names.txt")?;
     let source = names
@@ -892,8 +905,8 @@ pub fn calibrate_insv_lenses(
         .ok_or_else(|| fail("empty image_names.txt".into()))?;
     let (_, size) = image::image_dimensions(source).map_err(|e| fail(format!("{source}: {e}")))?;
     let mut models = [
-        FisheyeLens::from_insv(front, size),
-        FisheyeLens::from_insv(back, size),
+        FisheyeLens::from_video(&front, size),
+        FisheyeLens::from_video(&back, size),
     ];
     if let Some(prior) = &cfg.insv_lenses {
         models = prior.apply(&models, size);
@@ -1401,23 +1414,35 @@ fn write_streamed_working_images(
 /// frame at a time: only the frames being cut are in memory, not every
 /// frame and face. The frames are scaled for the faces to be at most
 /// `max_size`, at most the lenses' resolution on their axes; frames of
-/// another size than the most common are dropped. Returns the frames kept,
-/// the faces' labels and paths, and the faces' side.
+/// another size than the most common are dropped. With masks (of the
+/// frames), each face takes its part of its frame's as alpha 0 and as a
+/// mask of its own, `face_masks/frame_{i}.png` beside `dir`. Returns the
+/// frames kept, the faces' labels and paths, the faces' side and their
+/// masks.
 #[allow(clippy::type_complexity)]
 fn write_lens_faces(
     files: Vec<PathBuf>,
-    lenses: &[visloc_io::insv::InsvLens],
+    lenses: &[dual_fisheye::VideoLens],
     cfg: &PhotoSfmConfig,
     dir: &Path,
     log: &mut dyn FnMut(&str),
-) -> Result<(Vec<PathBuf>, Vec<String>, Vec<PathBuf>, u32), EurocError> {
+) -> Result<
+    (
+        Vec<PathBuf>,
+        Vec<String>,
+        Vec<PathBuf>,
+        u32,
+        Option<ImageMasks>,
+    ),
+    EurocError,
+> {
     let t0 = std::time::Instant::now();
     // The side of the faces at a lens image's resolution on its axis, for a
     // frame `height` pixels high.
     let natural_face = |height: u32| -> u32 {
         lenses
             .iter()
-            .map(|lens| dual_fisheye::natural_face_size(&FisheyeLens::from_insv(lens, height)))
+            .map(|lens| dual_fisheye::natural_face_size(&FisheyeLens::from_video(lens, height)))
             .max()
             .unwrap_or(height)
     };
@@ -1464,13 +1489,27 @@ fn write_lens_faces(
     let faces = dual_fisheye::lens_face_rotations();
     let mut lens_models: Vec<FisheyeLens> = lenses
         .iter()
-        .map(|l| FisheyeLens::from_insv(l, height))
+        .map(|l| FisheyeLens::from_video(l, height))
         .collect();
     if let (Some(cal), [front, back]) = (&cfg.insv_lenses, lens_models.as_slice()) {
         lens_models = cal.apply(&[front.clone(), back.clone()], height).to_vec();
     }
     let per_frame = lens_models.len() * faces.len();
     let path = |i: usize| dir.join(format!("frame_{i:05}.png"));
+    let frame_masks = ImageMasks::new(
+        cfg.mask_dir.as_deref(),
+        cfg.camera_mask.as_deref(),
+        &files,
+        cfg.mask_flip,
+    )?;
+    let masks_dir = dir.with_file_name("face_masks");
+    if let Some(masks) = &frame_masks {
+        log(&format!("masks: {}, of the frames", masks.describe()));
+        std::fs::create_dir_all(&masks_dir).map_err(|source| EurocError::Io {
+            path: masks_dir.clone(),
+            source,
+        })?;
+    }
     files
         .par_iter()
         .enumerate()
@@ -1485,12 +1524,40 @@ fn write_lens_faces(
             } else {
                 resize_triangle(&frame, width, height)
             };
+            // White where masked out, to be cut like the frame.
+            let masked = frame_masks
+                .as_ref()
+                .map(|m| m.load(f, width, height))
+                .transpose()?
+                .map(|m| {
+                    image::RgbImage::from_fn(width, height, |x, y| {
+                        let out = m[y as usize * width as usize + x as usize];
+                        image::Rgb([if out { 255 } else { 0 }; 3])
+                    })
+                });
             for (l, (lens, x0)) in lens_models.iter().zip([0, width - height]).enumerate() {
-                let half = image::imageops::crop_imm(&frame, x0, 0, height, height).to_image();
+                let half_of = |img: &image::RgbImage| {
+                    image::imageops::crop_imm(img, x0, 0, height, height).to_image()
+                };
+                let half = half_of(&frame);
+                let half_masked = masked.as_ref().map(half_of);
                 for (k, (_, r)) in faces.iter().enumerate() {
                     let face = dual_fisheye::lens_face(&half, lens, r, size);
                     let i = per_frame * f + faces.len() * l + k;
-                    save_working_image(&face, &path(i), cfg.mask_black, None)?;
+                    // Out if any of the frame pixels it blends is.
+                    let left_out: Option<Vec<bool>> = half_masked.as_ref().map(|m| {
+                        let cut = dual_fisheye::lens_face(m, lens, r, size);
+                        cut.pixels().map(|p| p[0] > 0).collect()
+                    });
+                    save_working_image(&face, &path(i), cfg.mask_black, left_out.as_deref())?;
+                    if let Some(out) = left_out {
+                        let file = masks_dir.join(format!("frame_{i:05}.png"));
+                        let kept = out.iter().map(|&o| if o { 0 } else { 255 }).collect();
+                        image::GrayImage::from_raw(size, size, kept)
+                            .expect("one value per pixel")
+                            .save(&file)
+                            .map_err(|source| EurocError::Image { path: file, source })?;
+                    }
                 }
             }
             Ok(())
@@ -1511,12 +1578,15 @@ fn write_lens_faces(
         dims.len() - files.len(),
         t0.elapsed().as_secs_f64()
     ));
-    let paths = (0..labels.len()).map(path).collect();
-    Ok((files, labels, paths, size))
+    let paths: Vec<PathBuf> = (0..labels.len()).map(path).collect();
+    let face_masks = frame_masks
+        .map(|_| ImageMasks::find(&masks_dir, &paths, false))
+        .transpose()?;
+    Ok((files, labels, paths, size, face_masks))
 }
 
 /// The images in `dir` (by extension, [`IMAGE_EXTENSIONS`]), sorted.
-fn list_images(dir: &Path) -> Result<Vec<PathBuf>, EurocError> {
+pub(crate) fn list_images(dir: &Path) -> Result<Vec<PathBuf>, EurocError> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|source| EurocError::Io {
             path: dir.to_path_buf(),
@@ -2034,10 +2104,10 @@ pub fn build_photo_dataset(
         ));
     }
     if cfg.mask_dir.is_some() || any_camera_mask {
-        if cfg.equirect || cfg.insv.is_some() {
+        if cfg.equirect {
             return Err(EurocError::Sfm(
-                "masks: not supported with equirect or insv, whose images are cut from the \
-                 photos; drop mask_dir (--masks) and camera_mask (--camera-mask)"
+                "masks: not supported with equirect, whose images are cut from the photos; \
+                 drop mask_dir (--masks) and camera_mask (--camera-mask)"
                     .into(),
             ));
         }
@@ -2054,7 +2124,7 @@ pub fn build_photo_dataset(
         }
     }
     // The lenses of dual-fisheye frames, from the video's metadata.
-    let lenses: Option<Vec<visloc_io::insv::InsvLens>> = match &cfg.insv {
+    let lenses: Option<[dual_fisheye::VideoLens; 2]> = match &cfg.insv {
         None => None,
         Some(_) if cfg.equirect => {
             return Err(EurocError::Sfm(
@@ -2067,26 +2137,10 @@ pub fn build_photo_dataset(
             ))
         }
         Some(path) => {
-            let t = visloc_io::insv::read_insv_telemetry(path)
+            let (lenses, what) = dual_fisheye::read_video_lenses(path)
                 .map_err(|e| EurocError::Sfm(format!("insv: {e}")))?;
-            if t.lenses.len() != 2 {
-                return Err(EurocError::Sfm(format!(
-                    "insv: no lens calibration in {}'s metadata (decoded for the X5's layout; \
-                     docs/insta360_lens.md)",
-                    path.display()
-                )));
-            }
-            log(&format!(
-                "insv: {} lenses, xi {:.2}, fx {:.1} / {:.1}, image circles {:.1} / {:.1} px \
-                 (calibration pixels)",
-                t.camera.as_deref().unwrap_or("Insta360"),
-                t.lenses[0].xi,
-                t.lenses[0].fx,
-                t.lenses[1].fx,
-                t.lenses[0].circle_radius,
-                t.lenses[1].circle_radius
-            ));
-            Some(t.lenses)
+            log(&format!("insv: {what}"));
+            Some(lenses)
         }
     };
     // The working images, `out_dir/images/frame_{i}.png`. Image `i` comes
@@ -2112,8 +2166,12 @@ pub fn build_photo_dataset(
     // pixels are written once the camera is known, below).
     let mut streamed_f35: Option<Vec<Option<f64>>> = None;
     let listed = files.len();
+    // The masks of the lens faces, cut with them.
+    let mut face_masks: Option<ImageMasks> = None;
     let (files, labels, work, width, height, panoramas) = if let Some(lenses) = &lenses {
-        let (files, labels, paths, size) = write_lens_faces(files, lenses, cfg, &images_out, log)?;
+        let (files, labels, paths, size, cut) =
+            write_lens_faces(files, lenses, cfg, &images_out, log)?;
+        face_masks = cut;
         (files, labels, WorkImages::Disk(paths), size, size, None)
     } else if cfg.equirect {
         let (files, decoded, width, height) = load_photos(files, cfg, log)?;
@@ -2202,16 +2260,21 @@ pub fn build_photo_dataset(
     }
     // The masks of the images kept (`load_photos` drops some), one decoded
     // when its image is processed.
-    let masks = ImageMasks::with_lenses(
-        cfg.mask_dir.as_deref(),
-        &camera_masks,
-        &image_lenses,
-        &files,
-        cfg.mask_flip,
-    )?;
-    if let Some(masks) = &masks {
-        log(&format!("masks: {}", masks.describe()));
-    }
+    let masks = if lenses.is_some() {
+        face_masks
+    } else {
+        let masks = ImageMasks::with_lenses(
+            cfg.mask_dir.as_deref(),
+            &camera_masks,
+            &image_lenses,
+            &files,
+            cfg.mask_flip,
+        )?;
+        if let Some(masks) = &masks {
+            log(&format!("masks: {}", masks.describe()));
+        }
+        masks
+    };
     let n = work.len();
     let long = width.max(height) as f64;
     let mut f35s: Vec<f64> = match (&work, &streamed_f35) {
@@ -2818,6 +2881,18 @@ pub fn build_photo_dataset(
             }
         }
     });
+    // The CPU matcher's codebook, fitted to images spread over the set when
+    // the first pairs are matched on the CPU.
+    let codebook = std::sync::OnceLock::new();
+    let fit_codebook = || {
+        if cfg.exact_cpu_match || !byte_scale {
+            return None;
+        }
+        let take = n.min(CODEBOOK_IMAGES);
+        let owned: Vec<_> = (0..take).map(|k| descriptors(k * n / take)).collect();
+        let sets: Vec<&[Vec<f32>]> = owned.iter().map(|d| d.as_ref()).collect();
+        CellCodebook::train(&sets, CellConfig::default())
+    };
     let mut pairwise: Vec<PairwiseMatches> = Vec::new();
     let (mut match_s, mut verify_s) = (0.0f64, 0.0f64);
     // Verified matches of one matched chunk, and the CPU time spent.
@@ -2889,10 +2964,22 @@ pub fn build_photo_dataset(
                     Err(e) => eprintln!("GPU matching failed ({e}); this chunk on the CPU"),
                 }
             }
-            // The descriptors of the chunk's images, as f32 for this chunk.
+            // The chunk's images: in the codebook's cells, or as f32.
             let mut used: Vec<usize> = pairs.iter().flat_map(|&(i, j)| [i, j]).collect();
             used.sort_unstable();
             used.dedup();
+            if let Some(codebook) = codebook.get_or_init(fit_codebook) {
+                let indexed: std::collections::HashMap<usize, CellIndex> = used
+                    .par_iter()
+                    .map(|&i| (i, codebook.index(&descriptors(i))))
+                    .collect();
+                return pairs
+                    .par_iter()
+                    .map(|&(i, j)| {
+                        codebook.match_cross_checked(&indexed[&i], &indexed[&j], Some(0.8))
+                    })
+                    .collect();
+            }
             let sets: std::collections::HashMap<usize, std::borrow::Cow<'_, [Vec<f32>]>> =
                 used.par_iter().map(|&i| (i, descriptors(i))).collect();
             pairs
@@ -2920,6 +3007,12 @@ pub fn build_photo_dataset(
     if let Some((v, secs)) = pending.take().map(verify) {
         pairwise.extend(v);
         verify_s += secs;
+    }
+    if let Some(Some(codebook)) = codebook.get() {
+        log(&format!(
+            "cpu matching: through a codebook of {} cells (--exact-match compares every descriptor pair)",
+            codebook.cell_count()
+        ));
     }
     log(&format!(
         "verified pairs beyond the {}-image window: {}",
@@ -3132,7 +3225,10 @@ pub fn build_photo_dataset(
     // Metric scale from an IMU log, applied before anything is built from
     // the model (points, cube-face poses, training views, sparse/0).
     let mut metric_scale = None;
-    if let Some(imu) = cfg.imu.as_ref().or(cfg.insv.as_ref()) {
+    // An `.osv` does so only when asked (`imu`): how well its IMU does is
+    // not known yet (docs/osmo360.md).
+    let video_imu = cfg.insv.as_ref().filter(|v| !dual_fisheye::is_osv(v));
+    if let Some(imu) = cfg.imu.as_ref().or(video_imu) {
         // The faces' rotations (face frame to source frame).
         let face_rotations: Vec<Matrix3<f64>> = match per_source {
             10 => dual_fisheye::rig_face_rotations().to_vec(),
@@ -4390,7 +4486,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("visloc_masks_{tag}_{}", std::process::id()));
         let images = room_photos(&root);
         // Edges in the 240 x 180 working images; the masks are 960 x 720.
-        let edges: Vec<u32> = (0..6).map(|k| 96 + 12 * k).collect();
+        // Further left, no pair with the parallax to start a model from
+        // keeps the matches to.
+        let edges: Vec<u32> = (0..6).map(|k| 132 + 12 * k).collect();
         let native: Vec<u32> = edges.iter().map(|e| 4 * e).collect();
         edge_masks(&root.join("masks"), 960, 720, &native, false);
         let mut cfg = super::PhotoSfmConfig {
@@ -5155,8 +5253,93 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("not supported with equirect or insv"), "{err}");
+        assert!(err.contains("not supported with equirect"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A dual-fisheye frame's masks reach the lens faces through the lenses:
+    /// what a frame's own mask or the camera mask hides (painted white in
+    /// the frames here) is gone from every face, and little else is.
+    #[test]
+    fn the_masks_of_dual_fisheye_frames_are_cut_with_the_faces() {
+        use crate::dual_fisheye::VideoLens;
+        let root = std::env::temp_dir().join(format!("visloc_face_masks_{}", std::process::id()));
+        let (images, own, out) = (root.join("frames"), root.join("own"), root.join("images"));
+        for d in [&images, &own, &out] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let size = 400u32;
+        // A lens image 200° across, k = 0: the radius is f times the angle.
+        let lens = VideoLens::Dji(visloc_io::osv::OsvLens {
+            fx: 1100.0,
+            fy: 1100.0,
+            cx: 1920.0,
+            cy: 1920.0,
+            radial: [0.0; 5],
+            width: 3840.0,
+            height: 3840.0,
+            lens_from_body: None,
+        });
+        // The camera mask: the bottom of the front lens. Frame 1's own: a
+        // block of the back lens.
+        let camera = |x: u32, y: u32| x < size && y >= 320;
+        let block =
+            |x: u32, y: u32| (size + 150..size + 260).contains(&x) && (90..220).contains(&y);
+        let mask = |f: &dyn Fn(u32, u32) -> bool, path: &Path| {
+            image::GrayImage::from_fn(2 * size, size, |x, y| {
+                image::Luma([if f(x, y) { 0 } else { 255 }])
+            })
+            .save(path)
+            .unwrap();
+        };
+        mask(&camera, &root.join("camera.png"));
+        let mut files = Vec::new();
+        for k in 0..2 {
+            let hidden = |x, y| camera(x, y) || (k == 1 && block(x, y));
+            let file = images.join(format!("{k:06}.png"));
+            image::RgbImage::from_fn(2 * size, size, |x, y| {
+                image::Rgb(if hidden(x, y) { [255; 3] } else { [40; 3] })
+            })
+            .save(&file)
+            .unwrap();
+            files.push(file);
+            mask(
+                &|x, y| k == 1 && block(x, y),
+                &own.join(format!("{k:06}.png")),
+            );
+        }
+        let cfg = super::PhotoSfmConfig {
+            mask_dir: Some(own),
+            camera_mask: Some(root.join("camera.png")),
+            ..Default::default()
+        };
+        let lenses = [lens.clone(), lens];
+        let (_, _, paths, face, masks) =
+            super::write_lens_faces(files, &lenses, &cfg, &out, &mut |_: &str| {}).unwrap();
+        let masks = masks.expect("masks");
+        assert_eq!(paths.len(), 20);
+        let mut left_out = Vec::new();
+        for (i, path) in paths.iter().enumerate() {
+            let img = image::open(path).unwrap().into_rgba8();
+            let sift = masks.load(i, face, face).unwrap();
+            let mut n = 0;
+            for (p, &m) in img.pixels().zip(&sift) {
+                assert_eq!(p[3] == 0, m, "face {i}: SIFT's mask is the training's");
+                // Any trace of the white is masked out, and only that.
+                assert_eq!(p[0] > 41, m && p[0] > 41, "face {i}: {p:?}");
+                assert!(!m || p[0] >= 40, "face {i}: {p:?}");
+                n += usize::from(m && p[0] <= 41);
+            }
+            assert!(n < 4 * face as usize, "face {i}: {n} px masked for nothing");
+            left_out.push(sift.iter().filter(|&&m| m).count());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        // Both frames' front lenses lose the same pixels, most of them from
+        // the face looking down; only frame 1's back lens loses any.
+        assert_eq!(left_out[..5], left_out[10..15]);
+        assert!(left_out[4] > 0 && left_out[3] == 0, "{left_out:?}");
+        assert!(left_out[5..10].iter().all(|&n| n == 0), "{left_out:?}");
+        assert!(left_out[15] > 1000, "{left_out:?}");
     }
 
     #[test]
@@ -5202,7 +5385,7 @@ mod tests {
         edge_masks(&masks, PHOTO_W, PHOTO_W, &[300; 6], false);
         let err = fails(&cfg, "aspect");
         assert!(err.contains("not the aspect"), "{err}");
-        // Flip without masks, and masks with equirect or insv.
+        // Flip without masks, and masks with equirect.
         let err = fails(
             &super::PhotoSfmConfig {
                 mask_flip: true,
@@ -5218,15 +5401,7 @@ mod tests {
             },
             "equirect",
         );
-        assert!(err.contains("not supported with equirect or insv"), "{err}");
-        let err = fails(
-            &super::PhotoSfmConfig {
-                insv: Some(PathBuf::from("/no/such/video.insv")),
-                ..cfg.clone()
-            },
-            "insv",
-        );
-        assert!(err.contains("not supported with equirect or insv"), "{err}");
+        assert!(err.contains("not supported with equirect"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

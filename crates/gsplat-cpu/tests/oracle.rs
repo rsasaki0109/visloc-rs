@@ -6,7 +6,10 @@ use visloc_gsplat_core::backward::{render_backward, render_f64};
 use visloc_gsplat_core::camera::{CameraView, PinholeCamera};
 use visloc_gsplat_core::gaussian::{Gaussian, Scene};
 use visloc_gsplat_cpu::model::{Model, NSH};
-use visloc_gsplat_cpu::train::{render, tri, view_gauss_newton};
+use visloc_gsplat_cpu::train::{
+    image_loss, masked_image_loss, render, tri, view_gauss_newton, AdamConfig, Loss, TrainView,
+    Trainer,
+};
 
 fn scene(degree: u32) -> Scene {
     let rest = 3 * (((degree + 1) * (degree + 1)) as usize - 1);
@@ -304,4 +307,75 @@ fn refine_weight_leaves_gradients_alone() {
         }
         assert!(y[B_STAT] >= 0.0);
     }
+}
+
+/// Pixels a mask leaves out add nothing to the loss, get no gradient and do
+/// not move the scene, whatever they show.
+#[test]
+fn masked_pixels_do_not_train() {
+    let (model, view) = (Model::from_scene(&scene(1)), view());
+    let (w, h) = (40usize, 32usize);
+    let truth = vec![[0.3f32, 0.5, 0.2]; w * h];
+    let valid: Vec<bool> = (0..w * h).map(|p| p % w < 18 || p / w > 20).collect();
+    // The same photo with something else in the hidden pixels.
+    let mut other = truth.clone();
+    for (c, _) in other.iter_mut().zip(&valid).filter(|(_, &v)| !v) {
+        *c = [1.0, 0.0, 0.9];
+    }
+
+    let image = render(&model, &view, [0.0; 3]).raster.image;
+    let v = TrainView::with_mask(view, &other, Some(&valid));
+    assert!(v.masked);
+    for loss in [Loss::L1, Loss::L2] {
+        let (total, d) = masked_image_loss(&image, &v.gt, &v.gt_packed, loss);
+        let (_, all) = image_loss(&image, &v.gt, loss);
+        let mut want = 0.0f64;
+        for (p, &ok) in valid.iter().enumerate() {
+            for c in 3 * p..3 * p + 3 {
+                assert_eq!(d[c], if ok { all[c] } else { 0.0 });
+                let r = (image[c] - v.gt[c]) as f64;
+                want += match loss {
+                    _ if !ok => 0.0,
+                    Loss::L1 => r.abs(),
+                    Loss::L2 => r * r,
+                };
+            }
+        }
+        want /= image.len() as f64;
+        assert!((total - want).abs() < 1e-6 * want, "{total} vs {want}");
+    }
+
+    // A half-resolution pixel is left out with any of its four.
+    let packed = v.downsampled(2).2;
+    for (p, c) in packed.iter().enumerate() {
+        let (x, y) = (2 * (p % 20), 2 * (p / 20));
+        let keep = [0, 1, w, w + 1].iter().all(|o| valid[y * w + x + o]);
+        assert_eq!(c >> 24 == 255, keep, "{p}");
+    }
+
+    let train = |rgb: &[[f32; 3]], valid: Option<&[bool]>| {
+        let views = vec![TrainView::with_mask(view, rgb, valid)];
+        let mut tr = Trainer::new(Model::from_scene(&scene(1)), views, [0.0; 3]);
+        tr.extent = 1.0;
+        tr.loss = Loss::L1;
+        for step in 0..5 {
+            tr.adam_step(0, step, 5, &AdamConfig::default());
+        }
+        tr.sync();
+        tr.model.geo
+    };
+    let masked = train(&truth, Some(&valid));
+    assert_eq!(masked, train(&other, Some(&valid)));
+    assert_ne!(masked, train(&other, None));
+    // With D-SSIM too, a photo masked out whole moves nothing.
+    let views = vec![TrainView::with_mask(
+        view,
+        &other,
+        Some(&vec![false; w * h]),
+    )];
+    let mut tr = Trainer::new(Model::from_scene(&scene(1)), views, [0.0; 3]);
+    (tr.extent, tr.loss, tr.ssim_weight) = (1.0, Loss::L1, 0.2);
+    let before = tr.model.geo.clone();
+    assert_eq!(tr.adam_step(0, 0, 5, &AdamConfig::default()), 0.0);
+    assert_eq!(tr.model.geo, before);
 }

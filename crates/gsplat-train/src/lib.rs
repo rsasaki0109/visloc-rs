@@ -14,7 +14,8 @@
 //! - [`dual_fisheye`]: pinhole faces cut from an Insta360's two lenses.
 //! - `masks` (feature `euroc`): per-image masks that keep SIFT keypoints off an
 //!   operator or a monopod.
-//! - `trainer` (feature `gpu`): the on-device training loop.
+//! - `people` (feature `people`): those masks for the people in the images.
+//! - `trainer` (feature `trainer`, part of `gpu`): the on-device training loop.
 //! - `mesh` (feature `gpu`): TSDF fusion of rendered depth + surface nets.
 //!
 //! Scoring every method's splat with the same renderer, split and metric keeps
@@ -29,14 +30,19 @@ pub mod equirect;
 pub mod euroc;
 pub mod init;
 pub mod live_view;
-#[cfg(any(feature = "gpu", feature = "host-loss"))]
+#[cfg(any(feature = "trainer", feature = "host-loss"))]
 pub mod loss;
 #[cfg(feature = "euroc")]
 pub mod masks;
 #[cfg(feature = "mesh")]
 pub mod mesh;
 pub mod metrics;
+#[cfg(feature = "people")]
+pub mod people;
 #[cfg(feature = "euroc")]
 pub mod photos;
-#[cfg(feature = "gpu")]
+pub mod pose_opt;
+pub mod reference;
+#[cfg(feature = "trainer")]
 pub mod trainer;
+pub mod video_frames;

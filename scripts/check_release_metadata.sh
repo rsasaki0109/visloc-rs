@@ -20,6 +20,8 @@ visloc-slam
 visloc-basalt
 visloc-objects
 visloc-navigation
+visloc-map-localize
+visloc-doctor
 visloc-gsplat-core
 visloc-gsplat-render
 visloc-sift-gpu
@@ -49,10 +51,12 @@ pipelines/fusion/Cargo.toml
 pipelines/basalt/Cargo.toml
 pipelines/objects/Cargo.toml
 pipelines/navigation/Cargo.toml
+pipelines/map-localize/Cargo.toml
+pipelines/doctor/Cargo.toml
 "
 
 echo "Checking workspace release metadata"
-grep_normalized '^version = "0.5.0"$' Cargo.toml
+grep_normalized '^version = "0.7.0"$' Cargo.toml
 grep_normalized '^rust-version = "1.88"$' Cargo.toml
 grep_normalized '^license = "MIT OR Apache-2.0"$' Cargo.toml
 grep_normalized '^repository = "https://github.com/rsasaki0109/visloc-rs"$' Cargo.toml

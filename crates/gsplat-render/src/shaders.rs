@@ -61,6 +61,18 @@ pub fn rasterize_backward_variant(geo: bool) -> Kernel {
     )
 }
 
+/// `rasterize_backward` without subgroup operations, for a device with
+/// `workgroup_bytes` of workgroup memory (more takes larger batches). It has
+/// no geometry variant.
+pub fn rasterize_backward_portable(workgroup_bytes: u32) -> Kernel {
+    let body = include_str!("shaders/rasterize_backward_portable.wgsl");
+    let batch = if workgroup_bytes >= 32 * 1024 { 8 } else { 4 };
+    build(
+        "rasterize_backward",
+        &body.replace("const K: u32 = 4u;", &format!("const K: u32 = {batch}u;")),
+    )
+}
+
 pub fn project_backward() -> Kernel {
     project_backward_variant(false)
 }
@@ -155,6 +167,8 @@ mod tests {
         let kernels = [
             rasterize_backward_variant(false),
             rasterize_backward_variant(true),
+            rasterize_backward_portable(16 * 1024),
+            rasterize_backward_portable(32 * 1024),
             project_backward_variant(false),
             project_backward_variant(true),
             project_geo(),

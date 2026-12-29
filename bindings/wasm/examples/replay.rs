@@ -7,9 +7,10 @@
 //!
 //! ```text
 //! cargo run --release --example replay -- <file.vrec> [--td-ms 0] [--noise-scale 1] \
-//!     [--bias-scale 1] [--fx F] [--no-watchdog] [--no-still-start] \
+//!     [--bias-scale 1] [--fx F] [--no-watchdog] [--no-still-start] [--no-still-hold] \
 //!     [--set config.key=json ...] [--print-every 30] [--out traj.csv] \
-//!     [--tracks-out tracks.csv] [--skip-s 0.5] [--max-s 3] [--every 2] [--gpu] [--estimate-every 2] [--max-speed 3]
+//!     [--tracks-out tracks.csv] [--skip-s 0.5] [--max-s 3] [--every 2] [--gpu] [--estimate-every 2] [--max-speed 3] \
+//!     [--max-blind 1] [--gyro-jitter-power 3]
 //! ```
 //!
 //! `--bias-scale` scales only the bias random walks (on top of
@@ -18,7 +19,10 @@
 //! sensors run before tracking starts); `--max-s` stops that many seconds
 //! later. `--every 2` tracks every other frame (a 60 fps recording at 30 Hz,
 //! as the page tracks when filming at 60 fps without tracking at 60 Hz).
-//! `--no-still-start` starts without waiting for a still phone.
+//! `--no-still-start` starts without waiting for a still phone;
+//! `--no-still-hold` adds no zero velocity while the phone is held still.
+//! `--max-blind 1` starts over after a second without landmarks, as the floor
+//! plan's page does (without carrying the speed over).
 //! `--gpu` runs the frontend on the GPU (`src/gpu_flow.rs`), as the page can.
 //! `--out` writes one row per frame (pose, velocity, biases, tracks,
 //! landmarks in view, status); `--tracks-out` one row per tracked point
@@ -48,9 +52,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut max_s = f64::INFINITY;
     let mut step = 1usize;
     let mut still_start = true;
+    let mut still_hold = true;
     let mut gpu = false;
     let mut estimate_every: Option<u32> = None;
     let mut max_speed: Option<f64> = None;
+    let mut max_blind: Option<f64> = None;
+    let mut gyro_jitter_power: Option<i32> = None;
     let mut gpu_split = [0.0f64; 3];
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
@@ -60,9 +67,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--fx" => fx = Some(next()?.parse::<f64>()?),
             "--no-watchdog" => watchdog = false,
             "--no-still-start" => still_start = false,
+            "--no-still-hold" => still_hold = false,
             "--gpu" => gpu = true,
             "--estimate-every" => estimate_every = Some(next()?.parse()?),
             "--max-speed" => max_speed = Some(next()?.parse()?),
+            "--max-blind" => max_blind = Some(next()?.parse()?),
+            "--gyro-jitter-power" => gyro_jitter_power = Some(next()?.parse()?),
             "--print-every" => every = next()?.parse()?,
             "--set" => {
                 let kv = next()?;
@@ -119,11 +129,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = Session::new(rig, overrides)?;
     session.watchdog.enabled = watchdog;
     session.still_start.enabled = still_start;
+    session.still_hold.enabled = still_hold;
     if let Some(every) = estimate_every {
         session.estimate_every = every;
     }
     if let Some(speed) = max_speed {
         session.watchdog.max_speed_m_s = speed;
+    }
+    if let Some(seconds) = max_blind {
+        session.watchdog.max_blind_s = seconds;
+        session.watchdog.carry_over = false;
+    }
+    if let Some(power) = gyro_jitter_power {
+        session.gyro_jitter_power = power;
     }
     if gpu {
         let ctx = visloc_wasm::gpu_flow::GpuContext::new_blocking()?;
@@ -136,11 +154,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut connected, mut tracks, mut tracking) = (Vec::new(), Vec::new(), 0usize);
     let (mut coasting, mut coast_run, mut longest_coast) = (0usize, 0usize, 0usize);
     let mut csv = String::from(
-        "t,x,y,z,qw,qx,qy,qz,vx,vy,vz,bgx,bgy,bgz,bax,bay,baz,tracks,connected,imu_samples,keyframe,status\n",
+        "t,x,y,z,qw,qx,qy,qz,vx,vy,vz,bgx,bgy,bgz,bax,bay,baz,tracks,connected,imu_samples,keyframe,status,held\n",
     );
     let mut tracks_csv = String::from("frame,t_ns,track_id,x,y\n");
     let mut rejects = std::collections::BTreeMap::<String, usize>::new();
     let mut tracked_on = 0usize;
+    let mut held = 0usize;
     let (mut path_len, mut last): (f64, Option<nalgebra::Vector3<f64>>) = (0.0, None);
     let started = Instant::now();
     let first_frame_ns = rec.frame_times_ns.first().copied().unwrap_or(0);
@@ -187,6 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *rejects.entry(reason.clone()).or_default() += n;
         }
         tracking += usize::from(matches!(u.status, Status::Tracking));
+        held += usize::from(u.held);
         if matches!(u.status, Status::Coasting) {
             coasting += 1;
             coast_run += 1;
@@ -230,7 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             u.state.accel_bias_m_s2,
         );
         csv.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{status}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{status},{}\n",
             u.timestamp_ns,
             p.x,
             p.y,
@@ -251,7 +271,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             u.tracks.len(),
             u.connected,
             u.imu_samples,
-            u8::from(u.is_keyframe)
+            u8::from(u.is_keyframe),
+            u8::from(u.held)
         ));
         if tracks_out.is_some() {
             for &(id, x, y) in &u.tracks {
@@ -305,6 +326,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
     println!("tracks dropped per frame: {}", dropped.join(", "));
+    println!(
+        "still hold: {held} frames ({:.0}%)",
+        100.0 * held as f64 / n as f64
+    );
     if let Some(path) = tracks_out {
         std::fs::write(path, tracks_csv)?;
     }

@@ -2,14 +2,15 @@
 //!
 //! ```text
 //! cargo run --release -p visloc-gsplat-train --features gpu,euroc --example gsplat_photos -- \
-//!     (--images <folder> | --insv VIDEO.insv) --out <work dir> [--steps 30000] [--max-size 1600] [--focal PX] \
+//!     (--images <folder> | --video VIDEO | --insv VIDEO.insv | --osv VIDEO.OSV) --out <work dir> [--steps 30000] [--max-size 1600] [--focal PX] \
 //!     [--principal-point CX,CY] [--camera "MODEL W H PARAMS..."] \
 //!     [--back-images <folder> --back-camera "MODEL W H PARAMS..." [--back-camera-mask MASK.png]] \
 //!     [--no-mesh] [--normal-weight 0.005] [--appearance] [--exhaustive-max 300] [--window 20]
-//!     [--retrieval 30] [--max-keypoints 8192] [--sift-opt key=value ...] [--match-f32] [--mask-black 12] \
+//!     [--retrieval 30] [--max-keypoints 8192] [--sift-opt key=value ...] [--match-f32] [--exact-match] [--mask-black 12] \
 //!     [--max-angle 100] [--stream-images] [--sift-threads N] [--masks <folder>] [--camera-mask MASK.png] [--flip-mask]
 //!     [--cpu] [--cpu-sift] [--no-complete-model] [--gpu-ba] [--equirect [--equirect-independent-faces | --equirect-native]]
 //!     [--frame-step 10] [--insv-calibrate | --insv-lenses lenses.txt] [--imu FILE [--imu-frame-period S]]
+//!     [--video-fps 3 | --density low|medium|dense] [--sharpest-of 3]
 //!     [--viewer [HOST:]PORT [--viewer-hold]]
 //! ```
 //!
@@ -39,6 +40,12 @@
 //! panoramas themselves as equirectangular cameras instead, and poses the
 //! faces for training from them. Without `--equirect`, a folder of
 //! panoramas gets a warning: the pinhole model cannot fit them.
+//! `--video` takes an ordinary video instead of `--images`: it is sampled
+//! with ffmpeg at `--video-fps` (or `--density`) times `--sharpest-of`
+//! frames a second, and the sharpest of every `--sharpest-of` consecutive
+//! frames is kept in `<out>/frames`, scaled to `--max-size` unless
+//! `--equirect` (kept and
+//! reused by later runs; `visloc_gsplat_train::video_frames`).
 //! `--insv` takes an Insta360's dual-fisheye frames instead (both lenses
 //! side by side, e.g. ffmpeg's `hstack` of the video's two streams): each
 //! lens is cut into five 90° faces with the lens calibration in the video's
@@ -51,6 +58,9 @@
 //! calibrated (`<out>/lenses.txt`), then with the faces cut from the
 //! calibrated lenses; `--insv-lenses` takes such a `lenses.txt` instead
 //! (docs/insta360_lens.md).
+//! `--osv` does the same with a DJI Osmo 360's `.OSV` (docs/osmo360.md;
+//! `--osv-calibrate` and `--osv-lenses` likewise), except that its IMU
+//! scales the model only if `--imu` names the video too.
 //!
 //! SfM from `visloc_gsplat_train::photos` (EXIF focal, SIFT, GPU matching,
 //! the COLMAP-port mapper, intrinsics refinement), brush-strategy training,
@@ -63,8 +73,9 @@ use std::time::Instant;
 use visloc_gsplat_core::ply::save_ply;
 use visloc_gsplat_render::GpuContext;
 use visloc_gsplat_train::dataset::load_view_rgb_mask;
-use visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames;
-use visloc_gsplat_train::dual_fisheye::LensCalibration;
+use visloc_gsplat_train::dual_fisheye::{
+    extract_dual_fisheye_frames, is_osv, read_video_lenses, LensCalibration,
+};
 use visloc_gsplat_train::init::seed_scene;
 use visloc_gsplat_train::live_view::{viewer_addr, LiveStatus, LiveView, LiveViewConfig};
 use visloc_gsplat_train::mesh::{extract_from_splat, MeshOptions};
@@ -73,10 +84,13 @@ use visloc_gsplat_train::photos::{
     build_photo_dataset, calibrate_insv_lenses, parse_camera_row, BackLens, PhotoSfmConfig,
 };
 use visloc_gsplat_train::trainer::{TrainConfig, Trainer};
+use visloc_gsplat_train::video_frames::{video_frames, VideoFrameOptions, VideoFrames};
 
 const USAGE: &str = "\
 usage: gsplat_photos --images <folder> --out <work dir> [options]
+       gsplat_photos --video <VIDEO> --out <work dir> [options]
        gsplat_photos --insv <VIDEO.insv> --out <work dir> [options]
+       gsplat_photos --osv <VIDEO.OSV> --out <work dir> [options]
 
 A folder of photos -> camera poses (COLMAP model in <out>/sparse/0),
 3D Gaussian splats (<out>/scene.ply) and a mesh (<out>/mesh.ply).
@@ -95,10 +109,14 @@ training:
   --masks DIR              per-image masks (PNG, zero = masked out; photo a.jpg's mask is
                            DIR/a.jpg.png or DIR/a.png, resized to the working images but of
                            their aspect): no SIFT keypoint is kept on a masked-out pixel, and
-                           the pixels are left out of the loss. Every photo needs a mask
-  --camera-mask FILE       one such mask for every photo (of their aspect), for what moves
+                           the pixels are left out of the loss. Every photo needs a mask.
+                           With --insv or --osv: a mask per dual-fisheye frame in <out>/frames
+  --camera-mask FILE       one such mask for every photo or frame (of their aspect), for what moves
                            with the camera (a tripod, a monopod); with --masks, a pixel is
                            masked out where either mask has it out
+  --mask-people MODEL.onnx mask the people and the bags with them in every photo or frame, with
+                           an RF-DETR Seg model (needs --features people and ONNX Runtime,
+                           docs/photos_to_splat.md); the masks are kept in <out>/people_masks
   --flip-mask              with --masks or --camera-mask: 255 is masked out instead, 0 kept
 SfM:
   --max-size 1600          longest image side
@@ -133,7 +151,17 @@ SfM:
                            many as fit in half the machine's memory (at least 1)
   --sift-opt key=value     extra SIFT settings (repeatable)
   --match-f32              match f32 descriptors instead of COLMAP's u8 ones
+  --exact-match            on the CPU, compare every descriptor pair (slower)
   --no-complete-model      leave the largest model as the mapper built it
+video:
+  --video FILE             the photos are this video's frames (any format ffmpeg reads),
+                           cut into <out>/frames, scaled to --max-size unless --equirect
+                           (reused by later runs)
+  --video-fps 3            frames a second to keep
+  --density NAME           --video-fps by name: low (1), medium (3) or dense (6)
+  --sharpest-of 3          sample this many times --video-fps and keep the sharpest of every
+                           N consecutive frames (motion blur filter; 1: off). The scores are
+                           in <out>/video_frames.txt
 360-degree panoramas:
   --equirect               cut each panorama into six cube faces (one rig)
   --equirect-independent-faces  solve each face as its own camera
@@ -142,14 +170,17 @@ SfM:
                            side by side): five faces per lens from its lens calibration;
                            its IMU scales the model to metres. Without --images, the frames
                            are cut with ffmpeg into <out>/frames
-  --frame-step 10          with --insv and no --images: every N-th video frame
+  --osv VIDEO.OSV          the same with a DJI Osmo 360's video, but without the metric scale
+                           (--imu VIDEO.OSV adds it; experimental). Takes --osv-calibrate and
+                           --osv-lenses as --insv takes --insv-calibrate and --insv-lenses
+  --frame-step 10          with --insv or --osv and no --images: every N-th video frame
   --insv-calibrate         with --insv: reconstruct once into <out>/calibration, calibrate
                            both lenses' optical centres and focal lengths from it
                            (<out>/lenses.txt), then reconstruct with the calibrated lenses
   --insv-lenses FILE       with --insv: cut the faces from the lenses in this lenses.txt
 metric scale (video frames named by frame number):
-  --imu FILE               IMU log of the camera (Insta360 .insv, or CSV: SI, EuRoC or
-                           OverMaps360 counts);
+  --imu FILE               IMU log of the camera (Insta360 .insv, DJI .osv, or CSV: SI,
+                           EuRoC or OverMaps360 counts);
                            scales the model to metres (<out>/imu_scale.txt)
   --imu-frame-period S     seconds per frame number to start the timing search from
 devices:
@@ -171,7 +202,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut frame_step = 10u32;
     let mut insv_calibrate = false;
     let mut viewer: Option<String> = None;
+    let mut video: Option<PathBuf> = None;
+    let mut video_opts = VideoFrameOptions::default();
     let mut viewer_hold = false;
+    let mut people_model: Option<PathBuf> = None;
     let (mut back_images, mut back_camera, mut back_mask) = (None, None, None);
     while let Some(a) = args.next() {
         let mut next = || args.next().ok_or(format!("{a} needs a value"));
@@ -211,6 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // similar photos by appearance (VLAD), e.g. to join revisits.
             "--retrieval" => sfm.retrieval_k = next()?.parse()?,
             "--match-f32" => sfm.match_u8 = false,
+            "--exact-match" => sfm.exact_cpu_match = true,
             // Leave near-black regions (channels <= N, e.g. blacked-out
             // people and cars) out of the training loss and the PSNR.
             "--mask-black" => sfm.mask_black = Some(next()?.parse()?),
@@ -223,6 +258,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--masks" => sfm.mask_dir = Some(PathBuf::from(next()?)),
             "--camera-mask" => sfm.camera_mask = Some(PathBuf::from(next()?)),
             "--flip-mask" => sfm.mask_flip = true,
+            // Those masks for the people in the photos, made here.
+            "--mask-people" => people_model = Some(PathBuf::from(next()?)),
             "--max-keypoints" => sfm.sift_max_keypoints = next()?.parse()?,
             // Extra SIFT settings, e.g. `--sift-opt affine=1 --sift-opt
             // domain_size_pooling=1` for strongly oblique / wide-baseline photos.
@@ -245,9 +282,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--equirect-native" => sfm.equirect_native = true,
             // Scale the model to metres from the camera's IMU log.
             "--imu" => sfm.imu = Some(PathBuf::from(next()?)),
-            "--insv" => sfm.insv = Some(PathBuf::from(next()?)),
-            "--insv-calibrate" => insv_calibrate = true,
-            "--insv-lenses" => {
+            // The file's extension tells an Insta360's from a DJI's.
+            "--insv" | "--osv" => {
+                let path = PathBuf::from(next()?);
+                if is_osv(&path) != (a == "--osv") {
+                    return Err(format!(
+                        "{a} {}: --insv takes an Insta360's .insv, --osv a DJI's .osv",
+                        path.display()
+                    )
+                    .into());
+                }
+                sfm.insv = Some(path);
+            }
+            "--insv-calibrate" | "--osv-calibrate" => insv_calibrate = true,
+            "--insv-lenses" | "--osv-lenses" => {
                 let path = PathBuf::from(next()?);
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -256,6 +304,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .map_err(|e| format!("{}: {e}", path.display()))?,
                 );
             }
+            "--video" => video = Some(PathBuf::from(next()?)),
+            "--video-fps" => video_opts.fps = next()?.parse()?,
+            "--density" => {
+                let name = next()?;
+                video_opts.fps = VideoFrameOptions::density_fps(&name)
+                    .ok_or(format!("--density {name}: expected low, medium or dense"))?;
+            }
+            "--sharpest-of" => video_opts.sharpest_of = next()?.parse()?,
             "--frame-step" => frame_step = next()?.parse()?,
             "--imu-frame-period" => sfm.imu_frame_period = Some(next()?.parse()?),
             "--no-mesh" => mesh = false,
@@ -276,6 +332,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) if back_mask.is_none() => None,
         _ => return Err("--back-images and --back-camera go together".into()),
     };
+    if people_model.is_some() {
+        if !cfg!(feature = "people") {
+            return Err("--mask-people needs a build with --features people".into());
+        }
+        if sfm.mask_dir.is_some() || sfm.mask_flip {
+            return Err("--mask-people takes the place of --masks and --flip-mask".into());
+        }
+        if sfm.equirect || sfm.equirect_native || sfm.back_lens.is_some() {
+            return Err("--mask-people does not combine with --equirect or --back-images".into());
+        }
+    }
     let out = out.ok_or("--out <work dir> is required (--help for usage)")?;
     std::fs::create_dir_all(&out)?;
     if viewer_hold && viewer.is_none() {
@@ -290,8 +357,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+    if video.is_some() && (images.is_some() || sfm.insv.is_some()) {
+        return Err("--video takes the place of --images, --insv and --osv".into());
+    }
     let images = match (images, &sfm.insv) {
         (Some(images), _) => images,
+        // An ordinary video's sharpest frames, cut once into <out>/frames.
+        (None, None) if video.is_some() => {
+            let video = video.as_deref().unwrap_or_else(|| unreachable!());
+            let frames = out.join("frames");
+            // A panorama's --max-size is its faces' size, not its own.
+            video_opts.max_size = if sfm.equirect || sfm.equirect_native {
+                0
+            } else {
+                sfm.max_size
+            };
+            let t = Instant::now();
+            match video_frames(video, &frames, &video_opts)? {
+                VideoFrames::Reused(n) => {
+                    println!("video: reusing the {n} frames in {}", frames.display())
+                }
+                VideoFrames::Cut(report) => println!(
+                    "video: kept {} of {} frames sampled at {} fps (the sharpest of every {}) \
+                     in {} ({:.1} s)",
+                    report.kept(),
+                    report.candidates.len(),
+                    video_opts.fps * video_opts.sharpest_of.max(1) as f64,
+                    video_opts.sharpest_of.max(1),
+                    frames.display(),
+                    t.elapsed().as_secs_f64()
+                ),
+            }
+            frames
+        }
         // The video's frames, cut once into <out>/frames.
         (None, Some(video)) => {
             let frames = out.join("frames");
@@ -303,7 +401,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if have > 0 {
                 println!("insv: reusing the {have} frames in {}", frames.display());
             } else {
-                let lenses = visloc_io::insv::read_insv_telemetry(video)?.lenses;
+                let (lenses, _) = read_video_lenses(video)?;
                 let t = Instant::now();
                 let n =
                     extract_dual_fisheye_frames(video, &frames, frame_step, &lenses, sfm.max_size)?;
@@ -315,12 +413,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             frames
         }
-        (None, None) => return Err("--images <folder> is required (--help for usage)".into()),
+        (None, None) => {
+            return Err("--images <folder> or --video is required (--help for usage)".into())
+        }
     };
+    #[cfg(feature = "people")]
+    if let Some(model) = &people_model {
+        let t = Instant::now();
+        let masks = out.join("people_masks");
+        let mut segmenter =
+            visloc_objects::PeopleSegmenter::load_from_path(model, Default::default())?;
+        let (written, kept) = visloc_gsplat_train::people::write_people_masks(
+            &images,
+            &masks,
+            &mut segmenter,
+            &mut |m: &str| println!("{m}"),
+        )?;
+        println!(
+            "people: wrote {written} masks into {}, reused {kept} ({:.1} s)",
+            masks.display(),
+            t.elapsed().as_secs_f64()
+        );
+        sfm.mask_dir = Some(masks);
+    }
     let t0 = Instant::now();
     if insv_calibrate {
         if sfm.insv.is_none() {
-            return Err("--insv-calibrate needs --insv".into());
+            return Err("--insv-calibrate needs --insv (--osv-calibrate: --osv)".into());
         }
         let first = out.join("calibration");
         std::fs::create_dir_all(&first)?;
@@ -373,19 +492,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(lv) = live.as_mut() {
         lv.set_cameras(dataset.train.iter().map(|v| (v.name.as_str(), &v.camera)));
     }
-    // The held-out views' images, read once.
-    let held_out: Vec<_> = dataset
-        .eval
-        .iter()
-        .map(load_view_rgb_mask)
-        .collect::<Result<_, _>>()?;
+    // The held-out views' images, read once. A view masked out whole (a face
+    // that sees only whoever holds the camera) has no PSNR.
+    let mut held_out = Vec::new();
+    for v in &dataset.eval {
+        let (gt, valid) = load_view_rgb_mask(v)?;
+        if valid.as_ref().is_none_or(|v| v.contains(&true)) {
+            held_out.push((v, gt, valid));
+        }
+    }
     let held_out_psnr = |trainer: &mut Trainer| -> Option<f64> {
         (!held_out.is_empty()).then(|| {
-            let sum: f64 = dataset
-                .eval
+            let sum: f64 = held_out
                 .iter()
-                .zip(&held_out)
-                .map(|(v, (gt, valid))| {
+                .map(|(v, gt, valid)| {
                     psnr_masked(&trainer.render(&v.camera).rgb, gt, valid.as_deref())
                 })
                 .sum();

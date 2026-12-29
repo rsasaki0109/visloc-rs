@@ -858,6 +858,7 @@ struct Problem {
     /// [`Linearization::hcp`]; built only for a registered accelerator's
     /// point elimination (empty otherwise).
     point_nodes: Vec<u32>,
+    priors: Vec<CentrePrior>,
 }
 
 /// Source of [`Problem::structure_id`] and of the linearization ids given to
@@ -1847,6 +1848,53 @@ pub(crate) struct RigBaInput {
     pub point_ids: Vec<u64>,
     pub point_fixed: Vec<bool>,
     pub points: Vec<Point3<f64>>,
+    pub priors: Vec<CentrePrior>,
+}
+
+/// A prior on where a frame's origin is in the world (a GPS fix of its
+/// camera): the residual `(C - position) / sigma` per axis, in the same
+/// units as the reprojection's pixels, optionally under a Cauchy loss.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CentrePrior {
+    /// Index into [`RigBaInput::poses`].
+    pub frame: usize,
+    pub position: Point3<f64>,
+    /// `1 / sigma^2` per axis, 0 for an unknown one.
+    pub weights: Vector3<f64>,
+    /// The Cauchy loss's scale on the whole normalised residual.
+    pub loss_scale: Option<f64>,
+}
+
+impl CentrePrior {
+    /// `C - position` and the robustified cost and weight factor there.
+    fn evaluate(&self, pose: &SE3) -> (Vector3<f64>, f64, f64) {
+        let centre = -(pose.rotation.inverse() * pose.translation);
+        let r = centre - self.position.coords;
+        let s = self.weights.dot(&r.component_mul(&r));
+        match self.loss_scale {
+            Some(c) => {
+                let c2 = c * c;
+                (r, c2 * (s / c2).ln_1p(), 1.0 / (1.0 + s / c2))
+            }
+            None => (r, s, 1.0),
+        }
+    }
+
+    /// The cost, `JᵀJ` and `−Jᵀr` for the pose update `pose ∘ exp([ρ; ω])`,
+    /// under which the centre moves by `−ρ + C × ω` to first order.
+    /// The loss only scales the weights (no second-order term), so `JᵀJ`
+    /// stays positive for a far outlier.
+    fn linearize(&self, pose: &SE3) -> (f64, Matrix6<f64>, Vector6<f64>) {
+        let (r, cost, factor) = self.evaluate(pose);
+        let centre = r + self.position.coords;
+        let mut j = SMatrix::<f64, 3, 6>::zeros();
+        j.fixed_view_mut::<3, 3>(0, 0)
+            .copy_from(&-Matrix3::identity());
+        j.fixed_view_mut::<3, 3>(0, 3).copy_from(&skew(&centre));
+        let w = self.weights * factor;
+        let jt_w = j.transpose() * Matrix3::from_diagonal(&w);
+        (cost, jt_w * j, -(jt_w * r))
+    }
 }
 
 impl RigBaInput {
@@ -1871,6 +1919,7 @@ impl RigBaInput {
             points: ba.landmarks.values().copied().collect(),
             frame_ids,
             point_ids,
+            priors: Vec::new(),
         }
     }
 }
@@ -2096,6 +2145,7 @@ fn assemble_problem(
         iterative_min_free_frames: iterative_min_free_frames(),
         structure_id: next_accelerator_id(),
         point_nodes,
+        priors: input.priors.clone(),
     })
 }
 
@@ -2650,6 +2700,15 @@ fn linearize(
                     offdiag[direct_edge(problem, frames[lo as usize], frames[hi as usize])] += term;
                 }
             }
+        }
+    }
+
+    for prior in &problem.priors {
+        let (cost, h, b) = prior.linearize(&problem.poses[prior.frame]);
+        full_cost += cost;
+        if let Some(slot) = problem.free_frame_slot[prior.frame] {
+            frame_diag_raw[slot as usize] += h;
+            frame_bc_raw[slot as usize] += b;
         }
     }
 
@@ -3628,7 +3687,12 @@ fn evaluate_cost(
         })
         .collect();
     // Serial fold over an already-materialized `Vec` — see `linearize`.
-    per_point.iter().sum()
+    let priors: f64 = problem
+        .priors
+        .iter()
+        .map(|p| p.evaluate(&poses[p.frame]).1)
+        .sum();
+    per_point.iter().sum::<f64>() + priors
 }
 
 fn apply_step(
@@ -4163,6 +4227,31 @@ mod tests {
         let point = Point3::new(0.4, -0.15, 3.2);
         let xy = Point2::new(315.0, 238.0);
         (fx, fy, cx, cy, sensor_from_rig, pose, point, xy)
+    }
+
+    #[test]
+    fn centre_prior_gradient_matches_finite_difference() {
+        let (.., pose, _, _) = sample_inputs();
+        for loss_scale in [None, Some(2.8)] {
+            let prior = CentrePrior {
+                frame: 0,
+                position: Point3::new(1.0, -2.0, 0.5),
+                weights: Vector3::new(1.0, 0.25, 4.0),
+                loss_scale,
+            };
+            let (_, _, b) = prior.linearize(&pose);
+            for k in 0..6 {
+                let mut d = Vector6::<f64>::zeros();
+                d[k] = 1e-6;
+                let cost = |d: &Vector6<f64>| prior.evaluate(&pose.compose(&SE3::exp(d))).1;
+                let numeric = (cost(&d) - cost(&-d)) / 2e-6;
+                assert!(
+                    (numeric + 2.0 * b[k]).abs() < 1e-6,
+                    "{k}: {numeric} {}",
+                    b[k]
+                );
+            }
+        }
     }
 
     /// C2.5 task item 6(a): analytic Jacobian vs central finite differences.
@@ -5249,6 +5338,7 @@ mod tests {
             })
             .collect();
         let input = RigBaInput {
+            priors: Vec::new(),
             frame_ids: (0..12).collect(),
             frame_fixed: (0..12).map(|i| i < 2).collect(),
             poses: start_poses,
@@ -5384,6 +5474,7 @@ mod tests {
         let xy0 = project(&poses[0], &now);
         let xy1 = Point2::new(300.0, 250.0);
         let input = RigBaInput {
+            priors: Vec::new(),
             frame_ids: vec![0, 1],
             frame_fixed: vec![true, false],
             poses: poses.clone(),
@@ -5860,6 +5951,7 @@ mod tests {
             ranges.push((start, obs.len() as u32));
         }
         let input = RigBaInput {
+            priors: Vec::new(),
             frame_ids: (0..10).collect(),
             frame_fixed: (0..10).map(|i| i < 2).collect(),
             poses: poses
@@ -6206,6 +6298,7 @@ mod iterative_bench {
             })
             .collect();
         let input = RigBaInput {
+            priors: Vec::new(),
             frame_ids: (0..n as u64).collect(),
             frame_fixed: (0..n).map(|i| i < 2).collect(),
             poses: start_poses,

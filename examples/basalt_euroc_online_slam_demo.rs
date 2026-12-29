@@ -103,6 +103,9 @@ struct Args {
     frontend_stats_csv: Option<PathBuf>,
     /// Save the final map for localization (`map_files` layout).
     save_map: Option<PathBuf>,
+    /// Camera-0 masks (`<timestamp_ns>.png`, nonzero = masked): the VIO
+    /// leaves out tracks on masked pixels, e.g. a person walking alongside.
+    object_masks: Option<PathBuf>,
     /// Equalize the keyframes' local contrast before ORB extraction.
     equalize_local_contrast: bool,
     /// `--smooth-features SIGMA`: blur before ORB extraction.
@@ -420,6 +423,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     adapter
         .estimator
         .set_lean_marg_data(!args.retained_marg_diagnostics);
+    if let Some(dir) = &args.object_masks {
+        adapter
+            .estimator
+            .set_object_masks(visloc_basalt::dynamic_objects::read_object_masks_dir(
+                dir, 0,
+            )?);
+    }
     let frame_limit = args
         .max_frames
         .unwrap_or(dataset.frame_count())
@@ -1177,6 +1187,7 @@ impl Args {
         let mut out_dir = PathBuf::from("target/basalt_euroc_online_slam_demo");
         let mut frontend_stats_csv = None;
         let mut save_map = None;
+        let mut object_masks = None;
         let mut equalize_local_contrast = false;
         let mut feature_smoothing = None;
         let mut feature_quality_level = None;
@@ -1263,6 +1274,9 @@ impl Args {
                     frontend_stats_csv = Some(PathBuf::from(next(&mut arguments, &option)?))
                 }
                 "--save-map" => save_map = Some(PathBuf::from(next(&mut arguments, &option)?)),
+                "--object-masks" => {
+                    object_masks = Some(PathBuf::from(next(&mut arguments, &option)?))
+                }
                 "--equalize-local-contrast" => equalize_local_contrast = true,
                 "--smooth-features" => {
                     let sigma = next(&mut arguments, &option)?
@@ -1600,6 +1614,7 @@ impl Args {
             out_dir,
             frontend_stats_csv,
             save_map,
+            object_masks,
             equalize_local_contrast,
             feature_smoothing,
             feature_quality_level,
@@ -1666,7 +1681,7 @@ impl Args {
          [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] \
          [--pipeline | --no-pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] \
          [--mapper-threads N] [--mapper-catch-up N] [--mapper-catch-up-top-k K] [--frame-stride N] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
-         [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] \
+         [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] [--object-masks DIR] \
          [--equalize-local-contrast] [--smooth-features SIGMA] [--detector-quality Q] \
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \

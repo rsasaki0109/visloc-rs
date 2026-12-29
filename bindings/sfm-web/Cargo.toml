@@ -19,10 +19,18 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-image = { version = "=0.25.5", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 nalgebra = "0.33"
 serde_json = "1"
+# ORB corners (`live`)
+visloc-basalt = { path = "../../pipelines/basalt" }
 visloc-core = { path = "../../crates/core" }
+visloc-gsplat-core = { path = "../../crates/gsplat-core" }
+visloc-gsplat-render = { path = "../../crates/gsplat-render", features = ["gpu"] }
+# the splat trainer (`Session::splat_start`)
+visloc-gsplat-train = { path = "../../crates/gsplat-train", features = ["trainer"] }
+visloc-io = { path = "../../crates/io" }
+visloc-mvs = { path = "../../crates/mvs" }
 visloc-slam = { path = "../../pipelines/slam" }
 visloc-vision = { path = "../../crates/vision" }
 
@@ -32,11 +40,14 @@ console_error_panic_hook = "0.1"
 # turns it on for the whole graph)
 getrandom = { version = "0.2", features = ["js"] }
 js-sys = "0.3"
+# PatchMatch on WebGPU (`Session::densify`)
+visloc-mvs = { path = "../../crates/mvs", features = ["gpu"] }
 # SIFT and matching on WebGPU (`Session::init_gpu`)
 visloc-sift-gpu = { path = "../../crates/sift-gpu", features = ["gpu"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-wgpu = "30"
+web-sys = { version = "0.3", features = ["OffscreenCanvas"] }
+wgpu = "31"
 
 [profile.release]
 opt-level = 3

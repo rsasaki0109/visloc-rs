@@ -26,6 +26,8 @@ visloc-slam
 visloc-basalt
 visloc-objects
 visloc-navigation
+visloc-map-localize
+visloc-doctor
 visloc-gsplat-core
 visloc-gsplat-render
 visloc-sift-gpu
@@ -55,6 +57,8 @@ pipelines/fusion/Cargo.toml
 pipelines/basalt/Cargo.toml
 pipelines/objects/Cargo.toml
 pipelines/navigation/Cargo.toml
+pipelines/map-localize/Cargo.toml
+pipelines/doctor/Cargo.toml
 "
 
 for manifest in $manifests; do

@@ -148,7 +148,8 @@ def centres(path: str) -> dict[str, np.ndarray]:
     with open(path) as f:
         for line in f:
             e = line.split()
-            if line.startswith("#") or len(e) < 10 or "." not in e[9]:
+            # A pose line has 10 fields; a POINTS2D line has a multiple of 3.
+            if line.startswith("#") or len(e) != 10:
                 continue
             qw, qx, qy, qz, tx, ty, tz = map(float, e[1:8])
             r = np.array(

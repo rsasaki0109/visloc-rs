@@ -1,9 +1,9 @@
-//! Keeps `visloc_vio_node`'s odometry going through lost tracking on wheel
-//! odometry.
+//! Keeps a live VIO's odometry (`visloc_vio_node`, the Copper
+//! `BasaltVioFusionTask`) going through lost tracking on wheel odometry.
 //!
 //! Without it, a node that loses tracking resets its estimator and publishes
 //! nothing until tracking holds again, in a new odometry frame
-//! ([`crate::tracking`]): the robot stops, and map localization starts over.
+//! ([`super::tracking`]): the robot stops, and map localization starts over.
 //! A wheeled robot can do better. Its wheels still measure how it moves
 //! while the cameras see nothing useful. [`OdomBridge`] carries the
 //! published pose on from the last good VIO pose by the wheel odometry's

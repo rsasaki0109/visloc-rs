@@ -14,7 +14,9 @@ use std::time::Duration;
 use visloc_core::types::Camera;
 use visloc_ros2::dds::{output_qos, publish_logged, sensor_qos, spawn_receiver, RosNode};
 use visloc_ros2::image::decode_luma;
-use visloc_ros2::localize::{camera_from_info, diagnostics_msg, LocalizeCore, LocalizeOptions};
+use visloc_ros2::localize::{
+    camera_from_info, diagnostics_msg, LocalizeCore, LocalizeOptions, LocalizeRos,
+};
 use visloc_ros2::msgs::{CameraInfo, DiagnosticArray, Image, Int32, PoseWithCovarianceStamped};
 use visloc_ros2::params::NodeArgs;
 use visloc_ros2::queue::DropOldestQueue;

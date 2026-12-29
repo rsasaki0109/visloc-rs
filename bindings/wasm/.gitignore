@@ -3,6 +3,7 @@
 # build.sh outputs
 /web/pkg/
 /web/pkg-mt/
+/web/pkg-splat/
 # Sessions uploaded through serve.py
 /recordings/
 # Diagnostics posted by the page through serve.py

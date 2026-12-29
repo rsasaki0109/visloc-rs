@@ -139,15 +139,26 @@ impl WindowProblem {
                         self.factor_config.for_camera(observation.camera_id),
                     )
                 } else {
-                    anchored_visual_reprojection_factor_with_time_cam(
+                    // A block that has not been linearized yet has its
+                    // derivatives at the current pose.
+                    let at = |index, current: &BasaltNavState, fej: &BasaltNavState| {
+                        let nav = if self.visual_block_is_linearized(index)? {
+                            fej
+                        } else {
+                            current
+                        };
+                        Some(nav.imu_to_world.clone())
+                    };
+                    anchored_visual_reprojection_factor_with_time_cam_fej(
                         camera,
                         &anchor_nav.imu_to_world,
+                        &at(landmark.anchor_state_index, &anchor_nav, &anchor_nav_fej)?,
                         &anchor_extrinsic,
                         &target_nav.imu_to_world,
+                        &at(observation.state_index, &target_nav, &target_nav_fej)?,
                         &target_extrinsic,
                         &parameter,
                         observation.pixel,
-                        same_timestamp,
                         same_time_cam_id,
                         self.factor_config.for_camera(observation.camera_id),
                     )
@@ -292,15 +303,26 @@ impl WindowProblem {
                         base.factor_config.for_camera(observation.camera_id),
                     )
                 } else {
-                    anchored_visual_reprojection_factor_with_time_cam(
+                    // A block that has not been linearized yet has its
+                    // derivatives at the current pose.
+                    let at = |index, current: &BasaltNavState, fej: &BasaltNavState| {
+                        let nav = if base.visual_block_is_linearized(index)? {
+                            fej
+                        } else {
+                            current
+                        };
+                        Some(nav.imu_to_world.clone())
+                    };
+                    anchored_visual_reprojection_factor_with_time_cam_fej(
                         camera,
                         &anchor_nav.imu_to_world,
+                        &at(landmark.anchor_state_index, &anchor_nav, &anchor_nav_fej)?,
                         &anchor_extrinsic,
                         &target_nav.imu_to_world,
+                        &at(observation.state_index, &target_nav, &target_nav_fej)?,
                         &target_extrinsic,
                         &parameter,
                         observation.pixel,
-                        same_timestamp,
                         same_time_cam_id,
                         base.factor_config.for_camera(observation.camera_id),
                     )
@@ -419,15 +441,26 @@ impl WindowProblem {
                         self.factor_config.for_camera(observation.camera_id),
                     )
                 } else {
-                    anchored_visual_reprojection_factor_with_time_cam(
+                    // A block that has not been linearized yet has its
+                    // derivatives at the current pose.
+                    let at = |index, current: &BasaltNavState, fej: &BasaltNavState| {
+                        let nav = if self.visual_block_is_linearized(index)? {
+                            fej
+                        } else {
+                            current
+                        };
+                        Some(nav.imu_to_world.clone())
+                    };
+                    anchored_visual_reprojection_factor_with_time_cam_fej(
                         camera,
                         &anchor_nav.imu_to_world,
+                        &at(landmark.anchor_state_index, &anchor_nav, &anchor_nav_fej)?,
                         &anchor_extrinsic,
                         &target_nav.imu_to_world,
+                        &at(observation.state_index, &target_nav, &target_nav_fej)?,
                         &target_extrinsic,
                         &parameter,
                         observation.pixel,
-                        same_timestamp,
                         same_time_cam_id,
                         self.factor_config.for_camera(observation.camera_id),
                     )

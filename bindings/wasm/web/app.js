@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three";
 import { detectDevice, loadCalibration, saveCalibration, clearCalibration, defaultCalibration, intrinsics, IMU_DEFAULT } from "./profiles.js";
 import { recordingBlob } from "./recording.js";
+import { SplatSession, ENOUGH as SPLAT_ENOUGH, available as splatAvailable } from "./splat.js";
 import { emit, flush, sessionId, environment, enabled as telemetryOn, hasServer, text } from "./telemetry.js";
 
 const $ = (id) => document.getElementById(id);
@@ -23,6 +24,7 @@ const prefs = {
   width: Number(localStorage.getItem("visloc-vio-width") || 360),
   watchdog: localStorage.getItem("visloc-vio-watchdog") !== "0",
   stillStart: localStorage.getItem("visloc-vio-still") !== "0",
+  stillHold: localStorage.getItem("visloc-vio-hold") !== "0",
   // 60 fps, every frame tracked: on unless turned off. New keys: the
   // settings sheet saved every option under the old off default.
   fps60: localStorage.getItem("visloc-vio-60fps:v2") !== "0",
@@ -33,6 +35,7 @@ const prefs = {
   gpu: localStorage.getItem("visloc-vio-gpu") !== "0",
   threads: localStorage.getItem("visloc-vio-threads") !== "0",
   landmarks: localStorage.getItem("visloc-vio-landmarks") !== "0",
+  loops: localStorage.getItem("visloc-vio-loops") !== "0",
 };
 
 let worker = null;
@@ -126,6 +129,7 @@ const diag = {
 let workerStats = null, workerBeatAt = 0;
 let stall = null; // { at, reason } while no results arrive
 let lastStatus = null;
+let lastHeld = false;
 let restartingWorker = false;
 
 // Recording.
@@ -558,6 +562,7 @@ async function startDemo() {
     await video.play();
     await waitFor(() => video.videoWidth > 0, 8000, "the demo video did not load");
     video.onended = () => {
+      if (splat?.state === "film") return finishSplat();
       setStatus("idle", "Demo finished", `${distance.toFixed(1)} m tracked`);
       running = false;
       $("b-stop").textContent = "Back";
@@ -640,8 +645,8 @@ function beginSession(reason) {
     ? { "config.optical_flow_detection_grid_size": Math.round(Math.min(frameW, frameH) / LIGHT.cellsAcross), "config.vio_max_iterations": LIGHT.maxIterations }
     : undefined;
   worker.postMessage({
-    type: "start", rig, gpu: prefs.gpu, overrides, estimateEvery: light ? LIGHT.estimateEvery : 1,
-    watchdog: { enabled: prefs.watchdog, stillStart: prefs.stillStart },
+    type: "start", rig, gpu: prefs.gpu, overrides, estimateEvery: light ? LIGHT.estimateEvery : 1, loops: prefs.loops,
+    watchdog: { enabled: prefs.watchdog, stillStart: prefs.stillStart, stillHold: prefs.stillHold },
   });
   if (!demo) {
     // The last 0.6 s of motion samples: the first frame's attitude averages
@@ -663,6 +668,11 @@ function beginSession(reason) {
   if (videoFrameCallback && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(videoFrameCallback);
   if (frameRequest) cancelAnimationFrame(frameRequest);
   scheduleFrame();
+  // A restarted tracker has a new world (and perhaps another camera).
+  if (splat) {
+    closeSplat();
+    startSplat();
+  } else if (splatWanted) startSplat();
   emit("session", {
     reason, demo: !!demo, rig, light: lightMode(), accelSign, screenAngle, frame: [frameW, frameH], video: [vw, vh],
     settings: stream?.getVideoTracks()[0]?.getSettings?.() ?? null, calib, prefs,
@@ -679,6 +689,7 @@ function stopSensors() {
 }
 
 function stop(reason) {
+  closeSplat();
   stopImuOnly("stop");
   if (running) {
     emit("stop", { reason, ...snapshot() });
@@ -700,11 +711,87 @@ function stop(reason) {
   worker.postMessage({ type: "stop" });
   $("controls").hidden = true;
   $("metrics").hidden = true;
+  $("start-info").hidden = true;
+  $("b-stop").textContent = "Stop";
+  startTries = startTryMs = 0;
   $("map-wrap").hidden = true;
   $("start-sheet").hidden = false;
   $("b-start").disabled = false;
   setStatus("idle", "Stopped");
   describeDevice($("device"));
+}
+
+// ---------------------------------------------------------------- splat
+
+// A Gaussian splat of what the camera films: from a tap on "Splat" to the
+// next one ("Finish"), then trained and shown full screen (splat.js).
+let splat = null;
+let splatWanted = new URLSearchParams(location.search).has("splat");
+splatAvailable().then((yes) => ($("b-splat").hidden = !yes));
+
+function startSplat() {
+  splatWanted = false;
+  if ($("b-splat").hidden) return;
+  splat = new SplatSession(rig, { panel: $("splat-panel"), full: $("splat-full"), text: $("splat-text") }, onSplat);
+  $("splat-text").hidden = false;
+  $("b-splat").textContent = "Finish";
+  $("b-splat").setAttribute("aria-pressed", "true");
+  emit("splat-start", { demo: !!demo });
+}
+
+/** Trains on what was filmed. The camera and the tracker stop: the GPU is
+ * the splat's now. */
+function finishSplat() {
+  $("video").pause();
+  stopImuOnly("splat");
+  stopSensors();
+  worker.postMessage({ type: "stop" });
+  for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = true;
+  $("map-wrap").hidden = true;
+  $("metrics").hidden = true;
+  $("start-info").hidden = true;
+  $("b-stop").textContent = "Back";
+  splat.finish();
+}
+
+function onSplat(state, info) {
+  emit(`splat-${state}`, info);
+  if (state === "restart") {
+    closeSplat();
+    startSplat();
+    toast("Tracking was lost: the splat starts over. Move slowly.", 4000);
+  } else if (state === "train") {
+    $("b-splat").textContent = "Enough";
+    $("b-more").hidden = true;
+    setStatus("init", "Training the splat", "");
+  } else if (state === "done") {
+    setStatus("track", "Splat", "");
+    $("b-splat").textContent = "Save";
+    $("b-more").hidden = !splat.canMore;
+  } else if (state === "error" && !running) {
+    setStatus("error", "No splat", "");
+    $("b-splat").hidden = true;
+  } else if (state === "error") closeSplat();
+}
+
+function saveSplat() {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([splat.files.splat]));
+  a.download = "live.splat";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+function closeSplat() {
+  if (!splat) return;
+  splat.close();
+  splat = null;
+  $("splat-text").hidden = true;
+  $("b-splat").hidden = false;
+  $("b-more").hidden = true;
+  $("b-splat").textContent = "Splat";
+  $("b-splat").setAttribute("aria-pressed", "false");
+  for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = false;
 }
 
 function resetView() {
@@ -717,6 +804,15 @@ function resetView() {
   trackAge.clear();
   landmarkGeometry.setDrawRange(0, 0);
   arLandmarkGeometry.setDrawRange(0, 0);
+  mapIndex.clear();
+  mapCount = 0;
+  mapPointsGeometry.setDrawRange(0, 0);
+  loopAnchor = -1;
+  corrections = new Map();
+  latestCorrection = new THREE.Matrix4();
+  mapLandmarks.matrix.identity();
+  loopsClosed = 0;
+  mapTag();
   trailGeometry.setDrawRange(0, 0);
   imuTrailCount = 0;
   imuTrailGeometry.setDrawRange(0, 0);
@@ -836,6 +932,7 @@ function onVideoFrame(now, meta) {
   }
   if (!track || inflight >= 2) return;
   flushImu();
+  splat?.frame(Math.round(t * 1e6), rgba);
   inflight++;
   diag.posted++;
   lastPostedTime = t;
@@ -852,9 +949,37 @@ const posed = (status) => status !== "init" && status !== "wait";
 const startMessage = () =>
   prefs.stillStart ? ["Hold still", "then move the phone slowly side to side"] : ["Initializing", "move the phone side to side"];
 
+// How tracking last (re)started. A start in motion is solved for within one
+// frame, which may take long enough to see on a phone: its time stays on
+// screen until the next wait.
+let startTries = 0, startTryMs = 0;
+
+function onStart(m) {
+  const ms = m.finishMs ?? m.ms;
+  const usual = finishAvg || msAvg;
+  if (m.start === "moving" || m.start === "failed") {
+    startTries++;
+    startTryMs = Math.max(startTryMs, ms);
+  }
+  emit("vio-start", {
+    kind: m.start, ms: Math.round(ms), usualMs: Math.round(usual), tries: startTries, speed: m.startSpeed, inliers: m.startInliers, clockOffsetMs: m.clockOffsetMs, resets: m.resets,
+  });
+  if (m.start === "failed") return;
+  const cost = startTries ? ` · solved in ${startTryMs.toFixed(0)} ms, ${startTries} ${startTries > 1 ? "tries" : "try"}` : "";
+  const how = { still: "held still", carried: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s, as before the reset`, moving: `at ${(m.startSpeed ?? 0).toFixed(1)} m/s`, "gave-up": "with speed unknown" }[m.start];
+  const clock = m.clockOffsetMs ? ` · camera clock ${Math.abs(m.clockOffsetMs).toFixed(0)} ms ${m.clockOffsetMs > 0 ? "behind" : "ahead"}, corrected` : "";
+  $("start-info").textContent = `started ${how}${cost}${clock}`;
+  $("start-info").hidden = false;
+  startTries = startTryMs = 0;
+}
+
 function onResult(m) {
+  if (!running) return; // of a frame sent before the end
+  splat?.result(m);
   latest = m;
   results++;
+  if (m.start) onStart(m);
+  else if (m.status === "wait") $("start-info").hidden = true;
   msAvg = msAvg ? 0.9 * msAvg + 0.1 * m.ms : m.ms;
   if (m.gpuWaitMs != null) {
     gpuWaitAvg = gpuWaitAvg ? 0.9 * gpuWaitAvg + 0.1 * m.gpuWaitMs : m.gpuWaitMs;
@@ -869,12 +994,13 @@ function onResult(m) {
     emit("unstall", { ms: Math.round(now - stall.at), reason: stall.reason });
     stall = null;
   }
-  if (diag.sessionResults <= 5 || m.status !== lastStatus) {
+  if (diag.sessionResults <= 5 || m.status !== lastStatus || Boolean(m.held) !== lastHeld) {
     emit("result", {
       n: diag.sessionResults, frameId: m.frameId, t: m.t, status: m.status, connected: m.connected, tracks: m.trackIds.length,
-      imuSamples: m.imuSamples, keyframe: m.keyframe, ms: Math.round(m.ms), resets: m.resets,
+      imuSamples: m.imuSamples, keyframe: m.keyframe, ms: Math.round(m.ms), resets: m.resets, held: Boolean(m.held),
     });
     lastStatus = m.status;
+    lastHeld = Boolean(m.held);
   }
   if (now - resultsWindow > 1000) {
     fps = (1000 * results) / (now - resultsWindow);
@@ -888,20 +1014,23 @@ function onResult(m) {
     setStatus("reset", "Lost tracking", `restarting (${m.status.slice(6)})`);
     toast(prefs.stillStart ? "Tracking diverged: hold the phone still to restart." : "Tracking diverged: re-initializing. Move side to side.");
   } else if (m.status === "wait") {
-    setStatus("init", "Hold still", "tracking starts once the phone is still");
+    setStatus("init", "Hold still", "or keep walking: tracking starts within a few seconds");
   } else if (m.status === "init") {
     setStatus("init", "Initializing", "move the phone slowly side to side");
   } else if (m.status === "coast") {
     setStatus("coast", "Coasting on IMU", "the camera lost its points: slow down");
   } else {
-    setStatus("track", "Tracking", `${m.connected} landmarks`);
+    setStatus("track", "Tracking", m.held ? `${m.connected} landmarks, held still` : `${m.connected} landmarks`);
     if (!cubePlaced) placeCube(m);
   }
   if (posed(m.status)) {
     if (lastTrailPos) distance += Math.hypot(p[0] - lastTrailPos[0], p[1] - lastTrailPos[1], p[2] - lastTrailPos[2]);
     lastTrailPos = p;
     if (trailCount < trail.length / 3) {
-      trail.set(p, 3 * trailCount++);
+      trailRaw.set(p, 3 * trailCount);
+      trailAnchor[trailCount] = loopAnchor;
+      correctInto(trail, trailCount, correctionFor(loopAnchor), p[0], p[1], p[2]);
+      trailCount++;
       trailGeometry.attributes.position.needsUpdate = true;
       trailGeometry.setDrawRange(0, trailCount);
     }
@@ -915,6 +1044,9 @@ function onResult(m) {
     landmarkGeometry.setDrawRange(0, n);
     arLandmarkGeometry.setDrawRange(0, n);
   }
+  if (m.loopKeyframe !== undefined) loopAnchor = m.loopKeyframe;
+  if (m.corrections) onLoop(m);
+  if (m.landmarkIds && !imuOnly && m.status === "track") addToMap(m);
   for (let i = 0; i < m.trackIds.length; i++) {
     const id = m.trackIds[i];
     if (!trackAge.has(id)) trackAge.set(id, m.frameId);
@@ -950,6 +1082,7 @@ function onSync(e) {
   const steady = recentSync.length === 3 && Math.max(...recentSync) - Math.min(...recentSync) < 4;
   const solid = e.correlation > 0.93 && e.intervals >= 250 && e.rateRadS > 0.15 && steady;
   if (!solid || Math.abs(e.offsetMs) < 15 || syncApplied >= 2) return;
+  if (splat) return; // a restart would throw the photos away
   calib.timeOffsetMs = Math.round(calib.timeOffsetMs + e.offsetMs);
   saveCalibration(device, calib);
   syncApplied++;
@@ -1009,6 +1142,104 @@ const cube = new THREE.Group();
   cube.visible = false;
 }
 const MAX_LANDMARKS = 4000;
+
+// The map: every landmark the window has held, kept where the window last
+// put it once it drops out. A landmark joins after it has been in two
+// snapshots (refined over at least one more keyframe) and within
+// MAP_RANGE metres of the camera, since far monocular points are the
+// least certain. A restarted estimator numbers its landmarks afresh, so the
+// key carries the reset count; its world stays the old one (the watchdog
+// re-anchors it), so the map carries on.
+const MAX_MAP = 200000, MAP_MIN_SEEN = 2, MAP_RANGE = 12;
+const mapPositions = new Float32Array(3 * MAX_MAP);
+const mapIndex = new Map();
+let mapCount = 0;
+
+// Loop closure (src/loops.rs): the trail and the map points are kept as
+// the VIO put them (raw), each with the loop keyframe that was newest when
+// it was seen (its anchor), and drawn moved by that keyframe's correction.
+// A closed loop brings new corrections, and everything is moved again.
+// What is newer than the last solved keyframe takes the newest correction,
+// and so do the window's points, the phone and the cube.
+const mapRaw = new Float32Array(3 * MAX_MAP);
+const mapAnchor = new Int32Array(MAX_MAP);
+const trailRaw = new Float32Array(trail.length);
+const trailAnchor = new Int32Array(trail.length / 3);
+let loopAnchor = -1;
+let corrections = new Map(); // keyframe id -> Matrix4 elements
+let latestCorrection = new THREE.Matrix4();
+let loopsClosed = 0;
+
+function correctionFor(anchor) {
+  return corrections.get(Math.max(anchor, 0)) ?? latestCorrection.elements;
+}
+
+/** Writes point `i` of `out`: `(x, y, z)` moved by the column-major 4x4 `e`. */
+function correctInto(out, i, e, x, y, z) {
+  out[3 * i] = e[0] * x + e[4] * y + e[8] * z + e[12];
+  out[3 * i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+  out[3 * i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+}
+
+function onLoop(m) {
+  const c = m.corrections;
+  corrections = new Map();
+  let newest = -1;
+  for (let k = 0; k + 8 <= c.length; k += 8) {
+    const q = new THREE.Quaternion(c[k + 2], c[k + 3], c[k + 4], c[k + 1]);
+    const t = new THREE.Vector3(c[k + 5], c[k + 6], c[k + 7]);
+    const matrix = new THREE.Matrix4().compose(t, q, new THREE.Vector3(1, 1, 1));
+    corrections.set(c[k], matrix.elements);
+    if (c[k] > newest) {
+      newest = c[k];
+      latestCorrection = matrix;
+    }
+  }
+  for (let i = 0; i < trailCount; i++) {
+    correctInto(trail, i, correctionFor(trailAnchor[i]), trailRaw[3 * i], trailRaw[3 * i + 1], trailRaw[3 * i + 2]);
+  }
+  for (let i = 0; i < mapCount; i++) {
+    correctInto(mapPositions, i, correctionFor(mapAnchor[i]), mapRaw[3 * i], mapRaw[3 * i + 1], mapRaw[3 * i + 2]);
+  }
+  trailGeometry.attributes.position.needsUpdate = true;
+  mapPointsGeometry.attributes.position.needsUpdate = true;
+  mapLandmarks.matrix.copy(latestCorrection);
+  loopsClosed = m.loopStats?.accepted ?? loopsClosed + 1;
+  toast(`Loop closed: the map is pulled back together (${loopsClosed} loop${loopsClosed === 1 ? "" : "s"}).`);
+  mapTag();
+  mapDirty = true;
+}
+
+function mapTag() {
+  const loops = loopsClosed ? ` · ${loopsClosed} loop${loopsClosed === 1 ? "" : "s"}` : "";
+  $("map-tag").textContent = mapCount || loopsClosed ? `map · metres · ${mapCount.toLocaleString()} points${loops}` : "map · metres";
+}
+
+function addToMap(m) {
+  const ids = m.landmarkIds, xyz = m.landmarks;
+  const cx = m.camera[4], cy = m.camera[5], cz = m.camera[6];
+  const generation = (m.resets || 0) * 4294967296;
+  for (let k = 0; k < ids.length; k++) {
+    const key = generation + ids[k];
+    let entry = mapIndex.get(key);
+    if (!entry) mapIndex.set(key, (entry = { index: -1, seen: 0 }));
+    if (++entry.seen < MAP_MIN_SEEN) continue;
+    const x = xyz[3 * k], y = xyz[3 * k + 1], z = xyz[3 * k + 2];
+    if (entry.index < 0) {
+      if (mapCount >= MAX_MAP || Math.hypot(x - cx, y - cy, z - cz) > MAP_RANGE) continue;
+      entry.index = mapCount++;
+    }
+    mapRaw[3 * entry.index] = x;
+    mapRaw[3 * entry.index + 1] = y;
+    mapRaw[3 * entry.index + 2] = z;
+    mapAnchor[entry.index] = loopAnchor;
+    correctInto(mapPositions, entry.index, correctionFor(loopAnchor), x, y, z);
+  }
+  mapPointsGeometry.attributes.position.needsUpdate = true;
+  mapPointsGeometry.setDrawRange(0, mapCount);
+  mapTag();
+  mapDirty = true;
+}
 const landmarkPositions = new Float32Array(3 * MAX_LANDMARKS);
 const arLandmarkGeometry = new THREE.BufferGeometry();
 arLandmarkGeometry.setAttribute("position", new THREE.BufferAttribute(landmarkPositions, 3));
@@ -1271,7 +1502,12 @@ controls.target.set(0, 0, 0);
 let follow = true;
 let mapDirty = true;
 let mapVisible = localStorage.getItem("visloc-vio-map") !== "0";
-controls.addEventListener("start", () => setFollow(false));
+let overview = false;
+let overviewAt = 0;
+controls.addEventListener("start", () => {
+  setFollow(false);
+  setOverview(false);
+});
 controls.addEventListener("change", () => (mapDirty = true));
 
 const grid = new THREE.GridHelper(40, 40, 0x3a4048, 0x23272c);
@@ -1282,11 +1518,20 @@ trailGeometry.setAttribute("position", new THREE.BufferAttribute(trail, 3));
 trailGeometry.setDrawRange(0, 0);
 const trailLine = new THREE.Line(trailGeometry, new THREE.LineBasicMaterial({ color: 0xe0835c }));
 trailLine.frustumCulled = false;
+// Over the map points, which would hide it from above.
+trailLine.material.depthTest = false;
+trailLine.renderOrder = 1;
 const landmarkGeometry = new THREE.BufferGeometry();
 landmarkGeometry.setAttribute("position", new THREE.BufferAttribute(landmarkPositions, 3));
 landmarkGeometry.setDrawRange(0, 0);
 const mapLandmarks = new THREE.Points(landmarkGeometry, new THREE.PointsMaterial({ color: 0xd8dde2, size: 3, sizeAttenuation: false }));
 mapLandmarks.frustumCulled = false;
+mapLandmarks.matrixAutoUpdate = false; // the newest loop correction
+const mapPointsGeometry = new THREE.BufferGeometry();
+mapPointsGeometry.setAttribute("position", new THREE.BufferAttribute(mapPositions, 3));
+mapPointsGeometry.setDrawRange(0, 0);
+const mapPoints = new THREE.Points(mapPointsGeometry, new THREE.PointsMaterial({ color: 0x7d8794, size: 2, sizeAttenuation: false }));
+mapPoints.frustumCulled = false;
 arLandmarks.frustumCulled = false;
 // The phone: a small camera frustum in the camera frame (z ahead, y down).
 const phone = new THREE.LineSegments(
@@ -1309,14 +1554,59 @@ imuTrailGeometry.setAttribute("position", new THREE.BufferAttribute(imuTrail, 3)
 imuTrailGeometry.setDrawRange(0, 0);
 const imuTrailLine = new THREE.Line(imuTrailGeometry, new THREE.LineBasicMaterial({ color: 0x6aa8e8 }));
 imuTrailLine.frustumCulled = false;
-mapScene.add(grid, trailLine, imuTrailLine, mapLandmarks, phone, mapCube, new THREE.AxesHelper(0.5));
+mapScene.add(grid, mapPoints, trailLine, imuTrailLine, mapLandmarks, phone, mapCube, new THREE.AxesHelper(0.5));
 
 function setFollow(on) {
   follow = on;
   $("follow").setAttribute("aria-pressed", String(on));
   $("follow").textContent = on ? "following" : "follow";
 }
-$("follow").onclick = () => setFollow(true);
+$("follow").onclick = () => {
+  setOverview(false);
+  setFollow(true);
+};
+
+// The whole map from above: the path and the map points framed, kept
+// framed (once a second) as they grow.
+function setOverview(on) {
+  overview = on;
+  $("overview").setAttribute("aria-pressed", String(on));
+  if (on) {
+    setFollow(false);
+    overviewAt = performance.now();
+    frameWholeMap();
+  }
+}
+$("overview").onclick = () => setOverview(!overview);
+
+function frameWholeMap() {
+  // The extent of the path, and of the map points' middle 96 % (a few far
+  // monocular points would shrink the rest), from every 4th point.
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < trailCount; i++) {
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], trail[3 * i + k]);
+      hi[k] = Math.max(hi[k], trail[3 * i + k]);
+    }
+  }
+  if (mapCount > 0) {
+    for (let k = 0; k < 3; k++) {
+      const v = [];
+      for (let i = 0; i < mapCount; i += 4) v.push(mapPositions[3 * i + k]);
+      v.sort((a, b) => a - b);
+      lo[k] = Math.min(lo[k], v[Math.floor(0.02 * (v.length - 1))]);
+      hi[k] = Math.max(hi[k], v[Math.ceil(0.98 * (v.length - 1))]);
+    }
+  }
+  if (!(hi[0] >= lo[0])) return;
+  const center = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+  const half = Math.max((hi[0] - lo[0]) / Math.max(mapCamera.aspect, 0.1), hi[1] - lo[1], 4) / 2;
+  const d = (1.15 * half) / Math.tan((mapCamera.fov * Math.PI) / 360);
+  controls.target.copy(center);
+  // Nearly straight down, tilted a little so heights still show.
+  mapCamera.position.set(center.x, center.y - 0.25 * d, center.z + d);
+  mapDirty = true;
+}
 
 function renderMap() {
   if (!mapVisible) return;
@@ -1324,8 +1614,13 @@ function renderMap() {
   if (pose) {
     phone.position.set(pose.p[0], pose.p[1], pose.p[2]);
     phone.quaternion.set(pose.q[1], pose.q[2], pose.q[3], pose.q[0]);
+    if (!imuOnly) phone.applyMatrix4(latestCorrection);
     grid.position.x = Math.round(pose.p[0]);
     grid.position.y = Math.round(pose.p[1]);
+    if (overview && performance.now() - overviewAt > 1000) {
+      overviewAt = performance.now();
+      frameWholeMap();
+    }
     if (follow) {
       const target = phone.position;
       const offset = mapCamera.position.clone().sub(controls.target);
@@ -1337,6 +1632,7 @@ function renderMap() {
   mapCube.visible = cube.visible;
   mapCube.position.copy(cube.position);
   mapCube.rotation.copy(cube.rotation);
+  mapCube.applyMatrix4(latestCorrection);
   controls.update();
   if (mapDirty) {
     mapRenderer.render(mapScene, mapCamera);
@@ -1394,7 +1690,7 @@ requestAnimationFrame(loop);
 // A tab the phone resumes keeps the code it loaded: after a deploy it would
 // run the old build (an iPhone hit an error already fixed that way). When
 // the page comes back with the files changed, it reloads.
-const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
+const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./splat.js", "./splat-worker.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
 const buildStamp = () =>
   Promise.all(BUILD_FILES.map((f) => fetch(f, { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("last-modified") ?? "")))
     .then((stamps) => stamps.join("|"))
@@ -1633,11 +1929,13 @@ function fillSettings() {
   $("i-gyro").value = calib.gyroAxes;
   $("i-watchdog").checked = prefs.watchdog;
   $("i-still").checked = prefs.stillStart;
+  $("i-hold").checked = prefs.stillHold;
   $("i-fps60").checked = prefs.fps60;
   $("i-track60").checked = prefs.track60;
   $("i-gpu").checked = prefs.gpu;
   $("i-threads").checked = prefs.threads;
   $("i-landmarks").checked = prefs.landmarks;
+  $("i-loops").checked = prefs.loops;
   $("i-tracks").checked = prefs.tracks;
   $("i-light").value = prefs.light;
   $("i-lead").value = prefs.overlayLeadMs;
@@ -1682,22 +1980,26 @@ $("b-apply").onclick = () => {
   prefs.width = Number($("i-width").value);
   prefs.watchdog = $("i-watchdog").checked;
   prefs.stillStart = $("i-still").checked;
+  prefs.stillHold = $("i-hold").checked;
   const fpsChanged = prefs.fps60 !== $("i-fps60").checked;
   prefs.fps60 = $("i-fps60").checked;
   prefs.track60 = $("i-track60").checked;
   prefs.gpu = $("i-gpu").checked;
   prefs.threads = $("i-threads").checked;
   prefs.landmarks = $("i-landmarks").checked;
+  prefs.loops = $("i-loops").checked;
   prefs.tracks = $("i-tracks").checked;
   prefs.light = $("i-light").value;
   localStorage.setItem("visloc-vio-width", String(prefs.width));
   localStorage.setItem("visloc-vio-watchdog", prefs.watchdog ? "1" : "0");
   localStorage.setItem("visloc-vio-still", prefs.stillStart ? "1" : "0");
+  localStorage.setItem("visloc-vio-hold", prefs.stillHold ? "1" : "0");
   localStorage.setItem("visloc-vio-60fps:v2", prefs.fps60 ? "1" : "0");
   localStorage.setItem("visloc-vio-track60:v2", prefs.track60 ? "1" : "0");
   localStorage.setItem("visloc-vio-gpu", prefs.gpu ? "1" : "0");
   localStorage.setItem("visloc-vio-threads", prefs.threads ? "1" : "0");
   localStorage.setItem("visloc-vio-landmarks", prefs.landmarks ? "1" : "0");
+  localStorage.setItem("visloc-vio-loops", prefs.loops ? "1" : "0");
   localStorage.setItem("visloc-vio-tracks", prefs.tracks ? "1" : "0");
   localStorage.setItem("visloc-vio-light", prefs.light);
   $("settings-sheet").hidden = true;
@@ -1750,9 +2052,25 @@ $("b-reset").onclick = () => {
   if (!running) return;
   stopImuOnly("reset");
   worker.postMessage({ type: "reset" });
+  if (splat) {
+    closeSplat();
+    startSplat();
+  }
   resetView();
   setStatus("init", ...startMessage());
 };
+$("b-splat").onclick = () => {
+  if (!splat) running && startSplat();
+  else if (splat.state === "film") {
+    if (!splat.count) closeSplat();
+    else if (splat.count < SPLAT_ENOUGH && !splat.warned && !splat.lost) {
+      splat.warned = true;
+      toast(`Only ${splat.count} photos so far: walk round the place until there are ${SPLAT_ENOUGH} or more, or tap Finish again.`, 5000);
+    } else finishSplat();
+  } else if (splat.state === "train") splat.enough();
+  else if (splat.state === "done") saveSplat();
+};
+$("b-more").onclick = () => splat?.more();
 $("b-rec").onclick = () => (recording ? finishRecording() : startRecording());
 $("b-map").onclick = () => {
   mapVisible = !mapVisible;

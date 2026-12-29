@@ -1,4 +1,5 @@
-//! Detects VIO that has lost tracking, for `visloc_vio_node`.
+//! Detects VIO that has lost tracking, for a live VIO (`visloc_vio_node`,
+//! the Copper `BasaltVioFusionTask`).
 //!
 //! When the cameras see too little (a blank wall up close, a covered lens,
 //! the lights off), the VIO estimator integrates the IMU alone and its pose

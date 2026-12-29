@@ -6,6 +6,7 @@ use crate::vio::estimator::{
 };
 use crate::vio::margdata::WindowPolicy;
 use crate::vio::scalar::ScalarMode;
+use crate::vio::window::RestPrior;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -83,6 +84,16 @@ const OPTIONAL_KEYS: &[&str] = &[
     // Post-solve visual outlier removal with `vio_outlier_threshold`
     // (default false); see `EstimatorConfig::outlier_filter`.
     "config.vio_filter_outliers",
+    // While the newest frame sees fewer landmarks than this (default 0:
+    // off), the outlier threshold is at least
+    // `vio_outlier_sparse_threshold` pixels (default the threshold); see
+    // `OutlierFilter::sparse_landmarks`.
+    "config.vio_outlier_sparse_landmarks",
+    "config.vio_outlier_sparse_threshold",
+    // At a keyframe that still sees at least this many landmarks (default 0:
+    // off), the new ones enter the solve only after the outlier filter; see
+    // `OutlierFilter::screen_new_landmarks`.
+    "config.vio_screen_new_landmarks",
     // Latitude in degrees for Earth-rotation compensation of the gyro
     // (absent: off); see `EstimatorConfig::earth_rotation_up_rad_s`.
     "config.vio_earth_rotation_latitude_deg",
@@ -104,6 +115,14 @@ const OPTIONAL_KEYS: &[&str] = &[
     // biases); needs vio_init_accel_average_s. See `init_static_bias` in
     // `vio::estimator`.
     "config.vio_init_static_bias",
+    // Hold the first roll/pitch (1/rad^2) and velocity (1/(m/s)^2) to what
+    // the static span gives (absent: 0, free); need vio_init_static_bias.
+    // See `EstimatorConfig::rest_prior`.
+    "config.vio_init_rest_tilt_weight",
+    "config.vio_init_rest_velocity_weight",
+    // Solve the window in double precision (absent: false, upstream's
+    // float); see `BasaltConfig::estimator_config`.
+    "config.vio_double_precision",
     // Filter outliers after vio_filter_iteration LM iterations (upstream's
     // schedule) instead of after a full solve (absent: false).
     "config.vio_filter_upstream_schedule",
@@ -190,7 +209,15 @@ impl BasaltConfig {
     }
     pub fn estimator_config(&self) -> Result<EstimatorConfig, ConfigError> {
         Ok(EstimatorConfig {
-            scalar_mode: ScalarMode::UpstreamF32,
+            // Opt-in (`config.vio_double_precision`, not upstream).  An IMU
+            // far better than EuRoC's makes the normal equations too stiff
+            // for `f32`; it also needs smaller `vio_lm_lambda_*`, since the
+            // damping scales with their diagonal.
+            scalar_mode: if self.optional_bool("config.vio_double_precision")? {
+                ScalarMode::ExtendedF64
+            } else {
+                ScalarMode::UpstreamF32
+            },
             window: WindowPolicy {
                 max_states: self.value("config.vio_max_states")?,
                 max_kfs: self.value("config.vio_max_kfs")?,
@@ -224,6 +251,7 @@ impl BasaltConfig {
             imu_noise_per_step: self.optional_bool("config.vio_imu_noise_per_step")?,
             visual_only: self.optional_bool("config.vio_visual_only")?,
             init_static_bias: self.optional_bool("config.vio_init_static_bias")?,
+            rest_prior: self.rest_prior()?,
         })
     }
     /// `config.vio_init_accel_average_s` (opt-in, not upstream): upstream
@@ -243,6 +271,31 @@ impl BasaltConfig {
             )));
         }
         Ok(Some(span))
+    }
+    /// `config.vio_init_rest_tilt_weight`, `config.vio_init_rest_velocity_weight`.
+    fn rest_prior(&self) -> Result<Option<RestPrior>, ConfigError> {
+        let weight = |key: &str| -> Result<f64, ConfigError> {
+            if !self.values.contains_key(key) {
+                return Ok(0.0);
+            }
+            let weight: f64 = self.value(key)?;
+            if !weight.is_finite() || weight < 0.0 {
+                return Err(ConfigError::Value(format!(
+                    "{key}: {weight} is not a weight"
+                )));
+            }
+            if weight > 0.0 && !self.optional_bool("config.vio_init_static_bias")? {
+                return Err(ConfigError::Value(format!(
+                    "{key} needs config.vio_init_static_bias"
+                )));
+            }
+            Ok(weight)
+        };
+        let rest = RestPrior {
+            tilt_weight: weight("config.vio_init_rest_tilt_weight")?,
+            velocity_weight: weight("config.vio_init_rest_velocity_weight")?,
+        };
+        Ok((rest.tilt_weight > 0.0 || rest.velocity_weight > 0.0).then_some(rest))
     }
     /// `config.vio_mono_camera` (opt-in, not upstream): the camera index a
     /// monocular replay ([`crate::EurocSensorDataset::open_monocular`])
@@ -291,10 +344,36 @@ impl BasaltConfig {
                 "config.vio_outlier_threshold: {threshold_px} must be positive"
             )));
         }
+        let key = "config.vio_outlier_sparse_landmarks";
+        let sparse_landmarks: usize = if self.values.contains_key(key) {
+            self.value(key)?
+        } else {
+            0
+        };
+        let key = "config.vio_outlier_sparse_threshold";
+        let sparse_threshold_px: f64 = if self.values.contains_key(key) {
+            self.value(key)?
+        } else {
+            threshold_px
+        };
+        if !(sparse_threshold_px.is_finite() && sparse_threshold_px > 0.0) {
+            return Err(ConfigError::Value(format!(
+                "{key}: {sparse_threshold_px} must be positive"
+            )));
+        }
+        let key = "config.vio_screen_new_landmarks";
+        let screen_new_landmarks: usize = if self.values.contains_key(key) {
+            self.value(key)?
+        } else {
+            0
+        };
         let max_iterations: usize = self.value("config.vio_max_iterations")?;
         let filter_iteration: usize = self.value("config.vio_filter_iteration")?;
         Ok(Some(OutlierFilter {
             threshold_px,
+            sparse_landmarks,
+            sparse_threshold_px,
+            screen_new_landmarks,
             min_num_obs: 4,
             refine_iterations: max_iterations.saturating_sub(filter_iteration).max(1),
             upstream_schedule: self.optional_bool("config.vio_filter_upstream_schedule")?,
@@ -475,6 +554,58 @@ mod tests {
         );
     }
     #[test]
+    fn the_accurate_imu_variant_solves_in_double_precision() {
+        let pinned = BasaltConfig::from_json(FIX).unwrap();
+        assert_eq!(
+            pinned.estimator_config().unwrap().scalar_mode,
+            ScalarMode::UpstreamF32
+        );
+        let accurate = BasaltConfig::from_json(include_str!(
+            "../../../configs/basalt/variants/accurate_imu/config.json"
+        ))
+        .unwrap();
+        let e = accurate.estimator_config().unwrap();
+        assert_eq!(e.scalar_mode, ScalarMode::ExtendedF64);
+        assert_eq!(e.solver.lambda_initial, 1e-8);
+        assert_eq!(accurate.init_accel_average_s().unwrap(), Some(10.0));
+        // The key named after the accelerometer weights the gyro's bias.
+        assert!(e.init_static_bias);
+        assert_eq!(e.initial_accel_bias_weight, 2.5e10);
+        assert_eq!(e.initial_gyro_bias_weight, 1.0e7);
+        assert_eq!(
+            e.rest_prior,
+            Some(RestPrior {
+                tilt_weight: 7.0e8,
+                velocity_weight: 1.0e6
+            })
+        );
+        assert_eq!(e.observation_huber, 0.15);
+        assert_eq!(e.outlier_filter.unwrap().threshold_px, 1.5);
+    }
+    #[test]
+    fn rest_prior_is_off_by_default_and_needs_the_static_span() {
+        let pinned = BasaltConfig::from_json(FIX).unwrap();
+        assert_eq!(pinned.estimator_config().unwrap().rest_prior, None);
+        let mut v: Value = serde_json::from_str(FIX).unwrap();
+        v["value0"]["config.vio_init_rest_tilt_weight"] = serde_json::json!(1.0e8);
+        let config = |v: &Value| {
+            BasaltConfig::from_json(&v.to_string())
+                .unwrap()
+                .estimator_config()
+        };
+        assert!(matches!(config(&v), Err(ConfigError::Value(_))));
+        v["value0"]["config.vio_init_static_bias"] = Value::Bool(true);
+        assert_eq!(
+            config(&v).unwrap().rest_prior,
+            Some(RestPrior {
+                tilt_weight: 1.0e8,
+                velocity_weight: 0.0
+            })
+        );
+        v["value0"]["config.vio_init_rest_tilt_weight"] = serde_json::json!(-1.0);
+        assert!(matches!(config(&v), Err(ConfigError::Value(_))));
+    }
+    #[test]
     fn unknown_and_missing_keys_rejected() {
         let mut v: Value = serde_json::from_str(FIX).unwrap();
         v["value0"]["config.unknown"] = Value::Bool(true);
@@ -631,6 +762,9 @@ mod tests {
             c.estimator_config().unwrap().outlier_filter,
             Some(OutlierFilter {
                 threshold_px: 3.0,
+                sparse_landmarks: 0,
+                sparse_threshold_px: 3.0,
+                screen_new_landmarks: 0,
                 min_num_obs: 4,
                 refine_iterations: 3,
                 upstream_schedule: false,
@@ -646,6 +780,21 @@ mod tests {
                 .unwrap()
                 .upstream_schedule
         );
+
+        v["value0"]["config.vio_outlier_sparse_landmarks"] = serde_json::json!(40);
+        v["value0"]["config.vio_outlier_sparse_threshold"] = serde_json::json!(5.0);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        let filter = c.estimator_config().unwrap().outlier_filter.unwrap();
+        assert_eq!(filter.sparse_landmarks, 40);
+        assert_eq!(filter.sparse_threshold_px, 5.0);
+        v["value0"]["config.vio_screen_new_landmarks"] = serde_json::json!(30);
+        let c = BasaltConfig::from_json(&v.to_string()).unwrap();
+        let filter = c.estimator_config().unwrap().outlier_filter.unwrap();
+        assert_eq!(filter.screen_new_landmarks, 30);
+        let mut bad = v.clone();
+        bad["value0"]["config.vio_outlier_sparse_threshold"] = serde_json::json!(-1.0);
+        let c = BasaltConfig::from_json(&bad.to_string()).unwrap();
+        assert!(matches!(c.estimator_config(), Err(ConfigError::Value(_))));
 
         v["value0"]["config.vio_outlier_threshold"] = serde_json::json!(0.0);
         let c = BasaltConfig::from_json(&v.to_string()).unwrap();

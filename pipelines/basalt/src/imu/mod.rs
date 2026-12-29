@@ -15,8 +15,9 @@ pub use factors::{
     preintegration_residual_and_jacobian, preintegration_residual_f32, sqrt_information,
     sqrt_information_f32, whitened_bias_random_walk_factor,
     whitened_bias_random_walk_factor_upstream_f32, whitened_preintegration_factor,
-    whitened_preintegration_factor_upstream_f32, whitened_preintegration_factor_upstream_f32_fej,
-    BiasRandomWalkNoise, ImuFactorError, WhitenedBiasWalkFactor, WhitenedImuFactor,
+    whitened_preintegration_factor_fej, whitened_preintegration_factor_upstream_f32,
+    whitened_preintegration_factor_upstream_f32_fej, BiasRandomWalkNoise, ImuFactorError,
+    WhitenedBiasWalkFactor, WhitenedImuFactor,
 };
 pub(crate) use factors::{
     preintegration_f32_stages_fej_mode, whitened_preintegration_factor_upstream_f32_fej_mode,

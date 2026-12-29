@@ -270,9 +270,9 @@ pub mod vo_loop_closure;
 pub use vo_loop_closure::{
     close_loops_on_vo_trajectory, close_loops_on_vo_trajectory_with_globals,
     close_loops_on_vo_trajectory_with_globals_and_loop_matches,
-    close_loops_on_vo_trajectory_with_loop_matches, detect_loop_candidates, LoopCandidatePair,
-    LoopCandidateVerificationDiagnostic, VoLoopClosureConfig, VoLoopClosureError,
-    VoLoopClosureResult,
+    close_loops_on_vo_trajectory_with_loop_matches, detect_loop_candidates,
+    optimize_vo_loop_pose_graph, LoopCandidatePair, LoopCandidateVerificationDiagnostic,
+    SequentialEdgeSigmas, VoLoopClosureConfig, VoLoopClosureError, VoLoopClosureResult,
 };
 
 pub mod online_slam_vi_ba;

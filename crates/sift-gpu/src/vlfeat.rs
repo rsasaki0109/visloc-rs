@@ -393,7 +393,7 @@ fn submit_copies(
     mut encoder: wgpu::CommandEncoder,
     staging: &wgpu::Buffer,
     ranges: &[(&wgpu::Buffer, u64, u64)],
-) -> (wgpu::SubmissionIndex, u64) {
+) -> (Option<wgpu::SubmissionIndex>, u64) {
     let mut at = 0u64;
     for &(buffer, offset, len) in ranges {
         if len > 0 {
@@ -404,20 +404,20 @@ fn submit_copies(
     (queue.submit(Some(encoder.finish())), at)
 }
 
-/// The first `len` bytes of `staging` once submission `index` is done (not
-/// waiting for later submissions); [`SiftGpuError::Readback`] on a lost
-/// device or a failed mapping.
+/// The first `len` bytes of `staging` once submission `index` (or, for
+/// `None`, all submitted work) is done, not waiting for later submissions;
+/// [`SiftGpuError::Readback`] on a lost device or a failed mapping.
 async fn map_read(
     device: &wgpu::Device,
     staging: &wgpu::Buffer,
-    index: wgpu::SubmissionIndex,
+    index: Option<wgpu::SubmissionIndex>,
     len: u64,
 ) -> Result<Vec<u8>, SiftGpuError> {
     if len == 0 {
         return Ok(Vec::new());
     }
     let slice = staging.slice(..len);
-    mapped(device, slice, Some(index)).await?;
+    mapped(device, slice, index).await?;
     let data = slice
         .get_mapped_range()
         .map_err(|error| SiftGpuError::Readback(error.to_string()))?
@@ -968,7 +968,7 @@ impl VlfeatSiftGpu {
 
     /// Upload `image` to plan `p` and submit both scale spaces, the refined
     /// extrema, their orientations and the counters' copy.
-    fn submit_detect(&self, p: usize, image: &GrayImage<'_>) -> wgpu::SubmissionIndex {
+    fn submit_detect(&self, p: usize, image: &GrayImage<'_>) -> Option<wgpu::SubmissionIndex> {
         let plan = &self.plans[p];
         let dev = &self.ctx.device;
         let queue = &self.ctx.queue;
@@ -1005,7 +1005,7 @@ impl VlfeatSiftGpu {
     async fn read_counts(
         &self,
         p: usize,
-        index: wgpu::SubmissionIndex,
+        index: Option<wgpu::SubmissionIndex>,
     ) -> Result<Result<Vec<u32>, usize>, SiftGpuError> {
         let plan = &self.plans[p];
         let n_det = plan.det_dims.len();
@@ -1018,7 +1018,11 @@ impl VlfeatSiftGpu {
     }
 
     /// Submit the copy of plan `p`'s candidates; the bytes copied.
-    fn submit_candidate_copy(&self, p: usize, counts: &[u32]) -> (wgpu::SubmissionIndex, u64) {
+    fn submit_candidate_copy(
+        &self,
+        p: usize,
+        counts: &[u32],
+    ) -> (Option<wgpu::SubmissionIndex>, u64) {
         let plan = &self.plans[p];
         let ranges: Vec<(&wgpu::Buffer, u64, u64)> = counts
             .iter()
@@ -1038,7 +1042,7 @@ impl VlfeatSiftGpu {
     async fn read_candidates(
         &self,
         p: usize,
-        index: wgpu::SubmissionIndex,
+        index: Option<wgpu::SubmissionIndex>,
         counts: &[u32],
         len: u64,
     ) -> Result<Vec<Candidate>, SiftGpuError> {

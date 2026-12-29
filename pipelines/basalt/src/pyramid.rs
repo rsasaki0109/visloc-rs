@@ -293,6 +293,15 @@ impl RawU16Pyramid {
         Ok(Self { levels })
     }
 
+    /// Reclaim the input allocation only after tracking releases this pyramid.
+    pub(crate) fn into_base_pixels(self) -> Vec<u16> {
+        self.levels
+            .into_iter()
+            .next()
+            .expect("pyramids have a base level")
+            .pixels
+    }
+
     pub fn levels(&self) -> &[RawU16Image] {
         &self.levels
     }

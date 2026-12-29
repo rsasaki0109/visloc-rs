@@ -115,7 +115,7 @@ Staged so each stage is useful on its own:
   `.splat`/`.ply` pinned by tests.
 
 ### Stage 1 — wgpu forward renderer — IMPLEMENTED
-- `crates/gsplat-render`: wgpu 30 compute rasterizer. Five dispatches run the
+- `crates/gsplat-render`: wgpu 31 compute rasterizer. Five dispatches run the
   whole forward pass on the GPU — `project_forward` (project + compact visible
   gaussians + tile counts), `project_visible` (SH colour + projected splats),
   `map_gaussians` (tile expansion), `get_tile_offsets` (per-tile ranges), and

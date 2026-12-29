@@ -317,6 +317,46 @@ and the largest camera-centre error:
 - **kicker (visloc-rs's matches):** COLMAP's incremental mapper is ahead
   there.
 
+## Without a GPU: photos to poses, in all
+
+The runs above time the mappers. This one times everything a user without a
+GPU waits for, from the photos to the camera poses: feature extraction,
+matching, verification and mapping, on 4 CPU cores. COLMAP is the PyPI wheel
+(pycolmap 4.2.1), which has no CUDA. Nine of the scenes, each cell the total
+time, AUC@1° / 5° and the photos placed:
+
+| Scene | Photos | visloc-rs | COLMAP incremental | COLMAP global (GLOMAP) |
+|---|---|---|---|---|
+| courtyard | 38 | **37 s**, 53.6 / 89.4 (38) | 97 s, 52.7 / 89.1 (38) | 98 s, 58.7 / 90.0 (38) |
+| delivery_area | 44 | **29 s**, 53.4 / 89.3 (44) | 55 s, 53.5 / 89.2 (44) | 57 s, 53.0 / 89.1 (44) |
+| electro | 45 | **28 s**, 42.9 / 70.5 (41) | 54 s, 42.9 / 70.6 (41) | 57 s, 50.2 / 81.7 (45) |
+| facade | 76 | **117 s**, 70.7 / 93.0 (76) | 396 s, 70.1 / 92.8 (76) | 373 s, 59.3 / 75.7 (76) |
+| kicker | 31 | **18 s**, 49.4 / 81.7 (30) | 38 s, 50.9 / 82.1 (30) | 39 s, 51.6 / 84.6 (31) |
+| meadow | 15 | **12 s**, 49.2 / 86.5 (15) | 18 s, 35.0 / 71.3 (14) | 19 s, 58.9 / 91.0 (15) |
+| office | 26 | **13 s**, 28.9 / 70.8 (26) | 14 s, 26.3 / 69.0 (26) | 15 s, 28.4 / 71.2 (26) |
+| pipes | 14 | **8 s**, 51.5 / 88.4 (14) | 9 s, 34.7 / 54.9 (11) | 9 s, 45.4 / 78.1 (14) |
+| terrace | 23 | **19 s**, 51.3 / 89.5 (23) | 31 s, 54.0 / 90.3 (23) | 31 s, 53.0 / 90.0 (23) |
+| All | 312 | **280 s**, 50.1 / 84.3 (307) | 713 s, 46.7 / 78.8 (303) | 697 s, 50.9 / 83.5 (312) |
+
+- **Time:** 2.5 times faster in all. The more photos and features, the larger
+  the gap: 3.2 to 3.4 times on facade, level within 2 s on office and pipes.
+- **Accuracy:** on par. The global mapper leads at 1° and places every photo.
+- **One run each**, and COLMAP's vary: on pipes a second run gave the global
+  mapper 55.3 / 89.5.
+- **Matching** through a codebook of descriptor cells
+  (`visloc_vision::matching::CellCodebook`) makes the difference. With
+  `--exact-match`, which compares every descriptor pair as earlier versions
+  did, visloc-rs takes 1,087 s and scores 49.6 / 83.2. Matching
+  itself takes a fifth to a tenth of the time and misses 1 to 4% of the
+  verified matches (six scenes). Photos with fewer than 2,048 features on average
+  (office, pipes) are always matched exactly.
+- **Settings:** the photos are shrunk to 1,600 px beforehand for both, at most
+  8,192 SIFT features, exhaustive matching, the ground-truth focal length held
+  fixed. The four other scenes were not run.
+
+`python3 scripts/benchmark_cpu_total.py WORK_DIR` reproduces it; the lines are
+in `benchmarks/eth3d_cpu_total/`.
+
 ## A large capture: SmallCity
 
 The ETH3D scenes are small. SmallCity is the 5,822 photos of the

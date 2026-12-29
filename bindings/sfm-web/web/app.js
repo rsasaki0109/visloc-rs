@@ -9,6 +9,19 @@ const $ = (id) => document.getElementById(id);
 // `?cpu` keeps SIFT and matching off the GPU (to compare)
 const SETTINGS = { maxSize: 800, maxKeypoints: 2000, window: 8, exhaustiveMax: 40,
   cpu: new URLSearchParams(location.search).has("cpu") };
+// the dense step: PatchMatch on images of this long side (`?dense=480` to
+// change it), with this many source views each
+const DENSE = { maxSize: Number(new URLSearchParams(location.search).get("dense")) || 640, sources: 6 };
+// the Gaussian splat: photos at this long side (`?splat=640` to change it),
+// at most this many gaussians, and as many steps as fit in `seconds` on this
+// device, within `steps` (`?splat-seconds=`; `?splat-steps=600` for exactly
+// that many steps)
+const query = new URLSearchParams(location.search);
+const SPLAT = { maxSize: Number(query.get("splat")) || 480, maxGaussians: Number(query.get("splat-max")) || 60000,
+  seconds: Number(query.get("splat-seconds")) || 60, steps: [400, 3000], fixed: Number(query.get("splat-steps")) || 0, pixels: { ratio: Math.min(2, devicePixelRatio || 1), max: 1e6 } };
+// the DEM and orthophoto: at most this many DEM cells on a side, orthophoto
+// pixels per cell along each side
+const RASTERS = { maxSize: 1024, orthoScale: 2 };
 
 // ---------------------------------------------------------------- 3D view
 const canvas = $("view");
@@ -23,8 +36,14 @@ controls.enableDamping = true;
 let spin = true;
 canvas.addEventListener("pointerdown", () => { spin = false; });
 canvas.addEventListener("wheel", () => { spin = false; }, { passive: true });
+// touch screens: one finger orbits, two pan and zoom
+if (matchMedia("(pointer: coarse)").matches) $("hint").textContent = "one finger to orbit · two to pan and zoom";
 let content = new THREE.Group();
 scene.add(content);
+// the sparse points and the dense ones, once there are
+let sparsePoints = null;
+let densePoints = null;
+let extent = 1;
 
 function resize() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -46,8 +65,68 @@ renderer.setAnimationLoop((now) => {
   }
   last = now;
   controls.update();
-  renderer.render(scene, camera);
+  if (splatCanvas) sendCamera();
+  else renderer.render(scene, camera);
 });
+
+// The splat's canvas, over the 3D view while there is one; the orbit
+// controls stay on the view below it, and the worker draws from `camera`.
+let splatCanvas = null, sentCamera = "";
+
+// three.js's camera (y up, looking along -z) as the splat renderer's (y down,
+// looking along z): the rows of [R | t], and the focal length on the page.
+function splatCamera() {
+  camera.updateMatrixWorld();
+  const m = camera.matrixWorldInverse.elements;
+  const row = (r, s) => [0, 1, 2, 3].map((c) => s * m[4 * c + r]);
+  const size = [Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight)];
+  return { pose: [...row(0, 1), ...row(1, -1), ...row(2, -1)], size,
+    focal: size[1] / 2 / Math.tan((camera.fov * Math.PI) / 360) };
+}
+function sendCamera() {
+  const c = splatCamera();
+  const key = JSON.stringify(c);
+  if (key === sentCamera) return;
+  sentCamera = key;
+  worker.postMessage({ cmd: "splat-camera", ...c });
+}
+// Look from the photo taken nearest the middle of them all: a splat is at its
+// best where the photos were, and falls apart far from them.
+function viewFromPhoto() {
+  const centres = model.cameras.map((c) => new THREE.Vector3(...c.centre));
+  const mid = centres.reduce((a, c) => a.add(c), new THREE.Vector3()).divideScalar(centres.length);
+  let best = 0;
+  for (let i = 1; i < centres.length; i++) if (centres[i].distanceTo(mid) < centres[best].distanceTo(mid)) best = i;
+  const [, down, forward] = model.cameras[best].rotation.map((r) => new THREE.Vector3(...r));
+  // orbit about the scene's centre as deep as it lies ahead
+  const depth = Math.max(0.2 * extent, controls.target.clone().sub(centres[best]).dot(forward));
+  camera.up.copy(down).negate();
+  camera.position.copy(centres[best]);
+  controls.target.copy(centres[best]).add(forward.multiplyScalar(depth));
+  controls.update();
+  spin = false;
+}
+function removeSplat() {
+  splatCanvas?.remove();
+  splatCanvas = null;
+  sentCamera = "";
+}
+
+// Whether the photos look down from the air: mostly one way (`look`, their
+// mean viewing direction), from places spread up and down the picture too
+// (photos along a facade only spread across it).
+function isAerial(m, look) {
+  if (look.length() < 0.7) return false;
+  const std = (row) => {
+    const axis = new THREE.Vector3();
+    for (const c of m.cameras) axis.add(new THREE.Vector3(...c.rotation[row]));
+    axis.normalize();
+    const v = m.cameras.map((c) => axis.dot(new THREE.Vector3(...c.centre)));
+    const mid = v.reduce((x, y) => x + y, 0) / v.length;
+    return Math.sqrt(v.reduce((x, y) => x + (y - mid) ** 2, 0) / v.length);
+  };
+  return std(1) > 0.15 * std(0);
+}
 
 function showModel(m) {
   scene.remove(content);
@@ -67,8 +146,10 @@ function showModel(m) {
   const d = [];
   for (let i = 0; i < n; i++) d.push(Math.hypot(m.points[3 * i] - median[0], m.points[3 * i + 1] - median[1], m.points[3 * i + 2] - median[2]));
   d.sort((x, y) => x - y);
-  const extent = d[Math.floor(0.9 * (d.length - 1))] || 1;
-  content.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: extent / 250, vertexColors: true })));
+  extent = d[Math.floor(0.9 * (d.length - 1))] || 1;
+  sparsePoints = new THREE.Points(geo, new THREE.PointsMaterial({ size: extent / 250, vertexColors: true }));
+  densePoints = null;
+  content.add(sparsePoints);
 
   // cameras: a frustum per photo, world-to-camera rotation rows R, so a
   // pixel's ray is R^T [(u - cx) / fx, (v - cy) / fy, 1]
@@ -94,11 +175,16 @@ function showModel(m) {
   lg.setAttribute("position", new THREE.Float32BufferAttribute(lines.flat(), 3));
   content.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x35d0ba })));
 
-  // the view: up as the photos', from behind the cameras towards the centre
-  const u = new THREE.Vector3(...up).normalize();
+  // the view: up as the photos', from behind the cameras towards the centre;
+  // aerial photos have up against their viewing direction, seen from above
+  // at an angle
+  const look = new THREE.Vector3(...forward).divideScalar(m.cameras.length);
+  const aerial = isAerial(m, look);
+  const u = aerial ? look.clone().normalize().negate() : new THREE.Vector3(...up).normalize();
   camera.up.copy(u);
   controls.target.set(...median);
   const back = new THREE.Vector3(...mean).sub(controls.target).add(u.clone().multiplyScalar(0.4 * extent));
+  if (aerial) back.copy(u).add(new THREE.Vector3(...up).normalize().negate());
   if (back.length() < 1e-6) back.set(...forward).multiplyScalar(-1);
   camera.position.copy(controls.target).add(back.normalize().multiplyScalar(2.2 * extent));
   camera.near = extent / 1000;
@@ -107,33 +193,66 @@ function showModel(m) {
   spin = true;
 }
 
+// The dense cloud in place of the sparse points (the cameras stay).
+function showDense(positions, colours) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  const c = new Float32Array(colours.length);
+  for (let i = 0; i < colours.length; i++) c[i] = colours[i] / 255;
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(c, 3));
+  if (densePoints) content.remove(densePoints);
+  removeSplat();
+  densePoints = new THREE.Points(geo, new THREE.PointsMaterial({ size: extent / 500, vertexColors: true }));
+  content.add(densePoints);
+  if (sparsePoints) sparsePoints.visible = false;
+}
+
 // ---------------------------------------------------------------- run
 let worker = null;
 // the last run: its photos (kept for the COLMAP export) and what the worker sent back
 let photos = [];
 let result = null;
 let model = null;
+// the dense step's PLY, once it has run
+let densePly = null;
+// the rasters, once made: { asc, meta, relief, ortho }
+let rasterFiles = null;
+// the trained splat's files, once made: { ply, splat }
+let splatFiles = null;
 const bar = (id, f) => { $(id).style.width = `${Math.round(100 * f)}%`; };
 const log = (line) => { $("log").textContent += line + "\n"; $("log").scrollTop = 1e9; };
 const busy = (on) => {
   $("sample").disabled = on;
   $("files").disabled = on;
   $("folder").disabled = on;
+  $("video").disabled = on;
+  $("dense").disabled = on;
+  $("rasters").disabled = on;
+  $("splat").disabled = on;
   document.body.classList.toggle("busy", on);
 };
 
 function reset() {
-  for (const id of ["features", "match", "map"]) {
+  for (const id of ["features", "match", "map", "dense", "splat"]) {
     bar(`b-${id}`, 0);
     $(`s-${id}`).textContent = "";
   }
   $("result").textContent = "";
   $("backend").textContent = "";
   $("downloads").hidden = true;
+  $("dense").hidden = true;
+  $("dl-dense").hidden = true;
+  densePly = null;
+  removeSplat();
+  splatFiles = null;
+  for (const id of ["splat", "splat-stop", "dl-splat", "dl-splat-ply"]) $(id).hidden = true;
+  $("rasters").hidden = true;
+  $("raster-out").hidden = true;
+  rasterFiles = null;
   $("log").textContent = "";
 }
 
-function run(list, focal) {
+function run(list, focal, extra = {}) {
   reset();
   busy(true);
   photos = list;
@@ -156,6 +275,7 @@ function run(list, focal) {
       start = m;
       log(m.from === "exif" ? `focal length from EXIF: ${m.mm35} mm (35 mm equivalent), ${m.px.toFixed(0)} px`
         : m.from === "given" ? `focal length given: ${m.px.toFixed(0)} px`
+        : m.from === "hint" ? `no EXIF in a video's frames: starting from ${m.mm35} mm (a phone's main camera), ${m.px.toFixed(0)} px`
         : `no focal length in EXIF: starting from ${m.px.toFixed(0)} px (1.2 x the long side)`);
     } else if (m.type === "match") {
       bar("b-match", m.done / m.total);
@@ -171,19 +291,67 @@ function run(list, focal) {
       model = JSON.parse(m.model);
       bar("b-map", 1);
       $("s-map").textContent = `${(m.ms / 1000).toFixed(1)} s`;
-      const from = start?.from === "exif" ? ` (from ${start.px.toFixed(0)} px, EXIF)` : start?.from === "prior" ? ` (from ${start.px.toFixed(0)} px, a guess)` : "";
+      const from = start?.from === "exif" ? ` (from ${start.px.toFixed(0)} px, EXIF)`
+        : start?.from === "prior" || start?.from === "hint" ? ` (from ${start.px.toFixed(0)} px, a guess)` : "";
       $("result").innerHTML = `<b>${model.cameras.length} of ${n}</b> photos placed, <b>${(model.points.length / 3).toLocaleString()}</b> points, ` +
         `focal ${model.intrinsics[0].toFixed(1)} px${from} — ${(m.total_ms / 1000).toFixed(0)} s in all, on this device.`;
       $("downloads").hidden = false;
+      $("dense").hidden = model.cameras.length < 2;
+      $("splat").hidden = model.cameras.length < 2;
       showModel(model);
+      busy(false);
+    } else if (m.type === "dense-log") {
+      log(`dense: ${m.line}`);
+      if (m.line.startsWith("PatchMatch on")) $("s-dense").textContent = m.line.startsWith("PatchMatch on WebGPU") ? "on the GPU…" : "on the CPU (slow)…";
+    } else if (m.type === "dense") {
+      bar("b-dense", 1);
+      const n = m.positions.length / 3;
+      $("s-dense").textContent = `${n.toLocaleString()} points, ${(m.ms / 1000).toFixed(1)} s`;
+      log(`dense: ${n} points in ${(m.ms / 1000).toFixed(1)} s`);
+      densePly = m.ply;
+      $("dl-dense").hidden = false;
+      $("dense").hidden = true;
+      $("rasters").hidden = n === 0;
+      showDense(m.positions, m.colours);
+      busy(false);
+    } else if (m.type === "splat-start") {
+      log(`splat: photos at ${m.size[0]} x ${m.size[1]}`);
+      $("splat-stop").hidden = false;
+    } else if (m.type === "splat-step") {
+      bar("b-splat", m.step / m.total);
+      $("s-splat").textContent = `${m.step} / ${m.total} steps, ${m.gaussians.toLocaleString()} gaussians, ${(m.ms / 1000).toFixed(0)} s`;
+    } else if (m.type === "splat") {
+      bar("b-splat", 1);
+      $("s-splat").textContent = `${m.gaussians.toLocaleString()} gaussians, ${(m.ms / 1000).toFixed(1)} s`;
+      log(`splat: ${m.gaussians} gaussians after ${m.step} steps in ${(m.ms / 1000).toFixed(1)} s`);
+      splatFiles = m;
+      $("splat").hidden = true;
+      $("splat-stop").hidden = true;
+      $("dl-splat").hidden = false;
+      $("dl-splat-ply").hidden = false;
+      busy(false);
+    } else if (m.type === "rasters") {
+      for (const line of m.lines) log(`rasters: ${line}`);
+      log(`rasters: ${(m.ms / 1000).toFixed(1)} s`);
+      rasterFiles = m;
+      const url = (buffer) => URL.createObjectURL(new Blob([buffer], { type: "image/png" }));
+      $("relief").src = url(m.relief);
+      $("ortho").src = url(m.ortho);
+      const crs = JSON.parse(m.meta).crs;
+      $("raster-crs").textContent = crs ? `Placed by the photos' GPS: EPSG:${crs.epsg}, metres.`
+        : `In the model's own units, not placed on the map (${(m.lines.find((l) => l.startsWith("not georeferenced: ")) ?? "").slice(19)}).`;
+      $("raster-out").hidden = false;
+      $("rasters").hidden = true;
       busy(false);
     } else if (m.type === "error") {
       $("result").textContent = `Stopped: ${m.message}`;
+      $("splat-stop").hidden = true;
+      if (!splatFiles) removeSplat();
       busy(false);
     }
   };
   // copied, not transferred: the page keeps the photos for the export
-  worker.postMessage({ photos, focal, ...SETTINGS });
+  worker.postMessage({ photos, focal, ...SETTINGS, ...extra });
 }
 
 $("sample").addEventListener("click", async () => {
@@ -198,10 +366,126 @@ $("sample").addEventListener("click", async () => {
   run(list, s.focal);
 });
 
+// ---------------------------------------------------------------- video
+// A video becomes photos: up to `frames` frames spread over it (at most two
+// a second), each the sharpest of `tries` moments in its share of the video
+// (a phone blurs as it moves), as JPEGs at most `size` px on the long side.
+// Its frames carry no EXIF: the mapper starts from `mm35`, a phone's main
+// camera, and refines it.
+const VIDEO = { frames: 40, perSecond: 2, tries: 3, size: 1600, quality: 0.92, mm35: 27, sharpSize: 200,
+  window: 8, keyframes: 4 };
+
+function seek(video, t) {
+  return new Promise((ok, fail) => {
+    video.onseeked = () => ok();
+    video.onerror = () => fail(new Error("the video stopped decoding"));
+    video.currentTime = t;
+  });
+}
+
+// How sharp the frame on `ctx` is: the variance of its grey Laplacian.
+function sharpness(ctx, w, h) {
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const g = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) g[i] = 0.299 * d[4 * i] + 0.587 * d[4 * i + 1] + 0.114 * d[4 * i + 2];
+  let sum = 0, sq = 0, n = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const l = g[i - 1] + g[i + 1] + g[i - w] + g[i + w] - 4 * g[i];
+      sum += l;
+      sq += l * l;
+      n++;
+    }
+  }
+  return n ? sq / n - (sum / n) ** 2 : 0;
+}
+
+async function videoFrames(file, progress) {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  const url = URL.createObjectURL(file);
+  video.src = url;
+  try {
+    await new Promise((ok, fail) => {
+      video.onloadeddata = () => ok();
+      video.onerror = () => fail(new Error("this browser cannot decode the video"));
+    });
+    const duration = video.duration;
+    if (!(duration > 0) || !isFinite(duration)) throw new Error("the video has no length");
+    const n = Math.max(2, Math.min(VIDEO.frames, Math.floor(duration * VIDEO.perSecond)));
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const scale = (side) => Math.min(1, side / Math.max(vw, vh));
+    const big = document.createElement("canvas");
+    big.width = Math.round(vw * scale(VIDEO.size));
+    big.height = Math.round(vh * scale(VIDEO.size));
+    const small = document.createElement("canvas");
+    small.width = Math.round(vw * scale(VIDEO.sharpSize));
+    small.height = Math.round(vh * scale(VIDEO.sharpSize));
+    const sctx = small.getContext("2d", { willReadFrequently: true });
+    const base = file.name.replace(/\.[^.]*$/, "").replace(/\s+/g, "_") || "video";
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const slot = duration / n;
+      let best = { score: -1, t: 0 };
+      for (let j = 0; j < VIDEO.tries; j++) {
+        const t = Math.min(duration - 1e-3, (i + (j + 0.5) / VIDEO.tries) * slot);
+        await seek(video, t);
+        sctx.drawImage(video, 0, 0, small.width, small.height);
+        const score = sharpness(sctx, small.width, small.height);
+        if (score > best.score) best = { score, t };
+      }
+      if (video.currentTime !== best.t) await seek(video, best.t);
+      big.getContext("2d").drawImage(video, 0, 0, big.width, big.height);
+      const blob = await new Promise((ok) => big.toBlob(ok, "image/jpeg", VIDEO.quality));
+      out.push({ name: `${base}_${String(i + 1).padStart(3, "0")}.jpg`, bytes: await blob.arrayBuffer() });
+      progress(i + 1, n);
+    }
+    return { frames: out, duration, size: [big.width, big.height] };
+  } finally {
+    URL.revokeObjectURL(url);
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+async function runVideo(file) {
+  reset();
+  busy(true);
+  $("credit").textContent = "";
+  try {
+    const t0 = performance.now();
+    const { frames, duration, size } = await videoFrames(file, (i, n) => {
+      $("s-features").textContent = `frames from the video: ${i} / ${n}`;
+    });
+    log(`${file.name}: ${frames.length} frames from ${duration.toFixed(1)} s, ${size[0]} x ${size[1]} ` +
+      `(${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    const head = $("log").textContent;
+    run(frames, 0, { mm35: VIDEO.mm35, window: VIDEO.window, keyframes: VIDEO.keyframes });
+    $("log").textContent = head;
+  } catch (err) {
+    $("result").textContent = `Stopped: ${err instanceof Error ? err.message : err}`;
+    busy(false);
+  }
+}
+$("video").addEventListener("change", (e) => {
+  if (e.target.files[0]) runVideo(e.target.files[0]);
+  e.target.value = "";
+});
+
 // The visitor's photos: picked files, a picked folder or anything dropped
-// on the page (files and folders), in name order.
+// on the page (files and folders), in name order. A dropped video goes to
+// runVideo.
 const IMAGE = /\.(jpe?g|png|webp)$/i;
+const VIDEO_FILE = /\.(mp4|mov|m4v|webm|mkv)$/i;
 async function runFiles(files) {
+  const video = files.find((f) => f.type.startsWith("video/") || VIDEO_FILE.test(f.name));
+  if (video && !files.some((f) => IMAGE.test(f.name))) {
+    runVideo(video);
+    return;
+  }
   files = files.filter((f) => IMAGE.test(f.name))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   if (files.length < 2) {
@@ -264,6 +548,48 @@ function plyBlob() {
   return new Blob([header, body.buffer], { type: "application/octet-stream" });
 }
 $("dl-ply").addEventListener("click", () => save("points.ply", plyBlob()));
+$("dl-dense").addEventListener("click", () => save("dense.ply", new Blob([densePly], { type: "application/octet-stream" })));
+
+$("rasters").addEventListener("click", () => {
+  if (!worker || !densePly) return;
+  busy(true);
+  worker.postMessage({ cmd: "rasters", ...RASTERS });
+});
+$("dl-dem-tif").addEventListener("click", () => save("dem.tif", new Blob([rasterFiles.demTif], { type: "image/tiff" })));
+$("dl-ortho-tif").addEventListener("click", () => save("ortho.tif", new Blob([rasterFiles.orthoTif], { type: "image/tiff" })));
+$("dl-dem").addEventListener("click", () => save("dem.asc", new Blob([rasterFiles.asc], { type: "text/plain" })));
+$("dl-dem-meta").addEventListener("click", () => save("dem.json", new Blob([rasterFiles.meta], { type: "application/json" })));
+$("dl-relief").addEventListener("click", () => save("relief.png", new Blob([rasterFiles.relief], { type: "image/png" })));
+$("dl-ortho").addEventListener("click", () => save("ortho.png", new Blob([rasterFiles.ortho], { type: "image/png" })));
+
+$("dense").addEventListener("click", () => {
+  if (!worker || !model) return;
+  busy(true);
+  bar("b-dense", 0.5);
+  $("s-dense").textContent = "running…";
+  worker.postMessage({ cmd: "dense", ...DENSE });
+});
+
+$("splat").addEventListener("click", () => {
+  if (!worker || !model) return;
+  busy(true);
+  $("s-splat").textContent = "starting…";
+  removeSplat();
+  viewFromPhoto();
+  // on a phone the view is below the panel
+  canvas.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  splatCanvas = document.createElement("canvas");
+  splatCanvas.id = "view-splat";
+  canvas.after(splatCanvas);
+  const offscreen = splatCanvas.transferControlToOffscreen();
+  worker.postMessage({ cmd: "splat", canvas: offscreen, camera: splatCamera(), ...SPLAT }, [offscreen]);
+});
+$("splat-stop").addEventListener("click", () => {
+  $("splat-stop").hidden = true;
+  worker?.postMessage({ cmd: "splat-stop" });
+});
+$("dl-splat-ply").addEventListener("click", () => save("splat.ply", new Blob([splatFiles.ply], { type: "application/octet-stream" })));
+$("dl-splat").addEventListener("click", () => save("splat.splat", new Blob([splatFiles.splat], { type: "application/octet-stream" })));
 
 // A zip of stored (uncompressed) entries: photos do not compress, and the
 // text is small next to them.

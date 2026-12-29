@@ -1,0 +1,17 @@
+// Test graph: a camera whose map poses come a frame late, and a detector
+// that sees one person.
+(
+    tasks: [
+        (id: "camera", type: "Camera"),
+        (id: "people", type: "OnePersonTask"),
+        (id: "collect", type: "PeopleCollector"),
+        (id: "csv", type: "cu_visloc::tasks::PeopleCsvSink", config: {"path": "people.csv"}),
+    ],
+    cnx: [
+        (src: "camera", dst: "people", msg: "cu_visloc::msgs::CameraFrame"),
+        (src: "camera", dst: "people", msg: "cu_visloc::msgs::MapPose"),
+        (src: "people", dst: "collect", msg: "cu_visloc::msgs::PeopleInMap"),
+        (src: "people", dst: "csv", msg: "cu_visloc::msgs::PeopleInMap"),
+    ],
+    logging: (enable_task_logging: false),
+)

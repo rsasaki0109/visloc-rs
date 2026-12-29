@@ -1,15 +1,16 @@
-//! Measurements from outside the VIO, for `visloc_vio_node`: map fixes
-//! (`map_prior`, from `visloc_map_localize_node`'s `odom_fix`) and a wheel
-//! odometry's body velocity (`wheel_velocity`), turned into factors of the
-//! Basalt estimator's window (`visloc_basalt::vio::ExternalFactor`).
+//! Measurements from outside the VIO, for a live VIO (`visloc_vio_node`, the
+//! Copper `BasaltVioFusionTask`): map fixes (`map_prior`, from map
+//! localization's used fixes) and a wheel odometry's body velocity
+//! (`wheel_velocity`), turned into factors of the
+//! Basalt estimator's window ([`crate::vio::ExternalFactor`]).
 //!
 //! On OpenLORIS-Scene's office sequences the two together lower the error of
 //! the VIO corrected into a map by 8-22% (docs/odometry_fusion.md).
 
 use std::collections::VecDeque;
 
+use crate::vio::{ExternalFactor, ExternalMeasurement};
 use nalgebra::{Vector3, Vector6};
-use visloc_basalt::vio::{ExternalFactor, ExternalMeasurement};
 use visloc_core::geometry::SE3;
 
 /// Noise of the external measurements.
