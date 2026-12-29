@@ -17,8 +17,8 @@ use wide::{f32x8, i16x16, i32x8, CmpLt};
 use super::Top2;
 
 /// Query rows and train rows per kernel tile.
-const QUERY_TILE: usize = 4;
-const TRAIN_TILE: usize = 16;
+pub(super) const QUERY_TILE: usize = 4;
+pub(super) const TRAIN_TILE: usize = 16;
 
 /// The scale that maps every value to an integer in `[0, 255]`, if one of
 /// the supported ones does and the dimension keeps dot products exact.
@@ -51,7 +51,11 @@ pub(super) fn top2(
     let (n_query, n_train) = (query.len(), train.len());
     let pairs = dim / 2;
     let query_rows = quantize_rows(query, dim, scale, n_query.next_multiple_of(QUERY_TILE));
-    let packed_train = pack_train(train, dim, scale, n_train.next_multiple_of(TRAIN_TILE));
+    let packed_train = {
+        let train_rows = quantize_rows(train, dim, scale, n_train);
+        let rows: Vec<&[i16]> = train_rows.chunks_exact(dim).collect();
+        pack_train(&rows, dim, n_train.next_multiple_of(TRAIN_TILE))
+    };
     let block_len = pairs * TRAIN_TILE;
     let inv_scale_sq = 1.0 / (scale * scale);
 
@@ -133,7 +137,7 @@ pub(super) fn top2(
 }
 
 /// Rows as contiguous `i16`, zero rows appended up to `padded`.
-fn quantize_rows(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Vec<i16> {
+pub(super) fn quantize_rows(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Vec<i16> {
     let mut out = vec![0i16; padded * dim];
     for (row, chunk) in rows.iter().zip(out.chunks_exact_mut(dim)) {
         for (value, slot) in row.iter().zip(chunk) {
@@ -143,18 +147,18 @@ fn quantize_rows(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Ve
     out
 }
 
-/// Train rows in blocks of 8 with dimensions interleaved in pairs, so one
+/// Train rows on the byte grid, in blocks of 8 with dimensions interleaved in pairs, so one
 /// 16-lane load holds dimensions `2p, 2p + 1` of eight rows: row `r`,
 /// dimension `2p + e` sits at `((r / 8 * pairs + p) * 8 + r % 8) * 2 + e`.
-fn pack_train(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Vec<i16> {
+pub(super) fn pack_train(rows: &[&[i16]], dim: usize, padded: usize) -> Vec<i16> {
     let pairs = dim / 2;
     let mut out = vec![0i16; padded * dim];
     for (r, row) in rows.iter().enumerate() {
         let (block, lane) = (r / 8, r % 8);
         for p in 0..pairs {
             let at = ((block * pairs + p) * 8 + lane) * 2;
-            out[at] = (row[2 * p] * scale) as i16;
-            out[at + 1] = (row[2 * p + 1] * scale) as i16;
+            out[at] = row[2 * p];
+            out[at + 1] = row[2 * p + 1];
         }
     }
     out
@@ -163,7 +167,7 @@ fn pack_train(rows: &[Vec<f32>], dim: usize, scale: f32, padded: usize) -> Vec<i
 /// Dot products of four query rows with two packed blocks of eight train
 /// rows: `[query][block]`, one lane per train row.
 #[inline]
-fn kernel(
+pub(super) fn kernel(
     rows: [&[i16]; QUERY_TILE],
     block0: &[i16],
     block1: &[i16],

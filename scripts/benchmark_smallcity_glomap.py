@@ -3,13 +3,13 @@
 verified matches of a ``gsplat_photos`` run, set up as in
 ``benchmark_eth3d_auc.py visloc-matches`` (docs/eth3d_auc_benchmark.md).
 
-    benchmark_smallcity_glomap.py PORT_DIR WORK_DIR THREADS [global|incremental]
+    benchmark_smallcity_glomap.py PORT_DIR WORK_DIR THREADS [global|incremental|database]
 
 PORT_DIR is the run's replay directory (``port/``). COLMAP gets the run's
 single PINHOLE camera, held fixed, and re-verifies the matches. Prints one JSON
 line per stage and writes the largest model as text to
 ``WORK_DIR/glomap_txt`` (``WORK_DIR/incremental_txt`` for ``incremental``,
-COLMAP's incremental mapper); ``score_smallcity_reference.py score`` scores its
+COLMAP's incremental mapper; ``database`` stops after verifying the matches); ``score_smallcity_reference.py score`` scores its
 ``images.txt``. A second run in the same WORK_DIR reuses the verified database.
 ``VISLOC_BENCH_BA_BACKEND=CASPAR`` selects COLMAP's GPU bundle adjuster
 (``benchmark_eth3d_auc.py``). Needs pycolmap >= 4.2, numpy and Pillow.
@@ -30,7 +30,7 @@ def main():
         sys.exit(__doc__)
     port, work, threads = sys.argv[1], sys.argv[2], int(sys.argv[3])
     mapper = sys.argv[4] if len(sys.argv) == 5 else "global"
-    if mapper not in ("global", "incremental"):
+    if mapper not in ("global", "incremental", "database"):
         sys.exit(__doc__)
     import pycolmap
 
@@ -65,6 +65,8 @@ def main():
         stage("verify_matches", time.time() - t0)
         open(verified, "w").close()
 
+    if mapper == "database":
+        return
     out = os.path.join(work, "glomap" if mapper == "global" else "incremental")
     os.makedirs(out, exist_ok=True)
     t0 = time.time()
@@ -74,6 +76,8 @@ def main():
         recs = pycolmap.incremental_mapping(db, image_dir, out,
                                             incremental_options(pycolmap, threads))
     seconds = time.time() - t0
+    if not recs:
+        sys.exit(f"{mapper}: no model after {seconds:.1f} s")
     rec = max(recs.values(), key=lambda r: r.num_reg_images())
     txt = os.path.join(work, "glomap_txt" if mapper == "global" else "incremental_txt")
     os.makedirs(txt, exist_ok=True)
