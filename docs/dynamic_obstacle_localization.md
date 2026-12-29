@@ -1234,13 +1234,57 @@ Map pose RMSE (max):
 
 ## Denser crowds: where it breaks, and what holds
 
+### People who keep apart
+
+In the recordings of the sections below, the people walked and stood through
+each other: among 64, 56 pairs were closer than 0.3 m in an average frame.
+RNE's example 113 now keeps them 0.4 m apart (shoulder to shoulder). Spread
+out like that, 64 people cover 85% of the image instead of 72% on average,
+and more than 95% of it for 5.2 s of the 40 instead of 2.0 s. **This section
+replaces the conclusions of those below**; the map, route, wheels and IMU are
+the same.
+
+Offline, map pose RMSE (max), the worst of five starts (0 to 2 s into the
+episode). No run was lost:
+
+| Wheels, people | camera only | + wheels (the profile) | + the 2 s gate | + wheels, `--vio-wheel-velocity` |
+| --- | --- | --- | --- | --- |
+| L0, 64 | 4.3 (12) cm | **3.5 (11) cm** | 5.9 (14) cm | 5.0 (9.9) cm |
+| L3, 64 | | **11 (22) cm** | 16 (29) cm | 14 (28) cm |
+| L0, 48 | 3.5 (11) cm | 1.9 (5.1) cm | 4.6 (16) cm | **1.6 (3.3) cm** |
+| L3, 48 | | **8.8 (20) cm** | 20 (49) cm | 11 (24) cm |
+| L0, 32 | 0.9 (2.9) cm | 0.9 (2.4) cm | 1.0 (2.4) cm | 1.0 (2.1) cm |
+| L3, 32 | | **2.4 (8.7) cm** | 2.9 (15) cm | 4.1 (13) cm |
+
+Through the ROS 2 nodes (as [below](#through-the-ros-2-nodes-with-the-correct-imu)),
+the worst of two starts (0 and 2 s):
+
+| Wheels, people | the profile | + the 2 s gate | + `wheel_velocity` |
+| --- | --- | --- | --- |
+| L0, 64 | **2.7 (7.6) cm** | 5.5 (13) cm | 5.0 (9.3) cm |
+| L3, 64 | **11 (23) cm** | 15 (29) cm | 13 (27) cm |
+| L0, 48 | **1.3 (2.6) cm** | 2.5 (9.9) cm | 1.5 (2.9) cm |
+| L3, 48 | **7.0 (18) cm** | 13 (45) cm | 8.2 (22) cm |
+| L0, 32 | 0.9 (2.0) cm | 0.9 (2.3) cm | 1.0 (2.1) cm |
+| L3, 32 | **2.2 (7.2) cm** | 2.6 (11) cm | 4.0 (13) cm |
+
+- **The 2 s fix-gap gate is right to be off.** It helps nowhere here, and at
+  L3 with 48 people it more than doubles the worst error.
+- **The start among 64 people no longer breaks the VIO.** The run that went
+  kilometres off, and the late first poses that `wheel_velocity` prevented,
+  were seen only in the crowd that stood inside itself. `wheel_velocity`
+  mostly costs accuracy here, always with bad wheels.
+- **Among 64 the first map pose takes 19 s**, whatever the setting and the
+  start: until then people hide too much of the room.
+
 ### Measured again, with a correct IMU
 
 Example 113 sampled its IMU without the previous velocity, so the
 accelerometer held gravity alone. With the robot's own acceleration in it
 (images, truth, wheels and gyroscope unchanged), the indoor crowds of 32, 48
-and 64 were measured again. This replaces the conclusions of the rest of this
-section, which is kept as it was measured.
+and 64 were measured again. This replaced the conclusions of the sections
+below, which are kept as they were measured. The people here still stood
+inside each other ([above](#people-who-keep-apart)).
 
 Each query was started at several moments (32 and 48 people: 0, 1 and 2 s
 into the episode; 64: 0, 0.5, 1, 1.5 and 2 s), since what the camera sees
@@ -1296,7 +1340,7 @@ target/release/examples/basalt_euroc_online_slam_demo --euroc-dir WORK/map \
   --out-dir WORK/map_slam --save-map WORK/map_map --mapper-deterministic
 # localization: the command at the end of this section, without the gate, plus
 #   --fusion-source-check-s 1 --fusion-seed-s 3 --vio-wheel-velocity
-# the video of a start among 64 people, with and without the wheel speed
+# the video of two runs among 64 people
 python3 scripts/make_crowd_start_video.py --query WORK/in64 \
   --map-slam WORK/map_slam/trajectory_online.tum --map-gt WORK/map/gt_s.tum \
   --without WORK/runs/fused --with WORK/runs/wheel_velocity --out crowd64.mp4
