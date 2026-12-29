@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import report_smallcity_gpu as report
+import score_smallcity_reference as score
 
 TIME = ("\tElapsed (wall clock) time (h:mm:ss or m:ss): {}\n"
         "\tMaximum resident set size (kbytes): 2097152\n")
@@ -50,6 +51,21 @@ class ReportSmallcityGpu(unittest.TestCase):
     def test_visloc_time_is_the_whole_process(self):
         run = self.make("visloc.1", 0, "20:00.00", model="model/model/0/images.txt")
         self.assertEqual(run["seconds"], 1200)
+
+    def test_reference_names(self):
+        ref = {"pass1_0001.jpg": 0, "pass1_0000.jpg": 0}
+        self.assertEqual(report.reference_names(["pass1_0001.jpg"], ref),
+                         {"pass1_0001.jpg": "pass1_0001.jpg"})
+        self.assertEqual(report.reference_names(["frame_00001.png"], ref),
+                         {"frame_00001.png": "pass1_0001.jpg"})
+
+    def test_centres_skips_observation_lines(self):
+        path = os.path.join(self.tmp.name, "images.txt")
+        with open(path, "w") as f:
+            f.write("# header\n1 1 0 0 0 1 2 3 1 a.jpg\n" + "1.5 2.5 -1 " * 4 + "\n")
+        centre = score.centres(path)
+        self.assertEqual(list(centre), ["a.jpg"])
+        self.assertEqual(list(centre["a.jpg"]), [-1, -2, -3])
 
 
 if __name__ == "__main__":

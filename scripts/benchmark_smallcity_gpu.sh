@@ -227,6 +227,7 @@ one() {
     fi
     echo "$rc" >"$dir/exit"
     echo "$name: exit $rc"
+    [ "$rc" = 0 ] || tail -3 "$dir/log.txt"
 }
 
 run() {
@@ -240,7 +241,8 @@ run() {
     for r in $(seq 1 "$REPEAT"); do
         for name in $RUNS; do
             dir="$WORK/runs/$name.$r"
-            if [ -f "$dir/exit" ]; then echo "$name.$r: already done"; continue; fi
+            # 124 is the CAP; a run that failed is run again.
+            if grep -qsxE '0|124' "$dir/exit"; then echo "$name.$r: already done"; continue; fi
             say "$name (run $r of $REPEAT)"
             one "$name" "$dir"
         done

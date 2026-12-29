@@ -68,6 +68,14 @@ def read_run(run):
     return out
 
 
+def reference_names(estimated, reference):
+    """Estimated image name -> reference name. ``gsplat_photos`` numbers the
+    photos ``frame_00000.png``... in name order; other names are kept."""
+    in_order = sorted(reference)
+    return {n: in_order[int(n[6:].split(".")[0])] if n.startswith("frame_") else n
+            for n in estimated}
+
+
 def row(run, accuracy):
     """``accuracy``: images.txt -> (registered, median m, p90 m)."""
     note = "UNFAIR: fell back to the CPU" if run["fallback"] else ""
@@ -88,12 +96,11 @@ def main():
 
     work = sys.argv[1]
     ref = centres(os.path.join(work, "ref_images.txt"))
-    in_order = sorted(ref)
 
     def accuracy(path):
         est = centres(path)
-        # gsplat_photos numbers the photos in name order.
-        pairs = [(ref[in_order[int(n[6:].split(".")[0])]], c) for n, c in est.items()]
+        names = reference_names(est, ref)
+        pairs = [(ref[names[n]], c) for n, c in est.items()]
         err, _ = sim3_errors(np.array([a for a, _ in pairs]), np.array([b for _, b in pairs]))
         return len(est), float(np.median(err)), float(np.percentile(err, 90))
 
