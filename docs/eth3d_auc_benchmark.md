@@ -346,8 +346,9 @@ time, AUC@1° / 5° and the photos placed:
 - **Matching** through a codebook of descriptor cells
   (`visloc_vision::matching::CellCodebook`) makes the difference. With
   `--exact-match`, which compares every descriptor pair as earlier versions
-  did, visloc-rs takes 1,087 s and scores 49.6 / 83.2. It misses about 1% of
-  the verified matches. Photos with fewer than 2,048 features on average
+  did, visloc-rs takes 1,087 s and scores 49.6 / 83.2. Matching
+  itself takes a fifth to a tenth of the time and misses 1 to 4% of the
+  verified matches (six scenes). Photos with fewer than 2,048 features on average
   (office, pipes) are always matched exactly.
 - **Settings:** the photos are shrunk to 1,600 px beforehand for both, at most
   8,192 SIFT features, exhaustive matching, the ground-truth focal length held
