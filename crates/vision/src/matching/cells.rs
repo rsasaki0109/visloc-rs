@@ -32,14 +32,18 @@ pub struct CellConfig {
     pub probes: usize,
     /// Lloyd iterations of the k-means.
     pub iterations: usize,
+    /// Images with fewer descriptors than this on average get no codebook:
+    /// comparing them all takes no longer.
+    pub min_descriptors: usize,
 }
 
 impl Default for CellConfig {
     fn default() -> Self {
         Self {
             cells_per_sqrt: 4.0,
-            probes: 8,
+            probes: 16,
             iterations: 8,
+            min_descriptors: 2048,
         }
     }
 }
@@ -149,6 +153,9 @@ impl CellCodebook {
         let filled = images.iter().filter(|rows| !rows.is_empty()).count();
         let dim = images.iter().find_map(|rows| rows.first())?.len();
         let mean = total as f64 / filled as f64;
+        if mean < config.min_descriptors as f64 {
+            return None;
+        }
         let cells = (config.cells_per_sqrt * mean.sqrt()).round() as usize;
         if cells <= config.probes || total < 4 * cells {
             return None;
@@ -389,6 +396,14 @@ mod tests {
     use super::{CellCodebook, CellConfig};
     use crate::matching::{BruteForceMatcher, DescriptorMatch};
 
+    /// The default, for images of any size.
+    fn config() -> CellConfig {
+        CellConfig {
+            min_descriptors: 0,
+            ..CellConfig::default()
+        }
+    }
+
     /// SIFT-like byte descriptors; every third row of an image is a noisy
     /// copy of the same row of `base`.
     fn image(n: usize, seed: u64, base: Option<&[Vec<f32>]>) -> Vec<Vec<f32>> {
@@ -431,6 +446,7 @@ mod tests {
                 cells_per_sqrt: 1.0,
                 probes: 16,
                 iterations: 3,
+                min_descriptors: 0,
             };
             let codebook = CellCodebook::train(&[&a, &b], config).unwrap();
             let all = CellCodebook {
@@ -452,7 +468,7 @@ mod tests {
     fn a_few_probes_find_nearly_every_match() {
         let a = image(1500, 21, None);
         let b = image(1500, 22, Some(&a));
-        let codebook = CellCodebook::train(&[&a, &b], CellConfig::default()).unwrap();
+        let codebook = CellCodebook::train(&[&a, &b], config()).unwrap();
         let (ia, ib) = (codebook.index(&a), codebook.index(&b));
         let found = pairs(&codebook.match_cross_checked(&ia, &ib, Some(0.8)));
         let exact =
@@ -461,7 +477,7 @@ mod tests {
         assert!(exact.len() > 400);
         assert!(kept * 100 >= exact.len() * 95, "{kept} of {}", exact.len());
         // The same input gives the same matches.
-        let again = CellCodebook::train(&[&a, &b], CellConfig::default()).unwrap();
+        let again = CellCodebook::train(&[&a, &b], config()).unwrap();
         let repeat = again.match_cross_checked(&again.index(&a), &again.index(&b), Some(0.8));
         assert_eq!(found, pairs(&repeat));
     }
@@ -469,7 +485,7 @@ mod tests {
     #[test]
     fn empty_images_match_nothing() {
         let a = image(900, 31, None);
-        let codebook = CellCodebook::train(&[&a, &[]], CellConfig::default()).unwrap();
+        let codebook = CellCodebook::train(&[&a, &[]], config()).unwrap();
         let (ia, none) = (codebook.index(&a), codebook.index(&[]));
         assert!(codebook.match_cross_checked(&ia, &none, None).is_empty());
         assert!(codebook.match_cross_checked(&none, &ia, None).is_empty());
@@ -477,12 +493,15 @@ mod tests {
 
     #[test]
     fn other_descriptors_are_refused() {
-        let config = CellConfig::default();
+        let config = config();
         assert!(CellCodebook::train(&[], config).is_none());
         assert!(CellCodebook::train(&[&image(20, 41, None)], config).is_none());
         let mut off_grid = image(900, 42, None);
         off_grid[7][3] += 0.25 / 512.0;
         assert!(CellCodebook::train(&[&off_grid], config).is_none());
+        let few = image(900, 44, None);
+        assert!(CellCodebook::train(&[&few], config).is_some());
+        assert!(CellCodebook::train(&[&few], CellConfig::default()).is_none());
         let mut mixed = image(900, 43, None);
         mixed[7].pop();
         assert!(CellCodebook::train(&[&mixed], config).is_none());

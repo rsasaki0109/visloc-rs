@@ -23,6 +23,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `gsplat_photos --cpu` matches photos about 10 times faster: descriptors are
+  compared within the cells of a codebook shared by all photos
+  (`visloc_vision::matching::CellCodebook`) instead of all with all. From
+  photos to camera poses on 4 cores without a GPU, nine ETH3D scenes take
+  280 s instead of 1,087 s; COLMAP 4.2.1 takes 713 s at a similar accuracy
+  (docs/eth3d_auc_benchmark.md, "Without a GPU"). About 1% of the matches
+  differ; `--exact-match` compares everything as before.
 - `visloc doctor` on a COLMAP project says why photos were left out: reads
   `database.db` and `sparse/` without COLMAP, also as nerfstudio and the 3DGS
   reference code lay them out. Tells photos that were never compared from

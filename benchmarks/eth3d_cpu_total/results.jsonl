@@ -1,0 +1,36 @@
+{"scene": "courtyard", "method": "visloc-rs", "registered": 38, "images": 38, "auc1": 53.6, "auc3": 82.26, "auc5": 89.36, "rmse_cm": 4.468, "median_cm": 3.69, "seconds": 36.92}
+{"scene": "courtyard", "method": "colmap-incremental", "registered": 38, "images": 38, "auc1": 52.72, "auc3": 81.81, "auc5": 89.09, "rmse_cm": 4.519, "median_cm": 3.775, "seconds": 97.39, "extract": 24.7, "match": 48.4, "map": 24.2}
+{"scene": "courtyard", "method": "colmap-global", "registered": 38, "images": 38, "auc1": 58.66, "auc3": 83.83, "auc5": 89.95, "rmse_cm": 5.373, "median_cm": 3.506, "seconds": 98.15, "extract": 24.7, "match": 48.4, "map": 25.0}
+{"scene": "courtyard", "method": "visloc-exact", "registered": 38, "images": 38, "auc1": 52.55, "auc3": 81.74, "auc5": 89.05, "rmse_cm": 4.516, "median_cm": 3.852, "seconds": 146.61}
+{"scene": "delivery_area", "method": "visloc-rs", "registered": 44, "images": 44, "auc1": 53.36, "auc3": 82.41, "auc5": 89.26, "rmse_cm": 2.555, "median_cm": 2.299, "seconds": 29.28}
+{"scene": "delivery_area", "method": "colmap-incremental", "registered": 44, "images": 44, "auc1": 53.51, "auc3": 82.41, "auc5": 89.25, "rmse_cm": 2.563, "median_cm": 2.337, "seconds": 55.19, "extract": 22.7, "match": 23.1, "map": 9.4}
+{"scene": "delivery_area", "method": "colmap-global", "registered": 44, "images": 44, "auc1": 52.96, "auc3": 82.18, "auc5": 89.11, "rmse_cm": 2.548, "median_cm": 2.294, "seconds": 56.69, "extract": 22.7, "match": 23.1, "map": 10.9}
+{"scene": "delivery_area", "method": "visloc-exact", "registered": 44, "images": 44, "auc1": 52.83, "auc3": 82.17, "auc5": 89.11, "rmse_cm": 2.577, "median_cm": 2.343, "seconds": 56.91}
+{"scene": "electro", "method": "visloc-rs", "registered": 41, "images": 45, "auc1": 42.87, "auc3": 64.59, "auc5": 70.52, "rmse_cm": 3.656, "median_cm": 2.993, "seconds": 27.91}
+{"scene": "electro", "method": "colmap-incremental", "registered": 41, "images": 45, "auc1": 42.89, "auc3": 64.66, "auc5": 70.56, "rmse_cm": 3.558, "median_cm": 2.833, "seconds": 53.76, "extract": 26.8, "match": 20.6, "map": 6.3}
+{"scene": "electro", "method": "colmap-global", "registered": 45, "images": 45, "auc1": 50.19, "auc3": 74.94, "auc5": 81.73, "rmse_cm": 138.409, "median_cm": 68.841, "seconds": 56.81, "extract": 26.8, "match": 20.6, "map": 9.3}
+{"scene": "electro", "method": "visloc-exact", "registered": 41, "images": 45, "auc1": 43.27, "auc3": 65.12, "auc5": 70.91, "rmse_cm": 3.449, "median_cm": 2.932, "seconds": 57.51}
+{"scene": "facade", "method": "visloc-rs", "registered": 76, "images": 76, "auc1": 70.72, "auc3": 88.58, "auc5": 92.97, "rmse_cm": 6.664, "median_cm": 4.992, "seconds": 116.63}
+{"scene": "facade", "method": "colmap-incremental", "registered": 76, "images": 76, "auc1": 70.11, "auc3": 88.34, "auc5": 92.83, "rmse_cm": 6.594, "median_cm": 5.032, "seconds": 395.77, "extract": 55.5, "match": 212.2, "map": 128.0}
+{"scene": "facade", "method": "colmap-global", "registered": 76, "images": 76, "auc1": 59.26, "auc3": 72.48, "auc5": 75.73, "rmse_cm": 602.931, "median_cm": 291.056, "seconds": 372.53, "extract": 55.5, "match": 212.2, "map": 104.8}
+{"scene": "facade", "method": "visloc-exact", "registered": 76, "images": 76, "auc1": 71.07, "auc3": 88.65, "auc5": 93.01, "rmse_cm": 6.672, "median_cm": 5.034, "seconds": 699.71}
+{"scene": "kicker", "method": "visloc-rs", "registered": 30, "images": 31, "auc1": 49.44, "auc3": 74.94, "auc5": 81.71, "rmse_cm": 2.033, "median_cm": 1.776, "seconds": 18.49}
+{"scene": "kicker", "method": "colmap-incremental", "registered": 30, "images": 31, "auc1": 50.85, "auc3": 75.56, "auc5": 82.11, "rmse_cm": 2.146, "median_cm": 1.706, "seconds": 38.32, "extract": 17.0, "match": 14.9, "map": 6.5}
+{"scene": "kicker", "method": "colmap-global", "registered": 31, "images": 31, "auc1": 51.64, "auc3": 76.12, "auc5": 84.56, "rmse_cm": 2.335, "median_cm": 1.827, "seconds": 39.2, "extract": 17.0, "match": 14.9, "map": 7.4}
+{"scene": "kicker", "method": "visloc-exact", "registered": 30, "images": 31, "auc1": 51.08, "auc3": 75.69, "auc5": 82.23, "rmse_cm": 2.038, "median_cm": 1.819, "seconds": 35.59}
+{"scene": "meadow", "method": "visloc-rs", "registered": 15, "images": 15, "auc1": 49.24, "auc3": 77.42, "auc5": 86.46, "rmse_cm": 5.625, "median_cm": 4.566, "seconds": 11.75}
+{"scene": "meadow", "method": "colmap-incremental", "registered": 14, "images": 15, "auc1": 34.95, "auc3": 61.22, "auc5": 71.32, "rmse_cm": 5.486, "median_cm": 4.622, "seconds": 18.24, "extract": 11.3, "match": 6.5, "map": 0.4}
+{"scene": "meadow", "method": "colmap-global", "registered": 15, "images": 15, "auc1": 58.9, "auc3": 84.93, "auc5": 91.0, "rmse_cm": 3.847, "median_cm": 2.94, "seconds": 18.78, "extract": 11.3, "match": 6.5, "map": 0.9}
+{"scene": "meadow", "method": "visloc-exact", "registered": 14, "images": 15, "auc1": 43.85, "auc3": 67.27, "auc5": 74.96, "rmse_cm": 5.439, "median_cm": 4.837, "seconds": 31.54}
+{"scene": "office", "method": "visloc-rs", "registered": 26, "images": 26, "auc1": 28.92, "auc3": 57.82, "auc5": 70.77, "rmse_cm": 1.253, "median_cm": 0.723, "seconds": 12.59}
+{"scene": "office", "method": "colmap-incremental", "registered": 26, "images": 26, "auc1": 26.34, "auc3": 55.04, "auc5": 69.0, "rmse_cm": 1.127, "median_cm": 0.775, "seconds": 14.36, "extract": 11.8, "match": 1.6, "map": 0.9}
+{"scene": "office", "method": "colmap-global", "registered": 26, "images": 26, "auc1": 28.38, "auc3": 57.27, "auc5": 71.16, "rmse_cm": 1.005, "median_cm": 0.676, "seconds": 14.58, "extract": 11.8, "match": 1.6, "map": 1.1}
+{"scene": "office", "method": "visloc-exact", "registered": 26, "images": 26, "auc1": 28.92, "auc3": 57.82, "auc5": 70.77, "rmse_cm": 1.253, "median_cm": 0.723, "seconds": 13.78}
+{"scene": "pipes", "method": "visloc-rs", "registered": 14, "images": 14, "auc1": 51.46, "auc3": 81.39, "auc5": 88.39, "rmse_cm": 0.836, "median_cm": 0.605, "seconds": 7.78}
+{"scene": "pipes", "method": "colmap-incremental", "registered": 11, "images": 14, "auc1": 34.74, "auc3": 50.9, "auc5": 54.9, "rmse_cm": 0.746, "median_cm": 0.286, "seconds": 9.25, "extract": 7.2, "match": 1.6, "map": 0.5}
+{"scene": "pipes", "method": "colmap-global", "registered": 14, "images": 14, "auc1": 45.44, "auc3": 70.79, "auc5": 78.1, "rmse_cm": 3.792, "median_cm": 2.011, "seconds": 9.45, "extract": 7.2, "match": 1.6, "map": 0.7}
+{"scene": "pipes", "method": "visloc-exact", "registered": 14, "images": 14, "auc1": 50.78, "auc3": 81.66, "auc5": 88.55, "rmse_cm": 0.792, "median_cm": 0.626, "seconds": 7.98}
+{"scene": "terrace", "method": "visloc-rs", "registered": 23, "images": 23, "auc1": 51.33, "auc3": 82.5, "auc5": 89.5, "rmse_cm": 2.07, "median_cm": 1.786, "seconds": 18.74}
+{"scene": "terrace", "method": "colmap-incremental", "registered": 23, "images": 23, "auc1": 54.01, "auc3": 83.8, "auc5": 90.31, "rmse_cm": 1.86, "median_cm": 1.5, "seconds": 30.85, "extract": 15.3, "match": 11.4, "map": 4.1}
+{"scene": "terrace", "method": "colmap-global", "registered": 23, "images": 23, "auc1": 52.99, "auc3": 83.32, "auc5": 90.01, "rmse_cm": 1.916, "median_cm": 1.739, "seconds": 31.1, "extract": 15.3, "match": 11.4, "map": 4.4}
+{"scene": "terrace", "method": "visloc-exact", "registered": 23, "images": 23, "auc1": 52.45, "auc3": 82.99, "auc5": 89.78, "rmse_cm": 2.026, "median_cm": 1.736, "seconds": 36.95}
