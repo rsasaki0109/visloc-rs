@@ -6,7 +6,7 @@
 //!     [--principal-point CX,CY] [--camera "MODEL W H PARAMS..."] \
 //!     [--back-images <folder> --back-camera "MODEL W H PARAMS..." [--back-camera-mask MASK.png]] \
 //!     [--no-mesh] [--normal-weight 0.005] [--appearance] [--exhaustive-max 300] [--window 20]
-//!     [--retrieval 30] [--max-keypoints 8192] [--sift-opt key=value ...] [--match-f32] [--mask-black 12] \
+//!     [--retrieval 30] [--max-keypoints 8192] [--sift-opt key=value ...] [--match-f32] [--exact-match] [--mask-black 12] \
 //!     [--max-angle 100] [--stream-images] [--sift-threads N] [--masks <folder>] [--camera-mask MASK.png] [--flip-mask]
 //!     [--cpu] [--cpu-sift] [--no-complete-model] [--gpu-ba] [--equirect [--equirect-independent-faces | --equirect-native]]
 //!     [--frame-step 10] [--insv-calibrate | --insv-lenses lenses.txt] [--imu FILE [--imu-frame-period S]]
@@ -151,6 +151,7 @@ SfM:
                            many as fit in half the machine's memory (at least 1)
   --sift-opt key=value     extra SIFT settings (repeatable)
   --match-f32              match f32 descriptors instead of COLMAP's u8 ones
+  --exact-match            on the CPU, compare every descriptor pair (slower)
   --no-complete-model      leave the largest model as the mapper built it
 video:
   --video FILE             the photos are this video's frames (any format ffmpeg reads),
@@ -244,6 +245,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // similar photos by appearance (VLAD), e.g. to join revisits.
             "--retrieval" => sfm.retrieval_k = next()?.parse()?,
             "--match-f32" => sfm.match_u8 = false,
+            "--exact-match" => sfm.exact_cpu_match = true,
             // Leave near-black regions (channels <= N, e.g. blacked-out
             // people and cars) out of the training loss and the PSNR.
             "--mask-black" => sfm.mask_black = Some(next()?.parse()?),

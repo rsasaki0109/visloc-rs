@@ -40,7 +40,7 @@ use visloc_slam::{
 };
 use visloc_vision::features::sift::{extract_sift, GrayImage, SiftConfig};
 use visloc_vision::features::FeatureSet;
-use visloc_vision::matching::DescriptorMatch;
+use visloc_vision::matching::{CellCodebook, CellConfig, CellIndex, DescriptorMatch};
 
 use crate::dataset::{Dataset, View};
 use crate::dual_fisheye::{self, FisheyeLens};
@@ -124,6 +124,11 @@ pub struct PhotoSfmConfig {
     /// the descriptor memory. Off: f32 descriptors. The CPU fallback always
     /// matches f32.
     pub match_u8: bool,
+    /// Compare every descriptor pair when matching on the CPU. Off: byte
+    /// descriptors are matched through the cells of a shared codebook
+    /// (`visloc_vision::matching::CellCodebook`), several times faster and
+    /// missing a few matches.
+    pub exact_cpu_match: bool,
     /// Treat near-black regions (every channel at most this value, larger
     /// than a few pixels) as masked out, e.g. the people and cars some
     /// datasets black out: the training images get alpha 0 there (grown by
@@ -302,6 +307,7 @@ impl Default for PhotoSfmConfig {
             retrieval_k: 0,
             sift_overrides: Vec::new(),
             match_u8: true,
+            exact_cpu_match: false,
             mask_black: None,
             max_angle: None,
             stream_images: false,
@@ -345,6 +351,9 @@ pub struct PhotoSfmReport {
 
 /// Candidate pairs and their descriptor matches, awaiting verification.
 type MatchedChunk<'a> = (&'a [(usize, usize)], Vec<Vec<DescriptorMatch>>);
+
+/// Images the CPU matcher's codebook is fitted to.
+const CODEBOOK_IMAGES: usize = 64;
 
 const IMAGE_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "JPG"];
 
@@ -2872,6 +2881,18 @@ pub fn build_photo_dataset(
             }
         }
     });
+    // The CPU matcher's codebook, fitted to images spread over the set when
+    // the first pairs are matched on the CPU.
+    let codebook = std::sync::OnceLock::new();
+    let fit_codebook = || {
+        if cfg.exact_cpu_match || !byte_scale {
+            return None;
+        }
+        let take = n.min(CODEBOOK_IMAGES);
+        let owned: Vec<_> = (0..take).map(|k| descriptors(k * n / take)).collect();
+        let sets: Vec<&[Vec<f32>]> = owned.iter().map(|d| d.as_ref()).collect();
+        CellCodebook::train(&sets, CellConfig::default())
+    };
     let mut pairwise: Vec<PairwiseMatches> = Vec::new();
     let (mut match_s, mut verify_s) = (0.0f64, 0.0f64);
     // Verified matches of one matched chunk, and the CPU time spent.
@@ -2943,10 +2964,22 @@ pub fn build_photo_dataset(
                     Err(e) => eprintln!("GPU matching failed ({e}); this chunk on the CPU"),
                 }
             }
-            // The descriptors of the chunk's images, as f32 for this chunk.
+            // The chunk's images: in the codebook's cells, or as f32.
             let mut used: Vec<usize> = pairs.iter().flat_map(|&(i, j)| [i, j]).collect();
             used.sort_unstable();
             used.dedup();
+            if let Some(codebook) = codebook.get_or_init(fit_codebook) {
+                let indexed: std::collections::HashMap<usize, CellIndex> = used
+                    .par_iter()
+                    .map(|&i| (i, codebook.index(&descriptors(i))))
+                    .collect();
+                return pairs
+                    .par_iter()
+                    .map(|&(i, j)| {
+                        codebook.match_cross_checked(&indexed[&i], &indexed[&j], Some(0.8))
+                    })
+                    .collect();
+            }
             let sets: std::collections::HashMap<usize, std::borrow::Cow<'_, [Vec<f32>]>> =
                 used.par_iter().map(|&i| (i, descriptors(i))).collect();
             pairs
@@ -2974,6 +3007,12 @@ pub fn build_photo_dataset(
     if let Some((v, secs)) = pending.take().map(verify) {
         pairwise.extend(v);
         verify_s += secs;
+    }
+    if let Some(Some(codebook)) = codebook.get() {
+        log(&format!(
+            "cpu matching: through a codebook of {} cells (--exact-match compares every descriptor pair)",
+            codebook.cell_count()
+        ));
     }
     log(&format!(
         "verified pairs beyond the {}-image window: {}",

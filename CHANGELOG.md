@@ -18,6 +18,8 @@ All notable changes to `visloc-rs` will be documented here.
 - `cu-visloc`: `ThreadedVio::spawn` takes what to do when the estimator falls
   behind (`BasaltVioConfig::overload`), and `BasaltVioConfig` and
   `VioCounters` have new public fields.
+- `visloc_gsplat_train`'s `PhotoSfmConfig` has a new public field,
+  `exact_cpu_match` (`false` is the new default, below).
 
 ### Added
 
