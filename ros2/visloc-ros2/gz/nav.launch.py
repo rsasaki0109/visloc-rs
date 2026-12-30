@@ -23,10 +23,13 @@ stopping), degeneracy_bound and uncertainty_bound (`visloc_vio_node`'s
 vio_degeneracy, m, and vio_uncertainty, m/s, on `/diagnostics`; 0 is off),
 stop_gate (true: `visloc_stop_gate_node` between Nav2 and the robot; needs
 both bounds), max_metres_since_fix (the gate also stops the robot this far
-after the last map fix; 0 is off).
+after the last map fix; 0 is off), localize_args (more
+`visloc_map_localize_node` arguments in one string, e.g.
+`"--projection_radius 40 --max_hamming 90"`).
 """
 
 import os
+import shlex
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -77,7 +80,8 @@ def _setup(context):
                             '--publish_path', 'false', *lost],
                        output='screen', name='visloc_vio_node'),
         ExecuteProcess(cmd=[os.path.join(nodes, 'visloc_map_localize_node'), '--map', map_dir,
-                            '--remap', f'image=/cam0/{cam}', '--publish_map_cloud', 'false'],
+                            '--remap', f'image=/cam0/{cam}', '--publish_map_cloud', 'false',
+                            *shlex.split(get('localize_args'))],
                        output='screen', name='visloc_map_localize_node'),
         Node(package='nav2_map_server', executable='map_server', name='map_server', output='log',
              parameters=[{'yaml_filename': os.path.join(map_dir, 'occupancy.yaml')}, SIM]),
@@ -116,6 +120,8 @@ def generate_launch_description():
                               description='true: visloc_stop_gate_node between Nav2 and the robot'),
         DeclareLaunchArgument('max_metres_since_fix', default_value='0',
                               description='the gate stops this far after the last map fix, m (0: off)'),
+        DeclareLaunchArgument('localize_args', default_value='',
+                              description='more visloc_map_localize_node arguments, in one string'),
         DeclareLaunchArgument('log_level', default_value='info', description="Nav2's log level"),
         OpaqueFunction(function=_setup),
         IncludeLaunchDescription(
