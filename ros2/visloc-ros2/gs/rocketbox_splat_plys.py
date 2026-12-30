@@ -18,8 +18,8 @@ Frame: x forward, z up, feet at z = 0, metres; every file of an avatar has the
 same number of gaussians, each on the same patch of skin or cloth, so a
 simulator can swap them in place.
 
-Gaussians are spread over the mesh evenly (--spacing-cm, half that on the
-head) and take the texture's mean colour over their own size, with soft light
+Gaussians are spread over the mesh evenly (about --count of them, three times
+as close together on the head) and take the texture's mean colour over their own size, with soft light
 from above. Hair cards keep only their opaque parts.
 """
 import argparse
@@ -29,6 +29,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 from mathutils import Matrix
+from mathutils.kdtree import KDTree
 
 SH_C0 = 0.28209479177387814
 AVATARS = [
@@ -181,52 +182,84 @@ def quaternions(r):
 class Skin:
     """Where an avatar's gaussians sit on its mesh, and their colours."""
 
-    def __init__(self, folder, meshes, rest, spacing, rng):
+    def __init__(self, folder, meshes, rest, count, rng):
         tri, uv, mat = triangles(meshes)
         p = rest[tri]
         area = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
-        head = np.array(["head" in m for m in mat])
-        card = np.array(["opacity" in m for m in mat])
-        step = np.where(head | card, spacing / 2, spacing)
-        # One gaussian per step x step on average, spread evenly: systematic
-        # sampling over the triangles, then a low-discrepancy point in each.
-        want = np.cumsum(area / step ** 2)
-        picks = np.arange(rng.random(), want[-1])
-        t = np.searchsorted(want, picks).clip(0, len(tri) - 1)
-        first = np.concatenate([[0], np.flatnonzero(np.diff(t)) + 1])
-        nth = np.arange(len(t)) - np.repeat(first, np.diff(np.concatenate([first, [len(t)]])))
-        a = (0.5 + nth * 0.7548776662466927 + rng.random(len(tri))[t]) % 1
-        b = (0.5 + nth * 0.5698402909980532 + rng.random(len(tri))[t]) % 1
-        flip = a + b > 1
-        a[flip], b[flip] = 1 - a[flip], 1 - b[flip]
-        w = np.stack([1 - a - b, a, b], 1)
-        at = np.einsum("nk,nkj->nj", w, uv[t])
         e1, e2 = uv[:, 1] - uv[:, 0], uv[:, 2] - uv[:, 0]
         uv_area = np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) / 2
-        rgba = np.zeros((len(t), 4), np.float32)
+        per_metre = np.sqrt(uv_area / np.maximum(area, 1e-12))
+        fine = np.where([("head" in m) or ("opacity" in m) for m in mat], 1 / 3, 1.0)
+        textures = {}
         files = sorted((folder / "Textures").glob("*_color.tga"))
         for m in np.unique(mat):
-            path = next(f for f in files if f.name.lower().startswith(m.lower()))
-            image = read_texture(path)
-            texels = np.sqrt(uv_area / np.maximum(area, 1e-12)) * step * np.sqrt(image.shape[0] * image.shape[1])
-            i = mat[t] == m
+            image = read_texture(next(f for f in files if f.name.lower().startswith(m.lower())))
             if "opacity" not in m:
                 image[..., 3] = 1.0
-            rgba[i] = sample(pyramid(image), at[i], texels[t][i])
-        keep = rgba[:, 3] > 0.45
-        self.tri, self.w = tri[t][keep], w[keep].astype(np.float32)
-        self.rgb = rgba[keep, :3]
-        self.sigma = (step[t][keep] * 0.62).astype(np.float32)
+            textures[m] = pyramid(image)
+
+        def colours(t, at, spacing):
+            out = np.zeros((len(t), 4), np.float32)
+            for m, levels in textures.items():
+                i = mat[t] == m
+                side = np.sqrt(levels[0].shape[0] * levels[0].shape[1])
+                out[i] = sample(levels, at[i], per_metre[t[i]] * fine[t[i]] * spacing * side)
+            return out
+
+        # Ten candidates for each gaussian wanted, without those on the clear
+        # parts of hair cards.
+        share = area / fine ** 2
+        spacing = np.sqrt(share.sum() / count)
+        t = np.sort(rng.choice(len(tri), 10 * count, p=share / share.sum()))
+        x, y = rng.random((2, len(t)))
+        flip = x + y > 1
+        x[flip], y[flip] = 1 - x[flip], 1 - y[flip]
+        w = np.stack([1 - x - y, x, y], 1)
+        at = np.einsum("nk,nkj->nj", w, uv[t])
+        keep = colours(t, at, spacing)[:, 3] > 0.45
+        spacing *= np.sqrt(keep.mean())
+        t, w, at = t[keep], w[keep], at[keep]
+
+        # Then no two closer than a radius on the same piece of cloth or skin
+        # (near in the texture too): even, so no gaps show what is behind.
+        centre = np.einsum("nk,nkj->nj", w, p[t])
+        tree = KDTree(len(t))
+        for k, c in enumerate(centre):
+            tree.insert(c, k)
+        tree.balance()
+        free = np.ones(len(t), bool)
+        # (Spread out like this, 0.6 of them fit per square radius.)
+        radius = np.sqrt(0.6) * spacing * fine[t]
+        reach = (3 * radius * per_metre[t]) ** 2
+        chosen = []
+        for k in rng.permutation(len(t)):
+            if not free[k]:
+                continue
+            chosen.append(k)
+            near = np.array([i for _, i, _ in tree.find_range(centre[k], radius[k])])
+            d = at[near] - at[k]
+            free[near[(d * d).sum(1) < reach[k]]] = False
+        chosen = np.sort(chosen)
+        self.sigma = (radius[chosen] * 0.95).astype(np.float32)
+        t, w, at = t[chosen], w[chosen], at[chosen]
+        self.tri, self.w = tri[t], w.astype(np.float32)
+        self.rgb = colours(t, at, spacing)[:, :3]
 
     def rows(self, v):
         p = v[self.tri]
         centre = np.einsum("nk,nkj->nj", self.w, p)
         e = p[:, 1] - p[:, 0]
         n = np.cross(e, p[:, 2] - p[:, 0])
+        # Lit by the smooth surface, not facet by facet: vertex normals.
+        smooth = np.zeros_like(v)
+        for k in range(3):
+            np.add.at(smooth, self.tri[:, k], n)
+        smooth = np.einsum("nk,nkj->nj", self.w, smooth[self.tri])
+        smooth /= np.linalg.norm(smooth, axis=1, keepdims=True) + 1e-12
         n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-12
         e /= np.linalg.norm(e, axis=1, keepdims=True) + 1e-12
         # Soft light from the ceiling, a little from the front left.
-        light = 0.74 + 0.26 * n[:, 2] + 0.12 * (n @ np.array([0.7, 0.5, 0.5]))
+        light = 0.74 + 0.26 * smooth[:, 2] + 0.12 * (smooth @ np.array([0.7, 0.5, 0.5]))
         rows = np.zeros((len(p), 14), np.float32)
         rows[:, :3] = centre
         rows[:, 3:6] = (np.clip(self.rgb * light[:, None], 0, 1) - 0.5) / SH_C0
@@ -256,7 +289,7 @@ def bake(args, i, name):
     new = import_fbx(folder / "Export" / f"{name.split('/')[1]}.fbx")
     arm = next(o for o in new if o.type == "ARMATURE")
     meshes = [o for o in new if o.type == "MESH"]
-    skin = Skin(folder, meshes, vertices(meshes), args.spacing_cm / 100, np.random.default_rng(i))
+    skin = Skin(folder, meshes, vertices(meshes), args.count, np.random.default_rng(i))
     sex = "f" if "Female" in name else "m"
 
     # A walking cycle, on the spot: without its even advance.
@@ -303,7 +336,7 @@ def main():
     ap.add_argument("--phases", type=int, default=16)
     ap.add_argument("--stands", type=int, default=16)
     ap.add_argument("--stand-hz", type=float, default=8.0)
-    ap.add_argument("--spacing-cm", type=float, default=1.0)
+    ap.add_argument("--count", type=int, default=32000, help="gaussians per person, roughly")
     ap.add_argument("--list-files", action="store_true", help="print the Rocketbox files needed, and stop")
     args = ap.parse_args()
     if args.list_files:
