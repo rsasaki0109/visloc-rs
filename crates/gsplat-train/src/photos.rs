@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use nalgebra::{Matrix3, Point2, Point3, Vector3};
 use rayon::prelude::*;
-use visloc_core::types::Camera;
+use visloc_core::types::{Camera, CameraModel};
 use visloc_gsplat_core::colmap_scene::camera_view_from;
 use visloc_gsplat_core::gaussian::Scene;
 use visloc_slam::{
@@ -99,6 +99,13 @@ pub struct PhotoSfmConfig {
     pub gpu: bool,
     /// Refine the shared intrinsics in a final global bundle adjustment.
     pub refine_intrinsics: bool,
+    /// Solve the photos' lens distortion too (with `refine_intrinsics`,
+    /// photos without a calibrated `camera` and no `focal_prior_sigma`): the
+    /// mapper starts from a `SIMPLE_RADIAL` camera as COLMAP does and ends
+    /// on a `RADIAL` one. A lens that bends the image by more than half a
+    /// pixel then has its working images undistorted, so that the model in
+    /// `sparse/0` and the training cameras are pinhole ones either way.
+    pub lens_distortion: bool,
     /// Skip that refinement above this many registered images (its global
     /// bundle adjustments dominate the SfM time on large models).
     pub refine_intrinsics_max_images: usize,
@@ -302,6 +309,7 @@ impl Default for PhotoSfmConfig {
             eval_every: 8,
             gpu: true,
             refine_intrinsics: true,
+            lens_distortion: true,
             refine_intrinsics_max_images: usize::MAX,
             focal_prior_sigma: None,
             retrieval_k: 0,
@@ -1780,6 +1788,174 @@ fn save_working_image(
     })
 }
 
+/// Mean distance in pixels of the tracks' observations from their points
+/// seen through `camera`.
+fn mean_reprojection(
+    camera: &Camera,
+    poses: &[Option<visloc_core::geometry::Pose>],
+    tracks: &[visloc_slam::SfmTrack],
+) -> f64 {
+    let (mut sum, mut count) = (0.0, 0usize);
+    for track in tracks {
+        for &(image, _, px) in &track.observations {
+            let seen = poses[image].as_ref().and_then(|pose| {
+                camera.project(&pose.world_to_camera.transform_point(&track.position))
+            });
+            if let Some(seen) = seen {
+                sum += (seen - px).norm();
+                count += 1;
+            }
+        }
+    }
+    sum / count.max(1) as f64
+}
+
+/// The pinhole camera to undistort `lens`'s images to: its principal point
+/// and image size, and the shortest focal length (0.8 to 1.5 times the
+/// lens's) that leaves no pixel of the undistorted image without one of the
+/// photo to show. `None` if the lens bends no pixel by more than half of one.
+fn undistorted_camera(lens: &Camera) -> Result<Option<Camera>, EurocError> {
+    let (w, h) = (lens.width, lens.height);
+    let (fx, fy, cx, cy) = lens
+        .intrinsics()
+        .ok_or_else(|| EurocError::Camera("the mapper's camera has no intrinsics".into()))?;
+    let pinhole = |s: f64| Camera::pinhole(lens.id, w, h, s * fx, s * fy, cx, cy);
+    let border: Vec<Point2<f64>> = (0..w)
+        .flat_map(|x| [(x, 0), (x, h - 1)])
+        .chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]))
+        .map(|(x, y)| Point2::new(x as f64 + 0.5, y as f64 + 0.5))
+        .collect();
+    // Where in the photo the undistorted image's pixel comes from; a
+    // polynomial that has folded back shows another ray there.
+    let from = |flat: &Camera, px: &Point2<f64>| -> Option<Point2<f64>> {
+        let ray = flat.unit_ray_from_pixel(px)?;
+        let seen = lens.project(&Point3::from(ray))?;
+        let back = lens.unit_ray_from_pixel(&seen)?;
+        ((back - ray).norm() < 1e-6).then_some(seen)
+    };
+    let same = pinhole(1.0);
+    if border
+        .iter()
+        .all(|px| from(&same, px).is_some_and(|p| (p - px).norm() <= 0.5))
+    {
+        return Ok(None);
+    }
+    let fills = |flat: &Camera| {
+        border.iter().all(|px| {
+            from(flat, px)
+                .is_some_and(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= w as f64 && p.y <= h as f64)
+        })
+    };
+    (0..=140)
+        .map(|k| pinhole(0.8 + 0.005 * k as f64))
+        .find(fills)
+        .map(Some)
+        .ok_or_else(|| {
+            EurocError::Camera(format!(
+                "the lens solved ({:?}) is too distorted to undistort the photos; give it with \
+                 --camera, or solve without distortion (--no-lens-distortion)",
+                lens.params
+            ))
+        })
+}
+
+/// Undistort the working images `names` in `dir`, solved with the camera
+/// `lens`, in place, and the tracks' observations with them; returns the
+/// pinhole camera they then have. The images stay as they are if the lens
+/// bends no pixel by more than half of one.
+fn undistort_working_images(
+    lens: &Camera,
+    dir: &Path,
+    names: &[String],
+    tracks: &mut [visloc_slam::SfmTrack],
+    log: &mut dyn FnMut(&str),
+) -> Result<Camera, EurocError> {
+    let (w, h) = (lens.width, lens.height);
+    let Some(flat) = undistorted_camera(lens)? else {
+        let (fx, fy, cx, cy) = lens.intrinsics().expect("checked by undistorted_camera");
+        log("lens: no distortion to speak of; the images stay as they are");
+        return Ok(Camera::pinhole(lens.id, w, h, fx, fy, cx, cy));
+    };
+    let t = std::time::Instant::now();
+    // For each pixel, its place in the photo (pixel centres at integers).
+    let map: Vec<(f32, f32)> = (0..h)
+        .into_par_iter()
+        .flat_map_iter(|y| (0..w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            flat.unit_ray_from_pixel(&Point2::new(x as f64 + 0.5, y as f64 + 0.5))
+                .and_then(|ray| lens.project(&Point3::from(ray)))
+                .map_or((x as f32, y as f32), |p| {
+                    ((p.x - 0.5) as f32, (p.y - 0.5) as f32)
+                })
+        })
+        .collect();
+    names.par_iter().try_for_each(|name| {
+        let path = dir.join(name);
+        let failed = |source| EurocError::Image {
+            path: path.clone(),
+            source,
+        };
+        let photo = image::open(&path).map_err(failed)?;
+        // Alpha marks the pixels left out of training: one that any of the
+        // four pixels leaves out stays out.
+        if photo.color().has_alpha() {
+            let photo = photo.into_rgba8();
+            image::RgbaImage::from_fn(w, h, |x, y| {
+                let (u, v) = map[(y * w + x) as usize];
+                let mut p = bilinear(&photo, u, v);
+                p[3] = if p[3] == 255 { 255 } else { 0 };
+                p
+            })
+            .save(&path)
+        } else {
+            let photo = photo.into_rgb8();
+            image::RgbImage::from_fn(w, h, |x, y| {
+                let (u, v) = map[(y * w + x) as usize];
+                bilinear(&photo, u, v)
+            })
+            .save(&path)
+        }
+        .map_err(failed)
+    })?;
+    for (_, _, px) in tracks.iter_mut().flat_map(|t| &mut t.observations) {
+        if let Some(p) = lens
+            .unit_ray_from_pixel(px)
+            .and_then(|ray| flat.project(&Point3::from(ray)))
+        {
+            *px = p;
+        }
+    }
+    log(&format!(
+        "lens: undistorted {} images to a pinhole camera, focal {:.1} px ({:.1} s)",
+        names.len(),
+        flat.params[0],
+        t.elapsed().as_secs_f64()
+    ));
+    Ok(flat)
+}
+
+/// `img` at (`u`, `v`) between its pixels (their centres at integers), the
+/// border's repeated outside.
+fn bilinear<P: image::Pixel<Subpixel = u8>>(
+    img: &image::ImageBuffer<P, Vec<u8>>,
+    u: f32,
+    v: f32,
+) -> P {
+    let u = u.clamp(0.0, (img.width() - 1) as f32);
+    let v = v.clamp(0.0, (img.height() - 1) as f32);
+    let (x, y) = (u as u32, v as u32);
+    let (x1, y1) = ((x + 1).min(img.width() - 1), (y + 1).min(img.height() - 1));
+    let (a, b) = (u - x as f32, v - y as f32);
+    let mut out = *img.get_pixel(x, y);
+    let corners = [(x, y), (x1, y), (x, y1), (x1, y1)].map(|(x, y)| img.get_pixel(x, y).channels());
+    for (k, o) in out.channels_mut().iter_mut().enumerate() {
+        let [p, q, r, s] = corners.map(|c| c[k] as f32);
+        let top = p + a * (q - p);
+        *o = (top + b * (r + a * (s - r) - top)).round() as u8;
+    }
+    out
+}
+
 /// A chunk of `count` images' features from `vl.extract_batch`'s `batch`, the
 /// chunk's first image being image `start`: image `k`'s keypoints less those
 /// on its mask, `load_mask(start + k)`, decoded when they are filtered (a
@@ -3034,6 +3210,9 @@ pub fn build_photo_dataset(
     // A cube or lens face's intrinsics are exact, a `--camera` calibrated.
     let refine_intrinsics =
         cfg.refine_intrinsics && !cfg.equirect && lenses.is_none() && cfg.camera.is_none();
+    // The lens is solved by the mapper alone, distortion included.
+    let solve_lens = refine_intrinsics && cfg.lens_distortion && cfg.focal_prior_sigma.is_none();
+    let refine_intrinsics = refine_intrinsics && !solve_lens;
     // Past matching only the intrinsics refinement reads the descriptors
     // (13 GB of f32 for SmallCity at 4,000 SIFT); without it, free them
     // before the mapper, with it give the features their f32 descriptors.
@@ -3065,6 +3244,17 @@ pub fn build_photo_dataset(
             "ba_refine_focal_length=1".into(),
             "ba_refine_principal_point=1".into(),
             "ba_refine_extra_params=1".into(),
+        ]
+    } else if solve_lens {
+        // COLMAP's defaults: the principal point stays put until the model
+        // is complete (`ba_final_refine_lens`).
+        vec![
+            "ba_refine_focal_length=1".into(),
+            "ba_refine_extra_params=1".into(),
+            format!(
+                "ba_final_refine_lens={}",
+                u8::from(n <= cfg.refine_intrinsics_max_images)
+            ),
         ]
     } else if refine_intrinsics {
         // With `focal_prior_sigma` the focal length is known: the mapper
@@ -3119,7 +3309,16 @@ pub fn build_photo_dataset(
                 .collect()
         })
     };
-    let port_cameras: Vec<Camera> = std::iter::once(camera.clone())
+    let mapper_camera = if solve_lens {
+        Camera {
+            model: CameraModel::SimpleRadial,
+            params: vec![focal_prior, cx, cy, 0.0],
+            ..camera.clone()
+        }
+    } else {
+        camera.clone()
+    };
+    let port_cameras: Vec<Camera> = std::iter::once(mapper_camera)
         .chain(back_camera.clone())
         .collect();
     let models = run_colmap_port(
@@ -3150,6 +3349,16 @@ pub fn build_photo_dataset(
             }
             _ => log("the mapper wrote no camera of the --camera model; keeping it"),
         }
+    } else if solve_lens {
+        let lens = read_port_camera(out_dir)
+            .ok_or_else(|| EurocError::Sfm("the mapper wrote no camera".into()))?;
+        log(&format!(
+            "lens: {} {:.4?}",
+            lens.model.colmap_name().unwrap_or("?"),
+            lens.params
+        ));
+        reproj = mean_reprojection(&lens, &poses, &tracks);
+        cam = undistort_working_images(&lens, &images_out, &names, &mut tracks, log)?;
     } else if refine_intrinsics {
         if let Some((fx, fy, cx, cy)) = read_port_camera(out_dir).and_then(|c| c.intrinsics()) {
             cam.set_intrinsics(fx, fy, cx, cy);
@@ -3613,6 +3822,88 @@ mod tests {
     use super::resize_triangle;
     use super::unit_scale_descriptors;
     use std::path::{Path, PathBuf};
+
+    /// A pattern seen through a lens, undistorted, is the pattern seen
+    /// through the pinhole camera returned; the tracks' observations move
+    /// with it, a pixel left out stays out, and a lens without distortion
+    /// leaves the files alone.
+    #[test]
+    fn undistorted_images_are_the_pinhole_cameras_view() {
+        use nalgebra::{Point2, Point3};
+        use visloc_core::types::{Camera, CameraModel};
+        let dir = std::env::temp_dir().join(format!("visloc_undistort_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (320u32, 214u32);
+        let render = |camera: &Camera| {
+            image::RgbImage::from_fn(w, h, |x, y| {
+                let ray = camera
+                    .unit_ray_from_pixel(&Point2::new(x as f64 + 0.5, y as f64 + 0.5))
+                    .unwrap();
+                let (u, v) = (ray.x / ray.z, ray.y / ray.z);
+                let wave = |a: f64| (127.5 + 100.0 * a.sin()) as u8;
+                image::Rgb([wave(12.0 * u), wave(12.0 * v), wave(7.0 * (u + v))])
+            })
+        };
+        for k in [[-0.1, 0.065], [0.08, 0.0]] {
+            let lens = Camera {
+                model: CameraModel::Radial,
+                params: vec![180.0, 161.0, 105.5, k[0], k[1]],
+                ..Camera::pinhole(1, w, h, 180.0, 180.0, 161.0, 105.5)
+            };
+            let photo = render(&lens);
+            photo.save(dir.join("a.png")).unwrap();
+            // The left half left out.
+            image::RgbaImage::from_fn(w, h, |x, y| {
+                let p = photo.get_pixel(x, y);
+                image::Rgba([p[0], p[1], p[2], if x < w / 2 { 0 } else { 255 }])
+            })
+            .save(dir.join("b.png"))
+            .unwrap();
+            let point = Point3::new(0.4, -0.3, 1.0);
+            let mut tracks = vec![visloc_slam::SfmTrack {
+                position: point,
+                observations: vec![(0, 0, lens.project(&point).unwrap())],
+            }];
+            let names = ["a.png".to_string(), "b.png".to_string()];
+            let flat =
+                super::undistort_working_images(&lens, &dir, &names, &mut tracks, &mut |_| {})
+                    .unwrap();
+            assert_eq!(flat.model, CameraModel::Pinhole);
+            let seen = tracks[0].observations[0].2;
+            assert!((seen - flat.project(&point).unwrap()).norm() < 1e-6);
+
+            let want = render(&flat);
+            let got = image::open(dir.join("a.png")).unwrap().into_rgb8();
+            let worst = want
+                .as_raw()
+                .iter()
+                .zip(got.as_raw())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(worst <= 4, "{k:?}: off by {worst}");
+            let masked = image::open(dir.join("b.png")).unwrap().into_rgba8();
+            for (x, _, p) in masked.enumerate_pixels() {
+                match x {
+                    0..=150 => assert_eq!(p[3], 0),
+                    171.. => assert_eq!(p[3], 255),
+                    _ => assert!(p[3] == 0 || p[3] == 255),
+                }
+            }
+        }
+        let straight = Camera {
+            model: CameraModel::Radial,
+            params: vec![180.0, 161.0, 105.5, 1e-4, 0.0],
+            ..Camera::pinhole(1, w, h, 180.0, 180.0, 161.0, 105.5)
+        };
+        let before = std::fs::read(dir.join("a.png")).unwrap();
+        let names = ["a.png".to_string()];
+        let flat =
+            super::undistort_working_images(&straight, &dir, &names, &mut [], &mut |_| {}).unwrap();
+        assert_eq!(flat.params, [180.0, 180.0, 161.0, 105.5]);
+        assert_eq!(std::fs::read(dir.join("a.png")).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn resize_triangle_matches_the_image_crate_byte_for_byte() {
@@ -4495,6 +4786,8 @@ mod tests {
             max_size: 240,
             focal_px: Some(420.0 * 240.0 / 480.0),
             eval_every: 0,
+            // The room has no lens; the pixels must stay the photos'.
+            lens_distortion: false,
             ..Default::default()
         };
         sift(&mut cfg);
@@ -5129,6 +5422,8 @@ mod tests {
             focal_px: Some(210.0),
             eval_every: 0,
             mask_dir: Some(root.join("keep")),
+            // The room has no lens; the pixels must stay the photos'.
+            lens_distortion: false,
             ..Default::default()
         };
         let (_, _, _) = run_photos(&images, &root.join("plain"), &cfg);

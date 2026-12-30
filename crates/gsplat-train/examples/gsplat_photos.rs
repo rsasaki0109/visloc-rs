@@ -135,6 +135,8 @@ SfM:
   --back-camera \"MODEL W H P..\"  the back lens's calibrated camera, held fixed
   --back-camera-mask FILE  the back lens's --camera-mask
   --no-refine-intrinsics   keep the intrinsics fixed
+  --no-lens-distortion     solve the photos without lens distortion (by default it is solved
+                           and the working images are undistorted)
   --refine-intrinsics-max N  skip the final intrinsics refinement above N photos
   --focal-prior-sigma S    a focal length known well (--focal or EXIF): the mapper
                            holds it, the final refinement keeps it within S of it
@@ -233,6 +235,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 sfm.principal_point = Some((x.trim().parse()?, y.trim().parse()?));
             }
             "--no-refine-intrinsics" => sfm.refine_intrinsics = false,
+            "--no-lens-distortion" => sfm.lens_distortion = false,
             // Skip the final intrinsics refinement above this many
             // registered photos (default: never).
             "--refine-intrinsics-max" => sfm.refine_intrinsics_max_images = next()?.parse()?,

@@ -40,6 +40,7 @@ use super::incremental_triangulator::Options as TriangulatorOptions;
 use super::mapper::{CandidateRound, IncrementalMapper, Options as MapperOptions};
 use super::reconstruction::Reconstruction;
 use super::types::{FrameT, ImageT};
+use visloc_core::types::CameraModel;
 
 /// Port of `IncrementalPipelineOptions`' control-relevant subset (`.h:47-215`).
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +79,16 @@ pub struct PipelineOptions {
     /// not extend is left as it was. Off by default
     /// (`complete_largest_model`).
     pub complete_largest_model: bool,
+    /// Not in COLMAP: once a model of at least [`FINAL_LENS_MIN_FRAMES`]
+    /// frames is built and converged, give its `SIMPLE_RADIAL` camera a
+    /// second distortion coefficient (`RADIAL`) and a free principal point,
+    /// and converge once more ([`refine_final_lens`]). The incremental loop
+    /// is better off without them: on ETH3D's scenes of 15 and 26 photos
+    /// they fit the first few images' noise and photos were lost. On the
+    /// finished model they are well observed: from the photos as the camera
+    /// wrote them, eight scenes go from a mean 24 to 70 AUC@1°. Off by
+    /// default (`ba_final_refine_lens`).
+    pub ba_final_refine_lens: bool,
     pub ba_global_frames_ratio: f64,
     pub ba_global_points_ratio: f64,
     pub ba_global_frames_freq: usize,
@@ -122,6 +133,7 @@ impl Default for PipelineOptions {
             ba_global_max_refinement_change: 0.0005,
             ba_global_final_converge_min_frames: FINAL_CONVERGE_MIN_FRAMES,
             complete_largest_model: false,
+            ba_final_refine_lens: false,
             ba_global_frames_ratio: 1.1,
             ba_global_points_ratio: 1.1,
             ba_global_frames_freq: 500,
@@ -142,7 +154,7 @@ impl PipelineOptions {
     /// `ba_refine_sensor_from_rig` (`0`/`1`, on
     /// both the local and the global BA options), this port's
     /// `ba_global_final_converge_min_frames` (a frame count) and
-    /// `complete_largest_model` (`0`/`1`), else
+    /// `complete_largest_model` and `ba_final_refine_lens` (`0`/`1`), else
     /// [`MapperOptions::apply_override`].
     pub fn apply_override(&mut self, kv: &str) -> Result<(), String> {
         let flag = |value: &str, key: &str| {
@@ -183,6 +195,10 @@ impl PipelineOptions {
             }
             Some((key @ "complete_largest_model", value)) => {
                 self.complete_largest_model = flag(value, key)?;
+                Ok(())
+            }
+            Some((key @ "ba_final_refine_lens", value)) => {
+                self.ba_final_refine_lens = flag(value, key)?;
                 Ok(())
             }
             _ => self.mapper.apply_override(kv),
@@ -299,6 +315,10 @@ pub const FINAL_CONVERGE_MIN_FRAMES: usize = 1000;
 /// accepted steps per decade) before it moves; the solve usually stops
 /// earlier, on the function tolerance.
 pub const FINAL_CONVERGE_MAX_ITERATIONS: usize = 50;
+
+/// Fewest registered frames [`PipelineOptions::ba_final_refine_lens`] refines
+/// the lens on.
+pub const FINAL_LENS_MIN_FRAMES: usize = 10;
 
 /// Port of the free function `IterativeGlobalRefinement`
 /// (`incremental_pipeline.cc:84-94`).
@@ -515,8 +535,52 @@ fn reconstruct_sub_model(
         converge.global_ba.max_num_iterations = FINAL_CONVERGE_MAX_ITERATIONS;
         iterative_global_refinement(&converge, mapper_options, mapper, db, recon);
     }
+    if options.ba_final_refine_lens {
+        refine_final_lens(options, mapper_options, mapper, db, recon);
+    }
 
     Status::Success
+}
+
+/// [`PipelineOptions::ba_final_refine_lens`]. Two refinements, so that the
+/// points the better lens lets in are solved with it too. A model that loses
+/// frames over it goes back to what it was.
+fn refine_final_lens(
+    options: &PipelineOptions,
+    mapper_options: &MapperOptions,
+    mapper: &mut IncrementalMapper,
+    db: &DatabaseCache,
+    recon: &mut Reconstruction,
+) {
+    let mut cameras = recon.cameras().values();
+    let (Some(camera), None) = (cameras.next(), cameras.next()) else {
+        return;
+    };
+    if camera.model != CameraModel::SimpleRadial || recon.num_reg_frames() < FINAL_LENS_MIN_FRAMES {
+        return;
+    }
+    let id = camera.id;
+    let before = recon.clone();
+    let camera = recon.camera_mut(id);
+    camera.model = CameraModel::Radial;
+    camera.params.push(0.0);
+    let mut converge = options.clone();
+    converge.ba_global_max_refinements = 2;
+    converge.global_ba.gradient_tolerance_rel = None;
+    converge.global_ba.max_num_iterations = FINAL_CONVERGE_MAX_ITERATIONS;
+    converge.global_ba.refine_principal_point = true;
+    iterative_global_refinement(&converge, mapper_options, mapper, db, recon);
+    let kept = recon.num_reg_frames() >= before.num_reg_frames();
+    mapper.log.push(format!(
+        "FINAL_LENS params={:?} frames={} of {} kept={kept}",
+        recon.camera(id).params,
+        recon.num_reg_frames(),
+        before.num_reg_frames()
+    ));
+    if !kept {
+        *recon = before;
+        mapper.begin_reconstruction(recon, db.correspondence_graph());
+    }
 }
 
 /// [`PipelineOptions::complete_largest_model`]: registers what it can of
@@ -1186,6 +1250,54 @@ mod tests {
             );
             // The lens is left as calibrated.
             assert_eq!(model.camera(1).params, camera.params);
+        }
+    }
+
+    /// `ba_final_refine_lens`: photos through a `RADIAL` lens with its
+    /// principal point off the centre, mapped from a centred, undistorted
+    /// `SIMPLE_RADIAL` guess, end on the true lens; without the option the
+    /// model keeps the centred one.
+    #[test]
+    fn the_final_refinement_finds_the_lens() {
+        use visloc_core::types::Camera;
+        let camera = |model, params: &[f64]| Camera {
+            id: 1,
+            model,
+            width: 1000,
+            height: 800,
+            params: params.to_vec(),
+        };
+        let lens = [600.0, 504.0, 397.0, -0.1, 0.065];
+        let (mut db, truth) =
+            build_synthetic_lens_scene(camera(CameraModel::Radial, &lens), 30.0, 12, 5);
+        db.set_camera(camera(
+            CameraModel::SimpleRadial,
+            &[630.0, 500.0, 400.0, 0.0],
+        ));
+        let mut options = PipelineOptions::default();
+        for o in [
+            "ba_refine_focal_length=1",
+            "ba_refine_extra_params=1",
+            "ba_global_final_converge_min_frames=0",
+            "init_min_num_inliers=40",
+            "init_min_tri_angle_deg=2",
+            "abs_pose_min_num_inliers=20",
+        ] {
+            options.apply_override(o).unwrap();
+        }
+        let plain = run(&options, &db);
+        let kept = plain.models[0].reconstruction.camera(1);
+        assert_eq!(kept.model, CameraModel::SimpleRadial);
+        assert_eq!(kept.params[1..3], [500.0, 400.0]);
+
+        options.apply_override("ba_final_refine_lens=1").unwrap();
+        let refined = run(&options, &db);
+        let model = &refined.models[0].reconstruction;
+        assert_eq!(model.num_reg_frames(), truth.len());
+        let got = model.camera(1);
+        assert_eq!(got.model, CameraModel::Radial);
+        for (k, tolerance) in [0.5, 0.5, 0.5, 2e-3, 5e-3].into_iter().enumerate() {
+            assert!((got.params[k] - lens[k]).abs() < tolerance, "{got:?}");
         }
     }
 

@@ -118,6 +118,12 @@ impl DatabaseCache {
         Self::default()
     }
 
+    /// Replace the camera with `camera`'s id.
+    #[cfg(test)]
+    pub(crate) fn set_camera(&mut self, camera: Camera) {
+        self.cameras.insert(camera.id, camera);
+    }
+
     /// Build a `DatabaseCache` directly from its constituent parts (e.g. a
     /// synthetic scene, or a future non-file-based loader) rather than the
     /// `generalized-rig-manifest-v1`/features/pairs-export file triple.

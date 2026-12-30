@@ -1,0 +1,35 @@
+{"scene": "pipes", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 14, "images": 14, "auc1": 2.41, "auc3": 20.75, "auc5": 43.4, "rmse_cm": 3.216, "median_cm": 2.101, "seconds": 12.41}
+{"scene": "office", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 26, "images": 26, "auc1": 0.64, "auc3": 11.22, "auc5": 22.54, "rmse_cm": 5.939, "median_cm": 3.736, "seconds": 19.92}
+{"scene": "kicker", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 30, "images": 31, "auc1": 1.45, "auc3": 12.93, "auc5": 28.86, "rmse_cm": 6.205, "median_cm": 3.046, "seconds": 41.42}
+{"scene": "terrace", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 23, "images": 23, "auc1": 1.04, "auc3": 13.34, "auc5": 33.01, "rmse_cm": 22.439, "median_cm": 16.192, "seconds": 33.11}
+{"scene": "meadow", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 14, "images": 15, "auc1": 1.65, "auc3": 27.29, "auc5": 46.78, "rmse_cm": 26.194, "median_cm": 13.061, "seconds": 19.89}
+{"scene": "courtyard", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 38, "images": 38, "auc1": 0.84, "auc3": 7.41, "auc5": 19.33, "rmse_cm": 28.094, "median_cm": 20.461, "seconds": 92.15}
+{"scene": "electro", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 41, "images": 45, "auc1": 0.85, "auc3": 7.19, "auc5": 13.81, "rmse_cm": 44.938, "median_cm": 41.599, "seconds": 52.49}
+{"scene": "delivery_area", "mode": "visloc-rs --no-lens-distortion (2 threads)", "registered": 44, "images": 44, "auc1": 0.92, "auc3": 6.15, "auc5": 12.53, "rmse_cm": 53.31, "median_cm": 37.721, "seconds": 60.08}
+{"scene": "pipes", "mode": "visloc-rs", "registered": 14, "images": 14, "auc1": 69.9, "auc3": 89.15, "auc5": 93.58, "rmse_cm": 0.463, "median_cm": 0.362, "seconds": 7.0}
+{"scene": "pipes", "mode": "colmap-SIMPLE_RADIAL", "registered": 11, "images": 14, "auc1": 7.68, "auc3": 25.53, "auc5": 34.64, "rmse_cm": 4.984, "median_cm": 2.373, "seconds": 8.81}
+{"scene": "pipes", "mode": "colmap-RADIAL", "registered": 11, "images": 14, "auc1": 44.69, "auc3": 55.19, "auc5": 57.29, "rmse_cm": 0.4, "median_cm": 0.278, "seconds": 8.52}
+{"scene": "office", "mode": "visloc-rs", "registered": 26, "images": 26, "auc1": 56.53, "auc3": 80.92, "auc5": 87.57, "rmse_cm": 0.554, "median_cm": 0.321, "seconds": 10.68}
+{"scene": "office", "mode": "colmap-SIMPLE_RADIAL", "registered": 26, "images": 26, "auc1": 20.98, "auc3": 46.73, "auc5": 59.83, "rmse_cm": 2.219, "median_cm": 1.161, "seconds": 13.83}
+{"scene": "office", "mode": "colmap-RADIAL", "registered": 26, "images": 26, "auc1": 54.85, "auc3": 79.87, "auc5": 87.05, "rmse_cm": 0.436, "median_cm": 0.303, "seconds": 15.76}
+{"scene": "kicker", "mode": "visloc-rs", "registered": 30, "images": 31, "auc1": 72.29, "auc3": 85.87, "auc5": 88.77, "rmse_cm": 0.784, "median_cm": 0.447, "seconds": 17.43}
+{"scene": "kicker", "mode": "colmap-SIMPLE_RADIAL", "registered": 30, "images": 31, "auc1": 17.86, "auc3": 57.69, "auc5": 70.83, "rmse_cm": 2.826, "median_cm": 1.876, "seconds": 38.55}
+{"scene": "kicker", "mode": "colmap-RADIAL", "registered": 30, "images": 31, "auc1": 68.49, "auc3": 84.28, "auc5": 87.85, "rmse_cm": 0.845, "median_cm": 0.531, "seconds": 35.81}
+{"scene": "terrace", "mode": "visloc-rs", "registered": 23, "images": 23, "auc1": 86.21, "auc3": 95.4, "auc5": 97.24, "rmse_cm": 0.402, "median_cm": 0.321, "seconds": 15.46}
+{"scene": "terrace", "mode": "colmap-SIMPLE_RADIAL", "registered": 23, "images": 23, "auc1": 41.19, "auc3": 78.9, "auc5": 87.32, "rmse_cm": 2.424, "median_cm": 1.987, "seconds": 25.91}
+{"scene": "terrace", "mode": "colmap-RADIAL", "registered": 23, "images": 23, "auc1": 86.13, "auc3": 95.38, "auc5": 97.23, "rmse_cm": 0.376, "median_cm": 0.287, "seconds": 26.76}
+{"scene": "meadow", "mode": "visloc-rs", "registered": 15, "images": 15, "auc1": 51.83, "auc3": 79.33, "auc5": 87.6, "rmse_cm": 4.663, "median_cm": 3.773, "seconds": 11.81}
+{"scene": "meadow", "mode": "colmap-SIMPLE_RADIAL", "registered": 15, "images": 15, "auc1": 16.35, "auc3": 48.76, "auc5": 66.94, "rmse_cm": 11.946, "median_cm": 10.966, "seconds": 16.2}
+{"scene": "meadow", "mode": "colmap-RADIAL", "registered": 15, "images": 15, "auc1": 61.4, "auc3": 81.62, "auc5": 88.98, "rmse_cm": 4.349, "median_cm": 3.536, "seconds": 19.64}
+{"scene": "courtyard", "mode": "visloc-rs", "registered": 38, "images": 38, "auc1": 80.11, "auc3": 93.22, "auc5": 95.93, "rmse_cm": 1.238, "median_cm": 0.75, "seconds": 35.6}
+{"scene": "courtyard", "mode": "colmap-SIMPLE_RADIAL", "registered": 38, "images": 38, "auc1": 38.88, "auc3": 71.31, "auc5": 81.95, "rmse_cm": 6.731, "median_cm": 5.458, "seconds": 100.77}
+{"scene": "courtyard", "mode": "colmap-RADIAL", "registered": 38, "images": 38, "auc1": 77.59, "auc3": 92.43, "auc5": 95.46, "rmse_cm": 1.302, "median_cm": 0.827, "seconds": 92.35}
+{"scene": "electro", "mode": "visloc-rs", "registered": 41, "images": 45, "auc1": 67.06, "auc3": 77.22, "auc5": 79.41, "rmse_cm": 0.474, "median_cm": 0.384, "seconds": 26.96}
+{"scene": "electro", "mode": "colmap-SIMPLE_RADIAL", "registered": 41, "images": 45, "auc1": 36.02, "auc3": 62.24, "auc5": 69.48, "rmse_cm": 3.645, "median_cm": 2.402, "seconds": 46.1}
+{"scene": "electro", "mode": "colmap-RADIAL", "registered": 41, "images": 45, "auc1": 66.13, "auc3": 76.81, "auc5": 79.16, "rmse_cm": 0.539, "median_cm": 0.428, "seconds": 43.14}
+{"scene": "delivery_area", "mode": "visloc-rs", "registered": 44, "images": 44, "auc1": 76.18, "auc3": 91.71, "auc5": 94.99, "rmse_cm": 1.297, "median_cm": 1.14, "seconds": 25.15}
+{"scene": "delivery_area", "mode": "colmap-SIMPLE_RADIAL", "registered": 44, "images": 44, "auc1": 34.55, "auc3": 73.4, "auc5": 83.73, "rmse_cm": 3.825, "median_cm": 3.0, "seconds": 58.64}
+{"scene": "delivery_area", "mode": "colmap-RADIAL", "registered": 44, "images": 44, "auc1": 85.68, "auc3": 95.19, "auc5": 97.11, "rmse_cm": 0.593, "median_cm": 0.522, "seconds": 53.64}
+{"scene": "south-building", "registered": 128, "median_pct": 0.0169, "max_pct": 0.029, "seconds": 987.9, "extract": 105.7, "match": 590.5, "map": 291.7, "mode": "colmap-incremental"}
+{"scene": "south-building", "registered": 128, "median_pct": 33.2844, "max_pct": 63.535, "seconds": 887.2, "extract": 105.7, "match": 590.5, "map": 191.0, "mode": "colmap-global"}
+{"scene": "south-building", "registered": 128, "median_pct": 0.0596, "max_pct": 0.093, "seconds": 269.7, "mode": "visloc-rs"}
