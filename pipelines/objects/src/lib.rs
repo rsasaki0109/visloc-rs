@@ -51,6 +51,7 @@ pub mod obstacle_features;
 pub mod obstacles;
 pub mod people_mask;
 pub mod riders;
+pub mod room_map;
 pub mod scan;
 pub mod stereo;
 pub mod store_map;
@@ -94,6 +95,7 @@ pub use obstacles::{
 };
 pub use people_mask::{PeopleMaskConfig, PeopleMaskError, PeopleSegmenter};
 pub use riders::{find_riders, merge_riders, TrackBox};
+pub use room_map::{RoomMapParams, RoomMapper, Thing, ThingBox, ThingClass};
 pub use scan::{
     band_scan, breast_height_scan, scan_trunks, ScanParams, ScanPoint, ScanTrunk, SegmentParams,
 };
