@@ -352,6 +352,18 @@ pub struct OnlineMapperConfig {
     /// exactness is still proven at whatever `k` is configured -- just not
     /// against the *offline mapper's own* candidate count.
     pub match_top_k: usize,
+    /// Also match each new image with the same camera's image in this many
+    /// preceding keyframes, whatever their BoW score.
+    ///
+    /// The candidates above are chosen by appearance alone, and one whose
+    /// score is at most `frames_to_match_threshold` (0.04) is skipped. Where
+    /// the texture is dense and repetitive (bricks, racks, gravel), the
+    /// score between consecutive keyframes falls to 0.02-0.04 although they
+    /// share 100-200 inliers, so their match is dropped, no track reaches
+    /// `min_track_length`, and the saved map has no landmarks there.
+    /// These pairs still have to pass the descriptor match count and the
+    /// two-view RANSAC. `0` (the default) matches BoW candidates only.
+    pub match_recent_keyframes: usize,
     /// Knobs `NfrMapper::run_headless` uses for `finalize`'s pass
     /// (`num_opt_iter`, `outlier_threshold`, `min_num_obs`,
     /// `temporal_seed`); `num_opt_iter` is unused by the periodic trigger,
@@ -483,6 +495,7 @@ impl Default for OnlineMapperConfig {
             propagate_merge_correction: false,
             ransac_seed: None,
             match_top_k: 5,
+            match_recent_keyframes: 0,
             headless: NfrMapperHeadlessConfig::default(),
             projection_rematch: false,
             projection_search_radius_px: 12.0,
@@ -1305,6 +1318,36 @@ impl OnlineNfrMapper {
         candidates
     }
 
+    /// Adds the same camera's images of the last
+    /// [`OnlineMapperConfig::match_recent_keyframes`] keyframes before
+    /// `query_id` to its BoW candidates, with an infinite score so that the
+    /// BoW threshold does not drop them. One that is already a candidate is
+    /// not added twice.
+    fn add_recent_keyframe_candidates(
+        &self,
+        query_id: TimeCamId,
+        candidates: &mut Vec<BowQueryCandidate>,
+    ) {
+        let recent = self
+            .mapper
+            .feature_corners
+            .range(..query_id)
+            .rev()
+            .map(|(&id, _)| id)
+            .filter(|id| id.cam_id == query_id.cam_id && id.frame_id < query_id.frame_id)
+            .take(self.config.match_recent_keyframes);
+        for id in recent {
+            let image = MapperImageId::from(id);
+            match candidates.iter_mut().find(|c| c.image == image) {
+                Some(candidate) => candidate.score = f64::INFINITY,
+                None => candidates.push(BowQueryCandidate {
+                    image,
+                    score: f64::INFINITY,
+                }),
+            }
+        }
+    }
+
     fn match_new_keyframe(&mut self, query_id: TimeCamId, seed: Option<u32>) -> (usize, usize) {
         // A config seed (`ransac_seed`, or the deterministic default) gives
         // each image pair its own seed; a caller seed is shared as before.
@@ -1327,8 +1370,9 @@ impl OnlineNfrMapper {
         // Deliberately `self.config.match_top_k`, not
         // `config.match_window` (which batch `match_all` still uses
         // unchanged) -- see `OnlineMapperConfig::match_top_k`'s field doc.
-        let candidates =
+        let mut candidates =
             self.bow_candidates_via_index(query_id, &query_features, self.config.match_top_k);
+        self.add_recent_keyframe_candidates(query_id, &mut candidates);
         mapper_trace!(
             "match_new_keyframe: query={query_id:?} candidates={}",
             candidates.len()
@@ -4609,6 +4653,60 @@ mod tests {
             batch.feature_match_data, online.mapper.feature_match_data,
             "incremental per-pair match data must equal the batch match data"
         );
+    }
+
+    /// `match_recent_keyframes` adds the same camera's preceding keyframe
+    /// images with a score that passes the BoW threshold, once each; `0`
+    /// leaves the BoW candidates as they are.
+    #[test]
+    fn recent_keyframes_are_candidates_whatever_their_bow_score() {
+        let (mut packet_one, mut packet_two) = two_packets_with_images();
+        let mut online = OnlineNfrMapper::new(
+            MapperConfig::default(),
+            feature_calibration(),
+            OfflineMapperConfig::default(),
+            GlobalBaConfig::default(),
+            OnlineMapperConfig {
+                optimize_every_k: usize::MAX,
+                ..OnlineMapperConfig::default()
+            },
+        );
+        online
+            .ingest_packet(&mut packet_one, Some(TEST_SEED))
+            .expect("online ingest 1");
+        online
+            .ingest_packet(&mut packet_two, Some(TEST_SEED))
+            .expect("online ingest 2");
+        let last = *online
+            .mapper
+            .feature_corners
+            .keys()
+            .next_back()
+            .expect("the fixture has images");
+        let previous = online
+            .mapper
+            .feature_corners
+            .keys()
+            .copied()
+            .filter(|id| id.cam_id == last.cam_id && id.frame_id < last.frame_id)
+            .next_back()
+            .expect("the fixture has two keyframes");
+        let low = BowQueryCandidate {
+            image: MapperImageId::from(previous),
+            score: 0.02,
+        };
+
+        let mut candidates = vec![low];
+        online.add_recent_keyframe_candidates(last, &mut candidates);
+        assert_eq!(candidates, vec![low], "off by default");
+
+        online.config.match_recent_keyframes = 1;
+        for mut candidates in [vec![low], Vec::new()] {
+            online.add_recent_keyframe_candidates(last, &mut candidates);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].image, low.image);
+            assert_eq!(candidates[0].score, f64::INFINITY);
+        }
     }
 
     /// The inverted `hash_index` lookup `match_new_keyframe` uses must
