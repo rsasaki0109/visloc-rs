@@ -1716,7 +1716,7 @@ requestAnimationFrame(loop);
 
 // A tab the phone resumes keeps the code it loaded: after a deploy it would
 // run the old build (an iPhone hit an error already fixed that way). When
-// the page comes back with the files changed, it reloads.
+// the page comes back with the files changed, it reloads (not over a splat).
 const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./splat.js", "./splat-worker.js", "./result-card.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
 const buildStamp = () =>
   Promise.all(BUILD_FILES.map((f) => fetch(f, { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("last-modified") ?? "")))
@@ -1728,7 +1728,7 @@ document.addEventListener("visibilitychange", async () => {
   if (document.hidden && running) stop("hidden");
   if (document.hidden) return;
   const [loaded, now] = [await loadedBuild, await buildStamp()];
-  if (loaded && now && loaded !== now && !running) {
+  if (loaded && now && loaded !== now && !running && !splat) {
     emit("reload", { reason: "rebuilt" });
     flush(true);
     location.reload();
