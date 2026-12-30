@@ -418,7 +418,7 @@ until every watched status has been OK, and when one goes silent.
 | `stop_after_s` | `0.3` | stop once an ERROR has lasted this long; a healthy run crosses the bound for a frame or two |
 | `resume_after_s` | `1` | after a stop, drive again once everything has been OK this long |
 | `timeout_s` | `0.5` | stop when a status has been silent this long (arrival time; the map localization gets four times as long) |
-| `max_metres_since_fix` | `0` (off) | also stop this far from the last map fix (`visloc_map_localize_node`), until the next one. A robot that stops facing nothing the map knows stays there |
+| `max_metres_since_fix` | `0` (off) | also stop this far from the last map fix (`visloc_map_localize_node`), until the next one. Set it above the longest gap between fixes in healthy runs of the place: 0.2 m in one, 14.5 m in another. A robot that stops facing nothing the map knows stays there |
 
 It is not a certified safety device: keep the robot's own bumpers, scanners
 and emergency stop. Measured in Gazebo with Nav2:
