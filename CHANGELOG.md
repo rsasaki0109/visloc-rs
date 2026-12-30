@@ -370,6 +370,8 @@ All notable changes to `visloc-rs` will be documented here.
   - **Result card**, here and on the `sfm/` page: one picture of the splat,
     the device and what it took, to share, copy or save
     (`SplatRun::picture`).
+  - The `slam/` page keeps the last finished splat in the browser and opens
+    it again after a reload (`SplatRun::open`).
   - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
     while it trains.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian

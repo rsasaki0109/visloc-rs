@@ -52,9 +52,10 @@ function apart(a, b) {
 /** One splat, from the first keyframe to the finished view. `ui` has the
  * elements `panel` (the preview goes in), `full` (the finished splat) and
  * `text`; `onState(state, info)` hears "film", "train", "done", "error"
- * and "restart" (tracking was lost with few keyframes: begin again). */
+ * and "restart" (tracking was lost with few keyframes: begin again).
+ * With `kept`, `{ info, view, files }` of a finished one, it shows that. */
 export class SplatSession {
-  constructor(rig, ui, onState) {
+  constructor(rig, ui, onState, kept = null) {
     this.ui = ui;
     this.onState = onState;
     this.state = "film";
@@ -72,6 +73,15 @@ export class SplatSession {
     this.worker = new Worker("splat-worker.js", { type: "module" });
     this.worker.onmessage = (e) => this.onMessage(e.data);
     this.worker.onerror = (e) => this.onMessage({ type: "error", message: e.message || "the splat worker stopped", fatal: true });
+    if (kept) {
+      this.state = "open";
+      this.kept = kept;
+      ui.full.hidden = false;
+      const canvas = this.canvas(ui.full);
+      this.worker.postMessage({ cmd: "open", canvas, ply: kept.files.ply, view: this.viewSize() }, [canvas]);
+      this.say("opening the splat…");
+      return;
+    }
     const canvas = this.canvas(ui.panel);
     this.worker.postMessage({
       cmd: "start", canvas, maxSize: OPTIONS.maxSize, maxGaussians: OPTIONS.maxGaussians,
@@ -87,6 +97,13 @@ export class SplatSession {
     parent.prepend(canvas);
     this.element = canvas;
     return canvas.transferControlToOffscreen();
+  }
+
+  /** The full view's size, and its canvas's pixels per CSS pixel. */
+  viewSize() {
+    const size = [Math.max(1, this.ui.full.clientWidth), Math.max(1, this.ui.full.clientHeight)];
+    // About a million pixels: the sorting and blending of the splats is per pixel.
+    return { size, ratio: Math.min(devicePixelRatio, Math.sqrt(1.2e6 / (size[0] * size[1]))) };
   }
 
   say(text) {
@@ -146,10 +163,7 @@ export class SplatSession {
     this.ui.panel.hidden = true;
     this.ui.full.hidden = false;
     const canvas = this.canvas(this.ui.full);
-    const size = [Math.max(1, this.ui.full.clientWidth), Math.max(1, this.ui.full.clientHeight)];
-    // About a million pixels: the sorting and blending of the splats is per pixel.
-    const ratio = Math.min(devicePixelRatio, Math.sqrt(1.2e6 / (size[0] * size[1])));
-    this.worker.postMessage({ cmd: "finish", canvas, seconds: OPTIONS.seconds, steps: OPTIONS.steps, view: { size, ratio } }, [canvas]);
+    this.worker.postMessage({ cmd: "finish", canvas, seconds: OPTIONS.seconds, steps: OPTIONS.steps, view: this.viewSize() }, [canvas]);
     this.say("refining the path…");
     this.onState("train", this.info);
   }
@@ -207,9 +221,18 @@ export class SplatSession {
       this.canMore = true;
       this.files = { ply: m.ply, splat: m.splat };
       Object.assign(this.info, { gaussians: m.gaussians, steps: m.step, ms: Math.round(m.ms) });
-      this.say(`${m.gaussians.toLocaleString()} gaussians from ${this.info.keyframes} photos after ${m.step} steps in ${(m.ms / 1000).toFixed(1)} s · drag to look round`);
-      if (m.view) this.info.size = [m.view.width, m.view.height];
+      this.sayDone();
+      if (m.view) {
+        this.view = m.view;
+        this.info.size = [m.view.width, m.view.height];
+      }
       if (!this.controls) this.orbit(m.view);
+      this.onState("done", this.info);
+    } else if (m.type === "opened") {
+      this.state = "done";
+      ({ info: this.info, view: this.view, files: this.files } = this.kept);
+      this.sayDone();
+      this.orbit(this.view);
       this.onState("done", this.info);
     } else if (m.type === "error") {
       console.error("splat:", m.message);
@@ -224,6 +247,11 @@ export class SplatSession {
         this.onState("error", { ...this.info, message: m.message });
       }
     }
+  }
+
+  sayDone() {
+    const { gaussians, keyframes, steps, ms } = this.info;
+    this.say(`${gaussians.toLocaleString()} gaussians from ${keyframes} photos after ${steps} steps in ${(ms / 1000).toFixed(1)} s · drag to look round`);
   }
 
   /** Look round from a keyframe's camera (rows of [R | t], y down, z ahead). */

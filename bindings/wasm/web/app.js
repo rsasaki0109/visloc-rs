@@ -6,6 +6,7 @@ import { OrbitControls } from "three";
 import { detectDevice, loadCalibration, saveCalibration, clearCalibration, defaultCalibration, intrinsics, IMU_DEFAULT } from "./profiles.js";
 import { recordingBlob } from "./recording.js";
 import { describeDevice as describeResultDevice, duration, showCard } from "./result-card.js";
+import { keep, kept, keptFiles } from "./splat-store.js";
 import { SplatSession, ENOUGH as SPLAT_ENOUGH, available as splatAvailable } from "./splat.js";
 import { emit, flush, sessionId, environment, enabled as telemetryOn, hasServer, text } from "./telemetry.js";
 
@@ -730,10 +731,12 @@ let splat = null;
 let splatWanted = new URLSearchParams(location.search).has("splat");
 splatAvailable().then((yes) => ($("b-splat").hidden = !yes));
 
+const SPLAT_UI = { panel: $("splat-panel"), full: $("splat-full"), text: $("splat-text") };
+
 function startSplat() {
   splatWanted = false;
   if ($("b-splat").hidden) return;
-  splat = new SplatSession(rig, { panel: $("splat-panel"), full: $("splat-full"), text: $("splat-text") }, onSplat);
+  splat = new SplatSession(rig, SPLAT_UI, onSplat);
   $("splat-text").hidden = false;
   $("b-splat").textContent = "Finish";
   $("b-splat").setAttribute("aria-pressed", "true");
@@ -752,7 +755,37 @@ function finishSplat() {
   $("metrics").hidden = true;
   $("start-info").hidden = true;
   $("b-stop").textContent = "Back";
+  splat.info.demo = !!demo;
   splat.finish();
+}
+
+/** Offers the last finished splat on the start sheet. */
+async function offerKept() {
+  const [about, able] = await Promise.all([kept(), splatAvailable()]);
+  $("b-kept").hidden = !about || !able;
+  if (about) $("b-kept").textContent = `Open the last splat (${about.info.keyframes} photos, ${new Date(about.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })})`;
+}
+offerKept();
+
+async function openKept() {
+  $("b-kept").disabled = true;
+  try {
+    const [about, files] = await Promise.all([kept(), keptFiles()]);
+    if (!about || !files || running || splat) return;
+    $("start-sheet").hidden = true;
+    $("controls").hidden = false;
+    for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = true;
+    $("b-stop").textContent = "Back";
+    $("splat-text").hidden = false;
+    $("b-splat").textContent = "Save";
+    $("b-splat").setAttribute("aria-pressed", "true");
+    splat = new SplatSession(null, SPLAT_UI, onSplat, { ...about, files });
+    setStatus("init", "Splat", "");
+  } catch (err) {
+    toast(`The last splat could not be read: ${text(err)}`, 4000);
+  } finally {
+    $("b-kept").disabled = false;
+  }
 }
 
 function onSplat(state, info) {
@@ -770,6 +803,8 @@ function onSplat(state, info) {
     $("b-splat").textContent = "Save";
     $("b-more").hidden = !splat.canMore;
     $("b-card").hidden = false;
+    // The phone may unload the page behind another app.
+    if (!splat.kept) keep(splat.files, { info: splat.info, view: splat.view }).then(offerKept, (err) => console.warn("the splat is not kept:", err));
   } else if (state === "error" && !running) {
     setStatus("error", "No splat", "");
     $("b-splat").hidden = true;
@@ -796,10 +831,10 @@ async function splatCard() {
       device: about,
       headline: `${info.keyframes} photos to 3D in ${duration(info.ms)}`,
       rows: [
-        ["Input", `${info.keyframes} photos at ${info.size.join(" × ")}, ${demo ? "a recorded walk" : "filmed live"}`],
+        ["Input", `${info.keyframes} photos at ${info.size.join(" × ")}, ${info.demo ? "a recorded walk" : "filmed live"}`],
         ["Training", `${info.steps.toLocaleString("en")} steps in ${duration(info.ms)}`],
         ["Result", `${info.gaussians.toLocaleString("en")} gaussians`],
-        ...(demo ? [["Recording", "ADVIO (Cortés et al., ECCV 2018), CC BY-NC 4.0"]] : []),
+        ...(info.demo ? [["Recording", "ADVIO (Cortés et al., ECCV 2018), CC BY-NC 4.0"]] : []),
       ],
       url: "rsasaki0109.github.io/visloc-rs/slam",
     });
@@ -1717,7 +1752,7 @@ requestAnimationFrame(loop);
 // A tab the phone resumes keeps the code it loaded: after a deploy it would
 // run the old build (an iPhone hit an error already fixed that way). When
 // the page comes back with the files changed, it reloads (not over a splat).
-const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./splat.js", "./splat-worker.js", "./result-card.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
+const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./splat.js", "./splat-worker.js", "./splat-store.js", "./result-card.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
 const buildStamp = () =>
   Promise.all(BUILD_FILES.map((f) => fetch(f, { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("last-modified") ?? "")))
     .then((stamps) => stamps.join("|"))
@@ -2097,6 +2132,7 @@ $("b-splat").onclick = () => {
   } else if (splat.state === "train") splat.enough();
   else if (splat.state === "done") saveSplat();
 };
+$("b-kept").onclick = openKept;
 $("b-more").onclick = () => splat?.more();
 $("b-card").onclick = splatCard;
 $("b-rec").onclick = () => (recording ? finishRecording() : startRecording());
