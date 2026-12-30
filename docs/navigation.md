@@ -373,6 +373,32 @@ In all runs the hallway was straight and empty, so even the blind ones got
 through. A robot that stops where the map cannot be seen stays there;
 `nav_goals.py --spin-after` cannot turn it through a closed gate.
 
+**In the Depot.** The same test in the [warehouse](#a-public-warehouse-the-depot),
+on a new map (7.4 cm trajectory RMSE): 3% of the view left for 15 s from
+x = -4 m on the way to the second goal, two runs each, the same bounds, the
+monitor on. `max_metres_since_fix` was off:
+
+| Depot, 3% of the view for 15 s | driven while blocked | `/map_pose` error in it, max | Nav2 says | true distance to the goal |
+| --- | ---: | ---: | --- | ---: |
+| gate off | 4.48 m | **2.21 m** | succeeded | **1.96 m**, under a rack |
+| gate off, again | 1.01 m | 1.18 m | canceled (240 s) | 7.50 m |
+| gate on | **0.30 m** | 0.23 m | succeeded | **0.16 m** |
+| gate on, again | **0.36 m** | 0.15 m | succeeded | **0.16 m** |
+
+- **Arrived, it said.** In the first run without the gate the view came back
+  but map localization did not, so the pose stayed 2 m off. Nav2 finished the
+  goal on that pose.
+- **The monitor** fired in the second run without the gate (the estimate
+  passed 1 m/s) and reset the estimator, twice. The robot never localized
+  again. The gate stopped both of its runs before the monitor had cause to
+  reset, so the estimator and the pose survived.
+- **The velocity and position bounds carried over.** Healthy maxima here were
+  0.012 m/s and 0.004 m.
+- **The map distance did not.** With nothing blocked, one stretch had no map
+  fix for 14.5 m, while the pose stayed within 0.17 m. A 1 m
+  `max_metres_since_fix` would have stopped a healthy robot. Set it from the
+  longest gap in healthy runs of the place, or leave it off.
+
 **Starting up.** A RustDDS node started together with the others sometimes
 never hears one of them. The gate then stands, says what it misses in the log
 and connects again until it hears everything. Other nodes have the same
@@ -537,7 +563,8 @@ python3 ros2/visloc-ros2/gz/camera_blackout.py --at 4.5,4.5 --duration 5 \
 For the stop gate, launch with `camera_suffix:=image
 lost_min_observations:=10 lost_max_speed:=1.0 degeneracy_bound:=0.035
 uncertainty_bound:=0.02 stop_gate:=true max_metres_since_fix:=1.0` and run
-the relay with `--duration 15 --keep 0.03`.
+the relay with `--duration 15 --keep 0.03`. In the Depot, leave out
+`max_metres_since_fix` and give the relay `--cross-x -4` for `--at`.
 
 The figure above is `plot_nav_sim.py` with `--crop 3.5,3.6,7.5,5.4`.
 
