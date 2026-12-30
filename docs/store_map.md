@@ -63,6 +63,18 @@ The detector is not part of this repository. The one used here is
 [sku110k-yolo11](https://huggingface.co/chistopat/sku110k-yolo11-object-detector);
 SKU-110K is for non-commercial use, so check the terms before using it.
 
+The page uses the same project's small model where the browser's GPU can run
+it, and the nano one on the CPU, which is what iPhones get: the GPU's build of
+the runtime takes too much memory there. Measured in Chromium on a 4-core
+machine, on the CPU, and on 19 SKU-110K photos:
+
+| | Small (38 MB) | Nano (11 MB) |
+|---|---|---|
+| Memory at its peak | 384 MB with the GPU's build, 235 with the CPU's | 175 MB |
+| Time per tile, two tiles a picture | 465 ms | 160 ms |
+| Products found, and right, in the photos | 94 %, 91 % | 92 %, 89 % |
+| Products found, and right, on the test store's map | 88 %, 99 % | 83 %, 99 % |
+
 ## Measured on the test store
 
 One run: an 18 s, 13.4 m walk around an island shelf, 540 frames at 30 fps,
@@ -101,6 +113,32 @@ detection, 2 ms per map update (4 ms at most). At 30 fps there are 33 ms per
 frame and 333 ms per ten frames, so the work fits in real time on average. The
 steps above are separate programs on a recording; the page runs them live, but
 has not been timed on a phone.
+
+## Nothing in view
+
+With a blank wall, the floor or a hand before the camera, only the motion
+sensors carry the position on. In 11 pieces of real walks with an iPhone
+([ADVIO](https://github.com/AaltoVision/ADVIO), motion as a browser gives it),
+with the picture blanked after 20 s, the position had moved off by
+
+| Blank for | 1 s | 2 s | 3 s | 5 s |
+|---|---|---|---|---|
+| Median | 0.2 m | 0.4 m | 0.7 m | 1.3 m |
+| Largest | 0.5 m | 1.3 m | 2.0 m | 3.8 m |
+
+against ARKit's path. So nothing is put on the map from such frames, and after
+1.5 s the page stops, asks to go back to the last place and to hold still, and
+goes on from there. The map so far stays. In the same walks, unblanked, the
+page's gyroscope setting (`gyroJitterPower` 1) had a mean path error of 1.2 m
+over 38 s, the VIO's default 1.9 m; nearly all of that is one walk that the
+default lost.
+
+## What the page says while filming
+
+Yellow dots are products not on the map, blue frames those on it. The page
+counts how many products of the last picture are on the map; at 80 % in two
+pictures running it says that this part is done. A walk that gave no map says
+what was missing. The 80 % is a round number, tried on the demo only.
 
 ## What is on the shelves
 

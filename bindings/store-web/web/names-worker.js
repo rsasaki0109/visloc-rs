@@ -5,7 +5,7 @@
 //               read { id, image: ImageBitmap }.
 // Messages out: loaded, lines { id, lines: [{ text, score, size }] },
 //               error { message, during }.
-import * as ort from "./vendor/ort/ort.webgpu.min.mjs";
+import * as ort from "./vendor/ort/ort.wasm.min.mjs";
 
 ort.env.wasm.wasmPaths = new URL("./vendor/ort/", import.meta.url).href;
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency ?? 2) - 1)) : 1;

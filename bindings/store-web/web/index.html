@@ -34,7 +34,25 @@
   small, .muted { color: var(--muted); font-size: 14px; }
   .card { background: var(--paper); border-radius: 14px; padding: 16px; display: grid; gap: 10px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; }
-  .head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+  #home, #how { display: flex; flex-direction: column; gap: 16px; }
+  body:not(.how) #how, .how #home { display: none; }
+  button.big { min-height: 56px; font-size: 18px; }
+  #home > small { margin-top: -8px; text-align: center; }
+  .even button { flex: 1; }
+  details { color: var(--muted); font-size: 14px; }
+  summary { padding: 10px 0; }
+  .inner { display: grid; gap: 10px; }
+  #how ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  #how li { display: grid; grid-template-columns: 72px 1fr; gap: 14px; align-items: center; background: var(--paper); border-radius: 14px; padding: 10px 14px; }
+  #how li small { display: block; }
+  #how svg { width: 72px; height: 72px; fill: none; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+  .phone { stroke: var(--ink); fill: #fff; }
+  .edge { stroke: #8b9099; }
+  .go { stroke: var(--blue); }
+  .found { fill: #ffd23d; stroke: #8b9099; stroke-width: 1; }
+  progress { width: 100%; height: 8px; accent-color: var(--blue); }
+  #killed { padding: 10px 14px; border-radius: 10px; background: #fff1d6; font-size: 14px; }
+  #killed:empty, #model-slow:empty, #error:empty { display: none; }
   #error { color: #b3261e; font-size: 14px; overflow-wrap: anywhere; }
   #stage { position: fixed; inset: 0; display: grid; grid-template: 46% 54% / 100%; visibility: hidden; }
   .running #stage { visibility: visible; }
@@ -45,7 +63,16 @@
   #scene { position: relative; }
   #map { touch-action: none; }
   .result #stage { grid-template: 0 100% / 100%; }
-  .result #stats { display: none; }
+  .result #stats, body:not(.debug) #stats, .result #now { display: none; }
+  body:not(.result) #b-save, body:not(.empty) :is(#failed, #b-retry), .empty :is(#counts, #map, #b-save, #b-follow, #b-contents) { display: none; }
+  #failed { position: absolute; left: 24px; right: 24px; top: 50%; transform: translateY(-60%); }
+  #failed b { font-size: 20px; }
+  #failed ul { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; }
+  #failed li { padding-left: 28px; text-indent: -28px; }
+  #failed li::before { content: attr(data-sign); display: inline-block; width: 28px; text-indent: 0; font-weight: 700; color: #b3261e; }
+  #failed li.ok::before { color: #17803d; }
+  #now { position: absolute; left: 50%; top: max(10px, env(safe-area-inset-top)); transform: translateX(-50%); white-space: nowrap; padding: 3px 12px; border-radius: 14px; background: rgba(20, 22, 26, 0.82); color: #ffc46b; font-size: 15px; font-variant-numeric: tabular-nums; }
+  #now.ok { background: #17803d; color: #fff; }
   #contents { position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; background: #d9dadc; }
   #contents nav, #contents footer { display: flex; gap: 8px; padding: 10px 12px; overflow-x: auto; background: var(--paper); }
   #contents nav { padding-top: max(10px, env(safe-area-inset-top)); }
@@ -82,47 +109,81 @@
 </head>
 <body>
 <main id="sheet">
-  <h1 data-t="title"></h1>
-  <p data-t="lead"></p>
-  <button class="main" id="b-demo" data-t="demo"></button>
-  <button id="b-result" data-t="result"></button>
-  <small data-t="demoNote"></small>
-  <section class="card" id="walks" hidden>
-    <b data-t="walks"></b>
-    <div id="walk-list"></div>
-    <small data-t="walksNote"></small>
-  </section>
-  <section class="card">
-    <div class="head"><b data-t="detector"></b><span class="muted" id="model-state" aria-live="polite"></span></div>
-    <div id="model-get" class="card" style="padding:0">
-      <small data-t="terms"></small>
-      <div class="row">
-        <button id="b-model" data-t="download"></button>
-        <button id="b-model-file" data-t="file"></button>
-        <input type="file" id="model-file" accept=".onnx" hidden>
+  <section id="home">
+    <h1 data-t="title"></h1>
+    <p data-t="lead"></p>
+    <p id="killed" role="status"></p>
+    <button class="main big" id="b-own" data-t="own"></button>
+    <small><span id="first-time"></span> <span data-t="licence"></span></small>
+    <section class="card" id="walks" hidden>
+      <b data-t="walks"></b>
+      <div id="walk-list"></div>
+      <small data-t="walksNote"></small>
+    </section>
+    <section class="card">
+      <b data-t="example"></b>
+      <small data-t="demoNote"></small>
+      <div class="row even">
+        <button id="b-result" data-t="result"></button>
+        <button id="b-demo" data-t="demo"></button>
       </div>
-    </div>
-    <button class="main" id="b-start" data-t="start" disabled></button>
-    <small data-t="permission"></small>
+    </section>
+    <details>
+      <summary data-t="technical"></summary>
+      <div class="inner">
+        <small data-t="terms"></small>
+        <small id="model-state"></small>
+        <div class="row">
+          <button id="b-model-file" data-t="file"></button>
+          <input type="file" id="model-file" accept=".onnx" hidden>
+        </div>
+        <small><a href="https://github.com/rsasaki0109/visloc-rs/blob/main/docs/store_map.md">visloc-rs</a></small>
+      </div>
+    </details>
+  </section>
+  <section id="how">
+    <h1 data-t="howTitle"></h1>
+    <ol>
+      <li>
+        <svg viewBox="0 0 84 84" aria-hidden="true"><path d="M12 14v58M12 14h16v58H12M12 33h16M12 52h16" class="edge"/><rect x="60" y="24" width="14" height="28" rx="3" class="phone"/><path d="M34 62h36m-30-6-6 6 6 6m24-12 6 6-6 6" class="go"/></svg>
+        <div><b data-t="how1"></b><small data-t="how1why"></small></div>
+      </li>
+      <li>
+        <svg viewBox="0 0 84 84" aria-hidden="true"><path d="M8 10h68v24H8zM8 22h68M25 10v24M42 10v24M59 10v24" class="edge"/><rect x="12" y="44" width="16" height="28" rx="3" class="phone"/><path d="M36 58h36m-8-8 8 8-8 8" class="go"/></svg>
+        <div><b data-t="how2"></b><small data-t="how2why"></small></div>
+      </li>
+      <li>
+        <svg viewBox="0 0 84 84" aria-hidden="true"><path d="M10 20h22v44H10z" class="edge"/><circle cx="21" cy="42" r="5" class="found"/><path d="M38 42h8m-4-4 4 4-4 4" class="edge"/><path d="M52 20h22v44H52z" class="go"/></svg>
+        <div><b data-t="how3"></b><small data-t="how3why"></small></div>
+      </li>
+    </ol>
+    <small id="model-slow"></small>
+    <button class="main big" id="b-start" disabled></button>
+    <progress id="got" max="1" value="0" data-label="preparing"></progress>
+    <button id="b-model" data-t="reload" hidden></button>
+    <small><span data-t="access"></span> <span data-t="permission"></span></small>
+    <button id="b-home" data-t="back"></button>
   </section>
   <p id="error" role="alert"></p>
-  <small><a href="https://github.com/rsasaki0109/visloc-rs/blob/main/docs/store_map.md">visloc-rs</a></small>
 </main>
 <div id="stage">
   <div id="camera">
     <video id="video" playsinline muted></video>
     <canvas id="overlay"></canvas>
+    <div id="now" hidden></div>
     <div id="status" role="status" hidden></div>
   </div>
   <div id="scene">
     <canvas id="map"></canvas>
     <div id="counts"><div><span data-t="shelves"></span><b id="n-shelves">0</b></div><div><span data-t="products"></span><b id="n-products">0</b></div></div>
+    <div id="failed" role="alert"><b data-t="empty"></b><ul id="lacks"></ul></div>
     <div id="stats"></div>
     <div id="tools">
       <button id="b-follow" data-t="follow" hidden></button>
       <button class="main" id="b-contents" data-t="contents" hidden></button>
       <button id="b-save" data-t="save"></button>
       <button id="b-stop" data-t="stop"></button>
+      <button class="main" id="b-retry" data-t="retry"></button>
     </div>
   </div>
 </div>
