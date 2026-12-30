@@ -29,6 +29,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Room map (`docs/room_map.md`): `visloc_objects::RoomMapper` turns poses,
+  feature tracks and named boxes of a walk through a room into the things in
+  it, each once, with place and size; `examples/objects_room_map.rs` runs it
+  on a recording and `bindings/room-web` in a phone's browser, at `/room/`.
+
 - `gsplat_photos` solves the photos' lens distortion. Photos as the camera
   wrote them were solved as if their lens had none: on eight ETH3D scenes the
   mean AUC@1° goes from 1.2 to 70.0 (COLMAP 4.2.1's defaults: 26.7;

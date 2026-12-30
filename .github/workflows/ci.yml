@@ -315,6 +315,44 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  # The room map page (WebAssembly), checked like the splat viewer.
+  room-web:
+    name: Room map (bindings/room-web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: bindings/room-web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Add the wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: room-web
+          workspaces: bindings/room-web -> target
+
+      - name: Format
+        run: cargo fmt -- --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Clippy (wasm32)
+        run: cargo clippy --locked --lib --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
   # The floor plan page (WebAssembly), checked like the splat viewer.
   plan-web:
     name: Floor plan (bindings/plan-web)
