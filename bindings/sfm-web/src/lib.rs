@@ -261,27 +261,48 @@ pub struct Model {
 /// The COLMAP-port mapper on the photos and their verified pairs, with
 /// `gsplat_photos`' options (`run_colmap_port`): COLMAP's absolute-pose
 /// thresholds for single cameras, the structure-less registration fallback,
-/// the focal length and lens distortion solved from a centred
-/// `SIMPLE_RADIAL` camera, and a converged final global bundle adjustment
-/// that refines a second distortion coefficient and the principal point too.
+/// and a converged final global bundle adjustment.
+///
+/// It runs twice, once with the lens's distortion and once without (the focal
+/// length and the principal point alone), and the model that explains the
+/// photos better is kept ([`explained`]). At the page's 2,000 keypoints
+/// neither does alone: without distortion ETH3D's photos as the camera wrote
+/// them score a mean AUC@1° of 1 (with it 34), and with it photos that have
+/// none can end on an absurd lens (18, without 23; the better of the two 25).
 ///
 /// `fixes[i]` is photo `i`'s GPS fix, if known. When they say enough
 /// ([`position_priors`]) every global bundle adjustment holds the cameras to
 /// them, and the model is in metres, east-north-up around their mean.
 ///
-/// A lens too distorted to undistort the photos is not believed: the photos
-/// are then solved without distortion.
+/// A lens too distorted to undistort the photos is not believed.
 pub fn reconstruct(
     camera: &Camera,
     photos: &[Photo],
     pairs: &[MemoryPair],
     fixes: &[Option<visloc_mvs::Fix>],
 ) -> Result<Model, String> {
-    let model = solve(camera, photos, pairs, fixes, true)?;
-    match Undistort::new(&model.lens) {
-        Ok(_) => Ok(model),
-        Err(_) => solve(camera, photos, pairs, fixes, false),
+    let plain = solve(camera, photos, pairs, fixes, false);
+    let bent =
+        solve(camera, photos, pairs, fixes, true).and_then(|m| Undistort::new(&m.lens).map(|_| m));
+    // 1 px at the page's 800 px photos.
+    let limit = camera.width.max(camera.height) as f64 / 800.0;
+    match (plain, bent) {
+        // The distortion's parameters explain a little of any noise.
+        (Ok(p), Ok(b)) if explained(&b, limit) > 1.03 * explained(&p, limit) => Ok(b),
+        (Err(_), Ok(b)) => Ok(b),
+        (plain, _) => plain,
     }
+}
+
+/// How much of the photos a model explains: over its observations, by how
+/// much each falls short of `limit` pixels off, a point's at their mean. More
+/// photos and points count for it, as well as closer ones.
+fn explained(model: &Model, limit: f64) -> f64 {
+    model
+        .points
+        .iter()
+        .map(|p| p.track.len() as f64 * (limit - p.error))
+        .sum()
 }
 
 /// [`reconstruct`] with the lens's distortion, or with the focal length and
@@ -1286,9 +1307,9 @@ mod tests {
         }
         let json = model_json(&model, &photos);
         assert!(json.contains("\"cameras\"") && json.contains("cam7.png"));
+        assert_eq!(model.lens.model == CameraModel::Radial, bent);
         if bent {
             let got = &model.lens.params;
-            assert_eq!(model.lens.model, CameraModel::Radial);
             for (i, tolerance) in [2.0, 1.0, 1.0, 5e-3, 1e-2].into_iter().enumerate() {
                 assert!((got[i] - lens.params[i]).abs() < tolerance, "{got:?}");
             }

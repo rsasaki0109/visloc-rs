@@ -36,6 +36,10 @@ All notable changes to `visloc-rs` will be documented here.
   by more than half a pixel are undistorted, so `sparse/0` and the training
   cameras stay pinhole. `--no-lens-distortion` solves as before. In
   `visloc_slam`, the mapper option is `PipelineOptions::ba_final_refine_lens`.
+- The browser SfM page solves the photos' lens distortion too where the photos
+  show one, and undistorts them for the splat and the dense points. Eight
+  ETH3D scenes as the camera wrote them, at the page's 800 px, go from a mean
+  AUC@1° of 0.7 to 34.6; undistorted ones stay as they were or better.
 - The store map's page is made for real phones: iPhones run a smaller product
   detector on the CPU with half the memory, loaded only to film; the page says
   how much of the shelf in view is on the map, stops and asks to go back when
