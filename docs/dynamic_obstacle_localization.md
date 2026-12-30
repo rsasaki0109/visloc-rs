@@ -1277,6 +1277,32 @@ the worst of two starts (0 and 2 s):
 - **Among 64 the first map pose takes 19 s**, whatever the setting and the
   start: until then people hide too much of the room.
 
+#### The same crowd, as textured people
+
+The people above are plain figures of about 2,500 Gaussians. The 64 again, at
+the same places at the same moments, as 16 textured, skinned avatars with
+captured walking and standing motion
+(`ros2/visloc-ros2/gs/rocketbox_splat_plys.py`, `RNE_WALKER_NEAR=12`; the room
+filmed with `RNE_OVERVIEW`), offline, the worst of the five starts, map pose
+RMSE (max):
+
+| Wheels, people | camera only | + wheels (the profile) | + the 2 s gate | + wheels, `--vio-wheel-velocity` |
+| --- | --- | --- | --- | --- |
+| L0, plain | 4.3 (12) cm | 3.5 (11) cm | 5.9 (14) cm | 5.0 (9.9) cm |
+| L0, textured | 9.0 (23) cm | 5.2 (13) cm | 7.3 (19) cm | **2.2 (4.6) cm** |
+| L3, plain | | 11 (22) cm | 16 (29) cm | 14 (28) cm |
+| L3, textured | | **12 (25) cm** | 19 (39) cm | 29 (52) cm |
+
+- No run was lost, and the gate still helps nowhere.
+- Textured people are harder: the VIO alone drifts up to 71 cm RMSE instead of
+  18, and the camera-only error doubles. They cover as much of the image on
+  average (85%), but more than 95% of it for 10 s instead of 5.
+- With good wheels `wheel_velocity` now halves the error; with bad ones it more
+  than doubles it. It stays off in the profile.
+- The first map pose comes after 16 s instead of 19.
+
+Not repeated with these people: 32 and 48 of them, and the ROS 2 nodes.
+
 ### Measured again, with a correct IMU
 
 Example 113 sampled its IMU without the previous velocity, so the
