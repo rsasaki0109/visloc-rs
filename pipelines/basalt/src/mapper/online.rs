@@ -4688,8 +4688,7 @@ mod tests {
             .feature_corners
             .keys()
             .copied()
-            .filter(|id| id.cam_id == last.cam_id && id.frame_id < last.frame_id)
-            .next_back()
+            .rfind(|id| id.cam_id == last.cam_id && id.frame_id < last.frame_id)
             .expect("the fixture has two keyframes");
         let low = BowQueryCandidate {
             image: MapperImageId::from(previous),
