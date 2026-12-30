@@ -929,7 +929,28 @@ early caution and a stop respectively. The bound depends on the configured
 noise: all these runs share one configuration (`tumvi_512_config.json`), with
 each rig's own calibration.
 
-Not done: the flag in `visloc_vio_node`, and other configurations or rigs.
+**Online.** `visloc_vio_node -p vio_uncertainty:=true
+-p vio_uncertainty_max_velocity_stddev_m_s:=0.03` reports ERROR on
+`/diagnostics` above the bound, next to `vio_degeneracy`'s WARN. Six runs were
+replayed over DDS at half speed with both on and the node's three iterations,
+seconds from the first image:
+
+| Run | WARN, images weak | ERROR, state uncertain |
+| --- | --- | --- |
+| quad-easy, 12% of the view from 60 to 80 s | 60.5-80.6 | 62.3-80.3 |
+| slides1 | 102.2-102.8, 103.4-104.5, 104.5-109.3 | 106.3-110.0 |
+| slides2 | 115.2-120.8 | 117.4-121.7 |
+| quad-hard | none | none |
+| stairs | 30.0-31.4, 75.9-77.1 | none |
+| maths-hard | 31.1-32.5, 130.5-131.1, 153.1-153.5 | none |
+
+On the first 70 s of quad-hard, two nodes side by side on four cores, the
+estimator step took 31.7 ms on average with the covariance and 27.1 ms
+without. The node only reports: nothing is reset, and stopping is up to
+whatever listens.
+
+Not done: other configurations and rigs, a monocular run, and a run with
+`wheel_velocity`, which pins the velocity and so needs its own bound.
 
 ## The sensors themselves: a watchdog (2026-12-12)
 
@@ -1115,8 +1136,12 @@ And how well the images determine its pose, with the platform's bound
 
 ```sh
 visloc_vio_node --calibration calib.json --config config.json --ros-args \
-  -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=0.025
+  -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=0.025 \
+  -p vio_uncertainty:=true -p vio_uncertainty_max_velocity_stddev_m_s:=0.03
 ```
+
+The first warns that the images have gone weak, the second reports ERROR once
+the IMU has carried the motion too long.
 
 The same per frame, from a replay:
 

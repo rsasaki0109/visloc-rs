@@ -831,7 +831,7 @@ fn covariance_row(
         covariance.position_stddev_m(),
         upper(&covariance.position()),
         largest(3).to_degrees(),
-        largest(6),
+        covariance.velocity_stddev_m_s(),
     );
     let _ = match &covariance.since_oldest {
         Some(motion) => writeln!(

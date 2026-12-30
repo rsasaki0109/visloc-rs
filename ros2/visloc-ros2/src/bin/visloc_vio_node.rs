@@ -42,7 +42,9 @@
 //! With `vio_degeneracy:=true` and a bound it watches how well each frame's
 //! view of the landmarks determines its pose ([`visloc_ros2::vio_degeneracy`]):
 //! a blank wall, the ground or a distant scene leave the IMU to carry part of
-//! the motion.
+//! the motion. With `vio_uncertainty:=true` and a bound it reports ERROR when
+//! the estimator's own velocity covariance grows ([`visloc_ros2::vio_uncertainty`]):
+//! the IMU has carried it too long.
 //! With `sensor_watchdog:=true` it watches its inputs
 //! ([`visloc_ros2::sensor_watchdog`]): camera and IMU dropouts, stamps that
 //! jump or run backwards, silent streams and camera-to-IMU stamp skew.
@@ -86,6 +88,9 @@ use visloc_ros2::vio_external::{
 use visloc_ros2::vio_health::{check_name, vio_health_msg, VioHealthParams};
 use visloc_ros2::vio_mapper::{
     map_pose_msg, map_to_odom_transform, new_online_mapper, MapperParams, MapperSession,
+};
+use visloc_ros2::vio_uncertainty::{
+    uncertainty_msg, UncertaintyMonitor, UncertaintyParams, UncertaintyStatus,
 };
 
 const USAGE: &str = "\
@@ -188,6 +193,14 @@ PARAMETERS (--name value  or  -p name:=value):
                          (docs/localization_integrity.md)                       [false]
   vio_degeneracy_max_position_stddev_m  ... the bound (m; Newer College: 0.025)  [0]
   vio_degeneracy_window_s  ... the rolling window (s)                           [1]
+  vio_uncertainty        ERROR on /diagnostics while the largest 1-sigma of the
+                         velocity in the estimator's own covariance is above the
+                         bound below, set from healthy runs: the IMU has carried the
+                         motion too long, stop. Later than vio_degeneracy's WARN
+                         (docs/localization_integrity.md)                       [false]
+  vio_uncertainty_max_velocity_stddev_m_s  ... the bound (m/s; Newer College and
+                         TUM-VI: 0.03)                                             [0]
+  vio_uncertainty_warmup_s  ... only WARN this long after a start or reset (s)   [2]
   sensor_watchdog        watch the camera and IMU inputs: dropouts (a stamp interval
                          above max_gap_periods nominal periods), stamps that jump
                          ahead of the arrivals or run backwards, silent streams and
@@ -207,7 +220,7 @@ TOPICS (remap with --remap from=to or -r from:=to):
   out: odom (nav_msgs/Odometry), pose (geometry_msgs/PoseStamped),
        path (nav_msgs/Path), /tf (tf2_msgs/TFMessage),
        odom_reset (std_msgs/Int32, estimator resets so far; transient-local)
-       with vio_health, vio_degeneracy or sensor_watchdog: /diagnostics
+       with vio_health, vio_degeneracy, vio_uncertainty or sensor_watchdog: /diagnostics
        (diagnostic_msgs/DiagnosticArray)
        with mapper: map_pose (geometry_msgs/PoseStamped), map_path (nav_msgs/Path),
        map_frame -> odom_frame on /tf
@@ -479,6 +492,7 @@ fn run() -> Result<(), String> {
         }
     }
     let vio_degeneracy = DegeneracyParams::from_args(&args)?;
+    let vio_uncertainty = UncertaintyParams::from_args(&args)?;
     let options = VioOptions {
         urgent_keyframes: args.flag("urgent_keyframes", true)?,
         imu_seed_klt: args.flag("imu_seed_klt", false)?,
@@ -494,6 +508,7 @@ fn run() -> Result<(), String> {
         retain_marg_data: mapper_params.is_some(),
         mono_camera,
         degeneracy: vio_degeneracy.is_some(),
+        uncertainty: vio_uncertainty.is_some(),
     };
     let domain_id = args.domain_id()?;
     let node_name = args
@@ -604,10 +619,12 @@ fn run() -> Result<(), String> {
     let map_path_pub = (mapper_params.is_some() && publish_path)
         .then(|| ros.publisher::<Path>(&map_path_topic, output_qos(1)))
         .transpose()?;
-    let diagnostics_pub =
-        (vio_health.is_some() || vio_degeneracy.is_some() || sensor_watchdog.is_some())
-            .then(|| ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10)))
-            .transpose()?;
+    let diagnostics_pub = (vio_health.is_some()
+        || vio_degeneracy.is_some()
+        || vio_uncertainty.is_some()
+        || sensor_watchdog.is_some())
+    .then(|| ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10)))
+    .transpose()?;
     let mut health = vio_health
         .as_ref()
         .and_then(|params| VioHealthMonitor::new(params.checks.clone()));
@@ -640,6 +657,15 @@ fn run() -> Result<(), String> {
             "visloc_vio_node: VIO degeneracy on {diagnostics_topic}: {} s median of the \
              position 1-sigma <= {} m",
             params.window_s, params.max_position_stddev_m
+        );
+    }
+    let mut uncertainty = vio_uncertainty.map(UncertaintyMonitor::new);
+    let mut uncertainty_logged = false;
+    if let Some(params) = &vio_uncertainty {
+        eprintln!(
+            "visloc_vio_node: VIO uncertainty on {diagnostics_topic}: velocity 1-sigma <= {} \
+             m/s, {} s after a start",
+            params.max_velocity_stddev_m_s, params.warmup_s
         );
     }
     // Only with the mapper: the first SIGINT/SIGTERM ends the loop below so
@@ -956,6 +982,7 @@ fn run() -> Result<(), String> {
             observation_count: 0,
             rotation_correction_deg: 0.0,
             degeneracy: None,
+            velocity_stddev_m_s: None,
         };
         publish_logged(&odom_pub, odometry_msg(&estimate, &output_frames), "odom");
         let pose_msg = pose_stamped_msg(&estimate, &output_frames);
@@ -1185,6 +1212,41 @@ fn run() -> Result<(), String> {
                         );
                     }
                 }
+                if let Some(monitor) = uncertainty.as_mut() {
+                    let stddev = estimate.velocity_stddev_m_s;
+                    let status = monitor.update(estimate.stamp_ns, stddev);
+                    let uncertain = status == UncertaintyStatus::Uncertain;
+                    if uncertain != uncertainty_logged {
+                        uncertainty_logged = uncertain;
+                        eprintln!(
+                            "visloc_vio_node: VIO uncertainty at {:.2} s: {}",
+                            estimate.stamp_ns as f64 * 1e-9,
+                            if uncertain {
+                                format!(
+                                    "the estimate is drifting on the IMU (velocity 1-sigma {:.3} \
+                                     m/s)",
+                                    stddev.unwrap_or(f64::NAN)
+                                )
+                            } else {
+                                "back within bounds".to_owned()
+                            }
+                        );
+                    }
+                    if let Some(diagnostics_pub) = &diagnostics_pub {
+                        publish_logged(
+                            diagnostics_pub,
+                            uncertainty_msg(
+                                Time::from_nanos(estimate.header_stamp_ns),
+                                monitor.params(),
+                                status,
+                                stddev,
+                                monitor.flagged_frames(),
+                                &node_name,
+                            ),
+                            "diagnostics",
+                        );
+                    }
+                }
                 if still {
                     backend.add_external_factor(StaticHold::default().factor(estimate.frame_id));
                 }
@@ -1351,6 +1413,9 @@ fn run() -> Result<(), String> {
                     priors_missed += fix_rx.try_iter().count() as u64;
                     monitor.restart();
                     if let Some(monitor) = degeneracy.as_mut() {
+                        monitor.reset();
+                    }
+                    if let Some(monitor) = uncertainty.as_mut() {
                         monitor.reset();
                     }
                     if let Some(health) = health.as_mut() {

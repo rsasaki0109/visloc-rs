@@ -57,6 +57,9 @@ pub struct VioOptions {
     /// (`visloc_localization::vio_degeneracy`). Read-only: the trajectory is
     /// the same either way.
     pub degeneracy: bool,
+    /// Compute [`VioEstimate::velocity_stddev_m_s`] for every frame. Read-only
+    /// too.
+    pub uncertainty: bool,
 }
 
 impl Default for VioOptions {
@@ -68,6 +71,7 @@ impl Default for VioOptions {
             retain_marg_data: false,
             mono_camera: None,
             degeneracy: false,
+            uncertainty: false,
         }
     }
 }
@@ -97,6 +101,10 @@ pub struct VioEstimate {
     /// pose, axes in the IMU frame (also after [`rebase`]); `None` without
     /// [`VioOptions::degeneracy`] or with fewer than four such observations.
     pub degeneracy: Option<VioDegeneracy>,
+    /// The largest one-sigma of the IMU's velocity in the estimator's own
+    /// covariance (m/s; `BasaltVioEstimator::state_covariance`); `None`
+    /// without [`VioOptions::uncertainty`] or when it has none.
+    pub velocity_stddev_m_s: Option<f64>,
 }
 
 /// Error from the VIO core. `recoverable` errors leave the estimator
@@ -123,6 +131,7 @@ pub struct VioCore {
     retain_marg_data: bool,
     next_frame_id: u64,
     degeneracy: Option<DegeneracyModel>,
+    uncertainty: bool,
 }
 
 /// The rig and bearing noise [`VioEstimate::degeneracy`] is computed with.
@@ -272,6 +281,7 @@ impl VioCore {
             retain_marg_data: options.retain_marg_data,
             next_frame_id: 0,
             degeneracy,
+            uncertainty: options.uncertainty,
         })
     }
 
@@ -325,6 +335,11 @@ impl VioCore {
             .degeneracy
             .as_ref()
             .and_then(|model| model.compute(&output, &self.adapter.estimator));
+        estimate.velocity_stddev_m_s = self
+            .uncertainty
+            .then(|| self.adapter.estimator.state_covariance())
+            .flatten()
+            .map(|covariance| covariance.velocity_stddev_m_s());
         Ok(estimate)
     }
 
@@ -350,6 +365,7 @@ impl VioCore {
                 stage: backend,
                 retain_marg_data: self.retain_marg_data,
                 degeneracy: self.degeneracy,
+                uncertainty: self.uncertainty,
             },
         )
     }
@@ -400,6 +416,7 @@ pub struct VioBackend {
     stage: BasaltVioEstimatorStage,
     retain_marg_data: bool,
     degeneracy: Option<DegeneracyModel>,
+    uncertainty: bool,
 }
 
 impl VioBackend {
@@ -423,6 +440,11 @@ impl VioBackend {
             .degeneracy
             .as_ref()
             .and_then(|model| model.compute(&output, self.stage.estimator()));
+        estimate.velocity_stddev_m_s = self
+            .uncertainty
+            .then(|| self.stage.estimator().state_covariance())
+            .flatten()
+            .map(|covariance| covariance.velocity_stddev_m_s());
         let marg_data = output.estimator.marg_data;
         Ok((estimate, marg_data.is_mapper_packet().then_some(marg_data)))
     }
@@ -506,6 +528,7 @@ impl FrameHeader {
                 )
                 .to_degrees(),
             degeneracy: None,
+            velocity_stddev_m_s: None,
         }
     }
 }
@@ -795,6 +818,7 @@ mod tests {
             observation_count: 10,
             rotation_correction_deg: 0.01,
             degeneracy: None,
+            velocity_stddev_m_s: None,
         }
     }
 

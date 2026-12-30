@@ -203,6 +203,31 @@ fn vio_stages_on_two_threads_match_the_serial_core() {
 }
 
 #[test]
+fn the_velocity_uncertainty_is_reported_without_changing_the_estimate() {
+    let run = |uncertainty| {
+        let options = VioOptions {
+            uncertainty,
+            ..VioOptions::default()
+        };
+        let calibration = std::fs::read_to_string(euroc_calibration_path()).unwrap();
+        let config = std::fs::read_to_string(euroc_config_path()).unwrap();
+        let mut core = VioCore::from_json(&calibration, &config, &options).unwrap();
+        synthetic_packets(20)
+            .into_iter()
+            .map(|packet| core.process(packet).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let plain = run(false);
+    let mut watched = run(true);
+    let last = watched.last().unwrap().velocity_stddev_m_s;
+    assert!(last.is_some_and(|v| v.is_finite() && v > 0.0), "{last:?}");
+    for estimate in &mut watched {
+        estimate.velocity_stddev_m_s = None;
+    }
+    assert_eq!(plain, watched);
+}
+
+#[test]
 fn vio_stages_ignore_the_bias_without_imu_seeding() {
     // Without `imu_seed_klt` the frontend may run ahead of the estimator
     // (the node's real-time arrangement) and still match the serial core.

@@ -226,7 +226,9 @@ All notable changes to `visloc-rs` will be documented here.
   frame. `scripts/evaluate_vio_covariance.py` scores it against ground truth: the error is
   3 to 9 times the claimed sigma, so it is no error bar in metres. The velocity's sigma
   above 0.03 m/s flags all three losses of view tried, 1 to 2 s in, and after start-up
-  nothing in eight healthy Newer College and TUM-VI runs. See
+  nothing in eight healthy Newer College and TUM-VI runs. Online, opt-in:
+  `visloc_vio_node -p vio_uncertainty:=true -p vio_uncertainty_max_velocity_stddev_m_s:=0.03`
+  reports ERROR on `/diagnostics`, after `vio_degeneracy`'s earlier WARN. See
   docs/localization_integrity.md.
 
 - VIO degeneracy, opt-in and experimental (`visloc_localization::vio_degeneracy`;

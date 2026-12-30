@@ -36,6 +36,11 @@ impl VioStateCovariance {
     pub fn position_stddev_m(&self) -> f64 {
         largest_stddev(&self.position())
     }
+
+    /// The largest one-sigma of the velocity (m/s).
+    pub fn velocity_stddev_m_s(&self) -> f64 {
+        largest_stddev(&self.state.fixed_view::<3, 3>(6, 6).into_owned())
+    }
 }
 
 /// The newest frame's position seen from an older frame of the window.

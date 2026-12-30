@@ -41,6 +41,7 @@ pub mod vio;
 pub mod vio_degeneracy;
 pub mod vio_health;
 pub mod vio_mapper;
+pub mod vio_uncertainty;
 pub mod wheel_odom;
 // Transport-agnostic, shared with the Copper tasks.
 pub use visloc_basalt::vio_live::{external as vio_external, odom_bridge, tracking};
