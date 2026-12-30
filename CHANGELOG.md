@@ -22,6 +22,10 @@ All notable changes to `visloc-rs` will be documented here.
   `exact_cpu_match` (`false` is the new default, below), and
   `lens_distortion` (`true` is the new default, below); `visloc_slam`'s
   `PipelineOptions` has `ba_final_refine_lens`.
+- New public fields: `visloc-map-localize`'s `MapLocalizeOptions::integrity` and
+  `consistency` and `Fix::integrity`, and `OdomCorrectionConfig`'s
+  `chi2_*` fields. Code that writes out every field must add them; the defaults
+  change nothing.
 
 ### Added
 
@@ -32,14 +36,6 @@ All notable changes to `visloc-rs` will be documented here.
   by more than half a pixel are undistorted, so `sparse/0` and the training
   cameras stay pinhole. `--no-lens-distortion` solves as before. In
   `visloc_slam`, the mapper option is `PipelineOptions::ba_final_refine_lens`.
-  `exact_cpu_match` (`false` is the new default, below).
-- New public fields: `visloc-map-localize`'s `MapLocalizeOptions::integrity` and
-  `consistency` and `Fix::integrity`, and `OdomCorrectionConfig`'s
-  `chi2_*` fields. Code that writes out every field must add them; the defaults
-  change nothing.
-
-### Added
-
 - The store map's page is made for real phones: iPhones run a smaller product
   detector on the CPU with half the memory, loaded only to film; the page says
   how much of the shelf in view is on the map, stops and asks to go back when
