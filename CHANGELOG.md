@@ -220,6 +220,15 @@ All notable changes to `visloc-rs` will be documented here.
   frame and caught a 30 ms clock offset after 4.0 s. The bias norm differed by 0.13 m/s²
   between two days of the same unit, more than a 1° extrinsic adds (0.08).
 
+- The VIO's own covariance: `BasaltVioEstimator::state_covariance` (newest state, and the
+  motion since the window's oldest frame, from the window's prior, IMU links and
+  landmarks) and `basalt_euroc_vio_demo --covariance FILE`; read-only, about 3.5 ms a
+  frame. `scripts/evaluate_vio_covariance.py` scores it against ground truth: the error is
+  3 to 9 times the claimed sigma, so it is no error bar in metres. The velocity's sigma
+  above 0.03 m/s flags all three losses of view tried, 1 to 2 s in, and after start-up
+  nothing in eight healthy Newer College and TUM-VI runs. See
+  docs/localization_integrity.md.
+
 - VIO degeneracy, opt-in and experimental (`visloc_localization::vio_degeneracy`;
   `basalt_euroc_vio_demo --degeneracy FILE`): per frame, the information the newest
   frame's bearings to the window's landmarks give its body pose, with Zhang & Singh's
