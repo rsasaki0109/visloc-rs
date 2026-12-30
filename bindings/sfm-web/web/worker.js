@@ -25,7 +25,8 @@
 // trains a Gaussian splat on WebGPU, drawing it into the canvas as it goes; the run's length is fitted to `seconds`
 // on this device (or is `fixed` steps). Meanwhile, and after, { cmd: "splat-camera", pose, focal, size } moves the
 // view, and { cmd: "splat-stop" } ends the training with what there is:
-//   out: { type: "splat-start", size: [w, h] } | { type: "splat-step", step, total, gaussians, loss, ms }
+// { cmd: "splat-picture" } gives the pixels of what is shown, once trained.
+//   out: { type: "splat-picture", width?, height?, rgba? } | { type: "splat-start", size: [w, h] } | { type: "splat-step", step, total, gaussians, loss, ms }
 //        | { type: "splat", ply, splat (ArrayBuffers), step, gaussians, ms } | { type: "error", message }
 import init, { Session, photo_exif, focal_px_from_35mm } from "./pkg/visloc_sfm_web.js";
 
@@ -111,6 +112,24 @@ async function redraw() {
   }
 }
 
+// The finished splat as the page's camera sees it, for the result card.
+async function picture() {
+  while (drawing || training) await new Promise((resolve) => setTimeout(resolve, 0));
+  if (!splat) return postMessage({ type: "splat-picture" });
+  drawing = true;
+  try {
+    await drawSplat();
+    const rgba = await splat.picture();
+    postMessage({ type: "splat-picture", width: splat.width, height: splat.height, rgba }, [rgba.buffer]);
+  } catch (err) {
+    console.error(err);
+    postMessage({ type: "splat-picture" });
+  } finally {
+    drawing = false;
+  }
+  await redraw();
+}
+
 async function trainSplat({ canvas, maxSize, maxGaussians, seconds, steps, fixed, camera, pixels }) {
   if (!session) throw new Error("no model yet");
   if (!self.navigator.gpu) throw new Error("the splat needs WebGPU: a current Chrome, Edge or Safari (26 or later)");
@@ -171,6 +190,7 @@ onmessage = async (e) => {
     stopSplat = true;
     return;
   }
+  if (e.data.cmd === "splat-picture") return void picture();
   if (["dense", "rasters", "splat"].includes(e.data.cmd)) {
     try {
       if (e.data.cmd === "dense") await dense(e.data);

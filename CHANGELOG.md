@@ -358,6 +358,9 @@ All notable changes to `visloc-rs` will be documented here.
     training views and gaussians; `examples/live.rs` runs both natively.
   - **Train more** goes on with a finished splat (`SplatRun::pause` and
     `resume`, `Trainer::context`; `GpuContext` is `Clone`).
+  - **Result card**, here and on the `sfm/` page: one picture of the splat,
+    the device and what it took, to share, copy or save
+    (`SplatRun::picture`).
   - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
     while it trains.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian

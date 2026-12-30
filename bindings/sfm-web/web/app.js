@@ -4,6 +4,7 @@
 // registered photo's camera.
 import * as THREE from "three";
 import { OrbitControls } from "three";
+import { describeDevice, duration, showCard } from "./vendor/result-card.js";
 
 const $ = (id) => document.getElementById(id);
 // `?cpu` keeps SIFT and matching off the GPU (to compare)
@@ -219,6 +220,8 @@ let densePly = null;
 let rasterFiles = null;
 // the trained splat's files, once made: { ply, splat }
 let splatFiles = null;
+// for its result card: { photos, sfm (ms), size }, and who waits for its picture
+let splatInfo = {}, onPicture = null;
 const bar = (id, f) => { $(id).style.width = `${Math.round(100 * f)}%`; };
 const log = (line) => { $("log").textContent += line + "\n"; $("log").scrollTop = 1e9; };
 const busy = (on) => {
@@ -245,7 +248,9 @@ function reset() {
   densePly = null;
   removeSplat();
   splatFiles = null;
-  for (const id of ["splat", "splat-stop", "dl-splat", "dl-splat-ply"]) $(id).hidden = true;
+  onPicture = null;
+  $("splat-card").disabled = false; // a run may end with its picture asked for
+  for (const id of ["splat", "splat-stop", "dl-splat", "dl-splat-ply", "splat-card"]) $(id).hidden = true;
   $("rasters").hidden = true;
   $("raster-out").hidden = true;
   rasterFiles = null;
@@ -295,6 +300,7 @@ function run(list, focal, extra = {}) {
         : start?.from === "prior" || start?.from === "hint" ? ` (from ${start.px.toFixed(0)} px, a guess)` : "";
       $("result").innerHTML = `<b>${model.cameras.length} of ${n}</b> photos placed, <b>${(model.points.length / 3).toLocaleString()}</b> points, ` +
         `focal ${model.intrinsics[0].toFixed(1)} px${from} — ${(m.total_ms / 1000).toFixed(0)} s in all, on this device.`;
+      splatInfo = { photos: n, sfm: m.total_ms };
       $("downloads").hidden = false;
       $("dense").hidden = model.cameras.length < 2;
       $("splat").hidden = model.cameras.length < 2;
@@ -316,10 +322,14 @@ function run(list, focal, extra = {}) {
       busy(false);
     } else if (m.type === "splat-start") {
       log(`splat: photos at ${m.size[0]} x ${m.size[1]}`);
+      splatInfo.size = m.size;
       $("splat-stop").hidden = false;
     } else if (m.type === "splat-step") {
       bar("b-splat", m.step / m.total);
       $("s-splat").textContent = `${m.step} / ${m.total} steps, ${m.gaussians.toLocaleString()} gaussians, ${(m.ms / 1000).toFixed(0)} s`;
+    } else if (m.type === "splat-picture") {
+      onPicture?.(m.rgba ? new ImageData(new Uint8ClampedArray(m.rgba.buffer), m.width, m.height) : null);
+      onPicture = null;
     } else if (m.type === "splat") {
       bar("b-splat", 1);
       $("s-splat").textContent = `${m.gaussians.toLocaleString()} gaussians, ${(m.ms / 1000).toFixed(1)} s`;
@@ -327,6 +337,7 @@ function run(list, focal, extra = {}) {
       splatFiles = m;
       $("splat").hidden = true;
       $("splat-stop").hidden = true;
+      $("splat-card").hidden = false;
       $("dl-splat").hidden = false;
       $("dl-splat-ply").hidden = false;
       busy(false);
@@ -587,6 +598,30 @@ $("splat").addEventListener("click", () => {
 $("splat-stop").addEventListener("click", () => {
   $("splat-stop").hidden = true;
   worker?.postMessage({ cmd: "splat-stop" });
+});
+$("splat-card").addEventListener("click", async () => {
+  $("splat-card").disabled = true;
+  try {
+    const picture = new Promise((resolve) => (onPicture = resolve));
+    worker.postMessage({ cmd: "splat-picture" });
+    const { photos: taken, sfm, size } = splatInfo;
+    const [shot, device] = await Promise.all([picture, describeDevice()]);
+    const credit = $("credit").textContent.trim().replace(/^Photos: /, "");
+    await showCard({
+      picture: shot,
+      device,
+      headline: `${taken} photos to 3D in ${duration(sfm + splatFiles.ms)}`,
+      rows: [
+        ["Camera poses (SfM)", `${model.cameras.length} of ${taken} photos placed in ${duration(sfm)}`],
+        ["Training", `${splatFiles.step.toLocaleString("en")} steps at ${size.join(" × ")} in ${duration(splatFiles.ms)}`],
+        ["Result", `${splatFiles.gaussians.toLocaleString("en")} gaussians`],
+        ...(credit ? [["Photos", credit]] : []),
+      ],
+      url: "rsasaki0109.github.io/visloc-rs/sfm",
+    });
+  } finally {
+    $("splat-card").disabled = false;
+  }
 });
 $("dl-splat-ply").addEventListener("click", () => save("splat.ply", new Blob([splatFiles.ply], { type: "application/octet-stream" })));
 $("dl-splat").addEventListener("click", () => save("splat.splat", new Blob([splatFiles.splat], { type: "application/octet-stream" })));

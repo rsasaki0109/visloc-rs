@@ -44,7 +44,7 @@
   #downloads { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
   #downloads button { flex:1; border:1px solid var(--line); background:var(--panel); color:var(--fg); padding:7px; font-size:13px; }
   #downloads[hidden], #downloads button[hidden], button.go[hidden] { display:none; }
-  #dense, #rasters, #splat, #splat-stop { width:100%; margin-top:10px; }
+  #dense, #rasters, #splat, #splat-stop, #splat-card { width:100%; margin-top:10px; }
   #raster-out[hidden] { display:none; }
   .previews { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
   .previews figure { margin:0; }
@@ -90,6 +90,7 @@
   <div id="result"></div>
   <button class="go" id="splat" hidden title="Train a 3D Gaussian splat of the photos on this device's GPU, in about a minute">Make the Gaussian splat (1 min)</button>
   <button class="go" id="splat-stop" hidden>Stop here</button>
+  <button class="go" id="splat-card" hidden title="A picture of the splat, this device and what it took, to post">Result card</button>
   <button class="go" id="dense" hidden title="Depth and normal maps per photo by PatchMatch (ACMMP), fused into a dense point cloud">Make the dense point cloud</button>
   <div id="downloads" hidden>
     <button id="dl-colmap" title="images/ and sparse/0/ (COLMAP text), for 3DGS trainers">COLMAP (.zip)</button>
