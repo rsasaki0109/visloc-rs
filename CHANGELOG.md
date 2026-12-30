@@ -12,6 +12,9 @@ All notable changes to `visloc-rs` will be documented here.
 - New public fields: Basalt VIO's `EstimatorConfig::rest_prior` and
   `WindowProblem::rest_prior`. Code that writes out every field must add
   `rest_prior: None`.
+- `visloc-basalt`'s `OnlineMapperConfig` has a new public field,
+  `match_recent_keyframes`; code that writes out every field must add it
+  (`0` is off).
 - `visloc_gsplat_train::dual_fisheye::extract_dual_fisheye_frames` takes the
   lenses as `VideoLens` instead of `InsvLens`: wrap them in
   `VideoLens::Insta360`, or read them with `read_video_lenses`.
@@ -224,6 +227,16 @@ All notable changes to `visloc-rs` will be documented here.
   whole park walk. The rotation-correction check with TUM-VI's bounds flagged no healthy
   frame and caught a 30 ms clock offset after 4.0 s. The bias norm differed by 0.13 m/s²
   between two days of the same unit, more than a 1° extrinsic adds (0.08).
+
+- `basalt_euroc_online_slam_demo --match-recent-keyframes N`
+  (`OnlineMapperConfig::match_recent_keyframes`, default 0 = off): also matches each
+  keyframe with the N before it, whatever their BoW score. In the Depot warehouse the
+  mapper skipped most consecutive keyframes in front of bricks and racks, and 27% of the
+  saved map's images had no landmark; with N = 2 none, and the trajectory RMSE fell from
+  7.4 to 5.1 cm. Building took 519 s instead of 194 s, longer than the drive. With that map
+  and looser localization settings (`gz/nav.launch.py`'s new `localize_args`), the longest
+  distance without a map fix fell from 14.5 m to 0.1 m, and two robots that drove 4.5 m
+  blind found their pose again within 0.7 s of seeing (docs/navigation.md).
 
 - `visloc_stop_gate_node`: a gate between the navigation stack's `cmd_vel` and the base
   that stops the robot on `vio_uncertainty`'s ERROR, slows it on `vio_degeneracy`'s WARN,

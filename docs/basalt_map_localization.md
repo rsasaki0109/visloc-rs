@@ -28,6 +28,12 @@ does. That makes the fixes far more frequent: 98% of MH_02's images match
 the map instead of 81%. Localization runs in half the time, and the VIO +
 map error falls on 6 of the 7 queries that get map poses.
 
+**Few fixes in places the map covers?** Where the texture repeats (bricks,
+racks), the mapper can skip its own consecutive keyframes and save images
+without landmarks. Building the map with `--match-recent-keyframes 2` closed
+those holes in a simulated warehouse
+([navigation.md](navigation.md#a-view-mostly-blocked-the-stop-gate)).
+
 ## Setup
 
 - **Data.** EuRoC ASL format. ETH's Research Collection rate-limited this

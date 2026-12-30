@@ -175,6 +175,9 @@ struct Args {
     /// Loop/temporal-match candidate count per new keyframe query override
     /// (None keeps the mapper default, `OnlineMapperConfig::match_top_k`).
     match_top_k: Option<usize>,
+    /// Also match each keyframe with this many preceding ones whatever
+    /// their BoW score (`OnlineMapperConfig::match_recent_keyframes`).
+    match_recent_keyframes: usize,
     /// Enable L1 projection-based persistent-landmark re-observation.
     projection_rematch: bool,
     /// Enable incremental local mapping (per-keyframe triangulation into the
@@ -476,6 +479,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             match_top_k: args
                 .match_top_k
                 .unwrap_or(OnlineMapperConfig::default().match_top_k),
+            match_recent_keyframes: args.match_recent_keyframes,
             projection_rematch: args.projection_rematch,
             incremental_local_mapping: args.incremental_local_mapping,
             projection_host_window: args
@@ -1219,6 +1223,7 @@ impl Args {
         let mut retained_marg_diagnostics = false;
         let mut num_opt_iter = 10usize;
         let mut match_top_k = None;
+        let mut match_recent_keyframes = 0_usize;
         let mut projection_rematch = false;
         let mut incremental_local_mapping = false;
         let mut projection_host_window = None;
@@ -1521,6 +1526,12 @@ impl Args {
                         .parse::<f64>()
                         .map_err(|error| format!("invalid --loop-closure-weight: {error}"))?;
                 }
+                "--match-recent-keyframes" => {
+                    match_recent_keyframes = next(&mut arguments, &option)?
+                        .to_string_lossy()
+                        .parse::<usize>()
+                        .map_err(|error| format!("invalid --match-recent-keyframes: {error}"))?;
+                }
                 "--match-top-k" => {
                     match_top_k = Some(
                         next(&mut arguments, &option)?
@@ -1640,6 +1651,7 @@ impl Args {
             retained_marg_diagnostics,
             num_opt_iter,
             match_top_k,
+            match_recent_keyframes,
             projection_rematch,
             incremental_local_mapping,
             projection_host_window,
@@ -1681,7 +1693,7 @@ impl Args {
          [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] \
          [--pipeline | --no-pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] \
          [--mapper-threads N] [--mapper-catch-up N] [--mapper-catch-up-top-k K] [--frame-stride N] [--mapper-queue-capacity N] [--retained-marg-diagnostics] [--num-opt-iter N] \
-         [--match-top-k N] [--frontend-stats-csv <path>] [--save-map DIR] [--object-masks DIR] \
+         [--match-top-k N] [--match-recent-keyframes N] [--frontend-stats-csv <path>] [--save-map DIR] [--object-masks DIR] \
          [--equalize-local-contrast] [--smooth-features SIGMA] [--detector-quality Q] \
          [--extra-descriptors] \
          [--projection-rematch] [--local-mapping] [--imu-seed-klt] [--mono] \

@@ -399,6 +399,78 @@ monitor on. `max_metres_since_fix` was off:
   `max_metres_since_fix` would have stopped a healthy robot. Set it from the
   longest gap in healthy runs of the place, or leave it off.
 
+These runs used the map and the localization settings as they come. The next
+part is why the fixes were missing, and the same runs without that gap.
+
+**Why the Depot had no fixes.** The recorded images, localized again offline,
+show two causes:
+
+- **Holes in the map.** 714 of its 2,634 images (27%) observe no landmark,
+  although the robot drove there. The mapper picks the keyframes to match by
+  the similarity of their descriptors (BoW) and skips pairs that score 0.04 or
+  less. In front of bricks and racks even consecutive keyframes score 0.02 to
+  0.04: over 19 s of the drive, 318 of 336 pairs with at least 20 geometric
+  inliers were skipped. No track then gets long enough to become a landmark.
+- **Strict localization.** After 2 m or 5 s without a fix only the map-wide
+  search is left, and it does poorly among repeated bricks and racks.
+
+`--match-recent-keyframes 2` also matches each keyframe with the two before
+it, whatever the score. Each map from the same recorded drive:
+
+| Depot map | images without landmarks | landmarks | trajectory RMSE / max | time to build (422 s of driving) |
+| --- | ---: | ---: | --- | ---: |
+| default | 714 (27%) | 26,512 | 7.4 / 17 cm | 194 s |
+| `--match-recent-keyframes 2` | **0** | 42,467 | **5.1** / 12 cm | 519 s |
+| `--match-recent-keyframes 4` | 0 | 42,023 | 8.0 / 18 cm | 472 s |
+| BoW threshold 0.01 instead | 304 (12%) | 33,068 | 31 / 67 cm | - |
+
+The lower threshold also let in two loops, and the map bent; with loops off
+its RMSE is 10.8 cm. The larger map costs bundle adjustment time, so
+with the option the mapper did not keep up with the drive on 4 cores; build
+such a map from a recording.
+
+The localization settings are those of the
+[3DGS street](#real-to-sim-a-simulator-made-of-a-3d-gaussian-splat-of-real-photos):
+`--projection_fresh_s 60 --projection_fresh_m 15 --projection_radius 40
+--max_hamming 90 --reprojection_threshold 5 --min_inliers 20`. Replaying the
+images of one healthy run and one blocked run without the gate:
+
+| replay | healthy: localized | longest gap | blocked: localized | pose error at the end |
+| --- | ---: | ---: | ---: | ---: |
+| default map, default settings | 141 of 461 | 15.1 m | 76 of 497 | 2.03 m |
+| new map, default settings | 203 | 15.0 m | 132 | 2.04 m |
+| default map, street settings | 396 | 2.2 m | 296 | 0.02 m |
+| new map, street settings | **432** | **1.0 m** | **356** | 0.04 m |
+
+The settings matter more than the map. Without `max_hamming 90` the fewest
+images localize; without `projection_radius 40` the pose never came back after
+the blocked view. The price is a worse worst fix: 0.5 m off with the new map
+(0.15 m with default settings).
+
+**The same drives with both** (new map and settings, live, same bounds):
+
+| Depot, new map and settings | localized | farthest from a fix | `/map_pose` error, RMSE / max | error at the end | true distance to the last goal |
+| --- | ---: | ---: | --- | ---: | ---: |
+| nothing blocked, before | 124 of 368 | 14.5 m | 12.8 / 17 cm | 0.02 m | 0.16 m |
+| nothing blocked | **369 of 369** | **0.1 m** | 7.9 / 12 cm | 0.02 m | 0.16 m |
+| 3% for 15 s, gate off | 311 of 370 | 1.3 m | 75 / 330 cm | **0.01 m** | **0.17 m** |
+| 3% for 15 s, gate off, again | 310 of 370 | 2.6 m | 58 / 217 cm | **0.02 m** | **0.17 m** |
+| 3% for 15 s, gate on | 373 of 433 | 0.4 m | 8.3 / 13 cm | 0.02 m | 0.17 m |
+
+- **It recovers.** Without the gate the robot still drove 4.5 m blind with a
+  pose 2.2 to 3.3 m off, but 0.5 to 0.7 s after the view returned the pose was
+  right again. Before, neither run without the gate recovered.
+- **The gate is still needed.** It kept the blind drive to 0.28 m and the
+  error to 13 cm. The runs without it got through because the hall ahead was
+  empty.
+- **One more healthy run failed to start.** Nav2's planner never received the
+  occupancy grid (`no map received`), so no goal was planned, while map
+  localization ran normally. It is the start-up trouble described below, and
+  was repeated.
+- **Not shown.** One simulated warehouse and one or two runs each. The street
+  settings are looser, so check the fixes against a reference before using
+  them elsewhere.
+
 **Starting up.** A RustDDS node started together with the others sometimes
 never hears one of them. The gate then stands, says what it misses in the log
 and connects again until it hears everything. Other nodes have the same
@@ -564,7 +636,11 @@ For the stop gate, launch with `camera_suffix:=image
 lost_min_observations:=10 lost_max_speed:=1.0 degeneracy_bound:=0.035
 uncertainty_bound:=0.02 stop_gate:=true max_metres_since_fix:=1.0` and run
 the relay with `--duration 15 --keep 0.03`. In the Depot, leave out
-`max_metres_since_fix` and give the relay `--cross-x -4` for `--at`.
+`max_metres_since_fix` and give the relay `--cross-x -4` for `--at`. For the
+Depot's runs without gaps, add `--match-recent-keyframes 2` when building the
+map and launch with `"localize_args:=--projection_fresh_s 60
+--projection_fresh_m 15 --projection_radius 40 --max_hamming 90
+--reprojection_threshold 5 --min_inliers 20"` (one line).
 
 The figure above is `plot_nav_sim.py` with `--crop 3.5,3.6,7.5,5.4`.
 
