@@ -25,7 +25,7 @@ done
 # assemble <directory>
 assemble() {
   mkdir -p "$1"
-  cp -r web/index.html web/app.js web/worker.js web/profiles.js web/recording.js \
+  cp -r web/index.html web/card.jpg web/app.js web/worker.js web/profiles.js web/recording.js \
     web/telemetry.js web/splat.js web/splat-worker.js web/coi-sw.js web/vendor web/pkg web/pkg-mt web/sim "$1/"
   # The live splat's trainer (see build.sh), if built.
   if [[ -f ../sfm-web/web/pkg/visloc_sfm_web_bg.wasm ]]; then
