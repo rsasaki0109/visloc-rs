@@ -13,10 +13,14 @@
 mod binary_index;
 mod correspondence;
 mod fusion;
+mod integrity;
 mod keyframe_retrieval;
 mod map_merge;
 mod odom_correction;
+mod sequential;
 mod view_diagnostics;
+mod vio_degeneracy;
+mod vio_health;
 mod wheel_calibration;
 mod wheel_gyro;
 
@@ -45,15 +49,22 @@ pub use fusion::{
     fixes_agree_under_a_source, fixes_move_as_one_source, MapFusion, MapFusionConfig,
     OdometryNoise, MAX_HOLD_S,
 };
+pub use integrity::{
+    chi_square_quantile, normal_quantile, pose_integrity, position_nis, IntegrityFault,
+    IntegrityGate, PoseIntegrity, PoseIntegrityConfig,
+};
 pub use keyframe_retrieval::KeyframeRetrieval;
 pub use map_merge::{
     merge_maps, register_map, MapMergeConfig, MapMergeError, MapRegistration, MergedMap,
 };
-pub use odom_correction::{FixOutcome, OdomCorrection, OdomCorrectionConfig};
+pub use odom_correction::{FixNis, FixOutcome, OdomCorrection, OdomCorrectionConfig};
+pub use sequential::{ChiSquareCusum, ChiSquareCusumConfig};
 pub use view_diagnostics::{
     apply_inlier_spread_gate, view_diagnostics, ExpectedVisibility, ImageGrid, ViewDiagnostics,
     VisibilityGates, MAX_GRID as VIEW_GRID_MAX,
 };
+pub use vio_degeneracy::{vio_degeneracy, CameraInBody, VioDegeneracy, VioDegeneracyConfig};
+pub use vio_health::{VioHealthCheck, VioHealthFault, VioHealthMonitor, VioHealthStatus};
 pub use wheel_calibration::{
     CalibrationSource, WheelCalibration, WheelCalibrationConfig, WheelCalibrationEstimate,
 };

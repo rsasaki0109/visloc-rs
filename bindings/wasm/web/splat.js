@@ -167,6 +167,14 @@ export class SplatSession {
     this.onState("train", this.info);
   }
 
+  /** The finished splat as it is on the screen, an ImageData (or null). */
+  picture() {
+    return new Promise((resolve) => {
+      this.onPicture = resolve;
+      this.worker.postMessage({ cmd: "picture" });
+    });
+  }
+
   close() {
     this.state = "closed";
     cancelAnimationFrame(this.raf);
@@ -187,6 +195,9 @@ export class SplatSession {
     } else if (m.type === "preview") {
       this.info.gaussians = m.gaussians;
       if (this.state === "film" && !this.lost) this.say(`${this.info.keyframes} photos · ${m.gaussians.toLocaleString()} gaussians`);
+    } else if (m.type === "picture") {
+      this.onPicture?.(m.rgba ? new ImageData(new Uint8ClampedArray(m.rgba.buffer), m.width, m.height) : null);
+      this.onPicture = null;
     } else if (m.type === "refined") {
       this.info.refined = { focal: m.focal, rms: m.rms, ms: Math.round(m.ms) };
     } else if (m.type === "train") {
@@ -197,6 +208,7 @@ export class SplatSession {
       this.files = { ply: m.ply, splat: m.splat };
       Object.assign(this.info, { gaussians: m.gaussians, steps: m.step, ms: Math.round(m.ms) });
       this.say(`${m.gaussians.toLocaleString()} gaussians from ${this.info.keyframes} photos after ${m.step} steps in ${(m.ms / 1000).toFixed(1)} s · drag to look round`);
+      if (m.view) this.info.size = [m.view.width, m.view.height];
       if (!this.controls) this.orbit(m.view);
       this.onState("done", this.info);
     } else if (m.type === "error") {

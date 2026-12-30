@@ -32,6 +32,19 @@ All notable changes to `visloc-rs` will be documented here.
   by more than half a pixel are undistorted, so `sparse/0` and the training
   cameras stay pinhole. `--no-lens-distortion` solves as before. In
   `visloc_slam`, the mapper option is `PipelineOptions::ba_final_refine_lens`.
+  `exact_cpu_match` (`false` is the new default, below).
+- New public fields: `visloc-map-localize`'s `MapLocalizeOptions::integrity` and
+  `consistency` and `Fix::integrity`, and `OdomCorrectionConfig`'s
+  `chi2_*` fields. Code that writes out every field must add them; the defaults
+  change nothing.
+
+### Added
+
+- The store map's page is made for real phones: iPhones run a smaller product
+  detector on the CPU with half the memory, loaded only to film; the page says
+  how much of the shelf in view is on the map, stops and asks to go back when
+  nothing is in view for 1.5 s, says what a failed walk lacked, and after a
+  crash what happened (`docs/store_map.md`).
 - `gsplat_photos --cpu` matches photos 5 to 10 times faster: descriptors are
   compared within the cells of a codebook shared by all photos
   (`visloc_vision::matching::CellCodebook`) instead of all with all. From
@@ -73,6 +86,181 @@ All notable changes to `visloc-rs` will be documented here.
 - Copper VIO tasks: `lossless: true` estimates every frame of a recording even
   with `threaded: true`, and the counters have the dropped frames and the age
   of the pose.
+
+- Integrity monitoring of map localizations, opt-in and experimental
+  (`visloc_localization::pose_integrity`, `IntegrityGate`, `position_nis`):
+  each PnP fix's covariance from its inliers' reprojection Jacobians, its
+  least determined direction (Zhang & Singh's degeneracy analysis), the
+  global chi-square residual test and data snooping of least-squares RAIM,
+  and a slope-based horizontal protection level.
+  `visloc_map_localize_node -p integrity:=true` reports them on `diagnostics`;
+  `integrity_residual_test`, `integrity_max_position_stddev_m`,
+  `integrity_max_rotation_stddev_deg` and `integrity_max_protection_level_m`
+  turn down the fixes that fail them, and `integrity_covariance` publishes the
+  covariance on `map_fix`. Checked on synthetic data (the covariance matches
+  Monte Carlo within 0.8-1.25 per axis; the protection level bounds every
+  undetected single-inlier fault tried); not yet measured on real data. See
+  docs/localization_integrity.md.
+
+- Localization integrity measured on EuRoC (MH_02-MH_05 in an MH_01 map, CPU):
+  the keypoint-only covariance is ~3x too optimistic (NEES mean 51), so
+  `PoseIntegrityConfig::map_position_stddev_m` (`-p integrity_map_stddev_m`) adds the
+  map's own error; 1 cm gives 79 / 94 / 97% coverage at 68 / 95 / 99% on MH_02. The
+  residual test does not catch wrong fixes there (passes 99.9%, 2 m errors included); the
+  predicted stddev ranks the error better than the inlier count. On top of the default
+  30 inliers, `integrity_max_position_stddev_m 0.025` never worsens the worst case on
+  MH_02-05 and halves it on MH_03 (19.0 -> 10.3 cm) and MH_05 (21.6 -> 10.6 cm), for
+  0-24% of the fixes; a stddev gate in place of the inlier count (2 cm, scanned on
+  MH_02/03) drops a third of the fixes on the held-out MH_04/05. Opt-in. `map_fix_integrity_eval` and
+  `scripts/evaluate_fix_integrity.py` reproduce it.
+
+- Sequential consistency check (`visloc_localization::ChiSquareCusum`, Page's CUSUM on a
+  variance change of chi-square statistics; `MapLocalizeOptions::consistency`;
+  `visloc_map_localize_node -p consistency:=true` with `integrity:=true`): each full fix's
+  NIS against the odometry feeds the CUSUM, which raises an alarm after a run of fixes
+  that are each only somewhat inconsistent; `consistency_recover` also asks the VIO to
+  reset. Monte Carlo: no alarm in 400,000 consistent fixes; innovations twice their
+  covariance alarm after 5.8 fixes, 1.4 times after 32, where 3 rejections in a row
+  fired 3 times in 20,000. `OdomCorrection::last_nis` is now reported for every fix with
+  a covariance, gate on or off. Opt-in.
+
+- `basalt_euroc_localize_demo --integrity-map-stddev-m M`: each full fix's integrity
+  covariance goes to the correction (map poses byte-identical without a gate) and its NIS,
+  innovation and travel to `fix_nis.csv`; `--fix-chi2-gate P`, `--fix-chi2-sigma
+  M,PER_M,YAW_DEG,YAW_PER_M_DEG`, `--consistency` and `--integrity-max-stddev-cm` turn on
+  the correction's chi-square gate, its spread, the CUSUM and a stddev gate. Measured with
+  stereo VIO on EuRoC MH_02-05: the default spread is ~6x too wide in stddev (NIS mean
+  0.1-0.5, the gate never fires); fitted to MH_02/03 innovations and rounded up to
+  0.005,0.03,0.1,0.25 the fixes the gate turns down are 7-11 cm off (median; kept ones 1.1-1.3 cm), MH_03
+  map-pose RMSE 5.20 -> 5.10 cm, others within 0.06 cm; the CUSUM gives no alarm in 799
+  fixes and catches fixes 3x noisier than they claim in 4-6 fixes (injected, open loop).
+  The 2.5 cm stddev gate hurts with VIO (MH_03 5.20 -> 5.63 cm): fewer fixes. Defaults
+  unchanged. See docs/localization_integrity.md.
+
+- `scripts/make_euroc_faults.py`: EuRoC sequences with a camera-IMU clock offset (whole
+  run or from a given point) and calibrations with a rotated camera-IMU extrinsic. Run
+  through the VIO and the map on MH_02 / MH_03, the fixes' NIS rises with every fault
+  (mean 1.6-1.8 healthy, 3.8-5.1 at 30 ms, 7.3-8.5 at 3 deg; 1.0 -> 4.4-5.2 at a mid-run
+  onset); the recommended CUSUM alarms on the gross ones (3 deg: 14-42 alarms) but 22-55 s
+  after a mid-run 30 ms onset, and a CUSUM twice as sensitive takes 4.3-4.5 s at 6 false
+  alarms in 8.4 min of healthy flight. A moderate fault (10 ms, 1 deg) gives the NIS of a
+  hard but healthy flight (MH_05). The gate does not reduce the error of a wrong
+  calibration (at most 0.3 cm RMSE).
+
+- `basalt_euroc_localize_demo --vio-health FILE` (measurement only) and
+  `scripts/evaluate_vio_health.py`: the VIO's own health per frame. On EuRoC the
+  optimizer's rotation correction to the IMU prediction rises 2x with a 10 ms clock offset
+  and 6x with 30 ms, and the accelerometer bias 3x with a 1 deg extrinsic error and 10x
+  with 3 deg, while a hard healthy flight (MH_05, NIS as high as a 30 ms fault) stays
+  normal. Rolling medians against 1.5x the healthy MH_02/03 maximum over 30 s flag every
+  fault and neither held-out healthy flight; 2x over 5 s flags a mid-run 30 ms offset in
+  4-5 s (the CUSUM: 22-55 s). Thresholds are per platform.
+
+- `visloc_vio_node -p imu_gap_reset_s:=S`: a frame whose IMU interval spans a step between
+  samples longer than S (an outage with no frame inside it) resets the estimator instead of
+  being integrated across it on one held sample; announced on `odom_reset`. With the
+  cameras and IMU out together for 0.5 s on MH_03 / MH_04, the odometry otherwise jumped by
+  up to 0.09 / 0.30 m with no sign; with the reset the segments between outages are as
+  accurate as without it (0.035 / 0.064 m against 0.037 / 0.056 m). Off by default.
+
+- `visloc_vio_node -p imu_wait_queue:=N` (`VioInputs::with_imu_wait_frames`): frames that
+  wait for the IMU through a dropout are kept, up to N, instead of dropped. The default
+  one-frame drop-oldest queue dropped them, leaving one IMU interval across the dropout held
+  on a single sample. On MH_03 over DDS, three 0.5 s / 1.0 s IMU dropouts cost 0.249 /
+  0.822 m ATE with drop-oldest and nothing with N = 40 (0.068 m; healthy 0.072).
+  `scripts/make_euroc_faults.py imu-drop [--with-cameras]` makes such dropouts offline.
+  Weakening or interpolating the IMU link across the gap instead was tried and did not
+  help (documented). Off by default.
+
+- Sensor watchdog: `visloc_vio_node -p sensor_watchdog:=true`
+  (`visloc_ros2::sensor_watchdog`) reports camera and IMU gaps (relative to each stream's
+  median period), stamp jumps and stamps running backwards, silent streams and camera stamps
+  off the IMU's clock, on `/diagnostics` and once each in the log. `euroc_dds_replay` gains
+  `--drop STREAM,FROM,FOR` and `--jump STREAM,AT,BY` to inject them. On MH_03 replayed over
+  DDS: no event while healthy; each injected fault reported as it happened. Without it, a
+  0.5 s IMU dropout moved the VIO 0.19 m (up to 0.75 m in the next 20 s) with no other sign
+  (see `imu_wait_queue` above), and a
+  2 s camera clock jump stopped the VIO silently. Off by default.
+
+- VIO health bounds calibrated on a second platform, TUM-VI (handheld, BMI160): bounds from
+  healthy room1 / room2 flag no frame of held-out room3 / room4, and every injected clock
+  offset and extrinsic rotation there (mid-run 30 ms offset: 13-17 s slow, 4-6 s fast).
+  EuRoC's slow accelerometer-bias bound flags 10-14% of healthy TUM-VI frames, so the bounds
+  are per platform. `scripts/evaluate_vio_health.py --limits CLOCK_DEG,BIAS` applies fixed
+  bounds. On long runs (TUM-VI magistrale1 / 3, 13 / 8 min): the rotation-correction
+  checks never flag healthy frames and catch a clock offset 9.6 min in after 3.2 s; the
+  accelerometer bias shows no drift but a 50 s healthy episode that a 30 s median cannot tell
+  from a 1° extrinsic. A 120 s slow window with bounds from a long run can (held-out 1°
+  extrinsic flagged from 238 s, nothing healthy flagged). Outdoors (TUM-VI outdoors4 / 8,
+  12 / 14 min), the rotation-correction checks still flag no healthy frame and catch a
+  30 ms clock offset after 2.8 / 3.4 s, but the healthy accelerometer-bias estimate rises
+  to 0.24-1.2 m/s², as high as with a 1° extrinsic: outdoors, leave the bias bounds off.
+  See docs/localization_integrity.md.
+
+- `scripts/newer_college_to_euroc.py`: Newer College (2021, Alphasense) in the EuRoC
+  layout, for outdoor VIO with ground truth over the whole walk. `bag` streams the
+  sequence's ROS bags (mostly LiDAR, not stored) and keeps the front stereo pair, the IMU
+  and the ground truth moved to the IMU frame; `calib` refits Kalibr's pinhole-equidistant
+  cameras with the double-sphere model (RMS 0.02 / 0.03 px on collection 1:
+  `configs/basalt/newer_college/collection1_ds_calib.json`). `scripts/rosbag_stream.py`
+  holds the streaming bag reader (plain, bz2 and lz4 chunks; resume over HTTP).
+
+- `scripts/tumvi_imu_temperature.py SEQUENCE OUT.csv`: the BMI160 temperature of a TUM-VI
+  sequence, which only its ROS bags carry (in `/imu0`'s `orientation_covariance[1]`; the
+  EuRoC export has no temperature column). The bag is streamed, not stored, and a dropped
+  connection resumes from the last record read. On outdoors4 / outdoors8 the IMU cooled by
+  19 / 15 °C outside; the gyroscope bias estimate followed it (r = −0.79 / −0.81), the
+  accelerometer-bias estimate did not consistently (r = −0.66 / +0.06), and magistrale1's
+  indoor bias episode came at a steady 31 °C.
+
+- Outdoor VIO with ground truth (Newer College quad-easy, 3 min, and park, 26 min / 2.4 km):
+  ATE 0.79 m and 3.39 m. The accelerometer-bias estimate matched the bias solved from the
+  ground truth within 0.07 m/s² (vertical within 0.01) and stayed at 0.08-0.12 m/s² over the
+  whole park walk. The rotation-correction check with TUM-VI's bounds flagged no healthy
+  frame and caught a 30 ms clock offset after 4.0 s. The bias norm differed by 0.13 m/s²
+  between two days of the same unit, more than a 1° extrinsic adds (0.08).
+
+- VIO degeneracy, opt-in and experimental (`visloc_localization::vio_degeneracy`;
+  `basalt_euroc_vio_demo --degeneracy FILE`): per frame, the information the newest
+  frame's bearings to the window's landmarks give its body pose, with Zhang & Singh's
+  smallest eigenvalue, the position's largest one-sigma (rotation marginalized or held)
+  and its body axis. On Newer College, with a bound of 2.5 cm from healthy quad-easy:
+  a 20 s view cut to the top 12% of each image is flagged 0.53 s in, 6 s before the
+  drift leaves its healthy range (2 s drift 0.06 -> 0.27 m, ATE 0.79 -> 1.15 m); a cut
+  to 30% that did not hurt the VIO is mostly not flagged; stairs / quad-hard / maths-hard
+  are flagged on 3.4 / 0.3 / 1.6% of frames, and the rank correlation with the drift is
+  only +0.10 to +0.27. The reported axis did not point along the drift. Also the
+  collection 3 (maths institute) calibration. See docs/localization_integrity.md.
+  `visloc_vio_node -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=B`
+  reports it on `/diagnostics` (WARN while the 1 s median is above `B`); replayed online,
+  the 12% blockage raised one WARN from 0.53 s in to 0.6 s after, the healthy walk none.
+
+- The `--vio-health` log of `basalt_euroc_vio_demo` and `basalt_euroc_localize_demo` ends
+  with six more columns: the accelerometer bias (IMU frame) and the velocity (world
+  frame) as vectors, to compare with a ground truth. The earlier columns are unchanged.
+
+- `basalt_euroc_vio_demo --vio-health FILE`: the per-frame VIO health log of
+  `basalt_euroc_localize_demo`, without a map. `scripts/tumvi_fetch.py` fetches every
+  TUM-VI sequence, not only the rooms.
+
+- VIO health online: `visloc_localization::VioHealthMonitor` (rolling medians per check:
+  window, warm-up, bounds) and `visloc_vio_node -p vio_health:=true` with
+  `vio_health_max_rotation_correction_deg` / `vio_health_max_accel_bias` (slow check, 30 s)
+  and the `vio_health_fast_*` bounds (5 s): WARN on `/diagnostics` naming the likely cause
+  (clock offset or extrinsic), and a log line when a check starts flagging or has been back
+  within bounds for a whole window. `VioEstimate::rotation_correction_deg` is new. Replayed
+  over DDS with EuRoC's bounds: a mid-run 30 ms clock offset on MH_03 flagged 4.7 s (fast)
+  and 15.5 s (slow) after the onset; healthy MH_03 and MH_04 never flagged. Off by default.
+
+- `OdomCorrectionConfig::chi2_gate_probability` (`OdomCorrection::add_fix_with_covariance`,
+  `visloc_map_localize_node -p fix_chi2_gate:=P` with `integrity:=true`): a fix with a
+  covariance is gated against the odometry by a chi-square test of its position and yaw
+  innovation (its covariance plus the correction's own, which grows with travel) instead
+  of the metre / degree gate, and the offset weighs each fix by its information. Opt-in;
+  without covariances the outputs are bit-identical. Synthetic, 40% of fixes poorly
+  determined along one axis: offset RMS 8-13 mm -> 2.7-3.9 mm, all of it from the
+  weighting (an ablation of the gate gives the same). See
+  docs/localization_integrity.md.
 
 ### Changed
 
@@ -183,6 +371,9 @@ All notable changes to `visloc-rs` will be documented here.
     training views and gaussians; `examples/live.rs` runs both natively.
   - **Train more** goes on with a finished splat (`SplatRun::pause` and
     `resume`, `Trainer::context`; `GpuContext` is `Clone`).
+  - **Result card**, here and on the `sfm/` page: one picture of the splat,
+    the device and what it took, to share, copy or save
+    (`SplatRun::picture`).
   - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
     while it trains.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian
@@ -587,7 +778,8 @@ All notable changes to `visloc-rs` will be documented here.
 - `visloc_map_localize_node`'s `profile:=dynamic_indoor` no longer sets
   `fusion_drop_vio_after_gap_s` (it was 2). Measured again through the nodes
   with a correct simulated IMU, the gate cost 6 to 16 cm of maximum error
-  with bad wheels among 48 and 64 people and gained 1 cm at best. Set
+  with bad wheels among 48 and 64 people and gained 1 cm at best; in a crowd
+  whose people no longer stand inside each other it helped nowhere. Set
   `fusion_drop_vio_after_gap_s:=2` to have it back.
 - The browser SLAM simulator moves to Robot Native Engine
   (<https://rsasaki0109.github.io/RobotNativeEngine/vio_sim/>, source in

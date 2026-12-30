@@ -17,5 +17,5 @@ if command -v wasm-opt > /dev/null; then
     -o web/pkg/visloc_sfm_web_bg.wasm web/pkg/visloc_sfm_web_bg.wasm
 fi
 mkdir -p web/vendor
-cp ../wasm/web/vendor/three.js ../wasm/web/vendor/three.LICENSE web/vendor/
+cp ../wasm/web/vendor/three.js ../wasm/web/vendor/three.LICENSE ../wasm/web/result-card.js web/vendor/
 ls -l web/pkg

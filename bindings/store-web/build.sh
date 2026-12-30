@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the page in web/: the store mapper's wasm (web/pkg), the browser
 # VIO's worker and both its builds (web/vio, from ../wasm: run its build.sh
-# first), and three.js and ONNX Runtime Web from npm at package-lock.json's
+# first), the floor plan's attempts.js, and three.js and ONNX Runtime Web from npm at package-lock.json's
 # versions (web/vendor).
 #
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli matching
@@ -25,7 +25,7 @@ fi
 rm -rf web/vio web/vendor
 mkdir -p web/vio web/vendor/ort
 cp -r ../wasm/web/worker.js ../wasm/web/profiles.js ../wasm/web/pkg ../wasm/web/pkg-mt web/vio/
-cp ../wasm/web/coi-sw.js web/
+cp ../wasm/web/coi-sw.js ../plan-web/web/attempts.js web/
 
 npm ci --ignore-scripts --no-audit --no-fund
 three=node_modules/three
@@ -34,5 +34,7 @@ cp "$three/examples/jsm/controls/OrbitControls.js" web/vendor/
 cp "$three/LICENSE" web/vendor/three.LICENSE
 ort=node_modules/onnxruntime-web/dist
 cp "$ort/ort.webgpu.min.mjs" "$ort/ort-wasm-simd-threaded.asyncify.mjs" \
-  "$ort/ort-wasm-simd-threaded.asyncify.wasm" web/vendor/ort/
+  "$ort/ort-wasm-simd-threaded.asyncify.wasm" \
+  "$ort/ort.wasm.min.mjs" "$ort/ort-wasm-simd-threaded.mjs" \
+  "$ort/ort-wasm-simd-threaded.wasm" web/vendor/ort/
 du -sh web/pkg web/vio web/vendor

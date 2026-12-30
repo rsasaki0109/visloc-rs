@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""MP4 or GIF: a robot switched on among 64 people, with and without wheel speed in its VIO.
+"""MP4 or GIF: two runs of a robot localizing in a crowd, from its first frame.
 
 Two offline runs of basalt_euroc_localize_demo on one RNE query (example 113,
-drjohnson_crowd64) from its first frame: camera, IMU and wheels fused, and the
-same with --vio-wheel-velocity. Left: the robot's camera. Middle: a top view
+drjohnson_crowd64) from its first frame, by default camera, IMU and wheels
+fused, and the same with --vio-wheel-velocity; name others with --title,
+--without-label and --with-label. Left: the robot's camera. Middle: a top view
 with the people. Right: both map poses' error now. Below, on a log scale: the
 map poses' error (solid) and the VIO's (dotted, aligned at the first frame).
 The share of the image the people cover is from their silhouettes
-(mav0/cam0_mask).
+(mav0/cam0_mask). With --overview, the same episode filmed from a point in the
+room (RNE_OVERVIEW) goes beside the robot's camera, and the rest below them.
 
     python3 scripts/make_crowd_start_video.py --query WORK/in64 \\
         --map-slam WORK/map_slam/trajectory_online.tum --map-gt WORK/map/gt_s.tum \\
@@ -91,15 +93,26 @@ def load(a):
 
 
 def draw(job):
-    a, k, now, camera, gt, runs, people, cover, top = job
-    fig = plt.figure(figsize=(12.8, 7.2), dpi=100, facecolor=BG)
-    fig.suptitle(a.title, color="w", fontsize=15, y=0.978)
-    ax = fig.add_axes([0.01, 0.325, 0.455, 0.585])
+    a, k, now, camera, overview, gt, runs, people, cover, top = job
+    if overview:
+        size, camera_at = (12.8, 9.0), [0.505, 0.415, 0.485, 0.52]
+        map_at, numbers_at, error_at = [0.03, 0.035, 0.2, 0.33], [0.25, 0.02, 0.215, 0.345], [0.52, 0.07, 0.43, 0.275]
+    else:
+        size, camera_at = (12.8, 7.2), [0.01, 0.325, 0.455, 0.585]
+        map_at, numbers_at, error_at = [0.485, 0.355, 0.275, 0.555], [0.775, 0.355, 0.215, 0.555], [0.05, 0.07, 0.895, 0.2]
+    fig = plt.figure(figsize=size, dpi=100, facecolor=BG)
+    fig.suptitle(a.title, color="w", fontsize=15, y=0.988 if overview else 0.978)
+    if overview:
+        ax = fig.add_axes([0.01, 0.415, 0.485, 0.52])
+        ax.imshow(Image.open(overview).convert("RGB"))
+        ax.axis("off")
+        ax.set_title("the room at that moment (the robot is not drawn)", color="#ccc", fontsize=10, pad=3)
+    ax = fig.add_axes(camera_at)
     ax.imshow(Image.open(camera).convert("RGB"))
     ax.axis("off")
     ax.set_title(f"robot camera   t = {now:4.1f} s", color="#ccc", fontsize=10, pad=3)
 
-    ax = fig.add_axes([0.485, 0.355, 0.275, 0.555], facecolor=BG)
+    ax = fig.add_axes(map_at, facecolor=BG)
     m = gt[:, 0] <= now
     ax.plot(gt[m, 1], gt[m, 3], color="#aaa", lw=7, alpha=0.45, solid_capstyle="round")
     for x, z in people:
@@ -112,9 +125,10 @@ def draw(job):
     ax.set_xlim(top[0], top[1])
     ax.set_ylim(top[2], top[3])
     ax.set_aspect("equal")
-    ax.set_title(f"from above: {len(people)} people, ground truth in grey", color="#ccc", fontsize=10, pad=3)
+    ax.set_title(f"{len(people)} people, true path grey" if overview
+                 else f"from above: {len(people)} people, ground truth in grey", color="#ccc", fontsize=10, pad=3)
 
-    ax_n = fig.add_axes([0.775, 0.355, 0.215, 0.555], facecolor=BG)
+    ax_n = fig.add_axes(numbers_at, facecolor=BG)
     ax_n.axis("off")
     ax_n.set_title("map pose error now (worst so far)", color="#ccc", fontsize=10, pad=3)
     for y, (name, color, t, _, err, vio_t, drift) in zip((0.76, 0.36), runs):
@@ -131,7 +145,7 @@ def draw(job):
     ax_n.text(0.02, 0.04, f"people cover {share:.0f}% of the image", color=ORANGE, fontsize=12,
               transform=ax_n.transAxes)
 
-    ax_e = fig.add_axes([0.05, 0.07, 0.895, 0.2], facecolor=BG)
+    ax_e = fig.add_axes(error_at, facecolor=BG)
     ax_c = ax_e.twinx()
     ax_c.set_facecolor(BG)
     m = cover[0] <= now
@@ -153,7 +167,8 @@ def draw(job):
     ax_e.minorticks_off()
     ax_e.set_ylabel("error", color="#bbb", fontsize=9)
     ax_e.set_xlabel("time (s)", color="#bbb", fontsize=9)
-    ax_e.set_title("error over time, log scale: map pose (solid), the VIO behind it (dotted)",
+    ax_e.set_title("error, log scale: map pose (solid), its VIO (dotted)" if overview
+                   else "error over time, log scale: map pose (solid), the VIO behind it (dotted)",
                    color="#ccc", fontsize=10, pad=4)
     for axis in (ax, ax_e, ax_c):
         for spine in axis.spines.values():
@@ -166,13 +181,14 @@ def draw(job):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--query", type=Path, required=True)
+    ap.add_argument("--overview", type=Path, help="the episode's RNE_OVERVIEW recording")
     ap.add_argument("--map-slam", type=Path, required=True)
     ap.add_argument("--map-gt", type=Path, required=True)
     ap.add_argument("--without", type=Path, required=True, help="run directory without wheel speed in the VIO")
     ap.add_argument("--with", dest="with_", type=Path, required=True, help="run directory with it")
     ap.add_argument("--without-label", default="camera, IMU, wheels fused")
     ap.add_argument("--with-label", default="+ wheel speed inside the VIO")
-    ap.add_argument("--title", default="Switched on among 64 people (RNE simulation): wheel speed in the VIO keeps the robot on its map")
+    ap.add_argument("--title", default="Localizing among 64 people (RNE simulation)")
     ap.add_argument("--fps", type=float, default=20.0)
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--start-s", type=float, default=0.0)
@@ -188,14 +204,16 @@ def main():
             print(f"{name}: {len(err)} map poses, {score}; VIO up to {distance(drift.max())} off")
         stamps = {n: np.array(sorted(int(f.stem) for f in (a.query / n).glob("*.png")))
                   for n in ("preview_rgb/cam0",)}
+        if a.overview:
+            stamps["preview_fixed"] = np.array(sorted(int(f.stem) for f in (a.overview / "preview_fixed").glob("*.png")))
         people_t = np.array(sorted(people))
         everyone = np.vstack([np.array(v) for v in people.values()])
         lo, hi = everyone.min(0) - 0.3, everyone.max(0) + 0.3
         top = (lo[0], hi[0], lo[1], hi[1])
 
-        def latest(folder, now):
+        def latest(folder, now, root=a.query):
             s = stamps[folder]
-            return a.query / folder / f"{s[max(np.searchsorted(s, now * 1e9 + 1e6) - 1, 0)]}.png"
+            return root / folder / f"{s[max(np.searchsorted(s, now * 1e9 + 1e6) - 1, 0)]}.png"
 
         with tempfile.TemporaryDirectory() as tmp:
             times = [a.only_s] if a.only_s is not None else np.arange(a.start_s, cover[0][-1], a.speed / a.fps)
@@ -204,7 +222,7 @@ def main():
                 crowd = people[people_t[max(np.searchsorted(people_t, now * 1e9 + 1e6) - 1, 0)]]
                 out = str(a.out) if a.only_s is not None else f"{tmp}/{k:05d}.png"
                 jobs.append((a, out, now, latest("preview_rgb/cam0", now),
-                             gt, runs, crowd, cover, top))
+                             a.overview and latest("preview_fixed", now, a.overview), gt, runs, crowd, cover, top))
             list(pool.map(draw, jobs, chunksize=4))
             if a.only_s is None:
                 source = ["ffmpeg", "-loglevel", "error", "-y", "-framerate", f"{a.fps}", "-i", f"{tmp}/%05d.png"]

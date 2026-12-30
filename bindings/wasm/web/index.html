@@ -4,7 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="theme-color" content="#0e1012">
-<title>visloc-rs · live VIO in the browser</title>
+<title>3D Gaussian Splatting on your phone · visloc-rs</title>
+<meta name="description" content="Film a place in the browser and watch it turn into 3D: tracking and Gaussian splat training both run on the phone. No app, no upload.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="visloc-rs">
+<meta property="og:title" content="3D Gaussian Splatting on your phone">
+<meta property="og:description" content="Film a place in the browser and watch it turn into 3D. No app, no upload: it all runs on the phone.">
+<meta property="og:url" content="https://rsasaki0109.github.io/visloc-rs/slam/">
+<meta property="og:image" content="https://rsasaki0109.github.io/visloc-rs/slam/card.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Drawing: a phone showing a potted plant made of soft blobs, the points of the scene around it">
+<meta name="twitter:card" content="summary_large_image">
 <script>
   // On a static host (GitHub Pages) the page is not cross-origin isolated:
   // coi-sw.js adds the headers, from the next load on (one reload a tab
@@ -240,6 +251,7 @@
     <button id="b-stop">Stop</button>
     <button id="b-splat" aria-pressed="false" title="Turn what the camera films into a Gaussian splat" hidden>Splat</button>
     <button id="b-more" title="Train the splat for as long again" hidden>Train more</button>
+    <button id="b-card" title="A picture of the splat, this device and what it took, to post" hidden>Result card</button>
     <button id="b-reset">Reset</button>
     <button id="b-imu" aria-pressed="false" title="Ignore the camera: move the frozen map by the motion sensors alone">IMU only</button>
     <button id="b-rec" aria-pressed="false">Record</button>
@@ -249,8 +261,9 @@
 </div>
 
 <section class="sheet" id="start-sheet">
-  <h1>Live visual-inertial odometry, in your browser</h1>
-  <p>This page runs <b>visloc-rs</b>'s Rust port of Basalt's monocular-inertial VIO, compiled to WebAssembly, on your phone's camera and motion sensors. It tracks the phone in metric 3D. The camera images stay on the phone.</p>
+  <h1>3D Gaussian Splatting on your phone</h1>
+  <p>Start the camera, tap <b>Splat</b> and walk slowly around something: the phone tracks itself in metric 3D and trains a splat of what it films. The camera images stay on the phone.</p>
+  <p>The tracking is <b>visloc-rs</b>'s Rust port of Basalt's monocular-inertial VIO, compiled to WebAssembly, on your phone's camera and motion sensors.</p>
   <dl class="device" id="device"></dl>
   <ul>
     <li>Hold the phone <b>upright, in portrait</b>.</li>

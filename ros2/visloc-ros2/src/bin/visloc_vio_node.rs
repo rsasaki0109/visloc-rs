@@ -34,6 +34,18 @@
 //! frame, so the map corrects the VIO's velocity and biases too; with
 //! `wheel_velocity:=true` and `wheel_odom_topic`, the wheel odometry's
 //! twist becomes a body-velocity factor on every frame.
+//!
+//! With `vio_health:=true` and the platform's bounds, the node watches the
+//! VIO's own health ([`visloc_ros2::vio_health`]): rolling medians of the
+//! rotation correction to the IMU prediction (a camera-IMU clock offset) and
+//! of the accelerometer bias (a wrong camera-IMU rotation), on `/diagnostics`.
+//! With `vio_degeneracy:=true` and a bound it watches how well each frame's
+//! view of the landmarks determines its pose ([`visloc_ros2::vio_degeneracy`]):
+//! a blank wall, the ground or a distant scene leave the IMU to carry part of
+//! the motion.
+//! With `sensor_watchdog:=true` it watches its inputs
+//! ([`visloc_ros2::sensor_watchdog`]): camera and IMU dropouts, stamps that
+//! jump or run backwards, silent streams and camera-to-IMU stamp skew.
 
 use std::process;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -46,6 +58,7 @@ use nalgebra::Vector3;
 use visloc_basalt::mapper_correction::tum_string;
 use visloc_basalt::vio::StaticHold;
 use visloc_basalt::RawU16Image;
+use visloc_localization::VioHealthMonitor;
 use visloc_ros2::dds::latched_qos;
 use visloc_ros2::dds::{
     output_qos, publish_logged, sensor_qos, spawn_receiver, RosNode, StaticTfListener,
@@ -53,20 +66,24 @@ use visloc_ros2::dds::{
 use visloc_ros2::image::decode_luma;
 use visloc_ros2::map_localize::se3_from_ros;
 use visloc_ros2::msgs::{
-    Image, Imu, Int32, Odometry, Path, PoseStamped, PoseWithCovarianceStamped, TfMessage,
+    DiagnosticArray, Image, Imu, Int32, Odometry, Path, PoseStamped, PoseWithCovarianceStamped,
+    TfMessage, Time,
 };
 use visloc_ros2::odom_bridge::{BridgeState, OdomBridge};
 use visloc_ros2::params::NodeArgs;
-use visloc_ros2::sync::{SensorPacket, VioInputs};
+use visloc_ros2::sensor_watchdog::{SensorWatchdog, SensorWatchdogParams};
+use visloc_ros2::sync::{longest_imu_step_ns, SensorPacket, VioInputs};
 use visloc_ros2::tf_tree::StaticTransforms;
 use visloc_ros2::tracking::{TrackingConfig, TrackingMonitor, TrackingVerdict};
 use visloc_ros2::vio::{
     imu_sample_from_msg, odometry_msg, pose_stamped_msg, rebase, tf_msg, PathAccumulator,
     TrackedFrame, VioCore, VioError, VioEstimate, VioFrames, VioFrontend, VioOptions,
 };
+use visloc_ros2::vio_degeneracy::{axis_name, degeneracy_msg, DegeneracyMonitor, DegeneracyParams};
 use visloc_ros2::vio_external::{
     map_prior_factor, wheel_velocity_factor, ExternalNoise, FrameStamps,
 };
+use visloc_ros2::vio_health::{check_name, vio_health_msg, VioHealthParams};
 use visloc_ros2::vio_mapper::{
     map_pose_msg, map_to_odom_transform, new_online_mapper, MapperParams, MapperSession,
 };
@@ -99,6 +116,13 @@ PARAMETERS (--name value  or  -p name:=value):
   mono_camera            with mono, the calibration's camera that left/image_raw
                          carries (0 or 1)                                        [0]
   frame_queue            paired frames waiting for the frontend (drop-oldest)    [1]
+  imu_gap_reset_s        reset the estimator, instead of integrating, when a frame's
+                         IMU interval holds a step between samples longer than this
+                         (s): a dropout with no frame inside it, e.g. the cameras
+                         lost too, or longer than imu_wait_queue (0: off)       [0]
+  imu_wait_queue         frames kept while they wait for the IMU (a dropout) and
+                         until that backlog is estimated, instead of dropping
+                         them; 0: drop-oldest as frame_queue says               [0]
   frontend_threads       worker threads of the KLT frontend (0: shared with the
                          estimator's pool)                                       [2]
   imu_buffer             IMU samples buffered (drop-oldest)                      [4000]
@@ -143,6 +167,36 @@ PARAMETERS (--name value  or  -p name:=value):
   static_hold            from a static start, a zero velocity on every frame until
                          the IMU first shows motion; stops a monocular VIO's
                          start-up run-away under map_prior                      [false]
+  vio_health             watch the VIO's own health: rolling medians of the rotation
+                         correction the optimization applies to the IMU prediction
+                         (a camera-IMU clock offset raises it) and of the accelerometer
+                         bias (a wrong camera-IMU rotation raises it), on /diagnostics;
+                         needs a bound below, set from healthy runs of the platform
+                         (docs/localization_integrity.md)                       [false]
+  vio_health_window_s    the slow check's window (s)                             [30]
+  vio_health_warmup_s    ... and its warm-up after a start or reset (s)          [30]
+  vio_health_max_rotation_correction_deg  ... its bound on the median (0: off)   [0]
+  vio_health_max_accel_bias  ... its bound on the median, m/s^2 (0: off)         [0]
+  vio_health_fast_window_s, vio_health_fast_warmup_s,
+  vio_health_fast_max_rotation_correction_deg, vio_health_fast_max_accel_bias
+                         a second, fast check for gross faults (on when a bound is
+                         set)                                                [5, 10, 0, 0]
+  vio_degeneracy         watch how well each frame's view of the window's landmarks
+                         determines its pose (Zhang & Singh): WARN on /diagnostics
+                         while the rolling median of the position's 1-sigma is above
+                         the bound below, set from healthy runs of the platform
+                         (docs/localization_integrity.md)                       [false]
+  vio_degeneracy_max_position_stddev_m  ... the bound (m; Newer College: 0.025)  [0]
+  vio_degeneracy_window_s  ... the rolling window (s)                           [1]
+  sensor_watchdog        watch the camera and IMU inputs: dropouts (a stamp interval
+                         above max_gap_periods nominal periods), stamps that jump
+                         ahead of the arrivals or run backwards, silent streams and
+                         camera-to-IMU stamp skew; on /diagnostics and the log [false]
+  sensor_watchdog_max_gap_periods  a gap, in the stream's median periods         [2.5]
+  sensor_watchdog_max_jump_s  a jump: stamp advance beyond the arrival advance (s) [1]
+  sensor_watchdog_timeout_s   silent after this long without a message (s)      [1]
+  sensor_watchdog_max_skew_s  largest camera-to-newest-IMU stamp difference (s) [0.5]
+  sensor_watchdog_hold_s      diagnostics stay WARN this long after an event (s) [5]
   domain_id              DDS domain (default: $ROS_DOMAIN_ID or 0)
   node_name              node name                                              [visloc_vio]
 
@@ -153,6 +207,8 @@ TOPICS (remap with --remap from=to or -r from:=to):
   out: odom (nav_msgs/Odometry), pose (geometry_msgs/PoseStamped),
        path (nav_msgs/Path), /tf (tf2_msgs/TFMessage),
        odom_reset (std_msgs/Int32, estimator resets so far; transient-local)
+       with vio_health, vio_degeneracy or sensor_watchdog: /diagnostics
+       (diagnostic_msgs/DiagnosticArray)
        with mapper: map_pose (geometry_msgs/PoseStamped), map_path (nav_msgs/Path),
        map_frame -> odom_frame on /tf
 ";
@@ -346,6 +402,12 @@ fn run() -> Result<(), String> {
     let path_max_length = args.parsed_or("path_max_length", 2000usize)?;
     let tolerance_ms = args.parsed_or("stereo_sync_tolerance_ms", 2.0f64)?;
     let frame_queue = args.parsed_or("frame_queue", 1usize)?;
+    let imu_wait_queue = args.parsed_or("imu_wait_queue", 0usize)?;
+    let imu_gap_reset_s = args.parsed_or("imu_gap_reset_s", 0.0f64)?;
+    if !(imu_gap_reset_s.is_finite() && imu_gap_reset_s >= 0.0) {
+        return Err("imu_gap_reset_s must be non-negative (0: off)".into());
+    }
+    let imu_gap_reset_ns = (imu_gap_reset_s > 0.0).then(|| (imu_gap_reset_s * 1e9).round() as i64);
     let frontend_threads = args.parsed_or("frontend_threads", 2usize)?;
     let imu_buffer = args.parsed_or("imu_buffer", 4000usize)?;
     let image_depth = args.parsed_or("image_qos_depth", 5usize)?;
@@ -416,6 +478,7 @@ fn run() -> Result<(), String> {
             return Err("wheel_odom_topic is not supported with the online mapper".into());
         }
     }
+    let vio_degeneracy = DegeneracyParams::from_args(&args)?;
     let options = VioOptions {
         urgent_keyframes: args.flag("urgent_keyframes", true)?,
         imu_seed_klt: args.flag("imu_seed_klt", false)?,
@@ -430,6 +493,7 @@ fn run() -> Result<(), String> {
         .filter(|&n| n > 0),
         retain_marg_data: mapper_params.is_some(),
         mono_camera,
+        degeneracy: vio_degeneracy.is_some(),
     };
     let domain_id = args.domain_id()?;
     let node_name = args
@@ -450,6 +514,9 @@ fn run() -> Result<(), String> {
     let odom_reset_topic = args.topic("odom_reset");
     let odom_fix_topic = args.topic("odom_fix");
     let vio_recover_topic = args.topic("vio_recover");
+    let vio_health = VioHealthParams::from_args(&args)?;
+    let sensor_watchdog = SensorWatchdogParams::from_args(&args)?;
+    let diagnostics_topic = args.topic("/diagnostics");
     args.finish()?;
 
     let read = |path: &str| {
@@ -477,7 +544,8 @@ fn run() -> Result<(), String> {
                     core.cam_time_offset_ns(),
                 )
             }
-            .with_init_accel_average(init_accel_average_s),
+            .with_init_accel_average(init_accel_average_s)
+            .with_imu_wait_frames(imu_wait_queue),
             generation: 0,
         }),
         ready: Condvar::new(),
@@ -536,6 +604,44 @@ fn run() -> Result<(), String> {
     let map_path_pub = (mapper_params.is_some() && publish_path)
         .then(|| ros.publisher::<Path>(&map_path_topic, output_qos(1)))
         .transpose()?;
+    let diagnostics_pub =
+        (vio_health.is_some() || vio_degeneracy.is_some() || sensor_watchdog.is_some())
+            .then(|| ros.publisher::<DiagnosticArray>(&diagnostics_topic, output_qos(10)))
+            .transpose()?;
+    let mut health = vio_health
+        .as_ref()
+        .and_then(|params| VioHealthMonitor::new(params.checks.clone()));
+    // Per check: whether the log last said it flags, and since when it has
+    // been back within bounds.
+    let mut health_log: Vec<(bool, Option<i64>)> =
+        vec![(false, None); health.as_ref().map_or(0, |h| h.checks().len())];
+    if let Some(health) = &health {
+        eprintln!(
+            "visloc_vio_node: VIO health on {diagnostics_topic}: {}",
+            health
+                .checks()
+                .iter()
+                .enumerate()
+                .map(|(index, check)| format!(
+                    "{} {} s window, rotation correction <= {} deg, accel bias <= {} m/s^2",
+                    check_name(index),
+                    check.window_s,
+                    check.max_rotation_correction_deg,
+                    check.max_accel_bias_m_s2
+                ))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+    let mut degeneracy = vio_degeneracy.map(DegeneracyMonitor::new);
+    let mut degeneracy_logged = false;
+    if let Some(params) = &vio_degeneracy {
+        eprintln!(
+            "visloc_vio_node: VIO degeneracy on {diagnostics_topic}: {} s median of the \
+             position 1-sigma <= {} m",
+            params.window_s, params.max_position_stddev_m
+        );
+    }
     // Only with the mapper: the first SIGINT/SIGTERM ends the loop below so
     // the mapper can run its final optimization; a second one exits at once.
     // Without it the default signal handling is left alone.
@@ -627,14 +733,40 @@ fn run() -> Result<(), String> {
         eprintln!("visloc_vio_node: through lost tracking, the outputs follow {topic}");
     }
 
+    // The watchdog's streams: the cameras by side, then the IMU; arrival
+    // times on the node's own monotonic clock.
+    let clock = Instant::now();
+    let arrival_ns = move || i64::try_from(clock.elapsed().as_nanos()).unwrap_or(i64::MAX);
+    let imu_stream = if right_sub.is_some() { 2 } else { 1 };
+    let watchdog = sensor_watchdog.map(|params| {
+        let names: &[&str] = if imu_stream == 2 {
+            &["cam0", "cam1", "imu"]
+        } else {
+            &["cam0", "imu"]
+        };
+        eprintln!(
+            "visloc_vio_node: sensor watchdog on {diagnostics_topic}: gaps above {} periods, \
+             jumps above {} s, silent after {} s, skew above {} s",
+            params.max_gap_periods, params.max_jump_s, params.timeout_s, params.max_skew_s
+        );
+        Arc::new(Mutex::new(SensorWatchdog::new(params, names, imu_stream)))
+    });
     let subscriptions = std::iter::once((0usize, left_sub))
         .chain(right_sub.map(|subscription| (1usize, subscription)));
     for (side, subscription) in subscriptions {
         let shared = Arc::clone(&shared);
         let expected = expected[side];
         let mut errors = RateLimitedLog::new(Duration::from_secs(5));
+        let watchdog = watchdog.clone();
         spawn_receiver(&format!("cam{side}-rx"), subscription, move |msg: Image| {
             let stamp_ns = msg.header.stamp.to_nanos();
+            if let Some(watchdog) = &watchdog {
+                watchdog.lock().unwrap_or_else(|e| e.into_inner()).observe(
+                    side,
+                    stamp_ns,
+                    arrival_ns(),
+                );
+            }
             let image = decode_luma(&msg).and_then(|luma| {
                 if let Some(expected) = expected {
                     if (luma.width, luma.height) != expected {
@@ -656,18 +788,24 @@ fn run() -> Result<(), String> {
     {
         let shared = Arc::clone(&shared);
         let mut errors = RateLimitedLog::new(Duration::from_secs(5));
-        spawn_receiver(
-            "imu-rx",
-            imu_sub,
-            move |msg: Imu| match imu_sample_from_msg(&msg) {
+        let watchdog = watchdog.clone();
+        spawn_receiver("imu-rx", imu_sub, move |msg: Imu| {
+            if let Some(watchdog) = &watchdog {
+                watchdog.lock().unwrap_or_else(|e| e.into_inner()).observe(
+                    imu_stream,
+                    msg.header.stamp.to_nanos(),
+                    arrival_ns(),
+                );
+            }
+            match imu_sample_from_msg(&msg) {
                 Some(sample) => {
                     if !shared.with(|inputs| inputs.push_imu(sample)) {
                         errors.log(|| "dropping non-increasing IMU stamp".into());
                     }
                 }
                 None => errors.log(|| "dropping non-finite IMU sample".into()),
-            },
-        )?;
+            }
+        })?;
     }
 
     eprintln!(
@@ -736,10 +874,22 @@ fn run() -> Result<(), String> {
         std::thread::Builder::new()
             .name("vio-frontend".into())
             .spawn(move || match pool {
-                Some(pool) => {
-                    pool.install(|| run_frontend(frontend, &shared, &tracked_tx, static_hold))
-                }
-                None => run_frontend(frontend, &shared, &tracked_tx, static_hold),
+                Some(pool) => pool.install(|| {
+                    run_frontend(
+                        frontend,
+                        &shared,
+                        &tracked_tx,
+                        static_hold,
+                        imu_gap_reset_ns,
+                    )
+                }),
+                None => run_frontend(
+                    frontend,
+                    &shared,
+                    &tracked_tx,
+                    static_hold,
+                    imu_gap_reset_ns,
+                ),
             })
             .map_err(|error| format!("spawning the frontend thread: {error}"))?;
     }
@@ -751,6 +901,7 @@ fn run() -> Result<(), String> {
     let mut error_log = RateLimitedLog::new(Duration::from_secs(2));
     let mut tf_log = RateLimitedLog::new(Duration::from_secs(5));
     let mut last_status = Instant::now();
+    let mut last_watchdog = Instant::now();
     let mut estimator_time = StageTime::default();
     let mut monitor = TrackingMonitor::new(tracking);
     let mut resets = 0i32;
@@ -803,6 +954,8 @@ fn run() -> Result<(), String> {
             angular_velocity_body: Some(out_from_wheel * sample.angular_body),
             is_keyframe: false,
             observation_count: 0,
+            rotation_correction_deg: 0.0,
+            degeneracy: None,
         };
         publish_logged(&odom_pub, odometry_msg(&estimate, &output_frames), "odom");
         let pose_msg = pose_stamped_msg(&estimate, &output_frames);
@@ -824,6 +977,31 @@ fn run() -> Result<(), String> {
             break;
         }
         let received = tracked_rx.recv_timeout(Duration::from_secs(1));
+        if let (Some(watchdog), Some(publisher)) = (&watchdog, &diagnostics_pub) {
+            if last_watchdog.elapsed() >= Duration::from_secs(1) {
+                last_watchdog = Instant::now();
+                let now = arrival_ns();
+                let (events, diagnostics) = {
+                    let mut watchdog = watchdog.lock().unwrap_or_else(|e| e.into_inner());
+                    watchdog.poll(now);
+                    (
+                        watchdog.take_events(),
+                        watchdog.diagnostics(now, &node_name),
+                    )
+                };
+                const LOGGED: usize = 5;
+                for event in events.iter().take(LOGGED) {
+                    eprintln!("visloc_vio_node: sensor watchdog: {event}");
+                }
+                if events.len() > LOGGED {
+                    eprintln!(
+                        "visloc_vio_node: sensor watchdog: and {} more events",
+                        events.len() - LOGGED
+                    );
+                }
+                publish_logged(publisher, diagnostics, "diagnostics");
+            }
+        }
         if last_status.elapsed() >= Duration::from_secs(10) {
             let stats = shared.with(|inputs| inputs.stats());
             let frontend_time = shared
@@ -910,6 +1088,103 @@ fn run() -> Result<(), String> {
                     eprintln!("visloc_vio_node: first pose published");
                 }
                 frame_stamps.record(estimate.header_stamp_ns, estimate.frame_id);
+                if let Some(health) = health.as_mut() {
+                    let statuses = health.update(
+                        estimate.stamp_ns,
+                        estimate.rotation_correction_deg,
+                        estimate.accel_bias.norm(),
+                    );
+                    // Logged when a check starts flagging, and as back within
+                    // bounds only once it has stayed so for its whole window,
+                    // so a median near its bound does not flood the log.
+                    for (index, status) in statuses.iter().enumerate() {
+                        let (flagged, within_since) = &mut health_log[index];
+                        if !status.faults.is_empty() {
+                            *within_since = None;
+                            if !*flagged {
+                                *flagged = true;
+                                eprintln!(
+                                    "visloc_vio_node: VIO health ({} check) at {:.2} s: {}",
+                                    check_name(index),
+                                    estimate.stamp_ns as f64 * 1e-9,
+                                    status
+                                        .faults
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join("; ")
+                                );
+                            }
+                        } else if *flagged {
+                            let since = *within_since.get_or_insert(estimate.stamp_ns);
+                            let window_ns = (health.checks()[index].window_s * 1e9) as i64;
+                            if estimate.stamp_ns - since >= window_ns {
+                                *flagged = false;
+                                *within_since = None;
+                                eprintln!(
+                                    "visloc_vio_node: VIO health ({} check) at {:.2} s: back \
+                                     within bounds for {} s",
+                                    check_name(index),
+                                    estimate.stamp_ns as f64 * 1e-9,
+                                    health.checks()[index].window_s
+                                );
+                            }
+                        }
+                    }
+                    if let Some(diagnostics_pub) = &diagnostics_pub {
+                        publish_logged(
+                            diagnostics_pub,
+                            vio_health_msg(
+                                Time::from_nanos(estimate.header_stamp_ns),
+                                health.checks(),
+                                &statuses,
+                                health.flagged_frames(),
+                                &node_name,
+                            ),
+                            "diagnostics",
+                        );
+                    }
+                }
+                if let Some(monitor) = degeneracy.as_mut() {
+                    let status = monitor.update(estimate.stamp_ns, estimate.degeneracy.as_ref());
+                    if status.flagged != degeneracy_logged {
+                        degeneracy_logged = status.flagged;
+                        eprintln!(
+                            "visloc_vio_node: VIO degeneracy at {:.2} s: {}",
+                            estimate.stamp_ns as f64 * 1e-9,
+                            if status.flagged {
+                                format!(
+                                    "the images constrain the pose weakly (position 1-sigma \
+                                     {:.3} m{})",
+                                    status.median_position_stddev_m.unwrap_or(f64::NAN),
+                                    estimate.degeneracy.as_ref().map_or_else(
+                                        String::new,
+                                        |d| format!(
+                                            ", least along IMU {}",
+                                            axis_name(&d.weakest_position_axis)
+                                        )
+                                    )
+                                )
+                            } else {
+                                "back within bounds".to_owned()
+                            }
+                        );
+                    }
+                    if let Some(diagnostics_pub) = &diagnostics_pub {
+                        publish_logged(
+                            diagnostics_pub,
+                            degeneracy_msg(
+                                Time::from_nanos(estimate.header_stamp_ns),
+                                monitor.params(),
+                                &status,
+                                estimate.degeneracy.as_ref(),
+                                monitor.flagged_frames(),
+                                &node_name,
+                            ),
+                            "diagnostics",
+                        );
+                    }
+                }
                 if still {
                     backend.add_external_factor(StaticHold::default().factor(estimate.frame_id));
                 }
@@ -1075,6 +1350,15 @@ fn run() -> Result<(), String> {
                     // Fixes of the old VIO frame no longer apply.
                     priors_missed += fix_rx.try_iter().count() as u64;
                     monitor.restart();
+                    if let Some(monitor) = degeneracy.as_mut() {
+                        monitor.reset();
+                    }
+                    if let Some(health) = health.as_mut() {
+                        health.reset();
+                        health_log
+                            .iter_mut()
+                            .for_each(|entry| *entry = (false, None));
+                    }
                     resets += 1;
                     let wheel_pose = wheel_odom_topic.as_ref().and_then(|_| {
                         wheel_latest
@@ -1171,8 +1455,11 @@ fn run_frontend(
     shared: &Shared,
     tracked_tx: &mpsc::SyncSender<FrontendResult>,
     static_hold: bool,
+    imu_gap_reset_ns: Option<i64>,
 ) {
     let mut generation = 0u64;
+    // The last frame released in this generation (IMU clock).
+    let mut previous_frame_ns = None::<i64>;
     // Watches the IMU from the start until the first motion; a reset does
     // not restart it (the robot has moved by then).
     let mut hold = static_hold.then(StaticHold::default);
@@ -1201,6 +1488,27 @@ fn run_frontend(
                 return;
             }
             generation = packet_generation;
+            previous_frame_ns = None;
+        }
+        let step_ns = longest_imu_step_ns(previous_frame_ns, &packet.imu, packet.stamp_ns);
+        previous_frame_ns = Some(packet.stamp_ns);
+        if let Some(limit) = imu_gap_reset_ns.filter(|limit| step_ns > *limit) {
+            // The frame's IMU interval spans a dropout: integrated, it would be
+            // one sample held across it. Start the estimator over instead.
+            let error = VioError {
+                message: format!(
+                    "IMU dropout of {:.3} s before the frame at {:.3} s (imu_gap_reset_s {:.3}); \
+                     resetting the estimator",
+                    step_ns as f64 * 1e-9,
+                    packet.stamp_ns as f64 * 1e-9,
+                    limit as f64 * 1e-9
+                ),
+                needs_reset: true,
+            };
+            if tracked_tx.send((generation, Err(error), false)).is_err() {
+                return;
+            }
+            continue;
         }
         let held = hold.as_mut().is_some_and(|hold| {
             let was_holding = hold.moved_at_ns().is_none();

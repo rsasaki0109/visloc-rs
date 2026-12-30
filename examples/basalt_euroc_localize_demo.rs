@@ -175,6 +175,17 @@
 //!   solved pose), how many of them are inliers, and the cells where none
 //!   is. With `--eval-mask-dir DIR` (`<timestamp_ns>.png`, non-zero = a
 //!   moving thing), also the keypoints and inliers on the masks.
+//! - With `--integrity-map-stddev-m M` (with `--vio` or `--odometry`):
+//!   `fix_nis.csv`, per full fix, its predicted position stddev, NIS against
+//!   the correction, what the correction did with it, the CUSUM, the
+//!   innovation (position, and yaw of `map -> odom`), the odometry path since
+//!   the last fix used, and the fix's covariance; the covariance also goes to
+//!   the correction (no change without `--fix-chi2-gate`). Measured in
+//!   docs/localization_integrity.md.
+//! - With `--vio-health FILE` (with `--vio`): per frame, the tracks connected
+//!   to the VIO window and new ones, its landmarks, how far the window
+//!   optimization moved the IMU-propagated state, and the bias estimates;
+//!   `scripts/evaluate_vio_health.py` flags faults from it.
 
 #[path = "basalt_map/map_files.rs"]
 mod map_files;
@@ -197,10 +208,11 @@ use visloc_basalt::{BasaltVioEstimatorAdapter, EurocSensorDataset};
 use visloc_core::geometry::{Pose, SE3};
 use visloc_core::types::{Camera, LocalizationFailureReason, LocalizationResult, QueryImage};
 use visloc_rs::localization::{
-    apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source,
-    view_diagnostics, BinaryLandmarkIndex, BinaryMatchGates, ExpectedVisibility, FixOutcome,
-    ImageGrid, KeyframeRetrieval, MapFusion, MapFusionConfig, OdomCorrection, OdomCorrectionConfig,
-    OdometryNoise, ViewDiagnostics, VisibilityGates, VIEW_GRID_MAX,
+    apply_inlier_spread_gate, fixes_agree_under_a_source, fixes_move_as_one_source, pose_integrity,
+    view_diagnostics, BinaryLandmarkIndex, BinaryMatchGates, ChiSquareCusum, ChiSquareCusumConfig,
+    ExpectedVisibility, FixOutcome, ImageGrid, KeyframeRetrieval, MapFusion, MapFusionConfig,
+    OdomCorrection, OdomCorrectionConfig, OdometryNoise, PoseIntegrity, PoseIntegrityConfig,
+    ViewDiagnostics, VisibilityGates, VIEW_GRID_MAX,
 };
 use visloc_rs::vision::matching::HammingMatcher;
 use visloc_rs::vision::pnp::{GaussNewtonPoseRefiner, P3PSolver, P3P};
@@ -335,6 +347,11 @@ struct Args {
     stale_projection_min_inliers: usize,
     /// Write each accepted localization's inliers here.
     dump_inliers: Option<PathBuf>,
+    /// `--vio-health FILE` (with `--vio`): per frame, the VIO's own health:
+    /// tracks connected to the window, new tracks, the window's landmarks,
+    /// how far the optimization moved the IMU-propagated state (position,
+    /// rotation, velocity) and the bias estimates. Measurement only.
+    vio_health: Option<PathBuf>,
     /// Write per-attempt view diagnostics here (measurement only).
     diagnostics: Option<PathBuf>,
     /// Side of the diagnostics' image grid (4: 4 x 4 cells, at most 8).
@@ -410,6 +427,28 @@ struct Args {
     /// with that fix under one odometry's motion, not that fix alone, so the
     /// source check has their history at once (0: off).
     fusion_seed_s: f64,
+    /// `--integrity-map-stddev-m M`: each accepted fix's covariance
+    /// (`visloc_localization::pose_integrity`, with the map's own error M
+    /// added) goes into `fix_integrity.csv` and, with `--vio` or
+    /// `--odometry`, to the correction with the fix
+    /// (`OdomCorrection::add_fix_with_covariance`; the same result unless
+    /// `--fix-chi2-gate`), which then logs each fix's NIS in `fix_nis.csv`.
+    integrity_map_stddev_m: Option<f64>,
+    /// `--integrity-max-stddev-cm CM`: a full fix whose predicted position
+    /// stddev is larger is not used (0: off).
+    integrity_max_stddev_m: f64,
+    /// `--fix-chi2-gate P`: `OdomCorrectionConfig::chi2_gate_probability`
+    /// (0: off): fixes gated by their NIS and the offset fit weighted by
+    /// their covariance.
+    fix_chi2_gate: f64,
+    /// `--consistency`: a CUSUM (`ChiSquareCusum`, `nis4`) on the fixes'
+    /// NIS; its alarms are counted and logged.
+    consistency: bool,
+    /// `--fix-chi2-sigma M,PER_M,YAW_DEG,YAW_PER_M_DEG`: the correction's
+    /// own spread (`OdomCorrectionConfig::chi2_offset_stddev_m`,
+    /// `chi2_drift_per_m`, `chi2_offset_yaw_stddev_deg`,
+    /// `chi2_yaw_drift_per_m_deg`); the defaults unless set.
+    fix_chi2_sigma: Option<[f64; 4]>,
 }
 
 impl Args {
@@ -424,13 +463,13 @@ impl Args {
          [--vio --calibration FILE --config FILE | --odometry FILE \
          [--imu-from-body tx,ty,tz,qx,qy,qz,qw]] [--fusion [--odometry-noise wheel|legged] \
          [--drop-vio-s START:END]] [--vio-map-prior [--map-prior-sigma M,YAW_DEG,TILT_DEG]] \
-         [--vio-wheel-velocity] [--vio-static-hold] [--vio-recover N] [--mono] \
+         [--vio-wheel-velocity] [--vio-static-hold] [--vio-recover N] [--mono] [--vio-health FILE] \
          [--localize-every N] \
          [--initial-localize-every N] [--initial-window-s S] [--weak-min-inliers N] \
          [--stale-projection-min-inliers N] \
          [--weak-gate-cm CM] [--weak-reset-after N] [--settle-gate-per-m M] \
          [--projection-radius-px PX [--projection-fresh-s S] [--projection-fresh-m M]] \
-         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S [--fusion-drop-vio-max-s S]] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-adaptive-noise-s S] [--fusion-seed-s S] [--fusion-max-speed M_S]"
+         [--dump-inliers FILE] [--diagnostics FILE [--eval-mask-dir DIR]] [--diag-grid N] [--min-inlier-cells K] [--min-inlier-ratio R] [--init-fixes N] [--reset-after N] [--reset-speed M_S [--speed-reset-after N]] [--init-min-inliers N] [--init-min-travel-cm CM] [--init-min-turn-deg DEG] [--init-warmup-s S] [--map-pose-needs-full] [--object-boxes FILE] [--object-masks DIR] [--object-mask-dilate PX] [--fusion-blind-masks DIR [--fusion-blind-coverage R] [--fusion-blind-hold-s S]] [--fusion-drop-vio-after-gap-s S [--fusion-drop-vio-max-s S]] [--query-mask-boxes FILE [--query-mask-refill]] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--fusion-source-check-s S] [--fusion-adaptive-noise-s S] [--fusion-seed-s S] [--fusion-max-speed M_S] [--integrity-map-stddev-m M [--integrity-max-stddev-cm CM] [--fix-chi2-gate P] [--fix-chi2-sigma M,PER_M,YAW_DEG,YAW_PER_M_DEG] [--consistency]]"
             .into()
     }
 
@@ -503,6 +542,7 @@ impl Args {
             projection_fresh_m: 2.0,
             stale_projection_min_inliers: 0,
             dump_inliers: None,
+            vio_health: None,
             diagnostics: None,
             diag_grid: 4,
             eval_mask_dir: None,
@@ -527,6 +567,11 @@ impl Args {
             fusion_adaptive_noise_s: 0.0,
             fusion_max_speed: 0.0,
             fusion_seed_s: 0.0,
+            integrity_map_stddev_m: None,
+            integrity_max_stddev_m: 0.0,
+            fix_chi2_gate: 0.0,
+            consistency: false,
+            fix_chi2_sigma: None,
         };
         let mut arguments = arguments.into_iter();
         while let Some(option) = arguments.next() {
@@ -673,6 +718,7 @@ impl Args {
                         .map_err(|_| format!("{option}: expected a count"))?;
                 }
                 "--dump-inliers" => args.dump_inliers = Some(PathBuf::from(value()?)),
+                "--vio-health" => args.vio_health = Some(PathBuf::from(value()?)),
                 "--diagnostics" => args.diagnostics = Some(PathBuf::from(value()?)),
                 "--diag-grid" => args.diag_grid = number(&option, value()?)?,
                 "--eval-mask-dir" => args.eval_mask_dir = Some(PathBuf::from(value()?)),
@@ -710,6 +756,29 @@ impl Args {
                 }
                 "--fusion-seed-s" => args.fusion_seed_s = number(&option, value()?)?,
                 "--fusion-max-speed" => args.fusion_max_speed = number(&option, value()?)?,
+                "--integrity-map-stddev-m" => {
+                    args.integrity_map_stddev_m = Some(number(&option, value()?)?)
+                }
+                "--integrity-max-stddev-cm" => {
+                    args.integrity_max_stddev_m = number::<f64>(&option, value()?)? / 100.0
+                }
+                "--fix-chi2-gate" => args.fix_chi2_gate = number(&option, value()?)?,
+                "--consistency" => args.consistency = true,
+                "--fix-chi2-sigma" => {
+                    let value = value()?;
+                    let parts = value
+                        .split(',')
+                        .map(|part| number::<f64>(&option, part.to_owned()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    args.fix_chi2_sigma = Some(
+                        <[f64; 4]>::try_from(parts)
+                            .ok()
+                            .filter(|s| s.iter().all(|v| *v >= 0.0 && v.is_finite()))
+                            .ok_or_else(|| {
+                                format!("{option}: four non-negative numbers, not {value:?}")
+                            })?,
+                    );
+                }
                 other => return Err(format!("unknown option {other}\n\n{}", Self::usage())),
             }
         }
@@ -803,6 +872,39 @@ impl Args {
         }
         if !(args.fusion_seed_s >= 0.0 && args.fusion_seed_s.is_finite()) {
             return Err("--fusion-seed-s must be a non-negative number".into());
+        }
+        if let Some(stddev) = args.integrity_map_stddev_m {
+            if !(stddev >= 0.0 && stddev.is_finite()) {
+                return Err("--integrity-map-stddev-m must be a non-negative number".into());
+            }
+        }
+        if !(args.integrity_max_stddev_m >= 0.0 && args.integrity_max_stddev_m.is_finite()) {
+            return Err("--integrity-max-stddev-cm must be a non-negative number".into());
+        }
+        if !(0.0..1.0).contains(&args.fix_chi2_gate) {
+            return Err("--fix-chi2-gate must be in [0, 1)".into());
+        }
+        if args.integrity_map_stddev_m.is_none()
+            && (args.integrity_max_stddev_m > 0.0
+                || args.fix_chi2_gate > 0.0
+                || args.consistency
+                || args.fix_chi2_sigma.is_some())
+        {
+            return Err(
+                "--integrity-max-stddev-cm, --fix-chi2-gate, --fix-chi2-sigma and --consistency \
+                 need --integrity-map-stddev-m"
+                    .into(),
+            );
+        }
+        if !(args.vio || args.odometry.is_some()) && args.integrity_map_stddev_m.is_some() {
+            return Err(
+                "--integrity-map-stddev-m needs --vio or --odometry (examples/\
+                 map_fix_integrity_eval.rs scores fixes without them)"
+                    .into(),
+            );
+        }
+        if args.vio_health.is_some() && !args.vio {
+            return Err("--vio-health needs --vio".into());
         }
         if args.diagnostics.is_none() && args.eval_mask_dir.is_some() {
             return Err("--eval-mask-dir needs --diagnostics".into());
@@ -997,6 +1099,8 @@ struct Attempt {
     inliers: Vec<(Point2<f64>, u64)>,
     /// With `--diagnostics`.
     diagnostics: Option<AttemptDiagnostics>,
+    /// With `--integrity-map-stddev-m`, of an accepted localization.
+    integrity: Option<PoseIntegrity>,
 }
 
 /// `--diagnostics` of one attempt. Computed after the attempt's latency is
@@ -1056,6 +1160,8 @@ struct Localizer {
     /// `--min-inlier-cells` (0: off) on the `--diag-grid` grid.
     min_inlier_cells: u32,
     spread_grid: ImageGrid,
+    /// `--integrity-map-stddev-m`.
+    integrity: Option<PoseIntegrityConfig>,
 }
 
 impl Localizer {
@@ -1167,6 +1273,12 @@ impl Localizer {
             diagnostics,
             min_inlier_cells: args.min_inlier_cells,
             spread_grid: ImageGrid::new(&camera_for_grid, args.diag_grid),
+            integrity: args.integrity_map_stddev_m.map(|map_position_stddev_m| {
+                PoseIntegrityConfig {
+                    map_position_stddev_m,
+                    ..PoseIntegrityConfig::default()
+                }
+            }),
         })
     }
 
@@ -1420,8 +1532,28 @@ impl Localizer {
                 millis: started.elapsed().as_secs_f64() * 1e3,
             }
         });
+        let integrity = self
+            .integrity
+            .as_ref()
+            .zip(result.pose.as_ref().filter(|_| world_from_imu.is_some()))
+            .and_then(|(config, pose)| {
+                let observations: Vec<_> = inliers
+                    .iter()
+                    .filter_map(|(pixel, landmark)| {
+                        Some((*pixel, self.map.map.landmarks.get(landmark)?.position))
+                    })
+                    .collect();
+                pose_integrity(
+                    &self.camera,
+                    pose,
+                    &observations,
+                    &self.camera_from_imu.translation,
+                    config,
+                )
+            });
         Ok(Attempt {
             diagnostics,
+            integrity,
             inliers,
             keypoints: query.keypoints.len(),
             result,
@@ -1658,6 +1790,20 @@ struct CorrectedRun {
     /// The last localization attempt's outcome (`outcome_name`, "-" for none).
     last_outcome: Option<&'static str>,
     started: Instant,
+    /// With `--integrity-map-stddev-m`: one row per full fix with a
+    /// covariance (`fix_nis.csv`).
+    fix_nis: Option<String>,
+    /// `--integrity-max-stddev-cm`.
+    integrity_max_stddev_m: f64,
+    /// `--consistency`, and its alarms.
+    consistency: Option<ChiSquareCusum>,
+    consistency_alarms: usize,
+    /// With `--integrity-map-stddev-m`: the odometry's path length, its
+    /// newest position, and the path length at the last fix the correction
+    /// used (for `fix_nis.csv`).
+    odom_path_m: f64,
+    last_odom_position: Option<nalgebra::Vector3<f64>>,
+    path_at_fix_m: f64,
 }
 
 impl CorrectedRun {
@@ -1680,6 +1826,19 @@ impl CorrectedRun {
                     init_min_travel_m: args.init_min_travel_m,
                     init_min_turn_deg: args.init_min_turn_deg,
                     init_warmup_s: args.init_warmup_s,
+                    chi2_gate_probability: args.fix_chi2_gate,
+                    chi2_offset_stddev_m: args
+                        .fix_chi2_sigma
+                        .map_or(defaults.chi2_offset_stddev_m, |s| s[0]),
+                    chi2_drift_per_m: args
+                        .fix_chi2_sigma
+                        .map_or(defaults.chi2_drift_per_m, |s| s[1]),
+                    chi2_offset_yaw_stddev_deg: args
+                        .fix_chi2_sigma
+                        .map_or(defaults.chi2_offset_yaw_stddev_deg, |s| s[2]),
+                    chi2_yaw_drift_per_m_deg: args
+                        .fix_chi2_sigma
+                        .map_or(defaults.chi2_yaw_drift_per_m_deg, |s| s[3]),
                     ..defaults
                 }
             }),
@@ -1740,6 +1899,19 @@ impl CorrectedRun {
             outcomes: std::collections::BTreeMap::new(),
             last_outcome: None,
             started: Instant::now(),
+            fix_nis: args.integrity_map_stddev_m.map(|_| {
+                "timestamp_ns,inliers,stddev_m,nis,threshold,correction,cusum,alarm,\
+                 dx,dy,dz,dyaw_deg,travel_m,cxx,cyy,czz,cxy,cxz,cyz,cyaw\n"
+                    .to_owned()
+            }),
+            integrity_max_stddev_m: args.integrity_max_stddev_m,
+            consistency: args
+                .consistency
+                .then(|| ChiSquareCusum::new(ChiSquareCusumConfig::nis4())),
+            consistency_alarms: 0,
+            odom_path_m: 0.0,
+            last_odom_position: None,
+            path_at_fix_m: 0.0,
         }
     }
 
@@ -1811,6 +1983,12 @@ impl CorrectedRun {
             .push_str(&tum_line(timestamp_ns, odom_from_imu));
         self.correction
             .observe_odometry(timestamp_ns, odom_from_imu);
+        if self.fix_nis.is_some() {
+            if let Some(previous) = self.last_odom_position {
+                self.odom_path_m += (odom_from_imu.translation - previous).norm();
+            }
+            self.last_odom_position = Some(odom_from_imu.translation);
+        }
         // The correction as it stands before this image's fix predicts its pose,
         // while its newest fix is recent: after a long gap, a drifted
         // prediction can steer the projection search to a wrong pose that
@@ -1850,16 +2028,46 @@ impl CorrectedRun {
                     "held-back"
                 }
                 (None, Some(_)) if held_back => "weak-held-back",
+                (Some(_), _)
+                    if self.integrity_max_stddev_m > 0.0
+                        && attempt.integrity.as_ref().is_none_or(|integrity| {
+                            integrity.position_stddev_m.is_nan()
+                                || integrity.position_stddev_m > self.integrity_max_stddev_m
+                        }) =>
+                {
+                    self.localized += 1;
+                    "integrity-rejected"
+                }
                 (Some(map_from_imu), _) => {
                     self.localized += 1;
                     self.last_localized_ns = Some(timestamp_ns);
                     self.fixes_tum
                         .push_str(&tum_line(timestamp_ns, map_from_imu));
-                    let outcome = self.correction.add_scored_fix(
+                    let score = attempt.result.inlier_count as f64;
+                    let predicted = self
+                        .fix_nis
+                        .as_ref()
+                        .and_then(|_| self.correction.map_from_body(odom_from_imu));
+                    let outcome = match &attempt.integrity {
+                        Some(integrity) => self.correction.add_fix_with_covariance(
+                            timestamp_ns,
+                            map_from_imu,
+                            odom_from_imu,
+                            score,
+                            &integrity.covariance,
+                        ),
+                        None => self.correction.add_scored_fix(
+                            timestamp_ns,
+                            map_from_imu,
+                            odom_from_imu,
+                            score,
+                        ),
+                    };
+                    self.check_consistency(
                         timestamp_ns,
-                        map_from_imu,
-                        odom_from_imu,
-                        attempt.result.inlier_count as f64,
+                        &attempt,
+                        outcome,
+                        predicted.as_ref().map(|p| (p, map_from_imu, odom_from_imu)),
                     );
                     self.fuse(timestamp_ns, map_from_imu, sources, outcome, false);
                     outcome_name(outcome)
@@ -1918,6 +2126,94 @@ impl CorrectedRun {
             self.map_poses += 1;
         }
         Ok(())
+    }
+
+    /// With `--integrity-map-stddev-m`: logs a full fix's NIS against the
+    /// correction's prediction and, with `--consistency`, runs the CUSUM on
+    /// it (restarted when the correction starts over), as
+    /// `visloc_map_localize_node` does with `consistency`.
+    /// `innovation`: the correction's prediction of the fix, the fix, and
+    /// the odometry pose at it.
+    fn check_consistency(
+        &mut self,
+        timestamp_ns: i64,
+        attempt: &Attempt,
+        outcome: FixOutcome,
+        innovation: Option<(&SE3, &SE3, &SE3)>,
+    ) {
+        let travel_m = self.odom_path_m - self.path_at_fix_m;
+        if !matches!(outcome, FixOutcome::Rejected | FixOutcome::Pending) {
+            self.path_at_fix_m = self.odom_path_m;
+        }
+        let Some(rows) = self.fix_nis.as_mut() else {
+            return;
+        };
+        let nis = self
+            .correction
+            .last_nis()
+            .filter(|nis| nis.timestamp_ns == timestamp_ns);
+        let mut alarm = false;
+        if let Some(cusum) = self.consistency.as_mut() {
+            if matches!(outcome, FixOutcome::Initialized | FixOutcome::Reset) {
+                cusum.reset();
+            } else if let Some(nis) = nis {
+                alarm = cusum.update(nis.nis);
+            }
+        }
+        if alarm {
+            self.consistency_alarms += 1;
+            eprintln!(
+                "consistency: fixes inconsistent with the correction at {:.2} s",
+                timestamp_ns as f64 * 1e-9
+            );
+        }
+        let _ = write!(
+            rows,
+            "{timestamp_ns},{},{},{},{},{},{},{}",
+            attempt.result.inlier_count,
+            attempt
+                .integrity
+                .as_ref()
+                .map_or(String::new(), |i| format!("{:.5}", i.position_stddev_m)),
+            nis.map_or(String::new(), |n| format!("{:.4}", n.nis)),
+            nis.map_or(String::new(), |n| format!("{:.3}", n.threshold)),
+            outcome_name(outcome),
+            self.consistency
+                .as_ref()
+                .map_or(String::new(), |c| format!("{:.3}", c.statistic())),
+            u8::from(alarm),
+        );
+        let innovation = innovation.map(|(predicted, fix, odom)| {
+            let d = fix.translation - predicted.translation;
+            // The yaw of map_from_odom, as the correction takes it.
+            let yaw = |pose: &SE3| {
+                let m = (pose.rotation * odom.rotation.inverse()).to_rotation_matrix();
+                m[(1, 0)].atan2(m[(0, 0)])
+            };
+            let dyaw = (yaw(fix) - yaw(predicted) + std::f64::consts::PI)
+                .rem_euclid(std::f64::consts::TAU)
+                - std::f64::consts::PI;
+            format!("{:.5},{:.5},{:.5},{:.4}", d.x, d.y, d.z, dyaw.to_degrees())
+        });
+        let covariance = attempt.integrity.as_ref().map(|i| {
+            let c = &i.covariance;
+            format!(
+                "{:.4e},{:.4e},{:.4e},{:.4e},{:.4e},{:.4e},{:.4e}",
+                c[(0, 0)],
+                c[(1, 1)],
+                c[(2, 2)],
+                c[(0, 1)],
+                c[(0, 2)],
+                c[(1, 2)],
+                c[(5, 5)]
+            )
+        });
+        let _ = writeln!(
+            rows,
+            ",{},{travel_m:.3},{}",
+            innovation.unwrap_or_else(|| ",,,".into()),
+            covariance.unwrap_or_else(|| ",,,,,,".into())
+        );
     }
 
     /// Passes a full fix on to the fusion, as `visloc_map_localize_node`
@@ -2119,6 +2415,12 @@ impl CorrectedRun {
         if let Some(path) = &args.diagnostics {
             fs::write(path, self.diagnostics)?;
         }
+        if let Some(rows) = &self.fix_nis {
+            fs::write(args.out_dir.join("fix_nis.csv"), rows)?;
+        }
+        if self.consistency.is_some() {
+            println!("consistency alarms {}", self.consistency_alarms);
+        }
         println!(
             "frames {}, localized {}/{} attempts (median {:.1} ms), map poses {}/{} frames, \
              fixes {:?}, {wall_s:.1} s -> {}",
@@ -2138,6 +2440,45 @@ impl CorrectedRun {
 /// Runs the Basalt VIO on every frame and corrects it into the map frame with
 /// the fixes from every `--localize-every`-th frame (every
 /// `--initial-localize-every`-th until the odometry has a map pose).
+const VIO_HEALTH_HEADER: &str = "timestamp_ns,connected,unconnected,landmarks,keyframe,\
+     correction_m,correction_deg,correction_m_s,gyro_bias_rad_s,accel_bias_m_s2,\
+     accel_bias_x,accel_bias_y,accel_bias_z,velocity_x,velocity_y,velocity_z\n";
+
+/// One `--vio-health` row: what the window optimization did to the newest
+/// frame's IMU-propagated state.
+fn vio_health_row(
+    rows: &mut String,
+    timestamp_ns: i64,
+    output: &visloc_basalt::vio::EstimatorOutput,
+) {
+    let predicted = &output.state_trace.predicted_state;
+    let solved = &output.state_trace.post_opt_state;
+    let position = (solved.imu_to_world.translation - predicted.imu_to_world.translation).norm();
+    let rotation = predicted
+        .imu_to_world
+        .rotation
+        .angle_to(&solved.imu_to_world.rotation)
+        .to_degrees();
+    let velocity = (solved.velocity_world_m_s - predicted.velocity_world_m_s).norm();
+    let _ = writeln!(
+        rows,
+        "{timestamp_ns},{},{},{},{},{position:.6},{rotation:.5},{velocity:.5},{:.6},{:.5},\
+         {:.5},{:.5},{:.5},{:.4},{:.4},{:.4}",
+        output.connected_cam0,
+        output.unconnected_cam0,
+        output.window.landmark_count,
+        u8::from(output.is_keyframe),
+        solved.gyro_bias_rad_s.norm(),
+        solved.accel_bias_m_s2.norm(),
+        solved.accel_bias_m_s2.x,
+        solved.accel_bias_m_s2.y,
+        solved.accel_bias_m_s2.z,
+        solved.velocity_world_m_s.x,
+        solved.velocity_world_m_s.y,
+        solved.velocity_world_m_s.z,
+    );
+}
+
 fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::error::Error>> {
     let calibration = args.calibration.as_ref().expect("checked by Args::parse");
     let config = args.config.as_ref().expect("checked by Args::parse");
@@ -2149,6 +2490,10 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
     let mut adapter =
         BasaltVioEstimatorAdapter::from_config(dataset.calibration(), dataset.config())?;
     adapter.estimator.set_lean_marg_data(true);
+    let mut vio_health = args
+        .vio_health
+        .as_ref()
+        .map(|_| VIO_HEALTH_HEADER.to_owned());
     if let Some(path) = &args.object_boxes {
         let boxes = visloc_basalt::dynamic_objects::read_object_boxes_csv(path)?;
         eprintln!(
@@ -2255,6 +2600,9 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
         };
         let (odom_from_imu, gyro_bias) = {
             let output = adapter.process_without_marg_data_no_trace(frame)?;
+            if let Some(rows) = vio_health.as_mut() {
+                vio_health_row(rows, timestamp_ns, &output.estimator);
+            }
             (
                 output.estimator.state.imu_to_world.clone(),
                 output.estimator.state.gyro_bias_rad_s,
@@ -2410,6 +2758,9 @@ fn run_vio(args: &Args, localizer: &mut Localizer) -> Result<(), Box<dyn std::er
             100.0 * stats.coverage_sum / stats.frames_with_mask.max(1) as f64,
             stats.dropped_observations
         );
+    }
+    if let (Some(path), Some(rows)) = (&args.vio_health, vio_health) {
+        fs::write(path, rows)?;
     }
     run.finish(args, "trajectory_vio.tum")
 }
@@ -2622,6 +2973,7 @@ mod tests {
         let vio = ["--vio", "--calibration", "c.json", "--config", "k.json"];
         assert!(with(&["--vio-static-hold"]).is_err());
         assert!(with(&["--vio-recover", "3"]).is_err());
+        assert!(with(&["--vio-health", "h.csv"]).is_err());
         let args = with(&[&vio[..], &["--vio-static-hold", "--vio-recover", "3"]].concat())
             .expect("parses");
         assert!(args.vio_static_hold);
@@ -2711,6 +3063,57 @@ mod tests {
         assert!(with(&["--odometry", "o.tum", "--stride", "2"]).is_err());
         let vio = ["--vio", "--calibration", "c.json", "--config", "k.json"];
         assert!(with(&[&vio[..], &["--odometry", "o.tum"]].concat()).is_err());
+    }
+
+    #[test]
+    fn parser_checks_the_integrity_options() {
+        let base = ["--map", "m", "--euroc-dir", "d"];
+        let with = |extra: &[&str]| parse(&base.iter().chain(extra).copied().collect::<Vec<_>>());
+        let vio = ["--vio", "--calibration", "c.json", "--config", "k.json"];
+        let on = [&vio[..], &["--integrity-map-stddev-m", "0.01"]].concat();
+        // Off by default; needs --vio or --odometry.
+        let args = with(&vio).expect("parses");
+        assert_eq!(args.integrity_map_stddev_m, None);
+        assert_eq!(args.fix_chi2_gate, 0.0);
+        assert!(!args.consistency);
+        assert!(with(&["--integrity-map-stddev-m", "0.01"]).is_err());
+        assert!(with(&[&vio[..], &["--integrity-map-stddev-m", "-1"]].concat()).is_err());
+        // The gates need the covariance.
+        for extra in [
+            &["--fix-chi2-gate", "0.999"][..],
+            &["--consistency"][..],
+            &["--integrity-max-stddev-cm", "2.5"][..],
+        ] {
+            assert!(with(&[&vio[..], extra].concat()).is_err());
+            assert!(with(&[&on[..], extra].concat()).is_ok());
+        }
+        assert!(with(&[&on[..], &["--fix-chi2-gate", "1"]].concat()).is_err());
+        assert!(with(&[&vio[..], &["--fix-chi2-sigma", "0.01,0.01,0.3,0.1"]].concat()).is_err());
+        assert!(with(&[&on[..], &["--fix-chi2-sigma", "0.01,0.01,0.3"]].concat()).is_err());
+        assert!(with(&[&on[..], &["--fix-chi2-sigma", "0.01,-1,0.3,0.1"]].concat()).is_err());
+        assert_eq!(
+            with(&[&on[..], &["--fix-chi2-sigma", "0.01,0.01,0.3,0.1"]].concat())
+                .expect("parses")
+                .fix_chi2_sigma,
+            Some([0.01, 0.01, 0.3, 0.1])
+        );
+        assert!(with(&[&on[..], &["--integrity-max-stddev-cm", "-1"]].concat()).is_err());
+        let args = with(
+            &[
+                &on[..],
+                &[
+                    "--fix-chi2-gate",
+                    "0.999",
+                    "--integrity-max-stddev-cm",
+                    "2.5",
+                ],
+            ]
+            .concat(),
+        )
+        .expect("parses");
+        assert_eq!(args.integrity_map_stddev_m, Some(0.01));
+        assert_eq!(args.fix_chi2_gate, 0.999);
+        assert!((args.integrity_max_stddev_m - 0.025).abs() < 1e-12);
     }
 
     #[test]

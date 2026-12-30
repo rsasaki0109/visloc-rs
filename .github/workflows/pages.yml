@@ -81,6 +81,8 @@ jobs:
           test -f _site/slam/pkg-mt/visloc_wasm_bg.wasm
           test -f _site/slam/sim/index.html
           test -f _site/slam/splat-worker.js
+          test -f _site/slam/result-card.js
+          test -f _site/sfm/vendor/result-card.js
           test -f _site/slam/pkg-splat/visloc_sfm_web_bg.wasm
           test -f _site/splat/pkg/visloc_splat_web_bg.wasm
           test -f _site/sfm/pkg/visloc_sfm_web_bg.wasm
@@ -88,6 +90,8 @@ jobs:
           test -f _site/store/pkg/visloc_store_web_bg.wasm
           test -f _site/store/vio/pkg-mt/visloc_wasm_bg.wasm
           test -f _site/store/vendor/ort/ort-wasm-simd-threaded.asyncify.wasm
+          test -f _site/store/vendor/ort/ort-wasm-simd-threaded.wasm
+          test -f _site/store/attempts.js
           test -f _site/plan/phone.js
           test -f _site/plan/pkg/visloc_plan_web_bg.wasm
           test -f _site/plan/vio/pkg-mt/visloc_wasm_bg.wasm

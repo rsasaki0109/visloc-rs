@@ -34,9 +34,12 @@ pub mod params;
 #[cfg(feature = "people")]
 pub mod people;
 pub mod queue;
+pub mod sensor_watchdog;
 pub mod sync;
 pub mod tf_tree;
 pub mod vio;
+pub mod vio_degeneracy;
+pub mod vio_health;
 pub mod vio_mapper;
 pub mod wheel_odom;
 // Transport-agnostic, shared with the Copper tasks.
