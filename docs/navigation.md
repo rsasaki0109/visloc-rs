@@ -318,6 +318,67 @@ mask, the robot's cameras the textured one). The cyan ring is where visloc
 puts the robot; the robot's own (left) camera is in the corner:
 [media/gz_nav2_blackout_3d.mp4](media/gz_nav2_blackout_3d.mp4).
 
+### A view mostly blocked: the stop gate
+
+The lost-tracking monitor above counts observations, so it sees a black
+image but not a view that is mostly blocked: a few points in one corner are
+enough for it, and not for the pose. `camera_blackout.py --keep 0.03` leaves
+the middle 3% of both images for 15 s from the same place in the hallway.
+The VIO kept 12 to 20 observations, the monitor (`lost_min_observations 10`)
+never fired, and the robot drove on for 4.4 m while its pose went 1.2 m off
+(2.4 m in a second run).
+
+`visloc_stop_gate_node` (`nav.launch.py stop_gate:=true`) sits between Nav2's
+`cmd_vel` and the robot. It halves the speed while `vio_degeneracy` warns,
+stops on `vio_uncertainty`'s ERROR
+([the VIO's own covariance](localization_integrity.md#the-vios-own-covariance-2026-12-30)),
+and also stops 1 m after the last map fix (`max_metres_since_fix:=1.0`). It
+drives on once everything has been well for 1 s. All runs have the monitor
+on; five goals each:
+
+| 15 s with part of the view left | gate | driven while blocked | `/map_pose` error in it, max | goals reached | contacts |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 3% | off | 4.41 m | **1.19 m** | 5/5 | 0 |
+| 3%, again | off | 4.46 m | **2.35 m** | 5/5 | 0 |
+| 3% | on | **1.09 m** | 0.50 m | 5/5 | 0 |
+| 3%, again | on | **0.31 m** | 0.13 m | 5/5 | 0 |
+| 5% | off | 4.46 m | **0.73 m** | 5/5 | 0 |
+| 5% | on | **0.72 m** | 0.12 m | 5/5 | 0 |
+| 5% | on, only the map distance can stop it | **1.16 m** | 0.19 m | 5/5 | 0 |
+| 12% | off | 4.43 m | 0.26 m | 5/5 | 0 |
+| 12% | on | 4.38 m (no stop) | 0.19 m | 5/5 | 0 |
+| all of it, two runs | on | (no stop) | 0.08 m | 5/5 | 0 |
+
+- **Stop and go.** The robot stood until the view came back and drove on
+  1.4 to 1.8 s later. The estimator was not reset, so `odom` did not jump and
+  Nav2 kept its goal: every goal was reached at the first try, 13 to 16 s
+  later than without a stop. That works while the stop is shorter than Nav2's
+  progress checker allows (20 s here).
+- **The two stops cover different things.** At 5% the velocity's sigma stayed
+  just under its bound while the robot moved blind in the run without the gate
+  (0.015 to 0.020 against 0.020): a few features hold the velocity, while the
+  heading turned 6 degrees. That slow drift is what the distance to the last
+  fix is for. In the other gated runs the sigma stopped the robot first.
+- **At 12%** the map localization still found fixes, about 0.2 m apart
+  at most, and neither signal fired. The pose was up to 0.26 m off.
+- **Bounds.** 0.02 m/s and 0.035 m, just above the largest values of one
+  healthy run (0.018 and 0.030). Later runs crossed 0.02 for up to 0.15 s
+  in clear view, so the gate acts on an ERROR only after 0.3 s
+  (`stop_after_s`). That was added after seeing those crossings; the gated
+  runs above are all newer than it, and none stopped in clear view.
+- **Standing still in the dark** does not clear the ERROR: the sigma keeps
+  growing (to 0.07 to 0.10 m/s), so the robot does not creep on.
+
+In all runs the hallway was straight and empty, so even the blind ones got
+through. A robot that stops where the map cannot be seen stays there;
+`nav_goals.py --spin-after` cannot turn it through a closed gate.
+
+**Starting up.** A RustDDS node started together with the others sometimes
+never hears one of them. The gate then stands, says what it misses in the log
+and connects again until it hears everything. Other nodes have the same
+trouble here: about one launch in three had to be repeated because a Nav2
+server, the VIO or the map localization missed its input.
+
 ### A public warehouse: the Depot
 
 The apartment's walls and floor carry random patterns made to give the
@@ -472,6 +533,11 @@ the run without the monitor), run the relay in another shell, and add
 python3 ros2/visloc-ros2/gz/camera_blackout.py --at 4.5,4.5 --duration 5 \
   --log runs/gz_nav/blackout.json
 ```
+
+For the stop gate, launch with `camera_suffix:=image
+lost_min_observations:=10 lost_max_speed:=1.0 degeneracy_bound:=0.035
+uncertainty_bound:=0.02 stop_gate:=true max_metres_since_fix:=1.0` and run
+the relay with `--duration 15 --keep 0.03`.
 
 The figure above is `plot_nav_sim.py` with `--crop 3.5,3.6,7.5,5.4`.
 

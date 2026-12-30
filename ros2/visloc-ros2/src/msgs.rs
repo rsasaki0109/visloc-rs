@@ -86,6 +86,13 @@ pub struct Int32 {
 }
 ros_type!(Int32, "std_msgs", "Int32");
 
+/// `std_msgs/Bool`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bool {
+    pub data: bool,
+}
+ros_type!(Bool, "std_msgs", "Bool");
+
 /// `sensor_msgs/Image`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Image {

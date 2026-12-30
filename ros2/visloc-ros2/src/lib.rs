@@ -35,6 +35,7 @@ pub mod params;
 pub mod people;
 pub mod queue;
 pub mod sensor_watchdog;
+pub mod stop_gate;
 pub mod sync;
 pub mod tf_tree;
 pub mod vio;

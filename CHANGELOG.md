@@ -225,6 +225,14 @@ All notable changes to `visloc-rs` will be documented here.
   frame and caught a 30 ms clock offset after 4.0 s. The bias norm differed by 0.13 m/s²
   between two days of the same unit, more than a 1° extrinsic adds (0.08).
 
+- `visloc_stop_gate_node`: a gate between the navigation stack's `cmd_vel` and the base
+  that stops the robot on `vio_uncertainty`'s ERROR, slows it on `vio_degeneracy`'s WARN,
+  optionally stops it some distance after the last map fix, and drives on once all is
+  well. It stands when a status is silent. In Gazebo with Nav2 and 3 to 5% of the cameras'
+  view left, the robot stopped after 0.3 to 1.2 m instead of driving 4.4 m blind, with no
+  stop in clear view (docs/navigation.md). `gz/camera_blackout.py --keep` blocks part of
+  the view, and `gz/nav.launch.py` takes `stop_gate:=true`.
+
 - The VIO's own covariance: `BasaltVioEstimator::state_covariance` (newest state, and the
   motion since the window's oldest frame, from the window's prior, IMU links and
   landmarks) and `basalt_euroc_vio_demo --covariance FILE`; read-only, about 3.5 ms a

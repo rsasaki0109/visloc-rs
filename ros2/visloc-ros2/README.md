@@ -14,6 +14,7 @@ needed to build or run them**, and they still join an ordinary ROS 2 graph.
 | `visloc_wheel_calibration_node` | A robot's wheel odometry calibrated while driving, against `visloc_vio_node` and `visloc_map_localize_node`'s localizations: where the wheel odometry is measured relative to `base_link`, the lean of `base_link`, and the map's scale. Publishes the wheel odometry as `base_link`'s pose and `odom -> base_link`, for `visloc_map_localize_node`. |
 | `visloc_people_node` | The people around the robot, from its camera, placed in the map while it localizes: YOLOX and ByteTrack on camera 0, each tracked person's foot on the floor with `visloc_map_localize_node`'s `map_pose`. Publishes `people` (`sensor_msgs/PointCloud2`: x, y, z, track ID). Built with `--features people` (ONNX Runtime). |
 | `visloc_nav_sim_node` | A simulated camera robot (`visloc_navigation::sim`) localized by visloc in its map, for driving with Nav2 without a robot: takes `cmd_vel`, publishes wheel odometry, a depth scan and `map -> odom` (in place of AMCL). See [docs/navigation.md](../../docs/navigation.md). |
+| `visloc_stop_gate_node` | Stops the robot while the VIO's pose is not to be trusted: sits between the navigation stack's `cmd_vel` and the base, stops on `visloc_vio_node`'s `vio_uncertainty`, slows on `vio_degeneracy`, and drives on once the view is back. See [below](#visloc_stop_gate_node). |
 
 This crate is **not** a member of the root Cargo workspace (it is listed in
 the root `[workspace] exclude` and declares its own `[workspace]`), has its
@@ -394,6 +395,34 @@ the online benchmark's config plus `config.vio_init_accel_average_s: 0.5`:
 
 No packet was dropped; there were 448 packets, 168 loop pairs and 4 BA
 merges.
+
+## `visloc_stop_gate_node`
+
+```sh
+visloc_vio_node --calibration calib.json --config config.json --ros-args \
+  -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=0.035 \
+  -p vio_uncertainty:=true -p vio_uncertainty_max_velocity_stddev_m_s:=0.02
+visloc_stop_gate_node --ros-args -p max_metres_since_fix:=1.0 \
+  --remap cmd_vel_gated:=/base/cmd_vel
+```
+
+Set both bounds from healthy runs of the platform. The gate passes `cmd_vel`
+on to `cmd_vel_gated`, slowed on a WARN and zero on a stop, and publishes
+`stopped` (`std_msgs/Bool`, transient-local). It fails safe: the robot stands
+until every watched status has been OK, and when one goes silent.
+
+| parameter | default | |
+|---|---|---|
+| `watch` | `VIO uncertainty,VIO degeneracy` | the diagnostics to act on, by the end of their name; each must be published |
+| `warn_speed_factor` | `0.5` | speed factor on a WARN |
+| `stop_after_s` | `0.3` | stop once an ERROR has lasted this long; a healthy run crosses the bound for a frame or two |
+| `resume_after_s` | `1` | after a stop, drive again once everything has been OK this long |
+| `timeout_s` | `0.5` | stop when a status has been silent this long (arrival time; the map localization gets four times as long) |
+| `max_metres_since_fix` | `0` (off) | also stop this far from the last map fix (`visloc_map_localize_node`), until the next one. A robot that stops facing nothing the map knows stays there |
+
+It is not a certified safety device: keep the robot's own bumpers, scanners
+and emergency stop. Measured in Gazebo with Nav2:
+[docs/navigation.md](../../docs/navigation.md#a-view-mostly-blocked-the-stop-gate).
 
 ## `visloc_localize_node`
 

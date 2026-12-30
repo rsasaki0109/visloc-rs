@@ -36,6 +36,7 @@ impl_message!(
     msgs::TfMessage,
     msgs::DiagnosticArray,
     msgs::Int32,
+    msgs::Bool,
     msgs::Twist,
     msgs::LaserScan,
 );

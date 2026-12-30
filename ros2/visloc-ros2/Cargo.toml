@@ -41,6 +41,10 @@ name = "visloc_nav_sim_node"
 path = "src/bin/visloc_nav_sim_node.rs"
 
 [[bin]]
+name = "visloc_stop_gate_node"
+path = "src/bin/visloc_stop_gate_node.rs"
+
+[[bin]]
 name = "visloc_map_localize_server"
 path = "src/bin/visloc_map_localize_server.rs"
 
