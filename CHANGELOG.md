@@ -27,6 +27,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- The store map's page is made for real phones: iPhones run a smaller product
+  detector on the CPU with half the memory, loaded only to film; the page says
+  how much of the shelf in view is on the map, stops and asks to go back when
+  nothing is in view for 1.5 s, says what a failed walk lacked, and after a
+  crash what happened (`docs/store_map.md`).
 - `gsplat_photos --cpu` matches photos 5 to 10 times faster: descriptors are
   compared within the cells of a codebook shared by all photos
   (`visloc_vision::matching::CellCodebook`) instead of all with all. From

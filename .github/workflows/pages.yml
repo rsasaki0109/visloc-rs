@@ -88,6 +88,8 @@ jobs:
           test -f _site/store/pkg/visloc_store_web_bg.wasm
           test -f _site/store/vio/pkg-mt/visloc_wasm_bg.wasm
           test -f _site/store/vendor/ort/ort-wasm-simd-threaded.asyncify.wasm
+          test -f _site/store/vendor/ort/ort-wasm-simd-threaded.wasm
+          test -f _site/store/attempts.js
           test -f _site/plan/phone.js
           test -f _site/plan/pkg/visloc_plan_web_bg.wasm
           test -f _site/plan/vio/pkg-mt/visloc_wasm_bg.wasm

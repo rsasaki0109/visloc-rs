@@ -1,48 +1,39 @@
 // Product boxes with a one-class YOLOv8/YOLO11 ONNX model (output [1, 5, N]:
-// cx, cy, w, h, score; square input), on WebGPU where the browser has it.
+// cx, cy, w, h, score; square input), on WebGPU or on the CPU.
 // The same tiles and filters as scripts/store_map/detect_products.py.
 //
-// Messages in:  load { model: ArrayBuffer }, detect { t, image: ImageBitmap }.
-// Messages out: loaded { backend }, boxes { t, boxes: Float32Array (0..1 of
+// Messages in:  load { model: ArrayBuffer, backend: "gpu" or "cpu" },
+//               detect { t, image: ImageBitmap }.
+// Messages out: loaded { ms: a picture's time }, boxes { t, boxes: Float32Array (0..1 of
 //               the image's width and height), ms }, error { message, during }.
-import * as ort from "./vendor/ort/ort.webgpu.min.mjs";
-
-ort.env.wasm.wasmPaths = new URL("./vendor/ort/", import.meta.url).href;
-ort.env.wasm.numThreads = self.crossOriginIsolated ? 2 : 1;
-ort.env.logLevel = "error";
 
 const SCORE = 0.3, OVERLAP = 0.5, LARGEST = 0.7, TILES = 2;
 const CHECK_BOXES = 20; // demo/check.jpg shows far more products than this
-let session = null, size = 640, canvas = null, context = null, input = null;
+let ort = null, session = null, size = 640, canvas = null, context = null, input = null;
 
-async function load(model) {
-  const backends = navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)) ? ["webgpu", "wasm"] : ["wasm"];
-  let failure;
-  for (const backend of backends) {
-    try {
-      session = await ort.InferenceSession.create(model, { executionProviders: [backend] });
-      size = session.inputMetadata?.[0]?.shape?.[2] || 640;
-      canvas = new OffscreenCanvas(size, size);
-      context = canvas.getContext("2d", { willReadFrequently: true });
-      input = new Float32Array(3 * size * size);
-      // Compiles the shaders, and shows a backend that cannot run the model.
-      const out = await session.run({ [session.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, size, size]) });
-      const { dims } = out[session.outputNames[0]];
-      if (dims.length !== 3 || dims[1] !== 5) throw new Error(`a one-class YOLO model gives [1, 5, N], this one [${dims}]`);
-      // Some phones' GPUs run the model and give wrong numbers.
-      if (backend === "webgpu") {
-        const picture = await fetch(new URL("./demo/check.jpg", import.meta.url)).then((r) => r.blob()).then(createImageBitmap);
-        const found = (await detect(picture)).length / 4;
-        if (found < CHECK_BOXES) throw new Error(`the GPU finds ${found} products in the test picture`);
-      }
-      return backend;
-    } catch (err) {
-      console.warn(`${backend}: ${err?.message ?? err}`);
-      failure = err;
-      session = null;
-    }
-  }
-  throw failure;
+/** The runtime's build for the CPU is half as large as the one for the GPU. A
+ * worker loads one of them, once. */
+async function load(model, backend) {
+  ort = await import(backend === "gpu" ? "./vendor/ort/ort.webgpu.min.mjs" : "./vendor/ort/ort.wasm.min.mjs");
+  ort.env.wasm.wasmPaths = new URL("./vendor/ort/", import.meta.url).href;
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? 2 : 1;
+  ort.env.logLevel = "error";
+  // Without the arena a run is no slower, and takes less memory.
+  session = await ort.InferenceSession.create(model, backend === "gpu" ? { executionProviders: ["webgpu"] } : { executionProviders: ["wasm"], enableCpuMemArena: false, enableMemPattern: false });
+  size = session.inputMetadata?.[0]?.shape?.[2] || 640;
+  canvas = new OffscreenCanvas(size, size);
+  context = canvas.getContext("2d", { willReadFrequently: true });
+  input = new Float32Array(3 * size * size);
+  // Compiles the shaders, and shows a backend that cannot run the model.
+  const out = await session.run({ [session.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, size, size]) });
+  const { dims } = out[session.outputNames[0]];
+  if (dims.length !== 3 || dims[1] !== 5) throw new Error(`a one-class YOLO model gives [1, 5, N], this one [${dims}]`);
+  // Some phones run the model and give wrong numbers: try a picture.
+  const picture = await fetch(new URL("./demo/check.jpg", import.meta.url)).then((r) => r.blob()).then(createImageBitmap);
+  const started = performance.now(), found = (await detect(picture)).length / 4;
+  picture.close();
+  if (found < CHECK_BOXES) throw new Error(`it finds ${found} products in the test picture`);
+  return performance.now() - started;
 }
 
 function overlap(a, b) {
@@ -89,8 +80,7 @@ async function detect(image) {
 onmessage = async ({ data: m }) => {
   try {
     if (m.type === "load") {
-      const backend = await load(m.model);
-      postMessage({ type: "loaded", backend });
+      postMessage({ type: "loaded", ms: await load(m.model, m.backend) });
     } else if (m.type === "detect") {
       const started = performance.now();
       const boxes = await detect(m.image);
