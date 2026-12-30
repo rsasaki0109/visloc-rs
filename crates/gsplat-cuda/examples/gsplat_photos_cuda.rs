@@ -66,6 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--window" => sfm.window = next()?.parse()?,
             "--retrieval" => sfm.retrieval_k = next()?.parse()?,
             "--no-refine-intrinsics" => sfm.refine_intrinsics = false,
+            "--no-lens-distortion" => sfm.lens_distortion = false,
             "--focal-prior-sigma" => sfm.focal_prior_sigma = Some(next()?.parse()?),
             "--max-keypoints" => sfm.sift_max_keypoints = next()?.parse()?,
             "--mask-black" => sfm.mask_black = Some(next()?.parse()?),
