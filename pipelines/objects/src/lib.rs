@@ -16,7 +16,8 @@
 //! With metric camera poses from the VIO, the tracks become metric objects
 //! (Phase 3): [`metric`] triangulates static objects and fits upright boxes,
 //! and [`ground`] puts objects that stand on the ground, moving or not, on
-//! it for their height, position and speed. [`store_map`] turns a walk
+//! it for their height, position and speed. [`room_map`] lists what stands
+//! where in a room, from named boxes, and [`store_map`] turns a walk
 //! through a store into its shelves and the products on them, and
 //! [`floor_plan`] one through a home into its rooms.
 //!
@@ -51,6 +52,7 @@ pub mod obstacle_features;
 pub mod obstacles;
 pub mod people_mask;
 pub mod riders;
+pub mod room_map;
 pub mod scan;
 pub mod stereo;
 pub mod store_map;
@@ -94,6 +96,7 @@ pub use obstacles::{
 };
 pub use people_mask::{PeopleMaskConfig, PeopleMaskError, PeopleSegmenter};
 pub use riders::{find_riders, merge_riders, TrackBox};
+pub use room_map::{RoomMapParams, RoomMapper, Thing, ThingBox, ThingClass};
 pub use scan::{
     band_scan, breast_height_scan, scan_trunks, ScanParams, ScanPoint, ScanTrunk, SegmentParams,
 };
