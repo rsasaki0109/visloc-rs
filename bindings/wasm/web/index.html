@@ -262,6 +262,7 @@
 
 <section class="sheet" id="start-sheet">
   <h1>3D Gaussian Splatting on your phone</h1>
+  <button class="ghost" id="b-kept" title="Kept in this browser only, until the next one" hidden>Open the last splat</button>
   <p>Start the camera, tap <b>Splat</b> and walk slowly around something: the phone tracks itself in metric 3D and trains a splat of what it films. The camera images stay on the phone.</p>
   <p>The tracking is <b>visloc-rs</b>'s Rust port of Basalt's monocular-inertial VIO, compiled to WebAssembly, on your phone's camera and motion sensors.</p>
   <dl class="device" id="device"></dl>

@@ -347,7 +347,19 @@ pub(crate) mod web {
             canvas: web_sys::OffscreenCanvas,
         ) -> Result<Self, JsValue> {
             let camera = input.views[0].camera.camera;
-            let (width, height) = (camera.width, camera.height);
+            let (mut run, ctx) = Self::blank(canvas, camera.width, camera.height).await?;
+            let trainer = Trainer::from_images(ctx, input.views, input.images, &input.init, cfg)
+                .map_err(err)?;
+            run.trainer = Some(trainer);
+            Ok(run)
+        }
+
+        /// The canvas on a GPU device, with no splat yet.
+        async fn blank(
+            canvas: web_sys::OffscreenCanvas,
+            width: u32,
+            height: u32,
+        ) -> Result<(Self, GpuContext), JsValue> {
             canvas.set_width(width);
             canvas.set_height(height);
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -384,18 +396,17 @@ pub(crate) mod web {
             }
             surface.configure(&ctx.device, &config);
             let present = Present::new(&ctx.device, config.format);
-            let trainer = Trainer::from_images(ctx, input.views, input.images, &input.init, cfg)
-                .map_err(err)?;
-            Ok(Self {
+            let run = Self {
                 surface,
                 config,
                 present,
-                trainer: Some(trainer),
+                trainer: None,
                 viewer: None,
                 training: (width, height),
                 width,
                 height,
-            })
+            };
+            Ok((run, ctx))
         }
 
         fn resize(&mut self, ctx: &GpuContext, width: u32, height: u32) {
@@ -413,6 +424,21 @@ pub(crate) mod web {
 
     #[wasm_bindgen]
     impl SplatRun {
+        /// A finished splat again, from the PLY of `finish` or `pause`, for
+        /// `render` to draw at `width` x `height`.
+        pub async fn open(
+            canvas: web_sys::OffscreenCanvas,
+            ply: Vec<u8>,
+            width: u32,
+            height: u32,
+        ) -> Result<SplatRun, JsValue> {
+            let scene = ply::scene_from_ply(&ply).map_err(err)?;
+            let (mut run, ctx) = Self::blank(canvas, width.max(1), height.max(1)).await?;
+            let viewer = Renderer::new(ctx, &scene, run.width, run.height).map_err(err)?;
+            run.viewer = Some(viewer);
+            Ok(run)
+        }
+
         #[wasm_bindgen(getter)]
         pub fn width(&self) -> u32 {
             self.width
