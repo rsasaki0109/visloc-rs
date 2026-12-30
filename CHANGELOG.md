@@ -216,6 +216,8 @@ All notable changes to `visloc-rs` will be documented here.
   `visloc_vio_node -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=B`
   reports it on `/diagnostics` (WARN while the 1 s median is above `B`); replayed online,
   the 12% blockage raised one WARN from 0.53 s in to 0.6 s after, the healthy walk none.
+  With the same bound on a second rig, TUM-VI slides1 and slides2 (a real loss of view, in
+  a dark tube slide) are flagged on every frame of the slide and nowhere else.
 
 - The `--vio-health` log of `basalt_euroc_vio_demo` and `basalt_euroc_localize_demo` ends
   with six more columns: the accelerometer bias (IMU frame) and the velocity (world
