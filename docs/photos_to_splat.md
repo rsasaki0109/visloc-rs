@@ -147,7 +147,9 @@ The pipeline has three stages:
 1. **SfM.** Takes the focal length from EXIF, then runs SIFT and matching
    on the GPU (`--cpu-sift` extracts on the CPU), two-view verification
    and the COLMAP-port mapper (the configuration that beats COLMAP on EuRoC in
-   the README). A final bundle adjustment refines the intrinsics. A COLMAP text
+   the README). The mapper solves the focal length and the lens distortion, a
+   final bundle adjustment the principal point too, and the working images
+   are undistorted (`--no-lens-distortion` leaves the lens out). A COLMAP text
    model is written to `sparse/0`, so brush and Inria 3DGS can use the
    result too.
 2. **Training.** brush's refine strategy on the hand-written wgpu forward

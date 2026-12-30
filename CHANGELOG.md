@@ -19,10 +19,19 @@ All notable changes to `visloc-rs` will be documented here.
   behind (`BasaltVioConfig::overload`), and `BasaltVioConfig` and
   `VioCounters` have new public fields.
 - `visloc_gsplat_train`'s `PhotoSfmConfig` has a new public field,
-  `exact_cpu_match` (`false` is the new default, below).
+  `exact_cpu_match` (`false` is the new default, below), and
+  `lens_distortion` (`true` is the new default, below); `visloc_slam`'s
+  `PipelineOptions` has `ba_final_refine_lens`.
 
 ### Added
 
+- `gsplat_photos` solves the photos' lens distortion. Photos as the camera
+  wrote them were solved as if their lens had none: on eight ETH3D scenes the
+  mean AUC@1° goes from 1.2 to 70.0 (COLMAP 4.2.1's defaults: 26.7;
+  docs/eth3d_auc_benchmark.md). The working images of a lens that bends them
+  by more than half a pixel are undistorted, so `sparse/0` and the training
+  cameras stay pinhole. `--no-lens-distortion` solves as before. In
+  `visloc_slam`, the mapper option is `PipelineOptions::ba_final_refine_lens`.
 - `gsplat_photos --cpu` matches photos 5 to 10 times faster: descriptors are
   compared within the cells of a codebook shared by all photos
   (`visloc_vision::matching::CellCodebook`) instead of all with all. From

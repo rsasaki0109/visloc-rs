@@ -357,6 +357,38 @@ time, AUC@1° / 5° and the photos placed:
 `python3 scripts/benchmark_cpu_total.py WORK_DIR` reproduces it; the lines are
 in `benchmarks/eth3d_cpu_total/`.
 
+## Photos as the camera wrote them
+
+The scenes above come undistorted and with their focal length. A user has
+neither: these runs start from ETH3D's original JPEGs, lens distortion and
+all, with every tool at its defaults and the focal length from EXIF. Eight
+scenes (236 photos, 1,600 px), 4 CPU cores, no GPU, photos to poses:
+
+| | Total | Mean AUC@1° / 3° / 5° | Photos placed |
+|---|---|---|---|
+| **visloc-rs** | **150 s** | **70.0 / 86.6 / 90.6** | 231 |
+| visloc-rs before (`--no-lens-distortion`) | | 1.2 / 13.3 / 27.5 | 230 |
+| COLMAP 4.2.1, defaults | 309 s | 26.7 / 58.1 / 69.3 | 228 |
+| COLMAP 4.2.1, `RADIAL` and a final bundle adjustment with the principal point free | 296 s | 68.1 / 82.6 / 86.3 | 228 |
+
+- **Why:** the lens. visloc-rs maps with COLMAP's default one-coefficient
+  camera, then gives the finished model a second coefficient and a free
+  principal point, and undistorts the photos it writes. COLMAP set up to do
+  the same is as accurate: visloc-rs leads on pipes (COLMAP leaves 3 of 14
+  photos out), COLMAP on meadow and delivery_area, the rest are level.
+- **On the undistorted photos**, focal length not given, the mean AUC@1° goes
+  from 57.3 to 73.2. One scene of eight loses: office, 57.9 to 54.9.
+- **One building, 128 photos** (COLMAP's South Building), defaults: visloc-rs
+  270 s, COLMAP 988 s with its incremental mapper and 887 s with its global
+  one, which folded the building (median error a third of its extent). All
+  three place every photo. Against the dataset's own COLMAP model the median
+  camera is 0.06% of the capture's extent off for visloc-rs, 0.017% for
+  COLMAP, whose camera model that reference shares.
+- **One run each.** All of ETH3D is one camera and lens.
+
+`python3 scripts/benchmark_raw_photos.py WORK_DIR` reproduces the table; the
+lines are in `benchmarks/raw_photos_cpu/`.
+
 ## A large capture: SmallCity
 
 The ETH3D scenes are small. SmallCity is the 5,822 photos of the
