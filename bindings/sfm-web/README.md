@@ -122,7 +122,10 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   can (`read_exif`): the median 35 mm equivalent (tag 0xA405), converted on
   the diagonal (`focal_from_35mm`). Without it, the mapper starts from 1.2
   times the long side. Either way it refines the focal length and the
-  principal point.
+  principal point, and solves the photos a second time with the lens's
+  distortion; the model that explains them better is kept. The splat and the
+  dense points then use undistorted photos, and `colmap.zip`, which goes with
+  your own photos, has the lens (an `OPENCV` camera).
 - The GPU matches f32 descriptors, not the u8 ones `gsplat_photos` matches
   natively: in a browser `dot4U8Packed` can be the slower of the two (2.4
   times on an AMD RDNA 2 iGPU).

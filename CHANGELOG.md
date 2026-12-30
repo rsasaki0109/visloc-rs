@@ -41,6 +41,10 @@ All notable changes to `visloc-rs` will be documented here.
   by more than half a pixel are undistorted, so `sparse/0` and the training
   cameras stay pinhole. `--no-lens-distortion` solves as before. In
   `visloc_slam`, the mapper option is `PipelineOptions::ba_final_refine_lens`.
+- The browser SfM page solves the photos' lens distortion too where the photos
+  show one, and undistorts them for the splat and the dense points. Eight
+  ETH3D scenes as the camera wrote them, at the page's 800 px, go from a mean
+  AUC@1° of 0.7 to 34.6; undistorted ones stay as they were or better.
 - The store map's page is made for real phones: iPhones run a smaller product
   detector on the CPU with half the memory, loaded only to film; the page says
   how much of the shelf in view is on the map, stops and asks to go back when
@@ -235,6 +239,8 @@ All notable changes to `visloc-rs` will be documented here.
   `visloc_vio_node -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=B`
   reports it on `/diagnostics` (WARN while the 1 s median is above `B`); replayed online,
   the 12% blockage raised one WARN from 0.53 s in to 0.6 s after, the healthy walk none.
+  With the same bound on a second rig, TUM-VI slides1 and slides2 (a real loss of view, in
+  a dark tube slide) are flagged on every frame of the slide and nowhere else.
 
 - The `--vio-health` log of `basalt_euroc_vio_demo` and `basalt_euroc_localize_demo` ends
   with six more columns: the accelerometer bias (IMU frame) and the velocity (world
@@ -375,6 +381,8 @@ All notable changes to `visloc-rs` will be documented here.
   - **Result card**, here and on the `sfm/` page: one picture of the splat,
     the device and what it took, to share, copy or save
     (`SplatRun::picture`).
+  - The `slam/` page keeps the last finished splat in the browser and opens
+    it again after a reload (`SplatRun::open`).
   - `Trainer::add_view`, `append`, `set_cameras` and `set_recent` grow a run
     while it trains.
 - Browser SfM (`bindings/sfm-web`, the site's `sfm/`): **Make the Gaussian

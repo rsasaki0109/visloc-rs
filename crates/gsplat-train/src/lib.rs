@@ -45,4 +45,6 @@ pub mod pose_opt;
 pub mod reference;
 #[cfg(feature = "trainer")]
 pub mod trainer;
+#[cfg(any(feature = "euroc", feature = "trainer"))]
+pub mod undistort;
 pub mod video_frames;

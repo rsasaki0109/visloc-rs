@@ -6,6 +6,7 @@
 //        { cmd: "keyframe", pose, rgba, trackIds, trackXY, landmarkIds, landmarks }   while filming
 //        { cmd: "look", pose }                      where the camera is: the preview is drawn from there
 //        { cmd: "finish", canvas, seconds, steps: [min, max], view: { size, ratio } }   refine the path, train afresh
+//        { cmd: "open", canvas, ply, view: { size, ratio } }   instead of all that: show a finished splat
 //        { cmd: "stop" }                            end the training with what there is
 //        { cmd: "more" }                            once trained: train for as long again
 //        { cmd: "picture" }                         once trained: the pixels of what is shown
@@ -13,8 +14,8 @@
 //   out: { type: "ready" } | { type: "capture", keyframes, matched, mapped, waiting }
 //        { type: "preview", step, gaussians, ms } | { type: "refined", focal, rms, ms }
 //        { type: "train", step, total, gaussians, ms, view? } | { type: "done", ply, splat, step, gaussians, ms, view }
-//        { type: "picture", width?, height?, rgba? } | { type: "error", message }
-import init, { Live } from "./pkg-splat/visloc_sfm_web.js";
+//        { type: "opened" } | { type: "picture", width?, height?, rgba? } | { type: "error", message }
+import init, { Live, SplatRun } from "./pkg-splat/visloc_sfm_web.js";
 
 const ready = init();
 ready.then(() => postMessage({ type: "ready" }), (err) => postMessage({ type: "error", message: `the splat trainer did not load: ${err}` }));
@@ -205,6 +206,20 @@ async function finish() {
   await view3d();
 }
 
+/** Shows a finished splat from its PLY. */
+async function open({ canvas, ply, view: { size, ratio } }) {
+  working = true;
+  try {
+    run = await SplatRun.open(canvas, new Uint8Array(ply), Math.round(size[0] * ratio), Math.round(size[1] * ratio));
+    postMessage({ type: "opened" });
+  } catch (err) {
+    postMessage({ type: "error", message: err?.message ?? String(err), fatal: true });
+  } finally {
+    working = false;
+  }
+  await view3d();
+}
+
 /** The finished splat as the page's camera sees it, for the result card. */
 async function picture() {
   while (working) await breathe();
@@ -261,6 +276,8 @@ onmessage = async ({ data: m }) => {
     } else if (m.cmd === "more") {
       wanted = true;
       if (!working) more();
+    } else if (m.cmd === "open") {
+      open(m);
     } else if (m.cmd === "picture") {
       picture();
     } else if (m.cmd === "stop") {

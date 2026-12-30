@@ -86,6 +86,7 @@ jobs:
           test -f _site/slam/pkg-mt/visloc_wasm_bg.wasm
           test -f _site/slam/sim/index.html
           test -f _site/slam/splat-worker.js
+          test -f _site/slam/splat-store.js
           test -f _site/slam/result-card.js
           test -f _site/sfm/vendor/result-card.js
           test -f _site/slam/pkg-splat/visloc_sfm_web_bg.wasm

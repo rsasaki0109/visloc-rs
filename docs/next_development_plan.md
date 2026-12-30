@@ -144,7 +144,8 @@ These stay open, but each needs EuRoC / OpenLORIS access to measure:
   (`--degeneracy`, Zhang & Singh on the newest frame's bearings) flags a
   severe loss of view 0.53 s in, 6 s before the drift shows, on Newer
   College, online too (`visloc_vio_node -p vio_degeneracy:=true`); its axis
-  did not point along the drift
+  did not point along the drift. With the same bound it flags TUM-VI's dark
+  tube slides, a real loss of view, and nothing else in those recordings
   ([`localization_integrity.md`](localization_integrity.md#not-measured-yet)).
 
 ## On hold: GPU work (ETH3D MVS)
