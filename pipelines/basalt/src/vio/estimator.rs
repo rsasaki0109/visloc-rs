@@ -1071,6 +1071,77 @@ impl BasaltVioEstimator {
         Some(camera.transform_point(&Point3::from(point)).coords)
     }
 
+    /// Diagnostic: the covariance of the newest state, from the information
+    /// matrix of the window after the last step (prior, IMU and landmarks).
+    /// Read-only: it rebuilds the linear system and leaves the solver state
+    /// alone. `None` before the first state, for vision-only runs (no metric
+    /// scale) and when the system does not determine the newest state.
+    pub fn state_covariance(&self) -> Option<super::covariance::VioStateCovariance> {
+        use super::aom::LmProblem as _;
+        use super::covariance::{
+            marginal_covariance, motion_covariance, state_information, VioMotionCovariance,
+            VioStateCovariance,
+        };
+        if self.config.visual_only {
+            return None;
+        }
+        let newest = self.window_states.last()?;
+        let problem = self.build_problem();
+        let linearization = problem.linearize(&problem.initial_state()).ok()?;
+        let dof = self.active_aom_dof();
+        let information = state_information(&linearization.factors, dof);
+        let offset = dof - NAV_STATE_DOF;
+        // Every other frame's pose, with its first column.
+        let states = self.window_poses.len() * POSE_DOF;
+        let poses = self.window_poses.iter().enumerate().map(|(index, pose)| {
+            (
+                pose.timestamp_ns,
+                pose.frame_id,
+                &pose.pose,
+                index * POSE_DOF,
+            )
+        });
+        let navigation = self.window_states.iter().enumerate().map(|(index, state)| {
+            (
+                state.timestamp_ns,
+                state.frame_id,
+                &state.nav.imu_to_world,
+                states + index * NAV_STATE_DOF,
+            )
+        });
+        let oldest = poses
+            .chain(navigation)
+            .min_by_key(|&(timestamp_ns, ..)| timestamp_ns)
+            .filter(|&(.., column)| column != offset);
+        let mut wanted: Vec<usize> = (offset..dof).collect();
+        if let Some((.., column)) = oldest {
+            wanted.extend(column..column + POSE_DOF);
+        }
+        let covariance = marginal_covariance(&information, &wanted)?;
+        let since_oldest = oldest.map(|(timestamp_ns, frame_id, pose, _)| {
+            let index = |i: usize| if i < 6 { i } else { NAV_STATE_DOF + i - 6 };
+            let joint = SMatrix::<f64, 12, 12>::from_fn(|row, column| {
+                covariance[(index(row), index(column))]
+            });
+            let (translation, covariance) =
+                motion_covariance(&newest.nav.imu_to_world, pose, &joint);
+            VioMotionCovariance {
+                reference_frame_id: frame_id,
+                reference_timestamp_ns: timestamp_ns,
+                translation,
+                covariance,
+            }
+        });
+        Some(VioStateCovariance {
+            frame_id: newest.frame_id,
+            timestamp_ns: newest.timestamp_ns,
+            state: covariance
+                .fixed_view::<NAV_STATE_DOF, NAV_STATE_DOF>(0, 0)
+                .into_owned(),
+            since_oldest,
+        })
+    }
+
     pub(crate) const fn no_output_mode_active(&self) -> bool {
         self.lean_no_output_mode
     }

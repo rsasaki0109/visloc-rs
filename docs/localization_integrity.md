@@ -863,6 +863,95 @@ cargo run --release --example basalt_euroc_vio_demo -- \
   --config configs/basalt/tumvi/tumvi_512_config.json --degeneracy slides2.csv
 ```
 
+## The VIO's own covariance (2026-12-30)
+
+The degeneracy above looks at one frame's images and leaves the IMU out, so
+it says how poor the view is, not how uncertain the state is. The estimator
+already holds the rest: the information matrix it minimizes over, with the
+marginal prior, the IMU links and every landmark of the window.
+`BasaltVioEstimator::state_covariance` rebuilds it after a step, eliminates
+the landmarks and inverts it. It returns the covariance of the newest state
+(position, rotation, velocity, biases) and that of the motion since the
+window's oldest frame. `basalt_euroc_vio_demo --covariance FILE` logs both
+(serial replay). It is read-only: the trajectories of slides1 and slides2 are
+byte-identical with and without it. It took about 3.5 ms a frame there.
+
+**In the dark it grows, and shrinks back in the light.** Down TUM-VI slides2's
+tube, the one-sigma of the last few seconds' motion went from 1 cm to 9 cm, and
+was back at 2 cm 2 s after the exit.
+
+**Its scale is not honest.** `scripts/evaluate_vio_covariance.py` compares
+that motion with the ground truth, without any alignment (healthy frames;
+TUM-VI slides only in the first 60 s, where there is ground truth):
+
+| Run | Error, median | One-sigma, median | Error / sigma | Rank correlation with the error: sigma / time since the oldest frame / distance |
+| --- | --- | --- | --- | --- |
+| TUM-VI room1 | 0.019 m | 0.0045 m | 4.1 | +0.63 / -0.37 / +0.50 |
+| TUM-VI room2 | 0.017 m | 0.0048 m | 3.7 | +0.63 / -0.20 / +0.31 |
+| TUM-VI room3 | 0.015 m | 0.0049 m | 3.2 | +0.60 / -0.30 / +0.41 |
+| TUM-VI room4 | 0.014 m | 0.0038 m | 3.9 | +0.59 / -0.05 / +0.21 |
+| TUM-VI slides1 | 0.017 m | 0.0040 m | 4.6 | +0.44 / -0.23 / +0.16 |
+| TUM-VI slides2 | 0.014 m | 0.0038 m | 3.8 | +0.53 / +0.02 / +0.17 |
+| quad-easy | 0.159 m | 0.035 m | 4.8 | +0.61 / +0.61 / +0.61 |
+| stairs | 0.048 m | 0.0080 m | 6.0 | +0.65 / +0.48 / +0.63 |
+| quad-hard | 0.088 m | 0.013 m | 6.0 | +0.61 / +0.60 / +0.61 |
+| maths-hard | 0.187 m | 0.020 m | 9.4 | +0.84 / +0.86 / +0.89 |
+| quad-easy, 12% of the view, its 20 s | 0.239 m | 0.125 m | 2.6 | +0.91 / +0.92 / +0.91 |
+
+On healthy frames the error is 3 to 9 times the claimed sigma, and the factor changes from run
+to run, so no single factor turns it into an error bar in metres. On the
+outdoor walks the error is 2 to 5% of the distance, a systematic part that no
+noise model holds. Nor does sigma rank the errors better there than the time
+or the distance covered; it does indoors on TUM-VI. The +0.91 during the
+blockage is no achievement either: the clock alone gives +0.92.
+
+**The velocity's sigma makes a clean flag.** With a view, vision pins the
+velocity; on the IMU alone its uncertainty can only grow. The bound, 0.03 m/s,
+was set just above healthy quad-easy's largest value (0.028) and then left
+alone. Start-up is left out: every run is above it for its first 0.1 to 1.1 s.
+
+| Run | Largest velocity sigma, healthy | Flagged | The degeneracy flag above, for comparison |
+| --- | --- | --- | --- |
+| quad-easy (bound set here) | 0.028 m/s | 0 | 0 |
+| stairs | 0.023 | 0 | 3.4% of frames |
+| quad-hard | 0.021 | 0 | 0.3% |
+| maths-hard | 0.023 | 0 | 1.6% |
+| TUM-VI room1 / room2 / room3 / room4 | 0.019 / 0.014 / 0.016 / 0.012 | 0 | not run |
+| quad-easy, 12% of the view from 60 to 80 s | 0.028 | 62.3-80.5 s, peak 0.067 | from 60.5 s |
+| slides1, sliding 104.9-109.0 s | 0.018 | 106.3-110.0 s, peak 0.061 | 102.0-104.4, 104.9-109.4 s |
+| slides2, sliding 116.5-120.3 s | 0.019 | 117.4-121.5 s, peak 0.057 | 112.2-112.6, 115.2-120.7 s |
+
+It raised no false alarm in any healthy stretch, on either rig, and caught all
+three losses. The price is time: it comes 1 to 2 s after the view is lost,
+the degeneracy flag within about 0.5 s. They answer different questions,
+"the view is poor now" and "the state is getting uncertain", and suit an
+early caution and a stop respectively. The bound depends on the configured
+noise: all these runs share one configuration (`tumvi_512_config.json`), with
+each rig's own calibration.
+
+**Online.** `visloc_vio_node -p vio_uncertainty:=true
+-p vio_uncertainty_max_velocity_stddev_m_s:=0.03` reports ERROR on
+`/diagnostics` above the bound, next to `vio_degeneracy`'s WARN. Six runs were
+replayed over DDS at half speed with both on and the node's three iterations,
+seconds from the first image:
+
+| Run | WARN, images weak | ERROR, state uncertain |
+| --- | --- | --- |
+| quad-easy, 12% of the view from 60 to 80 s | 60.5-80.6 | 62.3-80.3 |
+| slides1 | 102.2-102.8, 103.4-104.5, 104.5-109.3 | 106.3-110.0 |
+| slides2 | 115.2-120.8 | 117.4-121.7 |
+| quad-hard | none | none |
+| stairs | 30.0-31.4, 75.9-77.1 | none |
+| maths-hard | 31.1-32.5, 130.5-131.1, 153.1-153.5 | none |
+
+On the first 70 s of quad-hard, two nodes side by side on four cores, the
+estimator step took 31.7 ms on average with the covariance and 27.1 ms
+without. The node only reports: nothing is reset, and stopping is up to
+whatever listens.
+
+Not done: other configurations and rigs, a monocular run, and a run with
+`wheel_velocity`, which pins the velocity and so needs its own bound.
+
 ## The sensors themselves: a watchdog (2026-12-12)
 
 Before the VIO's state can show a fault, its inputs can: a camera or the IMU
@@ -1047,8 +1136,12 @@ And how well the images determine its pose, with the platform's bound
 
 ```sh
 visloc_vio_node --calibration calib.json --config config.json --ros-args \
-  -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=0.025
+  -p vio_degeneracy:=true -p vio_degeneracy_max_position_stddev_m:=0.025 \
+  -p vio_uncertainty:=true -p vio_uncertainty_max_velocity_stddev_m_s:=0.03
 ```
+
+The first warns that the images have gone weak, the second reports ERROR once
+the IMU has carried the motion too long.
 
 The same per frame, from a replay:
 

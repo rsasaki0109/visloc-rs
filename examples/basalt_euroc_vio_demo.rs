@@ -155,6 +155,10 @@ struct Args {
     /// direction in body axes (CSV; `visloc_localization::vio_degeneracy`,
     /// docs/localization_integrity.md). Serial replay only. Off by default.
     degeneracy: Option<PathBuf>,
+    /// `--covariance FILE`: per frame, the position covariance the estimator
+    /// itself holds, since the start and since the window's oldest frame
+    /// (CSV; `BasaltVioEstimator::state_covariance`). Serial replay only.
+    covariance: Option<PathBuf>,
 }
 
 const NATIVE_COMPANION_BINDING_SCHEMA: &str = "basalt.rust.native_companion_binding.v1";
@@ -432,6 +436,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if args.pipeline && args.degeneracy.is_some() {
         return Err("--degeneracy needs the serial replay (not --pipeline)".into());
     }
+    if args.pipeline && args.covariance.is_some() {
+        return Err("--covariance needs the serial replay (not --pipeline)".into());
+    }
+    let mut covariance = args
+        .covariance
+        .as_ref()
+        .map(|_| COVARIANCE_HEADER.to_owned());
     let mut degeneracy = args.degeneracy.as_ref().map(|_| {
         (
             DEGENERACY_HEADER.to_owned(),
@@ -484,6 +495,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let frame_observations = output.tracks.observations.len();
             if let Some((rows, model)) = degeneracy.as_mut() {
                 model.row(rows, &output, &adapter.estimator);
+            }
+            if let Some(rows) = covariance.as_mut() {
+                covariance_row(rows, timestamp_ns, adapter.estimator.state_covariance());
             }
             handle_output(output, &mut timing)?;
             field_priors.after_frame(
@@ -589,6 +603,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             fs::write(path, rows)?;
         }
         if let (Some(path), Some((rows, _))) = (&args.degeneracy, &degeneracy) {
+            fs::write(path, rows)?;
+        }
+        if let (Some(path), Some(rows)) = (&args.covariance, &covariance) {
             fs::write(path, rows)?;
         }
         Ok::<(), std::io::Error>(())
@@ -776,6 +793,59 @@ impl DegeneracyModel {
             translation.z,
         );
     }
+}
+
+const COVARIANCE_HEADER: &str = "timestamp_ns,position_stddev_m,\
+     xx,xy,xz,yy,yz,zz,rotation_stddev_deg,velocity_stddev_m_s,\
+     reference_timestamp_ns,motion_stddev_m,motion_x,motion_y,motion_z,\
+     motion_xx,motion_xy,motion_xz,motion_yy,motion_yz,motion_zz\n";
+
+/// One `--covariance` row; empty fields when the estimator has none.
+fn covariance_row(
+    rows: &mut String,
+    timestamp_ns: i64,
+    covariance: Option<visloc_basalt::vio::VioStateCovariance>,
+) {
+    use std::fmt::Write as _;
+    let Some(covariance) = covariance else {
+        let _ = writeln!(rows, "{timestamp_ns}{}", ",".repeat(20));
+        return;
+    };
+    let upper = |m: &nalgebra::Matrix3<f64>| {
+        [(0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2)]
+            .map(|index| format!("{:.6e}", m[index]))
+            .join(",")
+    };
+    let largest = |start: usize| {
+        let block = covariance.state.fixed_view::<3, 3>(start, start);
+        block
+            .into_owned()
+            .symmetric_eigenvalues()
+            .max()
+            .max(0.0)
+            .sqrt()
+    };
+    let _ = write!(
+        rows,
+        "{timestamp_ns},{:.6},{},{:.5},{:.6},",
+        covariance.position_stddev_m(),
+        upper(&covariance.position()),
+        largest(3).to_degrees(),
+        covariance.velocity_stddev_m_s(),
+    );
+    let _ = match &covariance.since_oldest {
+        Some(motion) => writeln!(
+            rows,
+            "{},{:.6},{:.6},{:.6},{:.6},{}",
+            motion.reference_timestamp_ns,
+            motion.stddev_m(),
+            motion.translation.x,
+            motion.translation.y,
+            motion.translation.z,
+            upper(&motion.covariance),
+        ),
+        None => writeln!(rows, "{}", ",".repeat(10)),
+    };
 }
 
 /// One `--vio-health` row: what the window optimization did to the newest
@@ -1198,6 +1268,7 @@ impl Args {
         let mut moving_tracks = None;
         let mut vio_health = None;
         let mut degeneracy = None;
+        let mut covariance = None;
         let mut arguments = arguments.into_iter();
         while let Some(argument) = arguments.next() {
             let option = argument.to_string_lossy();
@@ -1237,6 +1308,9 @@ impl Args {
                 "--no-trace" => no_trace = true,
                 "--vio-health" => {
                     vio_health = Some(next_path(&mut arguments, &option)?);
+                }
+                "--covariance" => {
+                    covariance = Some(next_path(&mut arguments, &option)?);
                 }
                 "--degeneracy" => {
                     degeneracy = Some(next_path(&mut arguments, &option)?);
@@ -1335,11 +1409,12 @@ impl Args {
             moving_tracks,
             vio_health,
             degeneracy,
+            covariance,
         })
     }
 
     fn usage() -> String {
-        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] [--dump-tracks FILE] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--vio-health FILE] [--degeneracy FILE]".into()
+        "usage: basalt_euroc_vio_demo --euroc-dir DIR --calibration FILE [--config FILE] [--out-dir DIR] [--max-frames N] [--no-trace] [--no-marg-data] [--retained-marg-diagnostics] [--native-companion-binding FILE] [--pipeline] [--pipeline-capacity N] [--decode-threads N] [--threads N] [--mono] [--mono-vo] [field priors: --static-hold --depth-csv FILE --velocity-prior-sigma S ...] [--dump-tracks FILE] [--object-boxes FILE] [--moving-track-filter] [--moving-track-params PX,RATIO,STRIKES,QUANTILE,HOLD_S] [--vio-health FILE] [--degeneracy FILE] [--covariance FILE]".into()
     }
 }
 
@@ -1391,6 +1466,37 @@ mod tests {
         ]);
         assert_eq!(args.degeneracy, Some(PathBuf::from("degeneracy.csv")));
         assert!(Args::usage().contains("--degeneracy"));
+    }
+
+    #[test]
+    fn covariance_is_opt_in_and_its_rows_match_the_header() {
+        let base = ["--euroc-dir", "dataset", "--calibration", "calib.json"];
+        assert!(parse(&base).covariance.is_none());
+        let args = parse(&[&base[..], &["--covariance", "covariance.csv"]].concat());
+        assert_eq!(args.covariance, Some(PathBuf::from("covariance.csv")));
+
+        let columns = COVARIANCE_HEADER.split(',').count();
+        let state = nalgebra::SMatrix::identity();
+        let mut covariance = visloc_basalt::vio::VioStateCovariance {
+            frame_id: 1,
+            timestamp_ns: 5,
+            state,
+            since_oldest: None,
+        };
+        let mut rows = String::new();
+        covariance_row(&mut rows, 5, None);
+        covariance_row(&mut rows, 5, Some(covariance.clone()));
+        covariance.since_oldest = Some(visloc_basalt::vio::VioMotionCovariance {
+            reference_frame_id: 0,
+            reference_timestamp_ns: 1,
+            translation: nalgebra::Vector3::zeros(),
+            covariance: nalgebra::Matrix3::identity(),
+        });
+        covariance_row(&mut rows, 5, Some(covariance));
+        assert_eq!(rows.lines().count(), 3);
+        for row in rows.lines() {
+            assert_eq!(row.split(',').count(), columns, "{row}");
+        }
     }
 
     #[test]
