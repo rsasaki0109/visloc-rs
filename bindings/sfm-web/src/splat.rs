@@ -12,6 +12,7 @@ use visloc_gsplat_core::camera::{CameraView, PinholeCamera};
 use visloc_gsplat_core::gaussian::Scene;
 use visloc_gsplat_train::dataset::View;
 use visloc_gsplat_train::init::{seed_scene, ColoredPoint};
+use visloc_gsplat_train::undistort::Undistort;
 
 use crate::Model;
 
@@ -51,7 +52,7 @@ pub struct SplatInput {
 }
 
 /// The registered photos and the points of `model`, scaled to the training
-/// size: `images[i]` is photo `i` at its working size.
+/// size: `images[i]` is photo `i` at its working size, as the lens gave it.
 pub fn splat_input(
     model: &Model,
     images: &[RgbImage],
@@ -75,6 +76,7 @@ pub fn splat_input(
         (cx * sx) as f32,
         (cy * sy) as f32,
     );
+    let undistort = Undistort::new(&model.lens)?;
     let mut views = Vec::with_capacity(model.cameras.len());
     let mut packed = Vec::with_capacity(model.cameras.len());
     for c in &model.cameras {
@@ -89,8 +91,13 @@ pub fn splat_input(
             camera: CameraView::new(rotation, translation, camera),
             image_path: Default::default(),
         });
-        let img = &images[c.index];
-        let small;
+        let (straight, small);
+        let img = if undistort.is_identity() {
+            &images[c.index]
+        } else {
+            straight = undistort.image(&images[c.index]);
+            &straight
+        };
         let img = if (w, h) == img.dimensions() {
             img
         } else {
@@ -605,6 +612,7 @@ mod tests {
                     track: Vec::new(),
                 })
                 .collect(),
+            lens: visloc_core::types::Camera::pinhole(1, 40, 20, 30.0, 32.0, 20.0, 10.0),
             intrinsics: (30.0, 32.0, 20.0, 10.0),
         };
         let grey = RgbImage::new(40, 20);

@@ -169,9 +169,11 @@ python3 scripts/evaluate_fix_integrity.py --integrity $R/mh03_integrity.csv --si
   [Newer College](#outdoors-with-ground-truth-newer-college-2026-12-13)), and
   not the IMU's temperature consistently. The gyroscope bias does follow
   the temperature.
-- The VIO degeneracy flag on a second platform
-  ([Newer College](#degeneracy-of-the-vio-itself-newer-college-2026-12-20));
-  its weakest axis did not point along the drift there.
+- How much a real loss of view costs the VIO: TUM-VI's
+  [tube slides](#a-real-loss-of-view-on-a-second-platform-tum-vi-slides-2026-12-30)
+  are flagged, but have no ground truth inside. The flag's weakest axis did
+  not point along the drift on
+  [Newer College](#degeneracy-of-the-vio-itself-newer-college-2026-12-20).
 - RANSAC keeps only residuals under its threshold (3 px), which truncates the
   χ² distribution: the test is conservative there, and more so for a large
   `pixel_sigma`.
@@ -823,8 +825,43 @@ with the node's three iterations). It looks up only the landmarks the frame
 observes: the estimator step took 15.1 ms on average with it and 14.9 ms
 without, within the run-to-run spread.
 
-Not measured yet: the analysis on a platform other than this handheld
-Alphasense.
+### A real loss of view on a second platform: TUM-VI slides (2026-12-30)
+
+The blocked view above was made on purpose. In TUM-VI's slides sequences the
+loss is real: someone carrying the rig (512 px fisheye pair, BMI160) sits down
+in a closed tube slide and goes down about 11.5 m in the dark. Same analysis,
+same 2.5 cm bound from quad-easy, no retuning, unmodified recordings:
+
+| | slides1 (279 s) | slides2 (245 s) |
+| --- | --- | --- |
+| Observations a frame (both cameras), median: sliding / rest of the recording | 3 / 189 | 4 / 179 |
+| Sliding (from 2 m/s until 50 observations are back) | 104.9-109.0 s | 116.5-120.3 s |
+| Flagged while sliding | every frame | every frame |
+| Flagged episodes in the whole recording | 102.0-104.4, 104.9-109.4 s | 112.2-112.6, 115.2-120.7 s |
+| Flagged away from the slide | 0 | 0 |
+| Largest 1 s median away from the slide | 1.6 cm | 1.3 cm |
+| Position error back in the motion-capture room (aligned in it at the start, yaw and translation) | 0.67 m | 2.0 m |
+
+- **Only the slide was flagged**, in both recordings, from sitting down in the
+  tube to within half a second of the view coming back. In between the flag
+  dropped once in each, for 0.45 s and 2.6 s, while the person sat in the dim
+  entrance with a handful of points.
+- **The bound carried over** from the Alphasense to this rig. The margin is
+  not large: the healthy walking reached 1.6 cm of the 2.5.
+- **What the slide itself cost is not known.** The ground truth covers only
+  the room at the start and the end, so the 0.67 and 2.0 m, after about 280 m
+  each, include the drift of walking. The VIO did not diverge.
+
+These two are the only sequences tried on this platform with the flag, in
+serial replay.
+
+```sh
+python scripts/tumvi_fetch.py slides2 tumvi
+cargo run --release --example basalt_euroc_vio_demo -- \
+  --euroc-dir tumvi/slides2 \
+  --calibration configs/basalt/tumvi/tumvi_512_ds_calib.json \
+  --config configs/basalt/tumvi/tumvi_512_config.json --degeneracy slides2.csv
+```
 
 ## The sensors themselves: a watchdog (2026-12-12)
 
