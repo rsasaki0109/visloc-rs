@@ -48,7 +48,8 @@ losing the tracking starts the splat over; with more, it can be finished.
 wanted.
 `?splat-size=`, `?splat-max=` and `?splat-seconds=` set the training images'
 long side (480), the most gaussians (60000) and the final training's length.
-Measurements: `docs/web-wasm-sfm_plan.md` §9.
+Measurements: `docs/web-wasm-sfm_plan.md` §9. `web/card.jpg` is the picture
+of links to the page, a drawing.
 
 ## Build and serve
 
