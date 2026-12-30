@@ -16,7 +16,8 @@
 //! With metric camera poses from the VIO, the tracks become metric objects
 //! (Phase 3): [`metric`] triangulates static objects and fits upright boxes,
 //! and [`ground`] puts objects that stand on the ground, moving or not, on
-//! it for their height, position and speed. [`store_map`] turns a walk
+//! it for their height, position and speed. [`room_map`] lists what stands
+//! where in a room, from named boxes, and [`store_map`] turns a walk
 //! through a store into its shelves and the products on them, and
 //! [`floor_plan`] one through a home into its rooms.
 //!

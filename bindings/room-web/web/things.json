@@ -1,10 +1,10 @@
 [
-  {"key": "desk", "ids": [10, 99, 168, 169, 122], "ja": "机・テーブル", "en": "Table", "furniture": true, "size": [0.4, 4.0]},
+  {"key": "desk", "ids": [10, 99, 168, 169, 122], "ja": "机", "en": "Table", "furniture": true, "size": [0.4, 4.0]},
   {"key": "chair", "ids": [3, 48, 25], "ja": "椅子", "en": "Chair", "furniture": true, "size": [0.38, 1.6]},
-  {"key": "cabinet", "ids": [13], "ja": "棚・収納", "en": "Cabinet", "furniture": true, "size": [0.3, 4.0]},
+  {"key": "cabinet", "ids": [13], "ja": "棚", "en": "Cabinet", "furniture": true, "size": [0.3, 4.0]},
   {"key": "couch", "ids": [51], "ja": "ソファ", "en": "Sofa", "furniture": true, "size": [0.6, 4.0]},
   {"key": "bed", "ids": [76], "ja": "ベッド", "en": "Bed", "furniture": true, "size": [0.8, 3.0]},
-  {"key": "monitor", "ids": [38], "ja": "モニター・TV", "en": "Screen", "alike": ["screen"], "size": [0.2, 1.3]},
+  {"key": "monitor", "ids": [38], "ja": "モニター", "en": "Screen", "alike": ["screen"], "size": [0.2, 1.3]},
   {"key": "laptop", "ids": [74], "ja": "ノートPC", "en": "Laptop", "alike": ["screen", "flat"], "size": [0.2, 0.7]},
   {"key": "tablet", "ids": [244], "ja": "タブレット", "en": "Tablet", "alike": ["screen", "flat"], "size": [0.12, 0.4]},
   {"key": "cellphone", "ids": [62], "ja": "スマホ", "en": "Phone", "alike": ["flat"], "size": [0.08, 0.22]},

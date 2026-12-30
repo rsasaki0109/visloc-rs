@@ -127,6 +127,7 @@ LaMAria's test set. All tables, figures and the sensor-support matrix are in
 **In the browser, nothing to install:** [photo SfM](https://rsasaki0109.github.io/visloc-rs/sfm/),
 [VIO](https://rsasaki0109.github.io/visloc-rs/slam/), a
 [store map](https://rsasaki0109.github.io/visloc-rs/store/), a
+[room map](https://rsasaki0109.github.io/visloc-rs/room/), a
 [floor plan](https://rsasaki0109.github.io/visloc-rs/plan/) and a
 [Gaussian splat viewer](https://rsasaki0109.github.io/visloc-rs/splat/).
 
@@ -280,6 +281,7 @@ ROS 2 nodes publish `map -> odom` for Nav2. Details:
 - [Feature matrix](docs/feature_matrix.md), [API stability](docs/api_stability.md), [COLMAP compatibility](docs/colmap_compatibility.md), [migration notes](docs/migration.md)
 - [visloc doctor](docs/doctor.md): why SLAM fails on a recording, and why COLMAP left photos out
 - [Store map](docs/store_map.md): shelves and products in 3D from a phone's walk
+- [Room map](docs/room_map.md): what stands where in a room, and how many of each
 - [Reproducibility contract](docs/reproducibility.md)
 - [Roadmap](docs/roadmap.md), [contributing](CONTRIBUTING.md), [security](SECURITY.md), [changelog](CHANGELOG.md)
 
