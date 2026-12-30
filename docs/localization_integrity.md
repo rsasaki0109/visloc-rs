@@ -947,7 +947,11 @@ seconds from the first image:
 On the first 70 s of quad-hard, two nodes side by side on four cores, the
 estimator step took 31.7 ms on average with the covariance and 27.1 ms
 without. The node only reports: nothing is reset, and stopping is up to
-whatever listens.
+whatever listens. `visloc_stop_gate_node` does that; in Gazebo it stopped a
+robot whose view was mostly blocked after 0.3 to 1.1 m instead of 4.4 m
+([navigation.md](navigation.md#a-view-mostly-blocked-the-stop-gate)). There,
+with 5% of the view left, the sigma stayed at its bound while the heading
+drifted: it sees the loss of the velocity, not a slow drift.
 
 Not done: other configurations and rigs, a monocular run, and a run with
 `wheel_velocity`, which pins the velocity and so needs its own bound.

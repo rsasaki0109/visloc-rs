@@ -14,8 +14,8 @@ use common::*;
 use visloc_ros2::dds::{output_qos, publish_logged, sensor_qos, spawn_receiver, RosNode};
 use visloc_ros2::image::mono8_image;
 use visloc_ros2::msgs::{
-    DiagnosticArray, Header, Image, Imu, Int32, Odometry, PointCloud2, PoseStamped,
-    PoseWithCovariance, PoseWithCovarianceStamped, TfMessage, Time,
+    DiagnosticArray, DiagnosticStatus, Header, Image, Imu, Int32, Odometry, PointCloud2,
+    PoseStamped, PoseWithCovariance, PoseWithCovarianceStamped, TfMessage, Time, Twist,
 };
 
 /// A per-process, per-test domain id in RustDDS's usable range.
@@ -743,4 +743,74 @@ fn vio_node_with_mapper_publishes_map_to_odom_and_writes_the_trajectory() {
         assert!(values.iter().all(|value| value.is_finite()), "{line}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stop_gate_passes_commands_only_while_the_diagnostics_are_well() {
+    let domain = domain_id(6);
+    let mut node = spawn_node(
+        env!("CARGO_BIN_EXE_visloc_stop_gate_node"),
+        &[
+            "--domain_id".into(),
+            domain.to_string(),
+            "--resume_after_s".into(),
+            "0.2".into(),
+        ],
+    );
+    let mut driver = RosNode::new(domain, "/", "stop_gate_test_driver").unwrap();
+    let diagnostics_pub = driver
+        .publisher::<DiagnosticArray>("/diagnostics", output_qos(10))
+        .unwrap();
+    let cmd_pub = driver.publisher::<Twist>("cmd_vel", output_qos(1)).unwrap();
+    let gated_sub = driver
+        .subscription::<Twist>("cmd_vel_gated", sensor_qos(10))
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    spawn_receiver("gated-rx", gated_sub, move |msg: Twist| {
+        let _ = tx.send(msg.linear.x);
+    })
+    .unwrap();
+    let mut command = Twist::default();
+    command.linear.x = 0.4;
+    let started = Instant::now();
+    // Publishes at `level` (none: silence) until the gate's output is
+    // `expected` ten times in a row.
+    let mut expect = |level: Option<u8>, expected: f64| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let mut run = 0;
+        while run < 10 {
+            assert!(
+                Instant::now() < deadline,
+                "never got {expected} at level {level:?}"
+            );
+            node.assert_running();
+            if let Some(level) = level {
+                let stamp = Time::from_nanos(START_NS + started.elapsed().as_nanos() as i64);
+                let status = ["VIO degeneracy", "VIO uncertainty"].map(|name| DiagnosticStatus {
+                    level,
+                    name: format!("visloc_vio: {name}"),
+                    ..DiagnosticStatus::default()
+                });
+                let msg = DiagnosticArray {
+                    header: Header::new(stamp, ""),
+                    status: status.to_vec(),
+                };
+                publish_logged(&diagnostics_pub, msg, "diagnostics");
+            }
+            publish_logged(&cmd_pub, command, "cmd_vel");
+            std::thread::sleep(Duration::from_millis(30));
+            for speed in rx.try_iter() {
+                run = if (speed - expected).abs() < 1e-9 {
+                    run + 1
+                } else {
+                    0
+                };
+            }
+        }
+    };
+    expect(Some(DiagnosticStatus::OK), 0.4);
+    expect(Some(DiagnosticStatus::WARN), 0.2);
+    expect(Some(DiagnosticStatus::ERROR), 0.0);
+    expect(Some(DiagnosticStatus::OK), 0.4);
+    expect(None, 0.0);
 }
