@@ -27,7 +27,8 @@ pub use splat::{splat_input, SplatInput, SplatOptions};
 
 use image::RgbImage;
 use nalgebra::{Point2, Vector3};
-use visloc_core::types::Camera;
+use visloc_core::types::{Camera, CameraModel};
+use visloc_gsplat_train::undistort::Undistort;
 use visloc_slam::colmap_incremental::{
     pipeline, DatabaseCache, MemoryPair, PipelineOptions, SensorT,
 };
@@ -250,24 +251,47 @@ pub struct Point {
 pub struct Model {
     pub cameras: Vec<Placed>,
     pub points: Vec<Point>,
-    /// The mapper's refined pinhole intrinsics (fx, fy, cx, cy).
+    /// The lens the mapper solved, at the photos' working size.
+    pub lens: Camera,
+    /// The pinhole intrinsics (fx, fy, cx, cy) of the photos undistorted
+    /// ([`Undistort`] on `lens`), which the splat and the dense points use.
     pub intrinsics: (f64, f64, f64, f64),
 }
 
 /// The COLMAP-port mapper on the photos and their verified pairs, with
 /// `gsplat_photos`' options (`run_colmap_port`): COLMAP's absolute-pose
 /// thresholds for single cameras, the structure-less registration fallback,
-/// the focal length and principal point refined, and a converged final
-/// global bundle adjustment.
+/// the focal length and lens distortion solved from a centred
+/// `SIMPLE_RADIAL` camera, and a converged final global bundle adjustment
+/// that refines a second distortion coefficient and the principal point too.
 ///
 /// `fixes[i]` is photo `i`'s GPS fix, if known. When they say enough
 /// ([`position_priors`]) every global bundle adjustment holds the cameras to
 /// them, and the model is in metres, east-north-up around their mean.
+///
+/// A lens too distorted to undistort the photos is not believed: the photos
+/// are then solved without distortion.
 pub fn reconstruct(
     camera: &Camera,
     photos: &[Photo],
     pairs: &[MemoryPair],
     fixes: &[Option<visloc_mvs::Fix>],
+) -> Result<Model, String> {
+    let model = solve(camera, photos, pairs, fixes, true)?;
+    match Undistort::new(&model.lens) {
+        Ok(_) => Ok(model),
+        Err(_) => solve(camera, photos, pairs, fixes, false),
+    }
+}
+
+/// [`reconstruct`] with the lens's distortion, or with the focal length and
+/// the principal point alone.
+fn solve(
+    camera: &Camera,
+    photos: &[Photo],
+    pairs: &[MemoryPair],
+    fixes: &[Option<visloc_mvs::Fix>],
+    distortion: bool,
 ) -> Result<Model, String> {
     // Only photos in a verified pair (the correspondence graph has no node
     // for an isolated one), renumbered.
@@ -286,6 +310,13 @@ pub fn reconstruct(
     }
     let mut port_camera = camera.clone();
     port_camera.id = 1;
+    let (fx, _, cx, cy) = camera
+        .intrinsics()
+        .ok_or("the photos' camera needs intrinsics")?;
+    if distortion {
+        port_camera.model = CameraModel::SimpleRadial;
+        port_camera.params = vec![fx, cx, cy, 0.0];
+    }
     let images = order
         .iter()
         .map(|&i| (photos[i].name.clone(), photos[i].features.keypoints.clone()))
@@ -307,7 +338,9 @@ pub fn reconstruct(
         "structure_less_registration_fallback=1".into(),
         "structure_less_min_verified=10".into(),
         "ba_refine_focal_length=1".into(),
-        "ba_refine_principal_point=1".into(),
+        format!("ba_refine_extra_params={}", u8::from(distortion)),
+        format!("ba_final_refine_lens={}", u8::from(distortion)),
+        format!("ba_refine_principal_point={}", u8::from(!distortion)),
         "ba_global_final_converge_min_frames=0".into(),
     ] {
         options
@@ -383,10 +416,16 @@ pub fn reconstruct(
             }
         })
         .collect();
-    let intrinsics = rec.camera(1).intrinsics().unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let lens = rec.camera(1).clone();
+    let intrinsics = match Undistort::new(&lens) {
+        Ok(u) => u.camera().intrinsics(),
+        Err(_) => lens.intrinsics(),
+    }
+    .ok_or("the solved camera has no intrinsics")?;
     Ok(Model {
         cameras,
         points,
+        lens,
         intrinsics,
     })
 }
@@ -438,22 +477,46 @@ pub fn colmap_name(name: &str) -> String {
 /// The model as a COLMAP text model, `[cameras.txt, images.txt,
 /// points3D.txt]`, for the photos at `width` x `height` pixels: the working
 /// size's intrinsics and keypoints scaled to it per axis, so the export can
-/// go with the photos at their own size. One PINHOLE camera (id 1); images
+/// go with the photos at their own size. One camera (id 1), as the photos are
+/// before undistortion: OPENCV with the lens's distortion, or PINHOLE if it
+/// has none to speak of; images
 /// numbered from 1 in registration order with every keypoint
 /// (`POINT3D_ID` -1 when it has no point); each point with its colour, its
 /// reprojection error at the working size and its track.
 pub fn colmap_text(model: &Model, photos: &[Photo], width: u32, height: u32) -> [String; 3] {
+    text_model(model, photos, width, height, None)
+}
+
+/// [`colmap_text`]; with `undistort`, the model of the undistorted photos.
+fn text_model(
+    model: &Model,
+    photos: &[Photo],
+    width: u32,
+    height: u32,
+    undistort: Option<&Undistort>,
+) -> [String; 3] {
     use std::fmt::Write;
     let (w0, h0) = photos.first().map_or((1, 1), |p| (p.width, p.height));
     let (sx, sy) = (width as f64 / w0 as f64, height as f64 / h0 as f64);
-    let (fx, fy, cx, cy) = model.intrinsics;
-    let cameras = format!(
-        "# CAMERA_ID MODEL WIDTH HEIGHT PARAMS[]\n1 PINHOLE {width} {height} {} {} {} {}\n",
+    let k = &model.lens.params[model.lens.model.extra_param_indices()];
+    let bent = undistort.is_none() && Undistort::new(&model.lens).is_ok_and(|u| !u.is_identity());
+    let (fx, fy, cx, cy) = match model.lens.intrinsics() {
+        Some(lens) if undistort.is_none() => lens,
+        _ => model.intrinsics,
+    };
+    let mut cameras = format!(
+        "# CAMERA_ID MODEL WIDTH HEIGHT PARAMS[]\n1 {} {width} {height} {} {} {} {}",
+        if bent { "OPENCV" } else { "PINHOLE" },
         fx * sx,
         fy * sy,
         cx * sx,
         cy * sy
     );
+    if bent {
+        let (k1, k2) = (k.first().unwrap_or(&0.0), k.get(1).unwrap_or(&0.0));
+        let _ = write!(cameras, " {k1} {k2} 0 0");
+    }
+    cameras.push('\n');
     // image id of each photo, point id (from 1) of each keypoint
     let mut image_id = vec![0usize; photos.len()];
     for (k, c) in model.cameras.iter().enumerate() {
@@ -483,6 +546,7 @@ pub fn colmap_text(model: &Model, photos: &[Photo], width: u32, height: u32) -> 
         let keypoints = &photos[c.index].features.keypoints;
         for (j, (p, id)) in keypoints.iter().zip(&point_of[c.index]).enumerate() {
             let sep = if j == 0 { "" } else { " " };
+            let p = undistort.and_then(|u| u.point(p)).unwrap_or(*p);
             let _ = write!(images, "{sep}{} {} {id}", p.x * sx, p.y * sy);
         }
         images.push('\n');
@@ -1120,8 +1184,25 @@ mod tests {
     /// every camera, where they were up to a similarity.
     #[test]
     fn synthetic_arc_is_reconstructed() {
+        arc_is_reconstructed(8, &[0.0, 0.0]);
+    }
+
+    /// The same arc, with more cameras, through a lens that bends the photos'
+    /// corners by some 10 px.
+    #[test]
+    fn synthetic_arc_through_a_lens_is_reconstructed() {
+        arc_is_reconstructed(12, &[-0.1, 0.065]);
+    }
+
+    fn arc_is_reconstructed(n_cams: usize, k: &[f64; 2]) {
         let (w, h, f) = (640u32, 480u32, 500.0);
         let camera = Camera::pinhole(1, w, h, f, f, 320.0, 240.0);
+        let lens = Camera {
+            model: CameraModel::Radial,
+            params: vec![f, 320.0, 240.0, k[0], k[1]],
+            ..camera.clone()
+        };
+        let bent = k[0] != 0.0;
         let mut seed = 7u32;
         let mut rnd = move || {
             seed ^= seed << 13;
@@ -1135,11 +1216,10 @@ mod tests {
         let descriptors: Vec<Vec<f32>> = (0..points.len())
             .map(|_| (0..128).map(|_| rnd() as f32).collect())
             .collect();
-        let n_cams = 8;
         let mut truth = Vec::new();
         let mut photos = Vec::new();
         for c in 0..n_cams {
-            let a = c as f64 * 0.35; // a 140 degree arc, 8 m out
+            let a = c as f64 * 2.45 / (n_cams - 1) as f64; // a 140 degree arc, 8 m out
             let centre = Vector3::new(8.0 * a.sin(), 0.3, -8.0 * a.cos());
             let forward = (-centre).normalize();
             let right = forward.cross(&Vector3::new(0.0, -1.0, 0.0)).normalize();
@@ -1154,7 +1234,10 @@ mod tests {
             let mut desc = Vec::new();
             for (p, d) in points.iter().zip(&descriptors) {
                 let q = r * (p - centre);
-                let (u, v) = (f * q.x / q.z + 320.0, f * q.y / q.z + 240.0);
+                let Some(Point2 { coords }) = lens.project(&q.into()) else {
+                    continue;
+                };
+                let (u, v) = (coords.x, coords.y);
                 if q.z > 0.1 && (0.0..w as f64).contains(&u) && (0.0..h as f64).contains(&v) {
                     keypoints.push(Point2::new(u, v));
                     desc.push(d.iter().map(|x| x + 0.01 * rnd() as f32).collect());
@@ -1203,10 +1286,33 @@ mod tests {
         }
         let json = model_json(&model, &photos);
         assert!(json.contains("\"cameras\"") && json.contains("cam7.png"));
+        if bent {
+            let got = &model.lens.params;
+            assert_eq!(model.lens.model, CameraModel::Radial);
+            for (i, tolerance) in [2.0, 1.0, 1.0, 5e-3, 1e-2].into_iter().enumerate() {
+                assert!((got[i] - lens.params[i]).abs() < tolerance, "{got:?}");
+            }
+        }
+        // the dense step's text model: undistorted keypoints that the points
+        // fall on through its pinhole camera
+        let undistort = Undistort::new(&model.lens).unwrap();
+        assert_eq!(undistort.is_identity(), !bent);
+        let [flat, ..] = text_model(&model, &photos, w, h, Some(&undistort));
+        assert!(flat.contains("\n1 PINHOLE 640 480 "));
+        for p in model.points.iter().take(100) {
+            for &(i, k) in &p.track {
+                let c = model.cameras.iter().find(|c| c.index == i).unwrap();
+                let r = Matrix3::from_fn(|a, b| c.rotation[a][b]);
+                let q = r * Vector3::from(p.xyz) + Vector3::from(c.translation);
+                let seen = undistort.camera().project(&q.into()).unwrap();
+                let at = undistort.point(&photos[i].features.keypoints[k]).unwrap();
+                assert!((seen - at).norm() < 0.5, "{seen} for {at}");
+            }
+        }
 
         // COLMAP text at twice the working size
         let [cams, images, points] = colmap_text(&model, &photos, 2 * w, 2 * h);
-        let (fx, fy, cx, cy) = model.intrinsics;
+        let (fx, fy, cx, cy) = model.lens.intrinsics().unwrap();
         let cam: Vec<f64> = cams
             .lines()
             .nth(1)
@@ -1215,11 +1321,11 @@ mod tests {
             .skip(4)
             .map(|v| v.parse().unwrap())
             .collect();
-        assert!(cams
-            .lines()
-            .nth(1)
-            .unwrap()
-            .starts_with("1 PINHOLE 1280 960 "));
+        assert!(cams.lines().nth(1).unwrap().starts_with(if bent {
+            "1 OPENCV 1280 960 "
+        } else {
+            "1 PINHOLE 1280 960 "
+        }));
         for (got, want) in cam.iter().zip([2.0 * fx, 2.0 * fy, 2.0 * cx, 2.0 * cy]) {
             assert!((got - want).abs() < 1e-9 * want.abs().max(1.0));
         }

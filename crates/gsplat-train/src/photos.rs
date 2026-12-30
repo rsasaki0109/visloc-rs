@@ -51,6 +51,7 @@ use crate::euroc::{
 };
 use crate::init::ColoredPoint;
 use crate::masks::{drop_masked_keypoints, ImageMasks};
+use crate::undistort::Undistort;
 
 /// Settings for [`build_photo_dataset`].
 #[derive(Debug, Clone)]
@@ -1810,55 +1811,6 @@ fn mean_reprojection(
     sum / count.max(1) as f64
 }
 
-/// The pinhole camera to undistort `lens`'s images to: its principal point
-/// and image size, and the shortest focal length (0.8 to 1.5 times the
-/// lens's) that leaves no pixel of the undistorted image without one of the
-/// photo to show. `None` if the lens bends no pixel by more than half of one.
-fn undistorted_camera(lens: &Camera) -> Result<Option<Camera>, EurocError> {
-    let (w, h) = (lens.width, lens.height);
-    let (fx, fy, cx, cy) = lens
-        .intrinsics()
-        .ok_or_else(|| EurocError::Camera("the mapper's camera has no intrinsics".into()))?;
-    let pinhole = |s: f64| Camera::pinhole(lens.id, w, h, s * fx, s * fy, cx, cy);
-    let border: Vec<Point2<f64>> = (0..w)
-        .flat_map(|x| [(x, 0), (x, h - 1)])
-        .chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]))
-        .map(|(x, y)| Point2::new(x as f64 + 0.5, y as f64 + 0.5))
-        .collect();
-    // Where in the photo the undistorted image's pixel comes from; a
-    // polynomial that has folded back shows another ray there.
-    let from = |flat: &Camera, px: &Point2<f64>| -> Option<Point2<f64>> {
-        let ray = flat.unit_ray_from_pixel(px)?;
-        let seen = lens.project(&Point3::from(ray))?;
-        let back = lens.unit_ray_from_pixel(&seen)?;
-        ((back - ray).norm() < 1e-6).then_some(seen)
-    };
-    let same = pinhole(1.0);
-    if border
-        .iter()
-        .all(|px| from(&same, px).is_some_and(|p| (p - px).norm() <= 0.5))
-    {
-        return Ok(None);
-    }
-    let fills = |flat: &Camera| {
-        border.iter().all(|px| {
-            from(flat, px)
-                .is_some_and(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= w as f64 && p.y <= h as f64)
-        })
-    };
-    (0..=140)
-        .map(|k| pinhole(0.8 + 0.005 * k as f64))
-        .find(fills)
-        .map(Some)
-        .ok_or_else(|| {
-            EurocError::Camera(format!(
-                "the lens solved ({:?}) is too distorted to undistort the photos; give it with \
-                 --camera, or solve without distortion (--no-lens-distortion)",
-                lens.params
-            ))
-        })
-}
-
 /// Undistort the working images `names` in `dir`, solved with the camera
 /// `lens`, in place, and the tracks' observations with them; returns the
 /// pinhole camera they then have. The images stay as they are if the lens
@@ -1870,25 +1822,16 @@ fn undistort_working_images(
     tracks: &mut [visloc_slam::SfmTrack],
     log: &mut dyn FnMut(&str),
 ) -> Result<Camera, EurocError> {
-    let (w, h) = (lens.width, lens.height);
-    let Some(flat) = undistorted_camera(lens)? else {
-        let (fx, fy, cx, cy) = lens.intrinsics().expect("checked by undistorted_camera");
-        log("lens: no distortion to speak of; the images stay as they are");
-        return Ok(Camera::pinhole(lens.id, w, h, fx, fy, cx, cy));
-    };
     let t = std::time::Instant::now();
-    // For each pixel, its place in the photo (pixel centres at integers).
-    let map: Vec<(f32, f32)> = (0..h)
-        .into_par_iter()
-        .flat_map_iter(|y| (0..w).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            flat.unit_ray_from_pixel(&Point2::new(x as f64 + 0.5, y as f64 + 0.5))
-                .and_then(|ray| lens.project(&Point3::from(ray)))
-                .map_or((x as f32, y as f32), |p| {
-                    ((p.x - 0.5) as f32, (p.y - 0.5) as f32)
-                })
-        })
-        .collect();
+    let undistort = Undistort::new(lens).map_err(|e| {
+        EurocError::Camera(format!(
+            "{e}; give the lens with --camera, or solve without distortion (--no-lens-distortion)"
+        ))
+    })?;
+    if undistort.is_identity() {
+        log("lens: no distortion to speak of; the images stay as they are");
+        return Ok(undistort.camera().clone());
+    }
     names.par_iter().try_for_each(|name| {
         let path = dir.join(name);
         let failed = |source| EurocError::Image {
@@ -1896,64 +1839,31 @@ fn undistort_working_images(
             source,
         };
         let photo = image::open(&path).map_err(failed)?;
-        // Alpha marks the pixels left out of training: one that any of the
-        // four pixels leaves out stays out.
         if photo.color().has_alpha() {
-            let photo = photo.into_rgba8();
-            image::RgbaImage::from_fn(w, h, |x, y| {
-                let (u, v) = map[(y * w + x) as usize];
-                let mut p = bilinear(&photo, u, v);
+            // Alpha marks the pixels left out of training: one that any of
+            // the four pixels leaves out stays out.
+            let mut flat = undistort.image(&photo.into_rgba8());
+            for p in flat.pixels_mut() {
                 p[3] = if p[3] == 255 { 255 } else { 0 };
-                p
-            })
-            .save(&path)
+            }
+            flat.save(&path)
         } else {
-            let photo = photo.into_rgb8();
-            image::RgbImage::from_fn(w, h, |x, y| {
-                let (u, v) = map[(y * w + x) as usize];
-                bilinear(&photo, u, v)
-            })
-            .save(&path)
+            undistort.image(&photo.into_rgb8()).save(&path)
         }
         .map_err(failed)
     })?;
     for (_, _, px) in tracks.iter_mut().flat_map(|t| &mut t.observations) {
-        if let Some(p) = lens
-            .unit_ray_from_pixel(px)
-            .and_then(|ray| flat.project(&Point3::from(ray)))
-        {
+        if let Some(p) = undistort.point(px) {
             *px = p;
         }
     }
     log(&format!(
         "lens: undistorted {} images to a pinhole camera, focal {:.1} px ({:.1} s)",
         names.len(),
-        flat.params[0],
+        undistort.camera().params[0],
         t.elapsed().as_secs_f64()
     ));
-    Ok(flat)
-}
-
-/// `img` at (`u`, `v`) between its pixels (their centres at integers), the
-/// border's repeated outside.
-fn bilinear<P: image::Pixel<Subpixel = u8>>(
-    img: &image::ImageBuffer<P, Vec<u8>>,
-    u: f32,
-    v: f32,
-) -> P {
-    let u = u.clamp(0.0, (img.width() - 1) as f32);
-    let v = v.clamp(0.0, (img.height() - 1) as f32);
-    let (x, y) = (u as u32, v as u32);
-    let (x1, y1) = ((x + 1).min(img.width() - 1), (y + 1).min(img.height() - 1));
-    let (a, b) = (u - x as f32, v - y as f32);
-    let mut out = *img.get_pixel(x, y);
-    let corners = [(x, y), (x1, y), (x, y1), (x1, y1)].map(|(x, y)| img.get_pixel(x, y).channels());
-    for (k, o) in out.channels_mut().iter_mut().enumerate() {
-        let [p, q, r, s] = corners.map(|c| c[k] as f32);
-        let top = p + a * (q - p);
-        *o = (top + b * (r + a * (s - r) - top)).round() as u8;
-    }
-    out
+    Ok(undistort.camera().clone())
 }
 
 /// A chunk of `count` images' features from `vl.extract_batch`'s `batch`, the

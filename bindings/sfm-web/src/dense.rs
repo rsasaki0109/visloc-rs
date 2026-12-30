@@ -15,7 +15,9 @@ use visloc_mvs::{
     dem, georeference, orthophoto, Dem, Fix, GroundFrame, Orthophoto, RasterOptions, View,
 };
 
-use crate::{colmap_text, Model, Photo};
+use visloc_gsplat_train::undistort::Undistort;
+
+use crate::{text_model, Model, Photo};
 
 /// How the dense step runs.
 #[derive(Debug, Clone)]
@@ -78,13 +80,14 @@ fn prepare(
     }
     let (w, h) = photos.first().map_or((1, 1), |p| (p.width, p.height));
     // The COLMAP export at the working size lists the registered photos in
-    // registration order; the images follow that order.
-    let [cameras, images_txt, points] = colmap_text(model, photos, w, h);
+    // registration order; the images follow that order. Both undistorted.
+    let undistort = Undistort::new(&model.lens)?;
+    let [cameras, images_txt, points] = text_model(model, photos, w, h, Some(&undistort));
     let sparse = parse_text_model(&cameras, &images_txt, &points).map_err(|e| e.to_string())?;
     let registered: Vec<RgbImage> = model
         .cameras
         .iter()
-        .map(|c| images[c.index].clone())
+        .map(|c| undistort.image(&images[c.index]))
         .collect();
     let ws_options = WorkspaceOptions {
         max_image_size: Some(options.max_image_size),
