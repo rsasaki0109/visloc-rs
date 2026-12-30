@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three";
 import { detectDevice, loadCalibration, saveCalibration, clearCalibration, defaultCalibration, intrinsics, IMU_DEFAULT } from "./profiles.js";
 import { recordingBlob } from "./recording.js";
+import { describeDevice as describeResultDevice, duration, showCard } from "./result-card.js";
 import { SplatSession, ENOUGH as SPLAT_ENOUGH, available as splatAvailable } from "./splat.js";
 import { emit, flush, sessionId, environment, enabled as telemetryOn, hasServer, text } from "./telemetry.js";
 
@@ -762,12 +763,13 @@ function onSplat(state, info) {
     toast("Tracking was lost: the splat starts over. Move slowly.", 4000);
   } else if (state === "train") {
     $("b-splat").textContent = "Enough";
-    $("b-more").hidden = true;
+    $("b-more").hidden = $("b-card").hidden = true;
     setStatus("init", "Training the splat", "");
   } else if (state === "done") {
     setStatus("track", "Splat", "");
     $("b-splat").textContent = "Save";
     $("b-more").hidden = !splat.canMore;
+    $("b-card").hidden = false;
   } else if (state === "error" && !running) {
     setStatus("error", "No splat", "");
     $("b-splat").hidden = true;
@@ -782,13 +784,38 @@ function saveSplat() {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
+/** A picture of the splat, this phone and what it took, to post. */
+async function splatCard() {
+  const { info, state } = splat;
+  if (state !== "done") return;
+  $("b-card").disabled = true;
+  try {
+    const [picture, about] = await Promise.all([splat.picture(), describeResultDevice(device.platform === "other" ? "" : device.label)]);
+    await showCard({
+      picture,
+      device: about,
+      headline: `${info.keyframes} photos to 3D in ${duration(info.ms)}`,
+      rows: [
+        ["Input", `${info.keyframes} photos at ${info.size.join(" × ")}, ${demo ? "a recorded walk" : "filmed live"}`],
+        ["Training", `${info.steps.toLocaleString("en")} steps in ${duration(info.ms)}`],
+        ["Result", `${info.gaussians.toLocaleString("en")} gaussians`],
+        ...(demo ? [["Recording", "ADVIO (Cortés et al., ECCV 2018), CC BY-NC 4.0"]] : []),
+      ],
+      url: "rsasaki0109.github.io/visloc-rs/slam",
+    });
+  } finally {
+    $("b-card").disabled = false;
+  }
+}
+
 function closeSplat() {
   if (!splat) return;
   splat.close();
   splat = null;
   $("splat-text").hidden = true;
   $("b-splat").hidden = false;
-  $("b-more").hidden = true;
+  $("b-more").hidden = $("b-card").hidden = true;
+  $("b-card").disabled = false; // it may close with its picture asked for
   $("b-splat").textContent = "Splat";
   $("b-splat").setAttribute("aria-pressed", "false");
   for (const id of ["b-reset", "b-imu", "b-rec", "b-map", "b-set"]) $(id).hidden = false;
@@ -1690,7 +1717,7 @@ requestAnimationFrame(loop);
 // A tab the phone resumes keeps the code it loaded: after a deploy it would
 // run the old build (an iPhone hit an error already fixed that way). When
 // the page comes back with the files changed, it reloads.
-const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./splat.js", "./splat-worker.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
+const BUILD_FILES = ["./", "./app.js", "./worker.js", "./profiles.js", "./splat.js", "./splat-worker.js", "./result-card.js", "./pkg/visloc_wasm_bg.wasm", "./pkg-mt/visloc_wasm_bg.wasm"];
 const buildStamp = () =>
   Promise.all(BUILD_FILES.map((f) => fetch(f, { method: "HEAD", cache: "no-store" }).then((r) => r.headers.get("last-modified") ?? "")))
     .then((stamps) => stamps.join("|"))
@@ -2071,6 +2098,7 @@ $("b-splat").onclick = () => {
   else if (splat.state === "done") saveSplat();
 };
 $("b-more").onclick = () => splat?.more();
+$("b-card").onclick = splatCard;
 $("b-rec").onclick = () => (recording ? finishRecording() : startRecording());
 $("b-map").onclick = () => {
   mapVisible = !mapVisible;

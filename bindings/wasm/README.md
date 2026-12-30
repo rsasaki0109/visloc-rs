@@ -45,7 +45,9 @@ of poses, focal length and points; no SfM) and trains a fresh splat for about
 With fewer than 20 keyframes the first tap on **Finish** asks for more, and
 losing the tracking starts the splat over; with more, it can be finished.
 **Train more** goes on with the finished splat for as long again, as often as
-wanted.
+wanted. **Result card** makes one picture of the splat, the device and what it
+took, to share, copy or save (`result-card.js`, also on the `sfm/` page). The
+browser does not tell a device's exact name, so the card has a field for it.
 `?splat-size=`, `?splat-max=` and `?splat-seconds=` set the training images'
 long side (480), the most gaussians (60000) and the final training's length.
 Measurements: `docs/web-wasm-sfm_plan.md` §9. `web/card.jpg` is the picture

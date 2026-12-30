@@ -131,7 +131,7 @@ pub(crate) mod web {
     use crate::live::WorldToCamera;
     use nalgebra::{Matrix3, Vector2};
     use visloc_gsplat_core::{ply, splat};
-    use visloc_gsplat_render::{GpuContext, Present, Renderer};
+    use visloc_gsplat_render::{read_many_async, GpuContext, Present, Renderer};
     use visloc_gsplat_train::config::TrainConfig;
     use visloc_gsplat_train::trainer::Trainer;
     use wasm_bindgen::prelude::*;
@@ -517,6 +517,27 @@ pub(crate) mod web {
             let small = splat::encode_splat(&scene).map_err(err)?;
             out.push(&js_sys::Uint8Array::from(&small[..]));
             Ok(out)
+        }
+
+        /// The picture `render` last drew of a finished or paused run, as
+        /// `width` x `height` RGBA bytes.
+        pub async fn picture(&self) -> Result<Vec<u8>, JsValue> {
+            let r = self
+                .viewer
+                .as_ref()
+                .ok_or_else(|| err("the splat is not finished"))?;
+            let ctx = r.context();
+            let len = self.width as usize * self.height as usize * 12;
+            let words = read_many_async(&ctx.device, &ctx.queue, &[(r.output(), len)])
+                .await
+                .map_err(err)?;
+            Ok(words[0]
+                .chunks_exact(3)
+                .flat_map(|p| {
+                    let c = |v: u32| (f32::from_bits(v).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    [c(p[0]), c(p[1]), c(p[2]), 255]
+                })
+                .collect())
         }
 
         /// Go on with a paused run, once `set_total` has made it longer;

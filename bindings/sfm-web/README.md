@@ -41,6 +41,9 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
     exactly that many. **Stop here** ends it with what there is. A device too
     slow for 400 steps in the time goes over it.
   - *Saves* `splat.ply` (3DGS PLY) and `splat.splat`.
+  - *Result card*: one picture of the splat, the device and the times, to
+    share, copy or save (`bindings/wasm/web/result-card.js`, copied by
+    `build.sh`).
   - *Quality*: on the courtyard sample, every 8th photo held out, the same
     code natively (`examples/photos.rs --splat 1200`) reaches 23.8 dB with
     50,165 gaussians at 480 x 320. The schedule
