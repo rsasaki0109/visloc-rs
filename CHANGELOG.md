@@ -32,6 +32,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- Loading a saved Basalt map checks it against its own images
+  (`visloc_basalt::mapper::map_reprojection`, `SavedBasaltMap::problem`) and warns when
+  its landmarks do not reproject onto their observations, as in maps saved with the
+  wrong lens described under Fixed. `visloc_map_localize_node` repeats the warning on
+  `/diagnostics` (`map_problem`). Localization itself is unchanged.
 - Room map (`docs/room_map.md`): `visloc_objects::RoomMapper` turns poses,
   feature tracks and named boxes of a walk through a room into the things in
   it, each once, with place and size; `examples/objects_room_map.rs` runs it

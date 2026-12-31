@@ -32,7 +32,7 @@ use nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use serde_json::{json, Value};
 use visloc_basalt::contrast::LocalContrast;
 use visloc_basalt::mapper::features::MAPPING_QUALITY_LEVEL;
-use visloc_basalt::mapper::{localization_camera_id, LocalizationMapExport};
+use visloc_basalt::mapper::{localization_camera_id, map_reprojection, LocalizationMapExport};
 use visloc_basalt::smoothing::GaussianSmoothing;
 use visloc_basalt::BasaltCalibration;
 use visloc_basalt::RawU16Image;
@@ -394,6 +394,9 @@ pub fn load(map_dir: &Path) -> Result<SavedMap, Box<dyn std::error::Error>> {
     // each landmark's (its TRACK[]) from them, so a map written back keeps
     // its tracks.
     let mut map = provider.visual_map().clone();
+    if let Some(problem) = map_reprojection(&map).and_then(|check| check.problem()) {
+        eprintln!("WARNING: {}: {problem}", map_dir.display());
+    }
     let mut tracks = std::collections::HashMap::<u64, Vec<Observation>>::new();
     for keyframe in map.keyframes.values() {
         for observation in &keyframe.observations {

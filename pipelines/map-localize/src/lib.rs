@@ -43,7 +43,8 @@ use nalgebra::{Quaternion as NaQuaternion, UnitQuaternion, Vector3};
 use visloc_basalt::contrast::LocalContrast;
 use visloc_basalt::mapper::features::{detect_keypoints_mapping_with, MAPPING_QUALITY_LEVEL};
 use visloc_basalt::mapper::{
-    compute_angles, compute_descriptors, localization_camera_id, orb_descriptor_to_f32,
+    compute_angles, compute_descriptors, localization_camera_id, map_reprojection,
+    orb_descriptor_to_f32,
 };
 use visloc_basalt::smoothing::GaussianSmoothing;
 use visloc_basalt::RawU16Image;
@@ -265,6 +266,14 @@ pub struct SavedBasaltMap {
     pub feature_quality_level: Option<f32>,
 }
 
+impl SavedBasaltMap {
+    /// Why the map's fixes cannot be trusted, if so: its landmarks do not
+    /// reproject onto its own images ([`map_reprojection`]).
+    pub fn problem(&self) -> Option<String> {
+        map_reprojection(&self.map)?.problem()
+    }
+}
+
 fn se3_from_json(value: &serde_json::Value) -> Option<SE3> {
     let numbers = |key: &str| -> Option<Vec<f64>> {
         value
@@ -282,7 +291,8 @@ fn se3_from_json(value: &serde_json::Value) -> Option<SE3> {
     ))
 }
 
-/// Loads `<map_dir>/{map.json, sparse/, landmark_descriptors.txt}`.
+/// Loads `<map_dir>/{map.json, sparse/, landmark_descriptors.txt}`. Check the
+/// result with [`SavedBasaltMap::problem`].
 pub fn load_basalt_map(map_dir: &Path) -> Result<SavedBasaltMap, String> {
     let summary_path = map_dir.join("map.json");
     let summary: serde_json::Value = serde_json::from_str(
@@ -2862,6 +2872,7 @@ mod tests {
         fs::write(&summary_path, summary.to_string()).expect("map.json");
         assert!(load_basalt_map(&dir).is_err());
         fs::remove_dir_all(&dir).expect("cleanup");
+        assert_eq!(map.problem(), None);
         assert_eq!(map.local_contrast, None);
         assert_eq!(map.feature_smoothing, None);
         assert_eq!(map.feature_quality_level, None);

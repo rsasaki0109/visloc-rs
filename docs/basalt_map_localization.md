@@ -661,6 +661,26 @@ again.** With default settings:
 
 The published numbers on this page are EuRoC's and do not change.
 
+**Loading a map now checks this.** Every tool that loads a saved map (the
+offline demos, `visloc_map_localize_node` and its server, the Copper task)
+projects the landmarks into the map's own images, and warns when the median
+error of a camera's landmarks, taken in four rings around the image centre, is
+above 2 px in any ring. The node also puts the warning on every `/diagnostics`
+message (`map_problem`, level WARN). It keeps localizing: this is a warning,
+not a stop.
+
+| map | median error | worst ring | warns |
+| --- | ---: | ---: | --- |
+| MH_01 (two maps) | 0.47-0.48 px | 0.49-0.50 px | no |
+| TUM-VI room1 (two maps) | 0.48-0.51 px | 0.64-0.67 px | no |
+| simulated warehouse and room (three maps) | 0.33-0.39 px | 0.34-0.42 px | no |
+| room1 with the old lens, rebuilt from the old formula | 4.54 px | 7.92 px | **yes** |
+
+It finds a wrong lens, or poses wrong in most images. It does not find a map
+that is bent but consistent with itself, or a few wrong images. It has been
+tried on images up to 752 px wide; the limit is in pixels, so a sound map of
+much larger images would lie closer to it.
+
 **The Depot's settings on real images.** `--match-recent-keyframes 2` for the
 map, and the looser localization settings ("street": `--projection-fresh-s 60
 --projection-fresh-m 15 --projection-radius-px 40 --max-hamming 90
