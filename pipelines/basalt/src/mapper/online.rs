@@ -3212,9 +3212,9 @@ fn fit_rigid_ransac(pairs: &[(Vector3<f64>, Vector3<f64>)]) -> Option<(SE3, usiz
 /// Bundle adjustment leaves these four degrees of freedom free, as upstream
 /// Basalt does: no factor sees them, so a step along them costs nothing and
 /// is accepted however long it is. One nearly degenerate point can cost the
-/// normal equations their precision, and the solve then
-/// moves the whole map by tens of metres without changing its shape. Roll and
-/// pitch are left as optimized, since gravity makes them observable.
+/// normal equations their precision, and the solve then moves the whole map by
+/// tens of metres without changing its shape. Roll and pitch are left as
+/// optimized, since gravity makes them observable.
 /// Landmarks are stored relative to their host keyframe and follow it.
 fn hold_gauge(
     poses: &mut std::collections::BTreeMap<u64, SE3>,
