@@ -129,6 +129,20 @@ pub fn odom_fix_msg(
     msg
 }
 
+/// Marks the diagnostics of a node whose map is inconsistent
+/// (`SavedBasaltMap::problem`): at least WARN, the problem first in the
+/// message, and `map_problem` among the values.
+pub fn flag_map_problem(diagnostics: &mut DiagnosticArray, problem: &str) {
+    for status in &mut diagnostics.status {
+        status.level = status.level.max(DiagnosticStatus::WARN);
+        status.message = format!("{problem}; {}", status.message);
+        status.values.push(KeyValue {
+            key: "map_problem".into(),
+            value: problem.into(),
+        });
+    }
+}
+
 /// `diagnostic_msgs/DiagnosticArray` for one localization attempt.
 pub fn map_diagnostics_msg(
     fix: &Fix,
@@ -292,6 +306,27 @@ mod tests {
             &PoseIntegrityConfig::default(),
         )
         .expect("integrity")
+    }
+
+    #[test]
+    fn a_map_problem_is_a_warning_on_every_message() {
+        let mut fix = Fix::failed(String::new());
+        fix.map_from_body = Some(offset());
+        let map_pose = MapPose {
+            stamp_ns: 0,
+            map_from_body: offset(),
+            map_from_odom: offset(),
+            seconds_since_fix: 0.0,
+            metres_since_fix: 0.0,
+        };
+        let mut diagnostics =
+            map_diagnostics_msg(&fix, Time::default(), Some(&map_pose), 0, "node");
+        assert_eq!(diagnostics.status[0].level, DiagnosticStatus::OK);
+        flag_map_problem(&mut diagnostics, "bad map");
+        let status = &diagnostics.status[0];
+        assert_eq!(status.level, DiagnosticStatus::WARN);
+        assert!(status.message.starts_with("bad map; localized with"));
+        assert!(status.values.iter().any(|kv| kv.key == "map_problem"));
     }
 
     #[test]

@@ -230,6 +230,94 @@ pub fn fit_opencv_fisheye(camera: &DoubleSphereCamera) -> Option<FisheyeFit> {
     })
 }
 
+/// Median reprojection error (px) of a map's landmarks in its own images
+/// above which [`MapReprojection::problem`] calls the map inconsistent. Sound
+/// maps lie at 0.3 to 0.5 px; one saved with a wrong lens lay at 4.5 px.
+pub const MAX_MEDIAN_REPROJECTION_PX: f64 = 2.0;
+/// Rings around the principal point checked apart, so that a lens wrong only
+/// near the image's edge is found too.
+const REPROJECTION_RINGS: usize = 4;
+/// Observations a camera's ring needs to be judged.
+const MIN_RING_OBSERVATIONS: usize = 100;
+
+/// How well a saved map's landmarks reproject onto their own observations
+/// ([`map_reprojection`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MapReprojection {
+    pub observations: usize,
+    /// Median error over all observations, in pixels; infinite when most of
+    /// the landmarks do not project into the image that observed them.
+    pub median_px: f64,
+    /// The camera whose worst ring around the principal point has the
+    /// largest median error, and that error.
+    pub worst_camera_id: u64,
+    pub worst_ring_px: f64,
+}
+
+impl MapReprojection {
+    /// Why the map should not be trusted, if so: the median error of a ring
+    /// is above [`MAX_MEDIAN_REPROJECTION_PX`].
+    pub fn problem(&self) -> Option<String> {
+        (self.worst_ring_px > MAX_MEDIAN_REPROJECTION_PX).then(|| {
+            format!(
+                "the map does not fit its own images: camera {}'s landmarks lie {:.1} px from \
+                 where it saw them ({:.1} px over the map; a sound map has under 1 px). Its camera \
+                 or poses are wrong and so will be the fixes; save the map again",
+                self.worst_camera_id, self.worst_ring_px, self.median_px
+            )
+        })
+    }
+}
+
+/// Projects every landmark of a saved map into the images that observed it
+/// and compares it with the observation. This needs nothing but the map, and
+/// finds a wrong camera model, wrong image poses or mixed-up files. `None`
+/// when no camera has enough observations to tell.
+pub fn map_reprojection(map: &VisualMap) -> Option<MapReprojection> {
+    let mut rings: BTreeMap<(u64, usize), Vec<f64>> = BTreeMap::new();
+    for keyframe in map.keyframes.values() {
+        let frame = &keyframe.frame;
+        let (Some(pose), Some(camera)) = (&frame.pose, map.cameras.get(&frame.camera_id)) else {
+            continue;
+        };
+        let center = Point2::new(
+            f64::from(camera.width) / 2.0,
+            f64::from(camera.height) / 2.0,
+        );
+        let half_diagonal = center.coords.norm().max(1.0);
+        for observation in &keyframe.observations {
+            let Some(landmark) = map.landmarks.get(&observation.landmark_id) else {
+                continue;
+            };
+            let error = camera
+                .project(&pose.transform_world_point(&landmark.position))
+                .map_or(f64::INFINITY, |pixel| (pixel - observation.xy).norm());
+            let radius = (observation.xy - center).norm() / half_diagonal;
+            let ring = ((radius * REPROJECTION_RINGS as f64) as usize).min(REPROJECTION_RINGS - 1);
+            rings
+                .entry((frame.camera_id, ring))
+                .or_default()
+                .push(if error.is_nan() { f64::INFINITY } else { error });
+        }
+    }
+    let median = |errors: &mut [f64]| {
+        let middle = errors.len() / 2;
+        *errors.select_nth_unstable_by(middle, f64::total_cmp).1
+    };
+    let (worst_camera_id, worst_ring_px) = rings
+        .iter_mut()
+        .filter(|(_, errors)| errors.len() >= MIN_RING_OBSERVATIONS)
+        .map(|(&(camera_id, _), errors)| (camera_id, median(errors)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let mut all = rings.into_values().flatten().collect::<Vec<_>>();
+    Some(MapReprojection {
+        observations: all.len(),
+        median_px: median(&mut all),
+        worst_camera_id,
+        worst_ring_px,
+    })
+}
+
 impl NfrMapper {
     /// Exports the current map for localization; see the module
     /// documentation.
@@ -422,6 +510,86 @@ mod tests {
                 "({x}, {y}) -> {projected}"
             );
         }
+    }
+
+    /// A map of one camera at the origin that saw `landmarks` where
+    /// `observed_with` projects them, saved with `saved`.
+    fn one_image_map(observed_with: &Camera, saved: &Camera) -> VisualMap {
+        let mut map = VisualMap::new();
+        map.cameras.insert(1, saved.clone());
+        let mut frame = Frame::new(1, 1);
+        frame.pose = Some(Pose {
+            world_to_camera: visloc_core::geometry::SE3::identity(),
+        });
+        let mut observations = Vec::new();
+        for index in 0..2000_usize {
+            let (x, y) = ((index % 50) as f64 - 24.5, (index / 50) as f64 - 19.5);
+            let point = Point3::new(x * 0.1, y * 0.1, 1.0);
+            let xy = observed_with.project(&point).expect("projects");
+            frame.keypoints.push(xy);
+            observations.push(Observation {
+                frame_id: 1,
+                landmark_id: index as u64,
+                keypoint_index: index,
+                xy,
+            });
+            map.landmarks
+                .insert(index as u64, Landmark::new(index as u64, point));
+        }
+        map.keyframes.insert(
+            1,
+            Keyframe {
+                frame,
+                observations,
+            },
+        );
+        map
+    }
+
+    #[test]
+    fn map_reprojection_finds_a_wrong_lens() {
+        let fisheye = |params: [f64; 8]| Camera {
+            id: 1,
+            model: CameraModel::OpenCvFisheye,
+            width: 512,
+            height: 512,
+            params: params.to_vec(),
+        };
+        let camera = DoubleSphereCamera::new(
+            158.286, 158.274, 254.961, 256.889, -0.17213, 0.59312, 512, 512,
+        )
+        .expect("camera");
+        let right = fisheye(fit_opencv_fisheye(&camera).expect("fit").params);
+        // The lens maps were saved with when the fit ignored `ξ`.
+        let wrong = fisheye([
+            158.286,
+            158.2743,
+            254.961,
+            256.889,
+            0.501628955,
+            -0.366533929,
+            0.10445812,
+            -0.010516563,
+        ]);
+        let sound = map_reprojection(&one_image_map(&right, &right)).expect("observations");
+        assert_eq!(sound.observations, 2000);
+        assert!(sound.worst_ring_px < 1e-6);
+        assert_eq!(sound.problem(), None);
+
+        let broken = map_reprojection(&one_image_map(&right, &wrong)).expect("observations");
+        assert!(broken.median_px > 2.0, "{broken:?}");
+        let problem = broken.problem().expect("a problem");
+        assert!(problem.contains("save the map again"), "{problem}");
+
+        // Wrong only toward the edge of the image: the median over the map
+        // stays low, the outer rings' does not.
+        let mut edge = right.clone();
+        edge.params[7] += 0.004;
+        let edge = map_reprojection(&one_image_map(&right, &edge)).expect("observations");
+        assert!(edge.median_px < 2.0, "{edge:?}");
+        assert!(edge.problem().is_some(), "{edge:?}");
+
+        assert_eq!(map_reprojection(&VisualMap::new()), None);
     }
 
     /// A calibration with `ξ != 0` (TUM-VI's 512 x 512 cam0): keeping its

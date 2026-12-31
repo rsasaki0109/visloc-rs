@@ -70,6 +70,12 @@ fn run() -> Result<(), String> {
     options.no_global_with_prior = args.iter().any(|a| a == "--no_global_with_prior");
 
     let map = load_basalt_map(&map_dir)?;
+    if let Some(problem) = map.problem() {
+        eprintln!(
+            "visloc_map_localize_server: WARNING: {}: {problem}",
+            map_dir.display()
+        );
+    }
     let localizer = MapLocalizer::new(map, camera, &options)?;
     let imu_from_camera = localizer
         .map()

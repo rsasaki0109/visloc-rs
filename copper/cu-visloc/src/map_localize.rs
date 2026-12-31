@@ -132,6 +132,9 @@ impl MapLocalizeSession {
         options: SessionOptions,
     ) -> Result<Self, String> {
         let map = load_basalt_map(map_dir)?;
+        if let Some(problem) = map.problem() {
+            eprintln!("cu-visloc: WARNING: {}: {problem}", map_dir.display());
+        }
         let localizer = MapLocalizer::new(map, options.camera, localize)?;
         Ok(Self {
             localizer: Arc::new(localizer),
