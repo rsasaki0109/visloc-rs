@@ -638,6 +638,62 @@ map node's latched `map_cloud` shows the map's landmarks. Details in
 
 ![RViz during MH_02 in the MH_01 map: the map's landmarks, the VIO path and the map pose](assets/ros2_map_localization_rviz.png)
 
+## On another lens: TUM-VI rooms
+
+One map from `room1` (handheld 512 x 512 stereo with a very wide fisheye),
+queried with `room2`, `room3` and `room4`, scored against the motion capture
+through room1's alignment. Measured 2026-12-31, every 5th image, correcting
+each query's recorded VIO.
+
+**A bug this found.** A saved map's landmarks lay up to 9.4 px (p99; 4.5 px
+median) from their own observations. `--save-map` turns Basalt's Double Sphere camera
+into COLMAP's `OPENCV_FISHEYE`, and kept the focal length, which is right only
+for `ξ = 0`. EuRoC's calibration here has that, so nothing showed; TUM-VI's `ξ`
+is -0.17. The fit now divides the focal length by `1 + ξ` (0.01 px off at
+most, from 8.7 px). **A map saved before with `ξ != 0` has to be saved
+again.** With default settings:
+
+| query on room1 | localized, before | after | fix error p50 / max, before | after |
+| --- | ---: | ---: | --- | --- |
+| room2 | 86 of 579 | 208 of 578 | 30.6 / 75.9 cm | **1.1 / 4.0 cm** |
+| room3 | 94 of 567 | 163 of 567 | 26.9 / 61.7 cm | **1.0 / 4.9 cm** |
+| room4 | 103 of 447 | 292 of 447 | 31.2 / 69.4 cm | **1.1 / 9.2 cm** |
+
+The published numbers on this page are EuRoC's and do not change.
+
+**The Depot's settings on real images.** `--match-recent-keyframes 2` for the
+map, and the looser localization settings ("street": `--projection-fresh-s 60
+--projection-fresh-m 15 --projection-radius-px 40 --max-hamming 90
+--reprojection-px 5 --min-inliers 20`) that closed the gaps in a
+[simulated warehouse](navigation.md#a-view-mostly-blocked-the-stop-gate).
+Localized images, and the longest way without a fix:
+
+| query | default | street | street, map with recent keyframes | largest fix error, default / street / street + map |
+| --- | ---: | ---: | ---: | --- |
+| room2 | 208 of 578, 42.6 m | 481, 2.2 m | **529, 1.7 m** | 4 / 10 / 7 cm |
+| room3 | 163 of 567, 73.0 m | 444, 4.1 m | **488, 2.3 m** | 5 / 8 / 5 cm |
+| room4 | 292 of 447, 3.0 m | 384, 1.2 m | **397, 1.2 m** | 9 / 9 / 8 cm |
+| MH_02 | 597 of 609, 0.8 m | 607, 0.4 m | 607, 0.4 m | 8 / 11 / 6 cm |
+| MH_03 | 300 of 541, 59.7 m | 315, 37.2 m | 315, 37.2 m | 15 / 18 / 35 cm |
+| MH_04 | 48 of 795, 75.0 m | 70, 58.1 m | 72, 58.4 m | 17 / 29 / 52 cm |
+| MH_05 | 60 of 845, 64.5 m | 96, 56.9 m | 97, 57.4 m | 11 / 81 / 44 cm |
+
+- **Where the map covers the place** (the rooms, MH_02) the settings localize
+  more images and no fix is more than 11 cm off.
+- **Where it does not** (much of MH_03 to MH_05) they add few fixes and some
+  wrong ones: 5 fixes more than 25 cm off with the default map and 7 with the
+  other, against none by default. The correction rejected all 5, but used 3 of
+  the 7, up to 44 cm off. Dropping one of the settings at a time did not remove
+  them. Keep the defaults for a robot that leaves its map.
+- **Holes in the map.** `--match-recent-keyframes 2` cut room1's images
+  without landmarks from 196 to 85 of 1,028, and MH_01's from 14 to 0 of
+  1,132, at the same trajectory error (1.1 and 1.5 cm) and building time.
+- **After a jump.** With the odometry shifted by 2 m half way (default map),
+  the pose was back within 0.3 m after 0.5 s on MH_02 with either setting,
+  and after 1.9, 54.3 and 16.6 s (default) or 0.9, 47.0 and 4.1 s (street) on
+  room2, 3 and 4. On room3 the street settings also accepted one fix 1.9 m
+  off: near a wrong prediction, a looser search can confirm it.
+
 ## Merging maps of several flights
 
 How many images localize is set mostly by how much of the query flight the

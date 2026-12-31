@@ -323,6 +323,12 @@ All notable changes to `visloc-rs` will be documented here.
   position and yaw free, and one nearly degenerate point could make a solve
   move the whole map, its shape unchanged, by tens of metres (254 m in a
   simulated drone flight).
+- Maps saved by `basalt_euroc_online_slam_demo --save-map` from a Double Sphere camera
+  with `ξ != 0` (TUM-VI, Newer College; not EuRoC's calibration here) had a wrong lens:
+  `fit_opencv_fisheye` kept the focal length instead of dividing it by `1 + ξ`, up to
+  8.7 px off. Localizing TUM-VI's room2 to room4 in room1's map, the median fix error
+  falls from 27-31 cm to 1.0-1.1 cm, and 1.7 to 2.8 times as many images localize. Save such maps
+  again (docs/basalt_map_localization.md).
 - Floor plan page (`/plan/`): pointed at a curtain or a bare wall, with nothing
   to follow, the position ran off for metres on the motion sensors alone. After
   a second it now stops where it last saw something and asks to go back there.
