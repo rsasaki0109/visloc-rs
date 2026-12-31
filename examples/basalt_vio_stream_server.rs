@@ -106,9 +106,10 @@
 //! while the optimization ran keep their VIO pose in the mapper, so only the
 //! optimized ones are used.
 //!
-//! The mapper leaves the gauge free (as upstream Basalt does): its whole map
-//! can drift in position and yaw away from the VIO world. So the correction
-//! is taken back to the VIO world at the mapper's first keyframe: with
+//! Bundle adjustment leaves the gauge free (as upstream Basalt does): the
+//! whole map can move in position and yaw away from the VIO world. The online
+//! mapper puts it back at its first keyframe after every optimization, and
+//! the correction is taken back to the VIO world there too: with
 //! `G` the yaw and translation of `T_vio(0) * T_mapper(0)^-1` (gravity is
 //! observable, so roll and pitch are left to the mapper), the answer is
 //! `G * C * T_vio`.

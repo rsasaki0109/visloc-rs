@@ -45,7 +45,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use nalgebra::{Matrix3, Point3, Vector3};
+use nalgebra::{Matrix3, Point3, UnitQuaternion, Vector3};
 use rayon::prelude::*;
 use thiserror::Error;
 use visloc_core::geometry::SE3;
@@ -2621,6 +2621,11 @@ impl OnlineNfrMapper {
                 local.final_cost
             );
         }
+        hold_gauge(
+            &mut self.mapper.frame_poses,
+            &mut self.mapper.frame_velocities,
+            &self.reference_poses,
+        );
         Ok((first_optimize, filter, second_optimize))
     }
 
@@ -2681,9 +2686,16 @@ impl OnlineNfrMapper {
     /// Only poses present in the snapshot are overwritten -- a keyframe
     /// detected *after* the snapshot was taken keeps its live incremental
     /// pose estimate rather than being touched by a solve that never saw
-    /// it. `optimizer_state` (lambda/lambda_vee) is always taken from the
+    /// it. The result is first moved back to the VIO world ([`hold_gauge`]),
+    /// where those later keyframes are.
+    /// `optimizer_state` (lambda/lambda_vee) is always taken from the
     /// background result so the next job's warm start continues from it.
-    fn merge_background_result(&mut self, result: BackgroundOptimizeResult) {
+    fn merge_background_result(&mut self, mut result: BackgroundOptimizeResult) {
+        hold_gauge(
+            &mut result.poses,
+            &mut result.velocities,
+            &self.reference_poses,
+        );
         let newest_in_snapshot = result.poses.keys().next_back().copied();
         for (frame_id, pose) in result.poses {
             self.mapper.frame_poses.insert(frame_id, pose);
@@ -3147,6 +3159,47 @@ fn fit_rigid_ransac(pairs: &[(Vector3<f64>, Vector3<f64>)]) -> Option<(SE3, usiz
     let pose = kabsch(pairs, &best)?;
     let count = inliers_of(&pose).len();
     Some((pose, count))
+}
+
+/// Move an optimized map back to the VIO world at its first keyframe, by the
+/// yaw and translation between that keyframe's pose in `reference_poses` (raw
+/// VIO) and in `poses`.
+///
+/// Bundle adjustment leaves these four degrees of freedom free, as upstream
+/// Basalt does: no factor sees them, so a step along them costs nothing and
+/// is accepted however long it is. One nearly degenerate point can cost the
+/// normal equations their precision, and the solve then
+/// moves the whole map by tens of metres without changing its shape. Roll and
+/// pitch are left as optimized, since gravity makes them observable.
+/// Landmarks are stored relative to their host keyframe and follow it.
+fn hold_gauge(
+    poses: &mut std::collections::BTreeMap<u64, SE3>,
+    velocities: &mut std::collections::BTreeMap<u64, Vector3<f64>>,
+    reference_poses: &std::collections::BTreeMap<u64, SE3>,
+) {
+    let Some((reference, moved)) = poses
+        .iter()
+        .find_map(|(id, pose)| Some((reference_poses.get(id)?, pose)))
+    else {
+        return;
+    };
+    // The yaw that brings `moved`'s rotation closest to `reference`'s.
+    let turn = (reference.rotation * moved.rotation.inverse()).to_rotation_matrix();
+    let yaw = (turn[(1, 0)] - turn[(0, 1)]).atan2(turn[(0, 0)] + turn[(1, 1)]);
+    let rotation = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), yaw);
+    let back = SE3 {
+        rotation,
+        translation: reference.translation - rotation * moved.translation,
+    };
+    if !yaw.is_finite() || !back.translation.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    for pose in poses.values_mut() {
+        *pose = back.compose(pose);
+    }
+    for velocity in velocities.values_mut() {
+        *velocity = rotation * *velocity;
+    }
 }
 
 /// Drops the tracks in `mapper.feature_tracks` whose observations do not
@@ -3660,7 +3713,6 @@ mod tests {
         MARGDATA_SCHEMA_VERSION_V3,
     };
     use crate::BasaltCalibration;
-    use nalgebra::UnitQuaternion;
     use serde_json::Value;
 
     const TEST_SEED: u32 = 12345;
@@ -4259,6 +4311,60 @@ mod tests {
             "joint_vi_ba_weight-only ingest must retain navigation states, \
              the same way imu_preintegration_weight-only ingest does"
         );
+    }
+
+    #[test]
+    fn hold_gauge_takes_a_slid_map_back_without_changing_its_shape() {
+        let reference = std::collections::BTreeMap::from([
+            (3, se3([0.0, 0.0, 1.0], 0.0, [0.1, 0.0, 0.02])),
+            (5, se3([0.0, 0.0, 1.0], 6.0, [4.0, 1.0, 0.5])),
+        ]);
+        // What the optimization found: a small change of shape and tilt.
+        let tilt = se3([1.0, -2.0, 0.0], 1.0, [0.0, 0.0, 0.0]);
+        let wanted = std::collections::BTreeMap::from([
+            (
+                3,
+                SE3 {
+                    rotation: tilt.rotation,
+                    translation: reference[&3].translation,
+                },
+            ),
+            (5, se3([0.0, 0.0, 1.0], 7.0, [4.1, 0.9, 0.5])),
+        ]);
+        let speed = Vector3::new(1.0, 2.0, 0.3);
+        // The slide a flight's map showed: 254 m, and a turn.
+        let slide = SE3 {
+            rotation: UnitQuaternion::from_axis_angle(&Vector3::z_axis(), 0.7),
+            translation: Vector3::new(254.6, 2.7, -2.5),
+        };
+        let mut poses: std::collections::BTreeMap<u64, SE3> = wanted
+            .iter()
+            .map(|(&id, pose)| (id, slide.compose(pose)))
+            .collect();
+        let mut velocities = std::collections::BTreeMap::from([(5, slide.rotation * speed)]);
+
+        hold_gauge(&mut poses, &mut velocities, &reference);
+
+        // The tilt's own yaw (second order) is all that may be left.
+        for (id, pose) in &poses {
+            assert!((pose.translation - wanted[id].translation).norm() < 1e-3);
+            assert!(pose.rotation.angle_to(&wanted[id].rotation) < 2e-4);
+        }
+        assert!((velocities[&5] - speed).norm() < 1e-3);
+        let between =
+            |map: &std::collections::BTreeMap<u64, SE3>| map[&3].inverse().compose(&map[&5]);
+        let (before, after) = (between(&wanted), between(&poses));
+        assert!((before.translation - after.translation).norm() < 1e-9);
+        assert!(before.rotation.angle_to(&after.rotation) < 1e-7);
+
+        // Nothing to hold on to: left as it is.
+        let slid = poses.clone();
+        hold_gauge(
+            &mut poses,
+            &mut velocities,
+            &std::collections::BTreeMap::new(),
+        );
+        assert_eq!(poses[&3].translation, slid[&3].translation);
     }
 
     #[test]
