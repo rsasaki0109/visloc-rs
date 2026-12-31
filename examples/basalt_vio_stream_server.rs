@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! basalt_vio_stream_server --calibration CALIB.json --config CONFIG.json --out-dir DIR [--save-map DIR]
-//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--loop-tilt DEG] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--static-hold] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
+//!     [--optimize-every K] [--pose-graph] [--loop-depth M] [--loop-sigma M] [--loop-sigma-scale S] [--loop-tilt DEG] [--loop-yaw DEG] [--odometry-yaw-sigma DEG] [--prior-sigma-scale S] [--loop-pointwise DEG] [--moving-tracks [--moving-px PX] [--moving-ratio R] [--moving-strikes N]] [--static-hold] [--periodic-iterations N] [--loop-factors] [--propagate-merge] [--match-depth M] [--match-inliers N] [--match-quality Q]
 //! ```
 //!
 //! `--optimize-every K` (20): a background optimization every K keyframes
@@ -30,6 +30,12 @@
 //! off the VIO's by more than this in roll and pitch. Gravity keeps those from
 //! drifting, so the difference is the loop's error, and shows in its yaw and
 //! position too.
+//! `--loop-yaw DEG` (off): leave out of the pose graph a loop whose yaw change is
+//! off the VIO's by more than this, for a VIO that drifts less in yaw over the
+//! whole run than a loop is off. Set it well above that drift.
+//! `--odometry-yaw-sigma DEG` (0.2): the yaw noise of the VIO between two
+//! keyframes in the pose graph. The default lets the graph turn 1000 keyframes
+//! by degrees; a VIO with a good gyroscope drifts by a tenth of one.
 //! `--loop-pointwise DEG`: fit a loop's relative pose for the pose graph to
 //! the angles between stereo points and rays (inliers within DEG) instead of
 //! rigidly to the points; for points tens of metres away.
@@ -421,6 +427,8 @@ struct Args {
     loop_sigma: Option<f64>,
     loop_sigma_scale: Option<f64>,
     loop_tilt: Option<f64>,
+    loop_yaw: Option<f64>,
+    odometry_yaw_sigma: Option<f64>,
     prior_sigma_scale: Option<f64>,
     loop_pointwise: Option<f64>,
     moving_tracks: bool,
@@ -443,6 +451,8 @@ fn parse_args() -> Result<Args, String> {
     let mut loop_sigma = None;
     let mut loop_sigma_scale = None;
     let mut loop_tilt = None;
+    let mut loop_yaw = None;
+    let mut odometry_yaw_sigma = None;
     let mut prior_sigma_scale = None;
     let mut loop_pointwise = None;
     let mut moving_tracks = false;
@@ -520,6 +530,24 @@ fn parse_args() -> Result<Args, String> {
                 }
                 loop_tilt = Some(degrees);
             }
+            "--loop-yaw" => {
+                let degrees: f64 = value()?
+                    .parse()
+                    .map_err(|_| "--loop-yaw takes an angle in degrees")?;
+                if !(degrees.is_finite() && degrees > 0.0) {
+                    return Err("--loop-yaw takes an angle above 0".into());
+                }
+                loop_yaw = Some(degrees);
+            }
+            "--odometry-yaw-sigma" => {
+                let degrees: f64 = value()?
+                    .parse()
+                    .map_err(|_| "--odometry-yaw-sigma takes an angle in degrees")?;
+                if !(degrees.is_finite() && degrees > 0.0) {
+                    return Err("--odometry-yaw-sigma takes an angle above 0".into());
+                }
+                odometry_yaw_sigma = Some(degrees);
+            }
             "--prior-sigma-scale" => {
                 prior_sigma_scale = Some(
                     value()?
@@ -557,6 +585,8 @@ fn parse_args() -> Result<Args, String> {
         loop_sigma,
         loop_sigma_scale,
         loop_tilt,
+        loop_yaw,
+        odometry_yaw_sigma,
         prior_sigma_scale,
         loop_pointwise,
         moving_tracks,
@@ -670,6 +700,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(degrees) = args.loop_tilt {
         pose_graph_config.max_loop_tilt = degrees.to_radians();
+    }
+    if let Some(degrees) = args.loop_yaw {
+        pose_graph_config.max_loop_yaw = degrees.to_radians();
+    }
+    if let Some(degrees) = args.odometry_yaw_sigma {
+        pose_graph_config.odometry_yaw_sigma = degrees.to_radians();
     }
     if let Some(sigma) = args.loop_sigma {
         pose_graph_config.loop_position_sigma = sigma;

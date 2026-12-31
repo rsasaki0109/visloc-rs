@@ -374,7 +374,7 @@ All notable changes to `visloc-rs` will be documented here.
   - Settings: `StereoVoFrontendConfig` (`motion_prior_pnp*`),
     `VoLoopClosureConfig` (`sequential_edge_sigmas`),
     `colmap_incremental::PipelineOptions` (`position_priors`),
-    `PoseGraphConfig` (`max_loop_tilt`, `loop_sigma_scale`,
+    `PoseGraphConfig` (`max_loop_tilt`, `max_loop_yaw`, `loop_sigma_scale`,
     `prior_sigma_scale`) and `OutlierFilter` (`sparse_landmarks`,
     `sparse_threshold_px`).
   - Results: `StereoVoPairDiagnostics` (`motion_prior_rescued`),
@@ -418,6 +418,12 @@ All notable changes to `visloc-rs` will be documented here.
   this in roll and pitch, which gravity keeps from drifting. On three recorded
   simulated flights 0.2 degrees takes the mean error from 0.44 to 0.42, 0.38
   to 0.33 and 0.28 to 0.23 m.
+- `PoseGraphConfig::max_loop_yaw` and `basalt_vio_stream_server --loop-yaw
+  DEG` (off): leave out a loop whose yaw change is off the VIO's by more than
+  this, and `--odometry-yaw-sigma DEG` (0.2): how far the pose graph lets the
+  VIO turn between two keyframes. For a VIO that drifts less in yaw than a
+  loop is off: on a simulated flight where it was 0.02 degrees off, loops
+  about 1 degree off turned the pose by 0.6, 1.7 m by the end.
 - Browser VIO (`bindings/wasm`, the site's `slam/`): **Splat** trains a
   Gaussian splat of what the camera films, live on the tracker's keyframes
   and then afresh on their refined path, without an SfM. For it:

@@ -68,6 +68,12 @@ pub struct PoseGraphConfig {
     /// and a loop that is off in tilt is off in yaw and position as well.
     /// Infinite by default; set it to a few times the VIO's own tilt error.
     pub max_loop_tilt: f64,
+    /// A loop whose measured yaw change is off the VIO's by more than this is
+    /// left out (rad). Unlike roll and pitch the VIO's yaw drifts, so this
+    /// suits a VIO that drifts less over the whole run than a loop's own yaw
+    /// error, about a degree where it matches points tens of metres away.
+    /// Infinite by default; set it well above the VIO's drift in yaw.
+    pub max_loop_yaw: f64,
     /// A loop is weighted as if its sigmas were this times
     /// [`Self::loop_yaw_sigma`] and [`Self::loop_position_sigma`], with the
     /// gates left as they are. Loops of one keyframe share their errors, so
@@ -96,6 +102,7 @@ impl Default for PoseGraphConfig {
             max_loop_yaw_residual: 3.0_f64.to_radians(),
             max_loop_position_residual: 0.6,
             max_loop_tilt: f64::INFINITY,
+            max_loop_yaw: f64::INFINITY,
             loop_sigma_scale: 1.0,
             prior_sigma_scale: 1.0,
             rounds: 8,
@@ -296,7 +303,7 @@ pub fn solve_with_priors(
     for k in 1..n {
         start_yaw[k] = start_yaw[k - 1] + edges[k - 1].yaw;
     }
-    let mut tilted_loops = 0;
+    let mut left_out = 0;
     for edge in loops {
         let (Some(&i), Some(&j)) = (index.get(&edge.left), index.get(&edge.right)) else {
             continue;
@@ -310,13 +317,18 @@ pub fn solve_with_priors(
         let implied_rotation = left.rotation * edge.relative.rotation;
         let error = (implied_rotation * poses[j].rotation.inverse()).scaled_axis();
         if error.xy().norm() > config.max_loop_tilt {
-            tilted_loops += 1;
+            left_out += 1;
             continue;
         }
         // Measured yaw change, unwrapped against the VIO's (which may have
         // turned more than once between the two).
         let vio_change = start_yaw[j] - start_yaw[i];
-        let measured = vio_change + wrap(yaw_of(&implied_rotation) - yaws[i] - vio_change);
+        let yaw_off = wrap(yaw_of(&implied_rotation) - yaws[i] - vio_change);
+        if yaw_off.abs() > config.max_loop_yaw {
+            left_out += 1;
+            continue;
+        }
+        let measured = vio_change + yaw_off;
         edges.push(Edge {
             i,
             j,
@@ -457,7 +469,7 @@ pub fn solve_with_priors(
     PoseGraphSolution {
         poses: solved,
         loops_used,
-        loops_dropped: loops_total - loops_used + tilted_loops,
+        loops_dropped: loops_total - loops_used + left_out,
         priors_used,
         priors_dropped: priors_total - priors_used,
     }
@@ -766,5 +778,38 @@ mod tests {
         assert_eq!(used(0.3_f64.to_radians(), 0.0, gate), 0);
         assert_eq!(used(0.3_f64.to_radians(), 0.0, f64::INFINITY), 1);
         assert_eq!(used(0.1_f64.to_radians(), 1.0_f64.to_radians(), gate), 1);
+    }
+
+    /// A loop is left out for the yaw it is off the VIO, either way round and
+    /// past a whole turn of the VIO's.
+    #[test]
+    fn a_loop_off_in_yaw_is_left_out() {
+        let turn = 2.5 * std::f64::consts::TAU;
+        let vio: BTreeMap<u64, SE3> = (0..50)
+            .map(|k| (k, pose(k as f64 * 0.5, 0.0, turn * k as f64 / 49.0)))
+            .collect();
+        let used = |off_deg: f64, max_loop_yaw: f64| {
+            let edge = LoopEdge {
+                left: 0,
+                right: 49,
+                relative: SE3::new(
+                    UnitQuaternion::from_euler_angles(0.0, 0.0, turn + off_deg.to_radians()),
+                    Vector3::new(24.5, 0.0, 0.0),
+                ),
+            };
+            let config = PoseGraphConfig {
+                max_loop_yaw,
+                ..PoseGraphConfig::default()
+            };
+            let solution = solve(&vio, &[edge], &config);
+            assert_eq!(solution.loops_used + solution.loops_dropped, 1);
+            solution.loops_used
+        };
+        let gate = 0.3_f64.to_radians();
+        assert_eq!(used(0.2, gate), 1);
+        assert_eq!(used(-0.2, gate), 1);
+        assert_eq!(used(0.4, gate), 0);
+        assert_eq!(used(-0.4, gate), 0);
+        assert_eq!(used(0.4, f64::INFINITY), 1);
     }
 }
