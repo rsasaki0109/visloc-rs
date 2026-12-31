@@ -13,8 +13,9 @@
 //! - **Camera model.** Basalt calibrates Double Sphere cameras, which COLMAP
 //!   has no model for. Both Double Sphere and COLMAP's `OPENCV_FISHEYE`
 //!   (Kannala-Brandt) map a ray at angle `θ` from the optical axis to a
-//!   normalized radius that depends on `θ` alone, with the same
-//!   `fx, fy, cx, cy`, so [`fit_opencv_fisheye`] keeps those four and fits
+//!   radius that depends on `θ` alone, with the same `cx, cy`. Near the axis
+//!   the Double Sphere radius is `θ / (1 + ξ)` and COLMAP's is `θ`, so
+//!   [`fit_opencv_fisheye`] divides `fx, fy` by `1 + ξ` and then fits
 //!   `k1..k4` by linear least squares over the image's field of view. The
 //!   pixels stored in the map are the original (distorted) detector corners.
 //! - **Descriptors.** Each landmark keeps the medoid of its observations'
@@ -183,13 +184,20 @@ pub fn fit_opencv_fisheye(camera: &DoubleSphereCamera) -> Option<FisheyeFit> {
         return None;
     }
 
-    // radius_ds(θ) - θ = k1 θ³ + k2 θ⁵ + k3 θ⁷ + k4 θ⁹, sampled over (0, θmax].
+    // Slope of the Double Sphere radius at the axis; the focal lengths take it.
+    let slope = 1.0 / (1.0 + camera.xi);
+    if !slope.is_finite() || slope <= 0.0 {
+        return None;
+    }
+
+    // radius_ds(θ) / slope - θ = k1 θ³ + k2 θ⁵ + k3 θ⁷ + k4 θ⁹, sampled over
+    // (0, θmax].
     let mut design = DMatrix::zeros(FIT_SAMPLES, 4);
     let mut target = DVector::zeros(FIT_SAMPLES);
     let mut samples = Vec::with_capacity(FIT_SAMPLES);
     for row in 0..FIT_SAMPLES {
         let theta = max_angle * (row + 1) as f64 / FIT_SAMPLES as f64;
-        let radius = double_sphere_radius(camera, theta)?;
+        let radius = double_sphere_radius(camera, theta)? / slope;
         let theta2 = theta * theta;
         let mut power = theta * theta2;
         for column in 0..4 {
@@ -204,7 +212,8 @@ pub fn fit_opencv_fisheye(camera: &DoubleSphereCamera) -> Option<FisheyeFit> {
         return None;
     }
 
-    let focal = camera.fx.max(camera.fy);
+    let (fx, fy) = (camera.fx * slope, camera.fy * slope);
+    let focal = fx.max(fy);
     let max_error_px = samples
         .iter()
         .map(|&(theta, radius)| {
@@ -215,9 +224,7 @@ pub fn fit_opencv_fisheye(camera: &DoubleSphereCamera) -> Option<FisheyeFit> {
         })
         .fold(0.0, f64::max);
     Some(FisheyeFit {
-        params: [
-            camera.fx, camera.fy, camera.cx, camera.cy, k[0], k[1], k[2], k[3],
-        ],
+        params: [fx, fy, camera.cx, camera.cy, k[0], k[1], k[2], k[3]],
         max_angle,
         max_error_px,
     })
@@ -412,6 +419,45 @@ mod tests {
             let projected = fisheye.project(&Point3::from(ray)).expect("projects");
             assert!(
                 (projected - Point2::new(x, y)).norm() < 0.05,
+                "({x}, {y}) -> {projected}"
+            );
+        }
+    }
+
+    /// A calibration with `ξ != 0` (TUM-VI's 512 x 512 cam0): keeping its
+    /// focal length left the fit up to 8.7 px off.
+    #[test]
+    fn opencv_fisheye_fit_matches_a_double_sphere_with_xi() {
+        let camera = DoubleSphereCamera::new(
+            158.28600034966976,
+            158.2743455478755,
+            254.96116578191653,
+            256.8894394501779,
+            -0.17213086034353243,
+            0.5931177593944744,
+            512,
+            512,
+        )
+        .expect("camera");
+        let fit = fit_opencv_fisheye(&camera).expect("fit");
+        assert!(fit.max_error_px < 0.5, "fit error {}", fit.max_error_px);
+        let fisheye = Camera {
+            id: 1,
+            model: CameraModel::OpenCvFisheye,
+            width: camera.width,
+            height: camera.height,
+            params: fit.params.to_vec(),
+        };
+        for (x, y) in [
+            (256.0, 250.0),
+            (330.0, 256.0),
+            (256.0, 420.0),
+            (80.0, 100.0),
+        ] {
+            let ray = camera.unproject(&Point2::new(x, y)).expect("ray");
+            let projected = fisheye.project(&Point3::from(ray)).expect("projects");
+            assert!(
+                (projected - Point2::new(x, y)).norm() < 0.5,
                 "({x}, {y}) -> {projected}"
             );
         }
