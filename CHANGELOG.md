@@ -318,6 +318,11 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- `visloc-basalt`'s online mapper puts its map back at the VIO's first
+  keyframe after every optimization. Bundle adjustment leaves the map's
+  position and yaw free, and one nearly degenerate point could make a solve move
+  the whole map, its shape unchanged, by tens of metres (254 m in a simulated
+  drone flight).
 - Floor plan page (`/plan/`): pointed at a curtain or a bare wall, with nothing
   to follow, the position ran off for metres on the motion sensors alone. After
   a second it now stops where it last saw something and asks to go back there.
