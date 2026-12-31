@@ -29,8 +29,8 @@ pub use features::{
     TemporalRansacResult,
 };
 pub use localization_map::{
-    fit_opencv_fisheye, localization_camera_id, orb_descriptor_to_f32, FisheyeFit,
-    LocalizationMapError, LocalizationMapExport, LocalizationMapImage,
+    fit_opencv_fisheye, localization_camera_id, map_reprojection, orb_descriptor_to_f32,
+    FisheyeFit, LocalizationMapError, LocalizationMapExport, LocalizationMapImage, MapReprojection,
 };
 pub use session::{
     NfrMapper, NfrMapperCurrentPoints, NfrMapperDetectionReport, NfrMapperError,

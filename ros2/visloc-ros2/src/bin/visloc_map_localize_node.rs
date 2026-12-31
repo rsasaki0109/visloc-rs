@@ -23,8 +23,8 @@ use visloc_ros2::dds::{
 };
 use visloc_ros2::image::decode_luma;
 use visloc_ros2::map_localize::{
-    fix_outcome_name, load_basalt_map, map_diagnostics_msg, map_fix_msg_for, map_pose_msg,
-    map_to_odom_tf, odom_fix_msg, odometry_noise_by_name, se3_from_csv, se3_from_ros,
+    fix_outcome_name, flag_map_problem, load_basalt_map, map_diagnostics_msg, map_fix_msg_for,
+    map_pose_msg, map_to_odom_tf, odom_fix_msg, odometry_noise_by_name, se3_from_csv, se3_from_ros,
     ConsistencyOptions, Fix, FixEvent, FixIntegrityOptions, FusionOptions, ImageCadence,
     MapLocalizeOptions, MapLocalizer, Matching, OdomCorrector, OdomLookup,
 };
@@ -586,6 +586,12 @@ fn run() -> Result<(), String> {
         map.map.landmarks.len(),
         map.descriptors.len(),
     );
+    // A map with a wrong camera or wrong poses localizes wrong, with plenty
+    // of inliers: say so now and on every diagnostics message.
+    let map_problem = map.problem();
+    if let Some(problem) = &map_problem {
+        eprintln!("visloc_map_localize_node: WARNING: {problem}");
+    }
     // The map's landmarks, for RViz; published once below.
     let map_cloud = publish_map_cloud.then(|| {
         PointCloud2::xyz(
@@ -903,6 +909,9 @@ fn run() -> Result<(), String> {
         };
         let mut diagnostics =
             map_diagnostics_msg(&fix, stamp, map_pose.as_ref(), pending, &node_name);
+        if let Some(problem) = &map_problem {
+            flag_map_problem(&mut diagnostics, problem);
+        }
         if let (Some(excluded), Some(status)) = (&excluded, diagnostics.status.first_mut()) {
             // Per odometry (odom, odom2): stretches the source check left out.
             status.values.push(KeyValue {
