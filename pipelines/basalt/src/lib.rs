@@ -29,6 +29,7 @@ pub mod contrast;
 pub mod dynamic_objects;
 pub mod euroc;
 pub mod fast;
+mod first_patch;
 mod fma;
 pub mod imu;
 pub mod initialization;

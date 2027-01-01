@@ -18,6 +18,9 @@
 //! observation map is tracked independently; cam1 is not dropped merely
 //! because the corresponding cam0 ID failed. They have separate trace entries
 //! so the new-point sequence above remains visible.
+//!
+//! [`DirectKltConfig::hold_to_first_patch`] adds a step after the temporal
+//! searches that upstream does not have.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -29,8 +32,9 @@ use crate::{
     calibration::BasaltCalibration,
     camera::DoubleSphereCamera,
     fast::{GridFastConfig, GridFastDetector},
+    first_patch::FirstPatches,
     patch::{MeanNormalizedPatch51, PatchResidualError},
-    pyramid::{ImageError, RawU16Pyramid},
+    pyramid::{ImageError, RawU16Image, RawU16Pyramid},
     timing::{TimingBreakdown, TimingBucket},
     types::{BasaltFrame, FrameId, ImuSample, TrackId, TrackObservation},
     update::{AffineCompact2f, Se2UpdateError},
@@ -49,6 +53,10 @@ pub struct DirectKltConfig {
     /// Patch pattern scale: 1 for Basalt's `Pattern51` (the default), 2 for
     /// `Pattern52`, the same layout at twice the size.
     pub pattern_scale: f32,
+    /// Opt-in: after the frame-to-frame search, fit every track's first patch
+    /// again to the new image, so that long tracks do not slide off their
+    /// points.
+    pub hold_to_first_patch: bool,
 }
 
 impl Default for DirectKltConfig {
@@ -61,6 +69,7 @@ impl Default for DirectKltConfig {
             fast: GridFastConfig::default(),
             imu_seed_rotation: false,
             pattern_scale: 1.0,
+            hold_to_first_patch: false,
         }
     }
 }
@@ -285,6 +294,8 @@ pub struct DirectKltStream {
     // only ever touches its own camera's buffer.
     pyramid_scratch_cam0: Vec<i32>,
     pyramid_scratch_cam1: Vec<i32>,
+    /// Empty unless `hold_to_first_patch` is set.
+    first_patches: FirstPatches,
 }
 
 impl DirectKltStream {
@@ -325,6 +336,7 @@ impl DirectKltStream {
             cumulative_rejects: RejectReasonCounters::default(),
             pyramid_scratch_cam0: Vec::new(),
             pyramid_scratch_cam1: Vec::new(),
+            first_patches: FirstPatches::default(),
         })
     }
 
@@ -571,6 +583,14 @@ impl DirectKltStream {
                 }
             }
         }
+        if self.config.hold_to_first_patch {
+            self.first_patches.hold(
+                current_tracks
+                    .iter_mut()
+                    .flat_map(|(&id, track)| camera_views(id, track, &current)),
+                self.config.pattern_scale,
+            );
+        }
         timing.finish(TimingBucket::FrontendTemporalKlt, temporal_started);
 
         let fast_started = timing.start();
@@ -782,6 +802,20 @@ impl DirectKltStream {
             }
         }
 
+        if self.config.hold_to_first_patch {
+            for (&id, track) in &mut current_tracks {
+                for (camera, id, position, image) in camera_views(id, track, &current) {
+                    self.first_patches.take(
+                        camera,
+                        id,
+                        *position,
+                        image,
+                        self.config.pattern_scale,
+                    );
+                }
+            }
+        }
+
         let output_started = timing.start();
         let mut observations = Vec::new();
         for (track_id, track) in &current_tracks {
@@ -830,6 +864,24 @@ impl DirectKltStream {
         timing.finish(TimingBucket::FrontendOutput, output_started);
         Ok((output, retired))
     }
+}
+
+/// A track's place in each camera that sees it, with that camera's image.
+fn camera_views<'a>(
+    id: TrackId,
+    track: &'a mut ActiveTrack,
+    images: &'a FramePyramids,
+) -> impl Iterator<Item = (u8, TrackId, &'a mut Vector2<f32>, &'a RawU16Image)> {
+    let cam0 = track.cam0.as_mut().zip(images.cam0.level(0));
+    let cam1 = track
+        .cam1
+        .as_mut()
+        .zip(images.cam1.as_ref().and_then(|cam1| cam1.level(0)));
+    [(0, cam0), (1, cam1)]
+        .into_iter()
+        .filter_map(move |(camera, view)| {
+            view.map(|(at, image)| (camera, id, at.translation_mut(), image))
+        })
 }
 
 /// One track's cam0 classification from [`temporal_track_update`], carried
@@ -1775,6 +1827,80 @@ mod tests {
             assert_eq!(with_cache.reject_counters, without.reject_counters);
         }
         assert!(reused > 50, "only {reused} cached patch sets");
+    }
+
+    /// A camera closing in on a textured wall while it rolls: how far (px)
+    /// tracks of 20 frames and more end from their points.
+    fn slide_of_long_tracks(hold_to_first_patch: bool) -> (usize, f64) {
+        let (width, height) = (240_usize, 160_usize);
+        let camera = crate::camera::DoubleSphereCamera::new(
+            200.0,
+            200.0,
+            120.0,
+            80.0,
+            0.0,
+            0.0,
+            width as u32,
+            height as u32,
+        )
+        .unwrap();
+        let centre = Vector2::new(120.0_f64, 80.0);
+        let warp = |frame: usize| {
+            let (sin, cos) = (0.004 * frame as f64).sin_cos();
+            Matrix2::new(cos, -sin, sin, cos) * 1.008_f64.powi(frame as i32)
+        };
+        let config = DirectKltConfig {
+            pyramid_levels: 2,
+            fast: GridFastConfig {
+                cell_size: 30,
+                edge_threshold: 8,
+                ..GridFastConfig::default()
+            },
+            hold_to_first_patch,
+            ..DirectKltConfig::default()
+        };
+        let mut stream = DirectKltStream::new(synthetic_calibration(camera), config).unwrap();
+        let mut first: BTreeMap<TrackId, (usize, Vector2<f64>)> = BTreeMap::new();
+        let (mut count, mut sum) = (0, 0.0);
+        for frame in 0..40 {
+            let back = warp(frame).try_inverse().unwrap();
+            // soft squares of differing brightness: corners for FAST
+            let image = crate::RawU16Image::from_fn(width, height, |x, y| {
+                let p = back * (Vector2::new(x as f64, y as f64) - centre) / 9.0;
+                let (cx, cy) = (p.x.floor(), p.y.floor());
+                let shade = ((cx * 12.9898 + cy * 78.233).sin() * 43_758.547).rem_euclid(1.0);
+                let edge = |v: f64| (4.0 * (0.5 - (v - v.floor() - 0.5).abs())).min(1.0);
+                (6_000.0 + 50_000.0 * shade * edge(p.x) * edge(p.y)) as u16
+            })
+            .unwrap();
+            let output = stream
+                .process_frame(StereoFrame::new(
+                    frame as u64,
+                    1_000 + frame as i64,
+                    image,
+                    None,
+                ))
+                .unwrap();
+            for seen in output.observations {
+                let pixel = Vector2::new(seen.pixel.x, seen.pixel.y);
+                let (since, on_wall) = *first
+                    .entry(seen.track_id)
+                    .or_insert((frame, back * (pixel - centre)));
+                if frame - since >= 20 {
+                    count += 1;
+                    sum += (warp(frame) * on_wall + centre - pixel).norm();
+                }
+            }
+        }
+        (count, sum / count.max(1) as f64)
+    }
+
+    #[test]
+    fn holding_to_the_first_patch_keeps_long_tracks_on_their_points() {
+        let (free_count, free) = slide_of_long_tracks(false);
+        let (held_count, held) = slide_of_long_tracks(true);
+        assert!(free_count > 100 && held_count > 100);
+        assert!(held < 0.4 * free, "held {held:.3} px, free {free:.3} px");
     }
 
     #[test]

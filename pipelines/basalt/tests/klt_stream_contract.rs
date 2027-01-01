@@ -134,6 +134,7 @@ const fn config() -> DirectKltConfig {
     DirectKltConfig {
         imu_seed_rotation: false,
         pattern_scale: 1.0,
+        hold_to_first_patch: false,
         pyramid_levels: 2,
         max_iterations: 5,
         fb_squared_threshold: 0.04,

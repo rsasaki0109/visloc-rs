@@ -6,6 +6,9 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Breaking changes
 
+- `visloc-basalt`'s `DirectKltConfig` has a new public field,
+  `hold_to_first_patch`; code that writes out every field must add it (`false`
+  is off).
 - `visloc-basalt`'s `OutlierFilter` has a new public field,
   `screen_new_landmarks`; code that writes out every field must add it
   (`0` is off).
@@ -37,6 +40,13 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Added
 
+- `config.optical_flow_hold_to_first_patch` (Basalt VIO, off by default): after
+  the frame-to-frame search, each track's first patch is fitted again to the new
+  image, turned and scaled as seen now, so that long tracks do not slide off
+  their points. On a simulated flight of three drones through a city (4 minutes),
+  the VIO's mean position error goes from 0.14, 0.16 and 0.35 m to 0.08, 0.14 and
+  0.11 m; on a second flight, which the fit's limits were not chosen on, from 0.23,
+  0.24 and 0.24 m to 0.10, 0.17 and 0.16 m. Not yet measured on real images.
 - Loading a saved Basalt map checks it against its own images
   (`visloc_basalt::mapper::map_reprojection`, `SavedBasaltMap::problem`) and warns when
   its landmarks do not reproject onto their observations, as in maps saved with the
