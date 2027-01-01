@@ -149,6 +149,20 @@ pub fn scan() -> Kernel {
 mod tests {
     use super::*;
 
+    /// Safari 26 cannot compile a module that calls
+    /// `atomicCompareExchangeWeak` (see `global_add` there), and without this
+    /// kernel a run fades to no gaussians at all.
+    #[test]
+    fn portable_backward_has_no_compare_exchange() {
+        for bytes in [16 * 1024, 32 * 1024] {
+            let source = rasterize_backward_portable(bytes).source;
+            let code = source.lines().filter(|l| !l.trim_start().starts_with("//"));
+            assert!(code
+                .into_iter()
+                .all(|l| !l.contains("atomicCompareExchange")));
+        }
+    }
+
     #[test]
     fn select_geo_keeps_one_branch() {
         let src = "a\n// #if GEO\ng\n// #else\nplain\n// #endif\nb\n";
