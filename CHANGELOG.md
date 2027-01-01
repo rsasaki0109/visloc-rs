@@ -341,8 +341,8 @@ All notable changes to `visloc-rs` will be documented here.
 - Browser splats free the GPU memory of every buffer they replace. wgpu leaves
   that to the JavaScript garbage collector, and each refinement or added
   keyframe left at least 16 MB behind (17 MB grew to 224 MB over a 300-step
-  synthetic run; now 34 MB at most). Likely why an iPhone 17 stopped with
-  "Unreachable code should not be executed"; not yet confirmed on one. A
+  synthetic run; now 34 MB at most). An iPhone 17 that stopped with
+  "Unreachable code should not be executed" now finishes. A
   rebuilt renderer also reuses its compiled shaders, and the preview's GPU
   device goes when the final run starts.
 - The `slam/` page says what a panic in the splat trainer was about instead of
