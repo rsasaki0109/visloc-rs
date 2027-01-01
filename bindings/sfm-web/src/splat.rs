@@ -138,6 +138,7 @@ pub(crate) mod web {
     use crate::live::WorldToCamera;
     use nalgebra::{Matrix3, Vector2};
     use visloc_gsplat_core::{ply, splat};
+    use visloc_gsplat_render::gpu::kernel_failure;
     use visloc_gsplat_render::{read_many_async, GpuContext, Present, Renderer};
     use visloc_gsplat_train::config::TrainConfig;
     use visloc_gsplat_train::trainer::Trainer;
@@ -151,6 +152,31 @@ pub(crate) mod web {
     extern "C" {
         #[wasm_bindgen(js_namespace = console, js_name = error)]
         fn console_error(message: &str);
+    }
+
+    /// What matters of a browser's GPU error, short enough for the page's
+    /// status line: Safari's goes on with the whole generated shader.
+    fn short(message: &str) -> String {
+        let line = message
+            .lines()
+            .find(|l| l.contains("error:"))
+            .unwrap_or(message);
+        line.trim().chars().take(200).collect()
+    }
+
+    /// Fails if the browser could not build one of the kernels: without it
+    /// the training would go on and come to nothing.
+    async fn check_kernels() -> Result<(), JsValue> {
+        match kernel_failure().await {
+            Some((name, message)) => {
+                console_error(&format!("GPU kernel {name}: {message}"));
+                Err(err(format!(
+                    "this browser cannot run the GPU shader \"{name}\": {}",
+                    short(&message)
+                )))
+            }
+            None => Ok(()),
+        }
     }
 
     /// `[qw, qx, qy, qz, tx, ty, tz]` of a camera in the world.
@@ -436,6 +462,7 @@ pub(crate) mod web {
             let (mut run, ctx) = Self::blank(canvas, width.max(1), height.max(1)).await?;
             let viewer = Renderer::new(ctx, &scene, run.width, run.height).map_err(err)?;
             run.viewer = Some(viewer);
+            check_kernels().await?;
             Ok(run)
         }
 
@@ -458,6 +485,12 @@ pub(crate) mod web {
                     break;
                 }
                 t.step_async().await.map_err(err)?;
+            }
+            check_kernels().await?;
+            if t.num_gaussians() == 0 {
+                return Err(err(
+                    "the training lost every gaussian: the photos did not fit together, or the GPU failed",
+                ));
             }
             let loss = t.take_mean_loss_async().await.map_err(err)?;
             Ok(vec![

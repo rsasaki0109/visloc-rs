@@ -327,8 +327,12 @@ All notable changes to `visloc-rs` will be documented here.
   splat: no gaussians to write": Safari 26 does not compile shaders that call
   `atomicCompareExchangeWeak`, so the backward pass did nothing and every
   gaussian faded and was pruned. The backward pass without subgroups now adds
-  with `atomicExchange`. Reproduced by failing that one shader in Chromium;
-  not yet run on an iPhone.
+  with `atomicExchange`. An iPhone now trains 59,806 gaussians
+  from 58 photos in 30 s.
+- Browser splats stop with the name of a shader the browser cannot build, and
+  its message, instead of training on to nothing
+  (`visloc_gsplat_render::KernelWatch`, `gpu::kernel_failure`), and as soon as
+  no gaussians are left.
 - `visloc-basalt`'s online mapper puts its map back at the VIO's first
   keyframe after every optimization. Bundle adjustment leaves the map's
   position and yaw free, and one nearly degenerate point could make a solve

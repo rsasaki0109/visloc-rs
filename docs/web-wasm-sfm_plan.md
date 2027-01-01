@@ -45,8 +45,8 @@ fusion and colour balancing.
 And a Gaussian splat trained in the tab: `Session::splat_start` runs
 `visloc-gsplat-train`'s trainer on WebGPU from the mapper's points, with a
 schedule fitted to a minute (`bindings/sfm-web/README.md`). Still open there:
-its speed on real phones, a readback of two counters every step (indirect
-dispatches would save it), and splatting while the camera is still moving,
+its speed on more phones (one iPhone: 2,315 steps in 30 s), a readback of two
+counters every step (indirect dispatches would save it), and splatting while the camera is still moving,
 from the browser VIO's poses instead of the SfM's.
 
 ## 0. Product UX (the target)

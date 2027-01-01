@@ -90,6 +90,7 @@ pub struct RadixSorter {
 impl RadixSorter {
     pub fn new(device: &wgpu::Device, max_elements: usize) -> Self {
         let kernel = shaders::radix();
+        let _watch = crate::gpu::KernelWatch::new(device, "radix");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("radix"),
             source: wgpu::ShaderSource::Wgsl(kernel.source.into()),

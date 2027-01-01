@@ -48,6 +48,7 @@ pub struct PrefixScanner {
 impl PrefixScanner {
     pub fn new(device: &wgpu::Device, max_elements: usize) -> Self {
         let kernel = shaders::scan();
+        let _watch = crate::gpu::KernelWatch::new(device, "scan");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scan"),
             source: wgpu::ShaderSource::Wgsl(kernel.source.into()),

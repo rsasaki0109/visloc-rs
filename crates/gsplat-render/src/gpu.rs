@@ -171,6 +171,66 @@ fn find_dxcompiler() -> Option<std::path::PathBuf> {
         .map(|(_, dll)| dll)
 }
 
+/// Watches the shader module and pipelines made while it is alive, under the
+/// kernel's `name`. A browser reports a shader it cannot compile only later,
+/// and an unwatched one just does nothing: [`kernel_failure`] tells. Natively
+/// wgpu panics at once, and this does nothing.
+#[must_use = "it watches until it is dropped"]
+pub struct KernelWatch {
+    #[cfg(target_arch = "wasm32")]
+    name: String,
+    /// Popped last to first.
+    #[cfg(target_arch = "wasm32")]
+    scopes: Vec<wgpu::ErrorScopeGuard>,
+}
+
+#[cfg(target_arch = "wasm32")]
+type PendingError = std::pin::Pin<Box<dyn std::future::Future<Output = Option<wgpu::Error>>>>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static WATCHED: std::cell::RefCell<Vec<(String, PendingError)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl KernelWatch {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
+    pub fn new(device: &wgpu::Device, name: &str) -> Self {
+        Self {
+            #[cfg(target_arch = "wasm32")]
+            name: name.to_owned(),
+            #[cfg(target_arch = "wasm32")]
+            scopes: [wgpu::ErrorFilter::Internal, wgpu::ErrorFilter::Validation]
+                .map(|f| device.push_error_scope(f))
+                .into(),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for KernelWatch {
+    fn drop(&mut self) {
+        WATCHED.with_borrow_mut(|watched| {
+            while let Some(scope) = self.scopes.pop() {
+                watched.push((self.name.clone(), Box::pin(scope.pop())));
+            }
+        });
+    }
+}
+
+/// The first kernel this thread made since the last call that the browser
+/// could not build, as `(name, the browser's message)`.
+#[cfg(target_arch = "wasm32")]
+pub async fn kernel_failure() -> Option<(String, String)> {
+    let watched = WATCHED.take();
+    let mut first = None;
+    for (name, error) in watched {
+        if let Some(e) = error.await {
+            first.get_or_insert((name, e.to_string()));
+        }
+    }
+    first
+}
+
 /// Try to create a GPU context, returning `None` when no adapter is available.
 ///
 /// Tests use this so they skip gracefully on headless machines instead of

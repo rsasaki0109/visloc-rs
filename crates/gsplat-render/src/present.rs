@@ -41,6 +41,7 @@ pub struct Present {
 
 impl Present {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let _watch = crate::gpu::KernelWatch::new(device, "present");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("present"),
             source: wgpu::ShaderSource::Wgsl(PRESENT_WGSL.into()),

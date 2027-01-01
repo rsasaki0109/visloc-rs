@@ -227,6 +227,7 @@ fn build_stage(
     source: String,
     bindings: &[Binding],
 ) -> Stage {
+    let _watch = crate::gpu::KernelWatch::new(device, label);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
