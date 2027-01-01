@@ -21,7 +21,7 @@ use visloc_gsplat_core::camera::CameraView;
 use visloc_gsplat_core::cpu_render::Image;
 use visloc_gsplat_core::gaussian::Scene;
 
-use crate::gpu::{GpuContext, GpuError};
+use crate::gpu::{GpuContext, GpuError, Kernel, OwnedBuffer};
 use crate::packing::PackedScene;
 use crate::shaders;
 use crate::uniforms::{tile_bounds, ProjectUniforms, RasterUniforms};
@@ -32,23 +32,26 @@ use crate::uniforms::{tile_bounds, ProjectUniforms, RasterUniforms};
 /// are dropped after upload so a large scene is not held twice.
 pub struct GpuScene {
     pub packed: PackedScene,
-    transforms: wgpu::Buffer,
-    opacity: wgpu::Buffer,
-    sh: wgpu::Buffer,
+    transforms: OwnedBuffer,
+    opacity: OwnedBuffer,
+    sh: OwnedBuffer,
 }
 
-fn new_storage(device: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        // Rounded up to 16 bytes so vec4-typed passes (e.g. the trainer's
-        // Adam) can bind any storage buffer; the zeroed tail is never read
-        // as data.
-        size: bytes.max(4).next_multiple_of(16),
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    })
+fn new_storage(device: &wgpu::Device, label: &str, bytes: u64) -> OwnedBuffer {
+    OwnedBuffer::new(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some(label),
+            // Rounded up to 16 bytes so vec4-typed passes (e.g. the trainer's
+            // Adam) can bind any storage buffer; the zeroed tail is never read
+            // as data.
+            size: bytes.max(4).next_multiple_of(16),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        },
+    )
 }
 
 impl GpuScene {
@@ -87,9 +90,9 @@ impl GpuScene {
     /// Wrap parameter buffers that already live on the device (e.g. written by
     /// a trainer's on-device densification) in the forward input layouts.
     pub fn from_buffers(
-        transforms: wgpu::Buffer,
-        opacity: wgpu::Buffer,
-        sh: wgpu::Buffer,
+        transforms: OwnedBuffer,
+        opacity: OwnedBuffer,
+        sh: OwnedBuffer,
         num_gaussians: usize,
         sh_degree: u32,
     ) -> Self {
@@ -221,12 +224,38 @@ impl Stage {
 }
 
 fn build_stage(
-    device: &wgpu::Device,
+    ctx: &GpuContext,
     label: &str,
     kernel_name: &str,
     source: String,
     bindings: &[Binding],
 ) -> Stage {
+    let device = &ctx.device;
+    let key = [label.to_owned(), kernel_name.to_owned(), source];
+    let mut stages = ctx.kernels.stages.lock().unwrap_or_else(|p| p.into_inner());
+    let (pipeline, layout) = match stages.get(&key) {
+        Some(kernel) => kernel.clone(),
+        None => {
+            let kernel = build_kernel(device, label, kernel_name, &key[2], bindings);
+            stages.insert(key, kernel.clone());
+            kernel
+        }
+    };
+    let bind_group = build_bind_group(device, label, &layout, bindings);
+    Stage {
+        pipeline,
+        layout,
+        bind_group,
+    }
+}
+
+fn build_kernel(
+    device: &wgpu::Device,
+    label: &str,
+    kernel_name: &str,
+    source: &str,
+    bindings: &[Binding],
+) -> Kernel {
     let _watch = crate::gpu::KernelWatch::new(device, label);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -246,12 +275,7 @@ fn build_stage(
         compilation_options: Default::default(),
         cache: None,
     });
-    let bind_group = build_bind_group(device, label, &layout, bindings);
-    Stage {
-        pipeline,
-        layout,
-        bind_group,
-    }
+    (pipeline, layout)
 }
 
 fn dispatch(pass: &mut wgpu::ComputePass<'_>, stage: &Stage, x: u32) {
@@ -285,15 +309,15 @@ fn dispatch_threads(pass: &mut wgpu::ComputePass<'_>, stage: &Stage, threads: u3
 
 /// Per-frame scratch buffers sized from the gaussian count.
 struct Scratch {
-    global_from_compact: wgpu::Buffer,
-    compact_from_global: wgpu::Buffer,
-    depths: wgpu::Buffer,
-    intersect_counts: wgpu::Buffer,
-    cum_tiles_hit: wgpu::Buffer,
-    projected_splats: wgpu::Buffer,
+    global_from_compact: OwnedBuffer,
+    compact_from_global: OwnedBuffer,
+    depths: OwnedBuffer,
+    intersect_counts: OwnedBuffer,
+    cum_tiles_hit: OwnedBuffer,
+    projected_splats: OwnedBuffer,
     /// Per compact id, the nine ray-depth coefficients the depth pass uses
     /// with `set_planar_depth`.
-    depth_grads: wgpu::Buffer,
+    depth_grads: OwnedBuffer,
     /// Per-isect tile id (the tile sort's keys; `tile_pairs[0].keys`).
     tile_id_from_isect: wgpu::Buffer,
     /// Per-isect compact gaussian id: written by `map` in isect order, sorted
@@ -302,9 +326,9 @@ struct Scratch {
     /// `map` also writes each isect's slot; the sort does not need it, so it
     /// lands in the ping-pong buffer the sort overwrites (`tile_pairs[1].values`).
     isect_id: wgpu::Buffer,
-    num_visible: wgpu::Buffer,
-    num_intersections: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    num_visible: OwnedBuffer,
+    num_intersections: OwnedBuffer,
+    readback: OwnedBuffer,
     max_isects: usize,
 }
 
@@ -329,12 +353,15 @@ impl Scratch {
             isect_id: tile_pairs[1].values.clone(),
             num_visible: new_storage(device, "num_visible", 4),
             num_intersections: new_storage(device, "num_intersections", 4),
-            readback: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback"),
-                size: 8,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            readback: OwnedBuffer::new(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("readback"),
+                    size: 8,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            ),
             max_isects,
         }
     }
@@ -570,9 +597,9 @@ fn raster_bindings(
 /// Per-pixel forward residuals kept for the backward pass.
 pub(crate) struct PixelResiduals {
     /// Transmittance left after the last blended splat.
-    pub(crate) final_t: wgpu::Buffer,
+    pub(crate) final_t: OwnedBuffer,
     /// One past the tile-list index of the last blended splat (0 = none).
-    pub(crate) last_idx: wgpu::Buffer,
+    pub(crate) last_idx: OwnedBuffer,
 }
 
 /// The forward renderer.
@@ -585,10 +612,10 @@ pub struct Renderer {
     map: Stage,
     offsets: Stage,
     raster: Stage,
-    proj_uniforms: wgpu::Buffer,
-    raster_uniforms: wgpu::Buffer,
-    tile_offsets: wgpu::Buffer,
-    out_img: wgpu::Buffer,
+    proj_uniforms: OwnedBuffer,
+    raster_uniforms: OwnedBuffer,
+    tile_offsets: OwnedBuffer,
+    out_img: OwnedBuffer,
     residuals: PixelResiduals,
     image_w: u32,
     image_h: u32,
@@ -598,7 +625,7 @@ pub struct Renderer {
     scanner: crate::scan::PrefixScanner,
     depth_pairs: [crate::sort::SortBuffers; 2],
     tile_pairs: [crate::sort::SortBuffers; 2],
-    counts_sorted: wgpu::Buffer,
+    counts_sorted: OwnedBuffer,
     /// Hard ceiling for the isect buffers (device storage-binding limit).
     max_isects_limit: usize,
     /// Skip the output-image readback (for GPU-only timing / viewer use).
@@ -615,7 +642,7 @@ pub struct Renderer {
     /// Backward-pass pipelines and buffers, built on first use.
     backward: Option<backward::BackwardState>,
     /// Depth pass and its output buffer, built on first `render_depth`.
-    depth_stage: Option<(Stage, wgpu::Buffer)>,
+    depth_stage: Option<(Stage, OwnedBuffer)>,
     /// `render_depth` takes the median splat's depth on its plane at the
     /// pixel instead of its centre depth, see `set_planar_depth`.
     planar_depth: bool,
@@ -718,24 +745,30 @@ impl Renderer {
         // ping-pong key/value pairs; the tile pairs double as the per-isect
         // scratch (see `Scratch`), so intersections cost 4 u32 buffers.
         let sort_capacity = n.max(max_isects).max(1);
-        let sorter = crate::sort::RadixSorter::new(dev, sort_capacity);
+        let sorter = crate::sort::RadixSorter::shared(&ctx, sort_capacity);
         // The depth sort only ever holds the visible gaussians (<= n).
         let depth_pairs = sorter.allocate_len(dev, "depth", n.max(1));
         let tile_pairs = sorter.allocate_len(dev, "tile", max_isects);
         let scratch = Scratch::new(dev, n, max_isects, &tile_pairs);
 
-        let proj_uniforms = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("proj_uniforms"),
-            size: std::mem::size_of::<ProjectUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let raster_uniforms = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("raster_uniforms"),
-            size: std::mem::size_of::<RasterUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let proj_uniforms = OwnedBuffer::new(
+            dev,
+            &wgpu::BufferDescriptor {
+                label: Some("proj_uniforms"),
+                size: std::mem::size_of::<ProjectUniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+        let raster_uniforms = OwnedBuffer::new(
+            dev,
+            &wgpu::BufferDescriptor {
+                label: Some("raster_uniforms"),
+                size: std::mem::size_of::<RasterUniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
         let tile_offsets = new_storage(dev, "tile_offsets", (num_tiles * 2 * 4) as u64);
         let out_img = new_storage(dev, "out_img", (image_w as u64) * (image_h as u64) * 3 * 4);
         let pixels = image_w as u64 * image_h as u64;
@@ -750,7 +783,7 @@ impl Renderer {
         let counts_sorted = new_storage(dev, "counts_sorted", (n * 4) as u64);
 
         let forward = build_stage(
-            dev,
+            &ctx,
             "project_forward",
             "project_forward",
             shaders::project_forward().source,
@@ -799,7 +832,7 @@ impl Renderer {
         );
 
         let visible = build_stage(
-            dev,
+            &ctx,
             "project_visible",
             "project_visible",
             shaders::project_visible().source,
@@ -858,7 +891,7 @@ impl Renderer {
         );
 
         let map = build_stage(
-            dev,
+            &ctx,
             "map_gaussians",
             "map_gaussians",
             shaders::map_gaussians().source,
@@ -866,7 +899,7 @@ impl Renderer {
         );
 
         let offsets = build_stage(
-            dev,
+            &ctx,
             "get_tile_offsets",
             "get_tile_offsets",
             shaders::tile_offsets().source,
@@ -874,7 +907,7 @@ impl Renderer {
         );
 
         let raster = build_stage(
-            dev,
+            &ctx,
             "rasterize",
             "rasterize",
             shaders::rasterize().source,
@@ -887,7 +920,7 @@ impl Renderer {
             ),
         );
 
-        let scanner = crate::scan::PrefixScanner::new(dev, n.max(1));
+        let scanner = crate::scan::PrefixScanner::shared(&ctx, n.max(1));
 
         let cpu_raster = cpu_raster_default(&ctx.adapter_info);
         Ok(Self {
@@ -1488,7 +1521,7 @@ impl Renderer {
                 buffer: out.clone(),
             });
             let stage = build_stage(
-                dev,
+                &self.ctx,
                 "rasterize_depth",
                 "rasterize_depth",
                 shaders::rasterize_depth().source,
@@ -1633,12 +1666,15 @@ pub async fn read_many_async(
     if size == 0 {
         return Ok(parts.iter().map(|_| Vec::new()).collect());
     }
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("staging-many"),
-        size,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let staging = OwnedBuffer::new(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("staging-many"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        },
+    );
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("staging-many-copy"),
     });
@@ -1682,12 +1718,15 @@ fn read_bytes(
     buffer: &wgpu::Buffer,
     len: usize,
 ) -> Vec<u32> {
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("staging"),
-        size: len as u64,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let staging = OwnedBuffer::new(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: len as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        },
+    );
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("staging-copy"),
     });

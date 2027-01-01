@@ -34,7 +34,7 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 pub struct Present {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
-    dims: wgpu::Buffer,
+    dims: crate::OwnedBuffer,
     bind_group: Option<wgpu::BindGroup>,
     srgb_target: bool,
 }
@@ -93,12 +93,15 @@ impl Present {
             multiview_mask: None,
             cache: None,
         });
-        let dims = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("present dims"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let dims = crate::OwnedBuffer::new(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("present dims"),
+                size: 16,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
         Self {
             pipeline,
             layout,

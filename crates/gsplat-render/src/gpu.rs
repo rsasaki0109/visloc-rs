@@ -20,6 +20,50 @@ pub enum GpuError {
     Readback(String),
 }
 
+/// A buffer whose memory goes back to the GPU when it is dropped, whatever
+/// clones of the handle are left (bind groups hold some). Work already
+/// submitted still finishes.
+///
+/// In a browser dropping a `wgpu::Buffer` frees nothing until the JavaScript
+/// garbage collector runs, and that does not see how much GPU memory hangs on
+/// the handle: a training run replaces its buffers often enough to use up a
+/// phone's memory that way.
+#[derive(Debug)]
+pub struct OwnedBuffer(wgpu::Buffer);
+
+impl OwnedBuffer {
+    pub fn new(device: &wgpu::Device, desc: &wgpu::BufferDescriptor<'_>) -> Self {
+        Self(device.create_buffer(desc))
+    }
+}
+
+impl std::ops::Deref for OwnedBuffer {
+    type Target = wgpu::Buffer;
+
+    fn deref(&self) -> &wgpu::Buffer {
+        &self.0
+    }
+}
+
+impl Drop for OwnedBuffer {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+
+/// A compute pipeline and the layout of its bind group.
+pub(crate) type Kernel = (wgpu::ComputePipeline, wgpu::BindGroupLayout);
+
+/// The kernels built on a device so far, by label, entry point and source:
+/// the trainer rebuilds its renderer at every refinement, and compiling the
+/// same shaders again takes time and, in a browser, memory.
+#[derive(Default)]
+pub(crate) struct Kernels {
+    pub(crate) stages: std::sync::Mutex<std::collections::HashMap<[String; 3], Kernel>>,
+    pub(crate) radix: std::sync::OnceLock<crate::sort::RadixKernels>,
+    pub(crate) scan: std::sync::OnceLock<crate::scan::ScanKernels>,
+}
+
 /// A ready-to-use wgpu device and queue. A clone is the same device.
 #[derive(Clone)]
 pub struct GpuContext {
@@ -33,6 +77,7 @@ pub struct GpuContext {
     pub limits: wgpu::Limits,
     /// Optional features enabled on the device (`SUBGROUP` when supported).
     pub features: wgpu::Features,
+    pub(crate) kernels: std::sync::Arc<Kernels>,
 }
 
 impl GpuContext {
@@ -101,6 +146,9 @@ impl GpuContext {
                 ..Default::default()
             })
             .await?;
+        // Not `Send` in a browser, which has the one thread.
+        #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+        let kernels = std::sync::Arc::new(Kernels::default());
         Ok(Self {
             _instance: instance,
             device,
@@ -108,6 +156,7 @@ impl GpuContext {
             adapter_info: info,
             limits,
             features,
+            kernels,
         })
     }
 }

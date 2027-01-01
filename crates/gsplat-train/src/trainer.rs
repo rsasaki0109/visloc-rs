@@ -10,7 +10,8 @@ use visloc_gsplat_core::camera::{CameraView, PinholeCamera};
 use visloc_gsplat_core::cpu_render::Image;
 use visloc_gsplat_core::gaussian::Scene;
 use visloc_gsplat_render::{
-    read_many_async, GpuContext, GpuError, GpuScene, PackedScene, PrefixScanner, Renderer,
+    read_many_async, GpuContext, GpuError, GpuScene, OwnedBuffer, PackedScene, PrefixScanner,
+    Renderer,
 };
 
 pub use crate::config::TrainConfig;
@@ -37,10 +38,10 @@ pub enum TrainError {
 }
 
 struct AdamGroup {
-    uniforms: wgpu::Buffer,
+    uniforms: OwnedBuffer,
     bind: wgpu::BindGroup,
-    m1: wgpu::Buffer,
-    m2: wgpu::Buffer,
+    m1: OwnedBuffer,
+    m2: OwnedBuffer,
     n: u32,
     stride: u32,
     split_a: u32,
@@ -92,13 +93,13 @@ struct Appearance {
     apply: wgpu::ComputePipeline,
     backward: wgpu::ComputePipeline,
     adam: wgpu::ComputePipeline,
-    uniforms: wgpu::Buffer,
-    params: wgpu::Buffer,
-    corr: wgpu::Buffer,
-    grad: wgpu::Buffer,
-    m1: wgpu::Buffer,
-    m2: wgpu::Buffer,
-    steps: wgpu::Buffer,
+    uniforms: OwnedBuffer,
+    params: OwnedBuffer,
+    corr: OwnedBuffer,
+    grad: OwnedBuffer,
+    m1: OwnedBuffer,
+    m2: OwnedBuffer,
+    steps: OwnedBuffer,
 }
 
 #[repr(C)]
@@ -138,8 +139,8 @@ struct SceneState {
     loss_bind: wgpu::BindGroup,
     ssim_bind: SsimBinds,
     adam: [AdamGroup; 3],
-    grad_accum: wgpu::Buffer,
-    grad_count: wgpu::Buffer,
+    grad_accum: OwnedBuffer,
+    grad_count: OwnedBuffer,
     stats_bind: wgpu::BindGroup,
     noise_bind: wgpu::BindGroup,
 }
@@ -147,13 +148,13 @@ struct SceneState {
 struct NormalLoss {
     normal_grad: wgpu::ComputePipeline,
     depth_grad: wgpu::ComputePipeline,
-    uniforms: wgpu::Buffer,
-    gab: wgpu::Buffer,
+    uniforms: OwnedBuffer,
+    gab: OwnedBuffer,
     /// Bound for a pinhole, which computes its rays.
-    no_rays: wgpu::Buffer,
+    no_rays: OwnedBuffer,
     /// Each lens camera's pixel rays (normal_loss.wgsl's `rays`), made on
     /// the host once per camera: a rig has a few.
-    rays: Vec<(PinholeCamera, wgpu::Buffer)>,
+    rays: Vec<(PinholeCamera, OwnedBuffer)>,
 }
 
 /// Depth-prior loss: depth_prior.wgsl, its uniforms and the current view's
@@ -161,8 +162,8 @@ struct NormalLoss {
 /// the ground truth).
 struct DepthPrior {
     pipeline: wgpu::ComputePipeline,
-    uniforms: wgpu::Buffer,
-    prior: wgpu::Buffer,
+    uniforms: OwnedBuffer,
+    prior: OwnedBuffer,
 }
 
 /// The pixel rays of a lens camera as normal_loss.wgsl reads them, one
@@ -196,7 +197,7 @@ pub struct Trainer {
     /// the splat centres (updated at every brush refine).
     bound_size: f32,
     noise_pipeline: wgpu::ComputePipeline,
-    noise_uniforms: wgpu::Buffer,
+    noise_uniforms: OwnedBuffer,
     /// Depth-normal loss: the two passes of normal_loss.wgsl, their
     /// uniforms and per-pixel scratch (built on first use).
     normal: Option<NormalLoss>,
@@ -216,11 +217,11 @@ pub struct Trainer {
     sh_degree: u32,
     /// Ground truth of the current view (the host keeps every view packed
     /// as RGBA8 and uploads one per step: ~3 MB instead of ~300 MB resident).
-    gt: wgpu::Buffer,
+    gt: OwnedBuffer,
     gt_host: Vec<Vec<u32>>,
     loss_pipeline: wgpu::ComputePipeline,
-    loss_uniforms: wgpu::Buffer,
-    loss_acc: wgpu::Buffer,
+    loss_uniforms: OwnedBuffer,
+    loss_acc: OwnedBuffer,
     loss_steps: usize,
     ssim: SsimKernels,
     /// Host SSIM scratch (CPU adapters), made on first use.
@@ -229,7 +230,7 @@ pub struct Trainer {
     host_loss_acc: u64,
     adam_pipeline: wgpu::ComputePipeline,
     stats_pipeline: wgpu::ComputePipeline,
-    stats_uniforms: wgpu::Buffer,
+    stats_uniforms: OwnedBuffer,
     classify_pipeline: wgpu::ComputePipeline,
     scatter_pipeline: wgpu::ComputePipeline,
     /// Prefix scanner for the densify row counts, with its capacity.
@@ -274,25 +275,31 @@ impl StageTimes {
     }
 }
 
-fn storage(dev: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
-    dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        // 16-byte multiple: the Adam moments are bound as `array<vec4<f32>>`.
-        size: bytes.max(4).next_multiple_of(16),
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    })
+fn storage(dev: &wgpu::Device, label: &str, bytes: u64) -> OwnedBuffer {
+    OwnedBuffer::new(
+        dev,
+        &wgpu::BufferDescriptor {
+            label: Some(label),
+            // 16-byte multiple: the Adam moments are bound as `array<vec4<f32>>`.
+            size: bytes.max(4).next_multiple_of(16),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        },
+    )
 }
 
-fn uniform(dev: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
-    dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: bytes,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
+fn uniform(dev: &wgpu::Device, label: &str, bytes: u64) -> OwnedBuffer {
+    OwnedBuffer::new(
+        dev,
+        &wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        },
+    )
 }
 
 /// A compute pipeline with an auto-derived layout for `entry` in `source`.
@@ -719,7 +726,7 @@ impl Trainer {
     fn build_state(
         &mut self,
         mut renderer: Renderer,
-        moments: Option<[(wgpu::Buffer, wgpu::Buffer); 3]>,
+        moments: Option<[(OwnedBuffer, OwnedBuffer); 3]>,
     ) -> Result<(), TrainError> {
         let n = renderer.num_gaussians() as u32;
         let cpc2 = (self.sh_degree + 1) * (self.sh_degree + 1);
@@ -767,7 +774,7 @@ impl Trainer {
                         stride: u32,
                         a: u32,
                         b: u32,
-                        init: Option<(wgpu::Buffer, wgpu::Buffer)>| {
+                        init: Option<(OwnedBuffer, OwnedBuffer)>| {
             let len = n * stride;
             let (m1, m2) = init.unwrap_or_else(|| {
                 (
@@ -1637,7 +1644,7 @@ impl Trainer {
         let cum = storage(&dev, "densify_cum", n as u64 * 4);
         // 2. Prefix sum of the row counts -> output offsets and the new count.
         if self.scanner.as_ref().is_none_or(|(_, cap)| *cap < n) {
-            self.scanner = Some((PrefixScanner::new(&dev, n.max(1)), n));
+            self.scanner = Some((PrefixScanner::shared(&st.renderer.ctx, n.max(1)), n));
         }
         let (scanner, _) = self.scanner.as_ref().expect("scanner");
         scanner.scan(&dev, &queue, counts, &cum, n);
@@ -1656,7 +1663,7 @@ impl Trainer {
         let strides = [10u32, 1, 3 * cpc2];
         let reset_cap = (0.01f32 / 0.99).ln();
         let seed = (self.cfg.seed as u32) ^ (self.step as u32).wrapping_mul(0x9E37_79B9);
-        let mut out: Vec<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)> = Vec::with_capacity(3);
+        let mut out: Vec<(OwnedBuffer, OwnedBuffer, OwnedBuffer)> = Vec::with_capacity(3);
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let mut keep_alive = Vec::new();
         for (kind, stride) in strides.iter().enumerate() {
