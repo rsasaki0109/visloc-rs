@@ -74,6 +74,9 @@ const OPTIONAL_KEYS: &[&str] = &[
     // already read by `adapter::direct_klt_config`, but only programmatic
     // callers could set it because this list rejected it in a JSON file.
     "config.optical_flow_imu_seed_rotation",
+    // Fit every track's first patch again after the frame-to-frame search
+    // (default false); see `crate::first_patch`.
+    "config.optical_flow_hold_to_first_patch",
     // Multi-camera extensions for divergent rigs (all default off); see
     // `docs/lamaria_multicam.md`.
     "config.optical_flow_matching_guess_type",

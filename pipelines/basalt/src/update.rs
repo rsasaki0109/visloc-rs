@@ -42,6 +42,10 @@ impl AffineCompact2f {
         &self.translation
     }
 
+    pub(crate) const fn translation_mut(&mut self) -> &mut Vector2<f32> {
+        &mut self.translation
+    }
+
     pub fn transform_point(&self, point: Vector2<f32>) -> Vector2<f32> {
         // Eigen's fixed-size 2x2-by-2xN product starts each row with the
         // first column product and folds the second column with FMA before

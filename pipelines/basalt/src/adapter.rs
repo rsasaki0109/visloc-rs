@@ -946,6 +946,7 @@ pub fn direct_klt_config(config: &BasaltConfig) -> Result<DirectKltConfig, Confi
     Ok(DirectKltConfig {
         imu_seed_rotation: config.optional_bool("config.optical_flow_imu_seed_rotation")?,
         pattern_scale,
+        hold_to_first_patch: config.optional_bool("config.optical_flow_hold_to_first_patch")?,
         pyramid_levels: positive_usize("config.optical_flow_levels")?,
         max_iterations: positive_usize("config.optical_flow_max_iterations")?,
         fb_squared_threshold: positive_f32("config.optical_flow_max_recovered_dist2")?,
@@ -1004,6 +1005,20 @@ mod tests {
         value["value0"]["config.optical_flow_imu_seed_rotation"] = serde_json::json!(true);
         let config = BasaltConfig::from_json(&value.to_string()).unwrap();
         assert!(direct_klt_config(&config).unwrap().imu_seed_rotation);
+    }
+
+    #[test]
+    fn hold_to_first_patch_is_off_unless_the_config_file_asks() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../../../configs/basalt/euroc_config.json"))
+                .unwrap();
+        let hold = |value: &serde_json::Value| {
+            let config = BasaltConfig::from_json(&value.to_string()).unwrap();
+            direct_klt_config(&config).unwrap().hold_to_first_patch
+        };
+        assert!(!hold(&value));
+        value["value0"]["config.optical_flow_hold_to_first_patch"] = serde_json::json!(true);
+        assert!(hold(&value));
     }
 
     #[test]
