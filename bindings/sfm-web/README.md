@@ -57,6 +57,10 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
   - *Safari*: the trainer needs no subgroups, so none are asked for, and the
     backward pass avoids `atomicCompareExchangeWeak`, which Safari 26 does not
     compile.
+  - *Memory*: replaced GPU buffers are freed at once (`OwnedBuffer`), not when
+    the browser collects garbage, which a phone's memory does not last for.
+    With that, the live splat of `slam/` also finishes on an iPhone 17, which
+    had stopped partway.
   - *Errors*: a shader the browser cannot build stops the training with its
     name and the browser's message (the whole of it in the console), as does
     losing every gaussian.

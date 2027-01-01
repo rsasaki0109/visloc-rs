@@ -33,6 +33,11 @@ All notable changes to `visloc-rs` will be documented here.
   `chi2_*` fields. Code that writes out every field must add them; the defaults
   change nothing.
 
+- `visloc-gsplat-render`'s GPU buffers belong to their owner now
+  (`OwnedBuffer`): dropping a `Renderer`, `RadixSorter` or `PrefixScanner`
+  frees them even if a clone of a handle is left, `SortBuffers`' fields are
+  `OwnedBuffer`s and `GpuScene::from_buffers` takes them.
+
 ### Added
 
 - `config.optical_flow_hold_to_first_patch` (Basalt VIO, off by default): after
@@ -342,6 +347,15 @@ All notable changes to `visloc-rs` will be documented here.
   its message, instead of training on to nothing
   (`visloc_gsplat_render::KernelWatch`, `gpu::kernel_failure`), and as soon as
   no gaussians are left.
+- Browser splats free the GPU memory of every buffer they replace. wgpu leaves
+  that to the JavaScript garbage collector, and each refinement or added
+  keyframe left at least 16 MB behind (17 MB grew to 224 MB over a 300-step
+  synthetic run; now 34 MB at most). An iPhone 17 that stopped with
+  "Unreachable code should not be executed" now finishes. A
+  rebuilt renderer also reuses its compiled shaders, and the preview's GPU
+  device goes when the final run starts.
+- The `slam/` page says what a panic in the splat trainer was about instead of
+  "Unreachable code should not be executed".
 - `visloc-basalt`'s online mapper puts its map back at the VIO's first
   keyframe after every optimization. Bundle adjustment leaves the map's
   position and yaw free, and one nearly degenerate point could make a solve

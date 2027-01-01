@@ -13,17 +13,18 @@
 use super::{
     build_stage, dispatch, new_storage, raster_bindings, Binding, Renderer, Stage, RO, RW,
 };
+use crate::gpu::OwnedBuffer;
 use crate::shaders;
 
 pub(super) struct GeoState {
     project_geo: Stage,
     raster: Stage,
     /// Per compact id: normal xyz, depth.
-    geo_splats: wgpu::Buffer,
+    geo_splats: OwnedBuffer,
     /// Per pixel: alpha-weighted normal xyz, depth.
-    out_geo: wgpu::Buffer,
+    out_geo: OwnedBuffer,
     /// Per pixel: dL/d out_geo (written by the caller's loss).
-    d_geo: wgpu::Buffer,
+    d_geo: OwnedBuffer,
     backward: Option<GeoBackward>,
 }
 
@@ -31,7 +32,7 @@ struct GeoBackward {
     raster_bwd: Stage,
     project_bwd: Stage,
     /// Per compact id: dL/d(normal xyz, depth).
-    geo_grads: wgpu::Buffer,
+    geo_grads: OwnedBuffer,
 }
 
 fn b(binding: u32, ty: wgpu::BufferBindingType, buffer: &wgpu::Buffer) -> Binding {
@@ -55,7 +56,7 @@ impl Renderer {
             let out_geo = new_storage(dev, "out_geo", pixels * 16);
             let d_geo = new_storage(dev, "d_geo", pixels * 16);
             let project_geo = build_stage(
-                dev,
+                &self.ctx,
                 "project_geo",
                 "project_geo",
                 shaders::project_geo().source,
@@ -67,7 +68,7 @@ impl Renderer {
                 ],
             );
             let raster = build_stage(
-                dev,
+                &self.ctx,
                 "rasterize_geo",
                 "rasterize",
                 shaders::rasterize_variant(true).source,
@@ -151,9 +152,12 @@ impl Renderer {
             return;
         };
         let dev = self.ctx.device.clone();
-        let geo_grads = match &g.backward {
-            Some(gb) => gb.geo_grads.clone(),
-            None => new_storage(&dev, "geo_grads", self.num_gaussians().max(1) as u64 * 16),
+        let (stages, geo_grads) = match g.backward.take() {
+            Some(gb) => (Some((gb.raster_bwd, gb.project_bwd)), gb.geo_grads),
+            None => {
+                let size = self.num_gaussians().max(1) as u64 * 16;
+                (None, new_storage(&dev, "geo_grads", size))
+            }
         };
         let mut rb = super::backward::raster_bwd_bindings(self, d_image, screen_grads);
         rb.push(b(9, RO, &g.geo_splats));
@@ -162,31 +166,34 @@ impl Renderer {
         let mut pb =
             super::backward::project_bwd_bindings(self, screen_grads, grads[0], grads[1], grads[2]);
         pb.push(b(9, RO, &geo_grads));
-        match g.backward.as_mut() {
-            Some(gb) => {
-                gb.raster_bwd.rebind(&dev, "rasterize_backward_geo", &rb);
-                gb.project_bwd.rebind(&dev, "project_backward_geo", &pb);
+        let (raster_bwd, project_bwd) = match stages {
+            Some((mut raster, mut project)) => {
+                raster.rebind(&dev, "rasterize_backward_geo", &rb);
+                project.rebind(&dev, "project_backward_geo", &pb);
+                (raster, project)
             }
-            None => {
-                g.backward = Some(GeoBackward {
-                    raster_bwd: build_stage(
-                        &dev,
-                        "rasterize_backward_geo",
-                        "rasterize_backward",
-                        shaders::rasterize_backward_variant(true).source,
-                        &rb,
-                    ),
-                    project_bwd: build_stage(
-                        &dev,
-                        "project_backward_geo",
-                        "project_backward",
-                        shaders::project_backward_variant(true).source,
-                        &pb,
-                    ),
-                    geo_grads,
-                });
-            }
-        }
+            None => (
+                build_stage(
+                    &self.ctx,
+                    "rasterize_backward_geo",
+                    "rasterize_backward",
+                    shaders::rasterize_backward_variant(true).source,
+                    &rb,
+                ),
+                build_stage(
+                    &self.ctx,
+                    "project_backward_geo",
+                    "project_backward",
+                    shaders::project_backward_variant(true).source,
+                    &pb,
+                ),
+            ),
+        };
+        g.backward = Some(GeoBackward {
+            raster_bwd,
+            project_bwd,
+            geo_grads,
+        });
         self.geo = Some(g);
     }
 

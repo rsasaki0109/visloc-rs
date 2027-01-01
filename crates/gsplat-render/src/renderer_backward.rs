@@ -23,6 +23,7 @@
 
 use super::{build_stage, new_storage, read_bytes, read_many, Binding, Renderer, Stage, RO, RW};
 use crate::gpu::GpuError;
+use crate::gpu::OwnedBuffer;
 use crate::shaders;
 
 /// Floats per screen-space gradient record: du, dv, dA, dB, dC, dopacity,
@@ -46,11 +47,11 @@ pub struct ParamGrads {
 pub(super) struct BackwardState {
     raster_bwd: Stage,
     project_bwd: Stage,
-    d_image: wgpu::Buffer,
-    screen_grads: wgpu::Buffer,
-    grad_transforms: wgpu::Buffer,
-    grad_opacity: wgpu::Buffer,
-    grad_sh: wgpu::Buffer,
+    d_image: OwnedBuffer,
+    screen_grads: OwnedBuffer,
+    grad_transforms: OwnedBuffer,
+    grad_opacity: OwnedBuffer,
+    grad_sh: OwnedBuffer,
 }
 
 pub(super) fn raster_bwd_bindings(
@@ -134,7 +135,7 @@ impl Renderer {
                 let screen_grads =
                     new_storage(dev, "screen_grads", n * SCREEN_GRAD_FLOATS as u64 * 4);
                 let raster_bwd = build_stage(
-                    dev,
+                    &self.ctx,
                     "rasterize_backward",
                     "rasterize_backward",
                     if portable {
@@ -152,7 +153,7 @@ impl Renderer {
                 let grad_sh =
                     new_storage(dev, "grad_sh", (self.scene.sh_floats().max(1) * 4) as u64);
                 let project_bwd = build_stage(
-                    dev,
+                    &self.ctx,
                     "project_backward",
                     "project_backward",
                     shaders::project_backward().source,
@@ -497,7 +498,7 @@ impl Renderer {
     /// [`Renderer::read_params`] without blocking (for a browser).
     pub async fn read_params_async(&self) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), GpuError> {
         let n = self.scene.packed.num_gaussians;
-        let parts = [
+        let parts: [(&wgpu::Buffer, usize); 3] = [
             (&self.scene.transforms, n * 10 * 4),
             (&self.scene.opacity, n * 4),
             (&self.scene.sh, self.scene.sh_floats() * 4),

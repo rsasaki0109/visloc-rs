@@ -54,7 +54,7 @@ pub mod uniforms;
 pub use packing::{PackedScene, TRANSFORM_FLOATS};
 
 #[cfg(feature = "gpu")]
-pub use gpu::{try_context, GpuContext, GpuError, KernelWatch};
+pub use gpu::{try_context, GpuContext, GpuError, KernelWatch, OwnedBuffer};
 #[cfg(feature = "gpu")]
 pub use present::Present;
 #[cfg(feature = "gpu")]
@@ -422,14 +422,45 @@ mod gpu_tests {
         other.translation.x += 0.3;
         renderer.render(&other, bg);
         pollster::block_on(renderer.render_async(&view, bg)).expect("render_async");
-        let out = renderer.output().clone();
-        let ctx = renderer.into_context();
-        let rgb: Vec<f32> = read_back_u32(&ctx, &out, 64 * 64 * 3)
+        let rgb: Vec<f32> = read_back_u32(renderer.context(), renderer.output(), 64 * 64 * 3)
             .into_iter()
             .map(f32::from_bits)
             .collect();
         let expect: Vec<f32> = blocking.rgb.iter().flatten().copied().collect();
         assert_eq!(rgb, expect);
+    }
+
+    /// What training does at every refinement: a new renderer on the same
+    /// device. It must find the kernels there, and give back the memory of the
+    /// one before (a browser only frees buffers it is told to).
+    #[test]
+    fn gpu_a_rebuilt_renderer_reuses_kernels_and_frees_buffers() {
+        let Some(ctx) = try_context() else {
+            eprintln!(
+                "skipping gpu_a_rebuilt_renderer_reuses_kernels_and_frees_buffers: no GPU adapter"
+            );
+            return;
+        };
+        let (scene, view) = (random_scene(300, 7, 1), front_camera());
+        let kernels = |ctx: &crate::GpuContext| ctx.kernels.stages.lock().unwrap().len();
+        let mut first = Renderer::new(ctx, &scene, 64, 64).expect("renderer");
+        let before = first.render(&view, [0.0; 3]);
+        first.d_image_buffer().expect("backward");
+        let (built, old) = (kernels(first.context()), first.output().clone());
+        let ctx = first.into_context();
+
+        // Using the old renderer's buffer is an error now: it is gone.
+        let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&old, 0, None);
+        ctx.queue.submit(Some(encoder.finish()));
+        assert!(pollster::block_on(scope.pop()).is_some());
+
+        let mut second = Renderer::new(ctx, &scene, 64, 64).expect("renderer");
+        let after = second.render(&view, [0.0; 3]);
+        second.d_image_buffer().expect("backward");
+        assert_eq!(kernels(second.context()), built);
+        assert_eq!(before.rgb, after.rgb);
     }
 
     /// Deterministic pseudo-random scene: `n` anisotropic, rotated,

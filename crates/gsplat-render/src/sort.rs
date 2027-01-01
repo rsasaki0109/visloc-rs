@@ -10,6 +10,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::gpu::{GpuContext, OwnedBuffer};
 use crate::shaders;
 
 const WORKGROUP: u32 = 256;
@@ -35,8 +36,8 @@ pub fn block_count(n: usize) -> u32 {
 
 /// A key/value buffer pair used as radix input or output.
 pub struct SortBuffers {
-    pub keys: wgpu::Buffer,
-    pub values: wgpu::Buffer,
+    pub keys: OwnedBuffer,
+    pub values: OwnedBuffer,
 }
 
 fn storage(
@@ -44,16 +45,19 @@ fn storage(
     label: &str,
     bytes: u64,
     extra: wgpu::BufferUsages,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: bytes.max(4),
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC
-            | extra,
-        mapped_at_creation: false,
-    })
+) -> OwnedBuffer {
+    OwnedBuffer::new(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes.max(4),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC
+                | extra,
+            mapped_at_creation: false,
+        },
+    )
 }
 
 fn entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
@@ -75,20 +79,26 @@ const NUM_PASSES: usize = 8;
 /// Uniform dynamic offsets must be aligned to this; each pass gets one slot.
 const PARAMS_STRIDE: u64 = 256;
 
-/// A reusable radix sort: pipelines plus histogram/base scratch.
-pub struct RadixSorter {
+/// The radix sort's pipelines, which any number of sorters can share.
+#[derive(Clone)]
+pub(crate) struct RadixKernels {
     histogram: wgpu::ComputePipeline,
     scan: wgpu::ComputePipeline,
     scatter: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
-    params: wgpu::Buffer,
-    hist: wgpu::Buffer,
-    base: wgpu::Buffer,
+}
+
+/// A reusable radix sort: pipelines plus histogram/base scratch.
+pub struct RadixSorter {
+    kernels: RadixKernels,
+    params: OwnedBuffer,
+    hist: OwnedBuffer,
+    base: OwnedBuffer,
     max_elements: usize,
 }
 
-impl RadixSorter {
-    pub fn new(device: &wgpu::Device, max_elements: usize) -> Self {
+impl RadixKernels {
+    fn new(device: &wgpu::Device) -> Self {
         let kernel = shaders::radix();
         let _watch = crate::gpu::KernelWatch::new(device, "radix");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -133,13 +143,38 @@ impl RadixSorter {
             })
         };
 
+        Self {
+            histogram: mk("radix_histogram"),
+            scan: mk("radix_scan"),
+            scatter: mk("radix_scatter"),
+            layout,
+        }
+    }
+}
+
+impl RadixSorter {
+    pub fn new(device: &wgpu::Device, max_elements: usize) -> Self {
+        Self::with_kernels(device, RadixKernels::new(device), max_elements)
+    }
+
+    /// [`Self::new`] with the pipelines `ctx` already has, if it does.
+    pub fn shared(ctx: &GpuContext, max_elements: usize) -> Self {
+        let make = || RadixKernels::new(&ctx.device);
+        let kernels = ctx.kernels.radix.get_or_init(make).clone();
+        Self::with_kernels(&ctx.device, kernels, max_elements)
+    }
+
+    fn with_kernels(device: &wgpu::Device, kernels: RadixKernels, max_elements: usize) -> Self {
         let max_blocks = block_count(max_elements) as usize;
-        let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("radix_params"),
-            size: PARAMS_STRIDE * NUM_PASSES as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let params = OwnedBuffer::new(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("radix_params"),
+                size: PARAMS_STRIDE * NUM_PASSES as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
         let hist = storage(
             device,
             "radix_hist",
@@ -154,10 +189,7 @@ impl RadixSorter {
         );
 
         Self {
-            histogram: mk("radix_histogram"),
-            scan: mk("radix_scan"),
-            scatter: mk("radix_scatter"),
-            layout,
+            kernels,
             params,
             hist,
             base,
@@ -227,7 +259,7 @@ impl RadixSorter {
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("radix"),
-            layout: &self.layout,
+            layout: &self.kernels.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -316,11 +348,11 @@ impl RadixSorter {
             let offset = (PARAMS_STRIDE * pass as u64) as u32;
             let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
             cp.set_bind_group(0, &bind, &[offset]);
-            cp.set_pipeline(&self.histogram);
+            cp.set_pipeline(&self.kernels.histogram);
             cp.dispatch_workgroups(nblocks, 1, 1);
-            cp.set_pipeline(&self.scan);
+            cp.set_pipeline(&self.kernels.scan);
             cp.dispatch_workgroups(1, 1, 1);
-            cp.set_pipeline(&self.scatter);
+            cp.set_pipeline(&self.kernels.scatter);
             cp.dispatch_workgroups(nblocks, 1, 1);
         }
         passes % 2
