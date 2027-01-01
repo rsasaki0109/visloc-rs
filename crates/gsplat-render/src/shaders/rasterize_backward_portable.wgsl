@@ -12,7 +12,7 @@
 //      them, the pixel and the splat);
 //   2. one thread per (splat, tile row): sum the row's 16 pixels;
 //   3. one thread per (splat, component): sum the 16 rows and add the total
-//      to the gaussian's record (one CAS add, as the subgroup kernel's).
+//      to the gaussian's record (one atomic add, `global_add`).
 //
 // K is 8 where the device has 32 KiB of workgroup memory and 4 in WebGPU's
 // default 16 KiB (`shaders::rasterize_backward_portable` sets it).
@@ -24,7 +24,7 @@
 @group(0) @binding(5) var<storage, read> final_t: array<f32>;
 @group(0) @binding(6) var<storage, read> last_idx: array<u32>;
 @group(0) @binding(7) var<storage, read> d_image: array<f32>;
-// f32 bits, accumulated with CAS.
+// f32 bits, accumulated with exchanges (`global_add`).
 @group(0) @binding(8) var<storage, read_write> screen_grads: array<atomic<u32>>;
 
 const TILE_W: u32 = 16u;
@@ -40,14 +40,23 @@ var<workgroup> rows: array<f32, K * TILE_W * NG>;
 var<workgroup> tile_last: atomic<u32>;
 var<workgroup> tile_last_u: u32;
 
+// Adds `v` without atomicCompareExchangeWeak: Safari 26 turns that built-in
+// into Metal that does not compile ("field may not be qualified with an
+// address space"), which takes the whole kernel with it. Instead a thread
+// takes the sum out (leaving 0), and puts it back with its own share; what
+// another thread put there in between comes out of the second exchange and is
+// added in the next round. Nothing is lost, and the sum is only read after
+// the dispatch.
 fn global_add(i: u32, v: f32) {
-    var old = atomicLoad(&screen_grads[i]);
+    var pending = v;
     loop {
-        let r = atomicCompareExchangeWeak(&screen_grads[i], old, bitcast<u32>(bitcast<f32>(old) + v));
-        if (r.exchanged) {
+        let sum = bitcast<f32>(atomicExchange(&screen_grads[i], 0u)) + pending;
+        let displaced = atomicExchange(&screen_grads[i], bitcast<u32>(sum));
+        // +0 or -0: nobody was in between.
+        if ((displaced & 0x7fffffffu) == 0u) {
             break;
         }
-        old = r.old_value;
+        pending = bitcast<f32>(displaced);
     }
 }
 

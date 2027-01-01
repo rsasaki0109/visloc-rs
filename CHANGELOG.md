@@ -323,6 +323,12 @@ All notable changes to `visloc-rs` will be documented here.
 
 ### Fixed
 
+- Browser splats (the site's `slam/` and `sfm/`) on an iPhone could end in "No
+  splat: no gaussians to write": Safari 26 does not compile shaders that call
+  `atomicCompareExchangeWeak`, so the backward pass did nothing and every
+  gaussian faded and was pruned. The backward pass without subgroups now adds
+  with `atomicExchange`. Reproduced by failing that one shader in Chromium;
+  not yet run on an iPhone.
 - `visloc-basalt`'s online mapper puts its map back at the VIO's first
   keyframe after every optimization. Bundle adjustment leaves the map's
   position and yaw free, and one nearly degenerate point could make a solve
