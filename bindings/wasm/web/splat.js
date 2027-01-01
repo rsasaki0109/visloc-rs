@@ -6,12 +6,14 @@ import { OrbitControls } from "three";
 
 const query = new URLSearchParams(location.search);
 // Training images at this long side (`?splat-size=`), at most this many
-// gaussians (`?splat-max=`), and the final training in about this many
-// seconds (`?splat-seconds=`), within `steps`.
+// gaussians (`?splat-max=`). The final training takes each photo about
+// `perPhoto` times, within `seconds` ([at least, at most]; `?splat-seconds=`
+// sets both) and `steps`.
 const OPTIONS = {
   maxSize: Number(query.get("splat-size")) || 480,
   maxGaussians: Number(query.get("splat-max")) || 60000,
-  seconds: Number(query.get("splat-seconds")) || 30,
+  seconds: Number(query.get("splat-seconds")) ? Array(2).fill(Number(query.get("splat-seconds"))) : [30, 90],
+  perPhoto: 20,
   steps: [300, 3000],
 };
 // A keyframe every so far or so much turning, whichever is first; of the
@@ -163,7 +165,7 @@ export class SplatSession {
     this.ui.panel.hidden = true;
     this.ui.full.hidden = false;
     const canvas = this.canvas(this.ui.full);
-    this.worker.postMessage({ cmd: "finish", canvas, seconds: OPTIONS.seconds, steps: OPTIONS.steps, view: this.viewSize() }, [canvas]);
+    this.worker.postMessage({ cmd: "finish", canvas, seconds: OPTIONS.seconds, perPhoto: OPTIONS.perPhoto, steps: OPTIONS.steps, view: this.viewSize() }, [canvas]);
     this.say("refining the path…");
     this.onState("train", this.info);
   }

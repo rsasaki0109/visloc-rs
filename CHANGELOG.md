@@ -320,6 +320,10 @@ All notable changes to `visloc-rs` will be documented here.
   Replaying a simulated flight of three drones for 250 s, the VIO's mean error
   falls from 0.32 to 0.15 m, at the same speed. The pixel limits suit drawn
   images; a real camera may need wider ones.
+- The live splat's final training (`slam/` page) takes each photo about 20
+  times, in 30 to 90 s, instead of 30 s whatever the number of photos: 1.0 to
+  1.3 dB better on 89 photos at a phone's speed. `?splat-seconds=` still fixes
+  its length.
 
 ### Fixed
 

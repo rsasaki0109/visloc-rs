@@ -560,6 +560,28 @@ So the page offers **Train more**: the finished run goes on for as long again.
 At 480 px (`--final 1200 --more N`) 1,200 steps give 31.41 dB, one more round
 32.07 and two 32.43; a single run of 2,400 gives 32.75, of 3,600 32.95.
 
+With many photos 30 s is too short: a phone (the browser says iPhone SE, 2nd
+or 3rd generation, or an older one) did 658 steps on 89 photos of a room, 7 a
+photo, and the picture was smeared. The same
+number of keyframes of the page's demo (advio-02, from two places; tracked
+natively, landmarks triangulated from its tracks), 480 px, 11 held out, one
+run each:
+
+| Steps | most gaussians | from frame 130 | from frame 900 |
+| ---: | ---: | ---: | ---: |
+| 650 | 60,000 | 26.07 | 23.18 |
+| 1,300 | 60,000 | 27.12 | 23.86 |
+| 1,780 | 60,000 | 27.36 | 24.22 |
+| 2,600 | 60,000 | 28.15 | not run |
+| 650 | 120,000 | 26.18 | not run |
+| 1,300 | 120,000 | 27.43 | 23.95 |
+| 2,600 | 120,000 | 28.10 | 24.76 |
+
+Steps count, more gaussians hardly. A colour transform per photo
+(`TrainConfig::appearance`) lowered the first to 25.50 dB at 650 steps. So the
+page now aims at 20 steps a photo, in 30 to 90 s; at that phone's speed 89
+photos take about 80 s.
+
 These tables give the images as the lens took them, with an OPENCV camera
 as the page has. A first version used images undistorted beforehand, whose
 black borders were trained as if they were things: black streaks on the floor,

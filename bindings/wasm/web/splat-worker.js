@@ -5,7 +5,7 @@
 //   in:  { cmd: "start", camera: { width, height, fx, fy, cx, cy, distortion }, canvas (OffscreenCanvas), maxSize, maxGaussians }
 //        { cmd: "keyframe", pose, rgba, trackIds, trackXY, landmarkIds, landmarks }   while filming
 //        { cmd: "look", pose }                      where the camera is: the preview is drawn from there
-//        { cmd: "finish", canvas, seconds, steps: [min, max], view: { size, ratio } }   refine the path, train afresh
+//        { cmd: "finish", canvas, seconds: [min, max], perPhoto, steps: [min, max], view: { size, ratio } }   refine the path, train afresh
 //        { cmd: "open", canvas, ply, view: { size, ratio } }   instead of all that: show a finished splat
 //        { cmd: "stop" }                            end the training with what there is
 //        { cmd: "more" }                            once trained: train for as long again
@@ -110,22 +110,24 @@ function keyframeView(i) {
   return { pose: Array.from(v.slice(0, 12)), focal: v[12] };
 }
 
-/** Trains `run`, `total` steps long, for about `seconds` since `t0`, the
- * total fitted to that within `steps` (beyond `from`, where the run is);
- * `look` draws the splat, given how far the training is. */
-async function train({ t0, seconds, steps, total, look, from = 0, before = 0 }) {
+/** Trains `run`, `total` steps long, for `goal` steps if those take between
+ * `seconds[0]` and `seconds[1]` since `t0`, else for the nearer of the two,
+ * within `steps` (beyond `from`, where the run is); `look` draws the splat,
+ * given how far the training is. */
+async function train({ t0, seconds, goal = 0, steps, total, look, from = 0, before = 0 }) {
   let done = from, gaussians = 0, batch = 1, drawn = 0, refit = 0, mark = null;
   while (done < total && !stopped) {
     const t = performance.now();
     [done, total, gaussians] = await run.step(batch);
     const now = performance.now();
     batch = Math.max(1, Math.min(50, Math.round((batch * 250) / Math.max(1, now - t))));
-    // The run's length is fitted to `seconds`: once the shaders are
-    // compiled and 1.5 s measured, then at each quarter.
+    // The run's length is fitted to the device's speed: once the shaders
+    // are compiled and 1.5 s measured, then at each quarter.
     mark ??= { t: now, step: done };
     if (done > mark.step && done - from >= refit * (total - from) && (refit > 0 || now - mark.t > 1500)) {
       const each = (now - mark.t) / (done - mark.step);
-      const left = Math.max(0, seconds * 1000 - (now - t0)) / each;
+      const [least, most] = seconds.map((s) => Math.max(0, s * 1000 - (now - t0)) / each);
+      const left = Math.min(most, Math.max(least, from + goal - done));
       total = Math.round(Math.max(from + steps[0], done, Math.min(from + steps[1], done + left)));
       run.set_total(total);
       refit += 0.25;
@@ -161,7 +163,7 @@ async function more() {
     const total = from + Math.max(steps[0], Math.min(steps[1], Math.round((from * seconds * 1000) / Math.max(1, before))));
     run.set_total(total);
     run.resume();
-    await deliver(await train({ t0, seconds, steps, total, from, before, look: draw }), performance.now() - t0);
+    await deliver(await train({ t0, seconds: [seconds, seconds], steps, total, from, before, look: draw }), performance.now() - t0);
   } catch (err) {
     run = null;
     postMessage({ type: "error", message: err?.message ?? String(err) });
@@ -174,7 +176,7 @@ async function more() {
 async function finish() {
   if (working) return;
   working = true;
-  const { canvas, seconds, steps, view } = finishing;
+  const { canvas, seconds, perPhoto, steps, view } = finishing;
   try {
     const t0 = performance.now();
     while (queue.length) takeKeyframe();
@@ -189,12 +191,14 @@ async function finish() {
     const middle = keyframeView(Math.floor(n / 2));
     const { width, height } = run;
     postMessage({ type: "train", step: 0, total, gaussians: 0, ms: performance.now() - t0, view: { ...middle, width, height } });
-    const step = await train({ t0, seconds, steps, total, look: (part) => {
+    const step = await train({ t0, seconds, goal: perPhoto * n, steps, total, look: (part) => {
       const v = keyframeView(Math.min(n - 1, Math.floor(n * part)));
       return run.render(v.pose, v.focal);
     } });
-    trained = { seconds, steps, view, ms: 0, step: 0 };
-    await deliver(step, performance.now() - t0, { ...middle, width, height });
+    const ms = performance.now() - t0;
+    // `seconds`: what "Train more" adds; ending early does not shorten it.
+    trained = { seconds: Math.max(seconds[0], ms / 1000), steps, view, ms: 0, step: 0 };
+    await deliver(step, ms, { ...middle, width, height });
     live.free();
     live = null;
   } catch (err) {

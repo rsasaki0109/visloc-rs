@@ -40,8 +40,10 @@ its own wasm (`../sfm-web`'s `Live`, in `web/pkg-splat`) and GPU device, so
 that tracking does not wait for training. While filming, a preview trains on
 the keyframes so far. **Finish** stops the camera, refines the path (ORB
 matches between keyframes that see the same place, then a bundle adjustment
-of poses, focal length and points; no SfM) and trains a fresh splat for about
-30 s, which can be looked round in and saved as `.splat`. It needs WebGPU.
+of poses, focal length and points; no SfM) and trains a fresh splat, which can
+be looked round in and saved as `.splat`. The training takes each photo about
+20 times, but lasts at least 30 s and at most 90 s; **Enough** ends it early.
+It needs WebGPU.
 With fewer than 20 keyframes the first tap on **Finish** asks for more, and
 losing the tracking starts the splat over; with more, it can be finished.
 **Train more** goes on with the finished splat for as long again, as often as
@@ -52,7 +54,8 @@ A phone may unload the page behind another app, so the last finished splat is
 kept in the browser (`splat-store.js`) until the next one: **Open the last
 splat** on the start sheet shows it again. It can be saved, not trained on.
 `?splat-size=`, `?splat-max=` and `?splat-seconds=` set the training images'
-long side (480), the most gaussians (60000) and the final training's length.
+long side (480; no larger than the tracker's frames, 360 pixels wide), the
+most gaussians (60000) and the final training's length in seconds.
 Measurements: `docs/web-wasm-sfm_plan.md` §9. `web/card.jpg` is the picture
 of links to the page, a drawing.
 
