@@ -297,6 +297,7 @@ fn uniform(dev: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
 
 /// A compute pipeline with an auto-derived layout for `entry` in `source`.
 fn pipeline(dev: &wgpu::Device, label: &str, source: &str, entry: &str) -> wgpu::ComputePipeline {
+    let _watch = visloc_gsplat_render::KernelWatch::new(dev, label);
     let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),

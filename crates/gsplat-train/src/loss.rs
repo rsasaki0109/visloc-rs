@@ -57,6 +57,7 @@ fn bind_at(
 #[cfg(feature = "trainer")]
 impl SsimKernels {
     pub fn new(dev: &wgpu::Device, width: u32, height: u32) -> Self {
+        let _watch = visloc_gsplat_render::KernelWatch::new(dev, "ssim");
         let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ssim"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ssim.wgsl").into()),

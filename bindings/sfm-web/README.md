@@ -49,10 +49,17 @@ at Cargo.lock's `wasm-bindgen` (the lockfile was seeded from
     50,165 gaussians at 480 x 320. The schedule
     (`TrainConfig::quick_preset`) was tuned on this scene, so expect less
     elsewhere.
-  - *Not measured yet*: the speed on a phone or any real GPU. It was run in
-    headless Chromium on SwiftShader (software) only, desktop and emulated
+  - *Speed*: on an iPhone (390 x 844 screen, so a 12 to 14; January 2027) the
+    live splat of `slam/`, the same trainer, took 2,315 steps in 30 s on 58
+    photos at 360 x 480, to 59,806 gaussians. This page's own splat has only
+    run in headless Chromium on SwiftShader (software), desktop and emulated
     Pixel 7, at 100 to 200 px.
-  - Safari is untried. The trainer needs no subgroups, so none are asked for.
+  - *Safari*: the trainer needs no subgroups, so none are asked for, and the
+    backward pass avoids `atomicCompareExchangeWeak`, which Safari 26 does not
+    compile.
+  - *Errors*: a shader the browser cannot build stops the training with its
+    name and the browser's message (the whole of it in the console), as does
+    losing every gaussian.
 - After a model, **Make the dense point cloud** runs `visloc-mvs`'s
   PatchMatch multi-view stereo (ACMMP: two scales, a planar prior pass and
   a geometric pass per scale) on 640 px images (`?dense=480` to change it)

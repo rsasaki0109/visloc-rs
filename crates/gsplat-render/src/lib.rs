@@ -54,7 +54,7 @@ pub mod uniforms;
 pub use packing::{PackedScene, TRANSFORM_FLOATS};
 
 #[cfg(feature = "gpu")]
-pub use gpu::{try_context, GpuContext, GpuError};
+pub use gpu::{try_context, GpuContext, GpuError, KernelWatch};
 #[cfg(feature = "gpu")]
 pub use present::Present;
 #[cfg(feature = "gpu")]
