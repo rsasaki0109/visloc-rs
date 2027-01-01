@@ -3,16 +3,19 @@
 //! without the `gpu` feature, with `host-loss`).
 
 #[cfg(feature = "trainer")]
+use visloc_gsplat_render::OwnedBuffer;
+
+#[cfg(feature = "trainer")]
 /// The two tiled SSIM kernels plus their scratch buffers for one image size.
 pub struct SsimKernels {
     width: u32,
     height: u32,
     fwd: wgpu::ComputePipeline,
     bwd: wgpu::ComputePipeline,
-    uniforms: wgpu::Buffer,
-    abc: wgpu::Buffer,
+    uniforms: OwnedBuffer,
+    abc: OwnedBuffer,
     /// Sum of SSIM over pixels and channels (fixed point, 1e-3 units).
-    pub acc: wgpu::Buffer,
+    pub acc: OwnedBuffer,
 }
 
 #[cfg(feature = "trainer")]
@@ -23,15 +26,18 @@ pub struct SsimBinds {
 }
 
 #[cfg(feature = "trainer")]
-fn storage(dev: &wgpu::Device, label: &str, bytes: u64) -> wgpu::Buffer {
-    dev.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: bytes.max(4),
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    })
+fn storage(dev: &wgpu::Device, label: &str, bytes: u64) -> OwnedBuffer {
+    OwnedBuffer::new(
+        dev,
+        &wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes.max(4),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        },
+    )
 }
 
 #[cfg(feature = "trainer")]
@@ -78,12 +84,15 @@ impl SsimKernels {
             height,
             fwd: mk("ssim_fwd"),
             bwd: mk("ssim_bwd"),
-            uniforms: dev.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("ssim_uniforms"),
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            uniforms: OwnedBuffer::new(
+                dev,
+                &wgpu::BufferDescriptor {
+                    label: Some("ssim_uniforms"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            ),
             abc: storage(dev, "ssim_abc", npix * 9 * 4),
             acc: storage(dev, "ssim_acc", 4),
         }

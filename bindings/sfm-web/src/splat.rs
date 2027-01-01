@@ -353,6 +353,7 @@ pub(crate) mod web {
     /// awaited before the next call.
     #[wasm_bindgen]
     pub struct SplatRun {
+        device: wgpu::Device,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         present: Present,
@@ -364,6 +365,14 @@ pub(crate) mod web {
         training: (u32, u32),
         width: u32,
         height: u32,
+    }
+
+    /// The device goes with the run, and everything on it: dropping the handles
+    /// alone leaves that to the JavaScript garbage collector.
+    impl Drop for SplatRun {
+        fn drop(&mut self) {
+            self.device.destroy();
+        }
     }
 
     impl SplatRun {
@@ -423,6 +432,7 @@ pub(crate) mod web {
             surface.configure(&ctx.device, &config);
             let present = Present::new(&ctx.device, config.format);
             let run = Self {
+                device: ctx.device.clone(),
                 surface,
                 config,
                 present,

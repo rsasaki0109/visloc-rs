@@ -17,6 +17,32 @@
 //        { type: "opened" } | { type: "picture", width?, height?, rgba? } | { type: "error", message }
 import init, { Live, SplatRun } from "./pkg-splat/visloc_sfm_web.js";
 
+// A Rust panic reaches JavaScript as a bare "unreachable"; what it was about
+// goes to the console only, which a phone does not show.
+let panic = "";
+const consoleError = console.error;
+console.error = (...args) => {
+  const text = String(args[0]);
+  if (text.startsWith("panicked at")) panic = text;
+  consoleError.apply(console, args);
+};
+
+/** What to tell the page about `err`. */
+function reason(err) {
+  const message = err?.message ?? String(err);
+  if (!/unreachable/i.test(message) || !panic) return message;
+  const [where, ...what] = panic.split("\n\nStack:")[0].split("\n");
+  const at = where.replace(/^panicked at (.*\/)?/, "").replace(/:$/, "");
+  return `${what.join(" ").trim().slice(0, 200)} (${at})`;
+}
+
+// A panic while the GPU is awaited ends in no promise, only here; the run it
+// was in does not come back.
+addEventListener("error", (e) => {
+  e.preventDefault();
+  postMessage({ type: "error", message: reason(e.error ?? e), fatal: true });
+});
+
 const ready = init();
 ready.then(() => postMessage({ type: "ready" }), (err) => postMessage({ type: "error", message: `the splat trainer did not load: ${err}` }));
 
@@ -67,7 +93,7 @@ async function film() {
         } catch (err) {
           // Without a preview the keyframes still count.
           previewFailed = true;
-          postMessage({ type: "error", message: String(err) });
+          postMessage({ type: "error", message: reason(err) });
           return;
         }
       }
@@ -89,7 +115,7 @@ async function film() {
       await breathe();
     }
   } catch (err) {
-    postMessage({ type: "error", message: String(err) });
+    postMessage({ type: "error", message: reason(err) });
     previewFailed = true;
     run = null;
   } finally {
@@ -164,7 +190,7 @@ async function more() {
     await deliver(await train({ t0, seconds, steps, total, from, before, look: draw }), performance.now() - t0);
   } catch (err) {
     run = null;
-    postMessage({ type: "error", message: err?.message ?? String(err) });
+    postMessage({ type: "error", message: reason(err) });
   } finally {
     working = false;
   }
@@ -199,7 +225,7 @@ async function finish() {
     live = null;
   } catch (err) {
     run = null;
-    postMessage({ type: "error", message: err?.message ?? String(err), fatal: true });
+    postMessage({ type: "error", message: reason(err), fatal: true });
   } finally {
     working = false;
   }
@@ -213,7 +239,7 @@ async function open({ canvas, ply, view: { size, ratio } }) {
     run = await SplatRun.open(canvas, new Uint8Array(ply), Math.round(size[0] * ratio), Math.round(size[1] * ratio));
     postMessage({ type: "opened" });
   } catch (err) {
-    postMessage({ type: "error", message: err?.message ?? String(err), fatal: true });
+    postMessage({ type: "error", message: reason(err), fatal: true });
   } finally {
     working = false;
   }
@@ -287,6 +313,6 @@ onmessage = async ({ data: m }) => {
       view3d();
     }
   } catch (err) {
-    postMessage({ type: "error", message: err?.message ?? String(err), fatal: m.cmd === "start" });
+    postMessage({ type: "error", message: reason(err), fatal: m.cmd === "start" });
   }
 };
